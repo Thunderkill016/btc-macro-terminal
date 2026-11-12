@@ -372,10 +372,10 @@ export const BitcoinHorizonDashboard: React.FC = () => {
       y: tipY,
       date: nearest.date,
       val: formatUSD(nearest.price),
-      chg: `${diffPct >= 0 ? '+' : ''}${diffPct.toFixed(1)}% vs Fair Value`,
+      chg: `${diffPct >= 0 ? '+' : ''}${diffPct.toFixed(1)}% vs Realized`,
       tag: nearest.isAccumulationZone
-        ? (isVi ? '✨ Vùng Mua Gom Đáy (Buy Zone)' : '✨ Generational Buy Zone')
-        : (isVi ? 'Định Giá Trung Tính' : 'Cycle Neutral Range'),
+        ? (isVi ? '✨ Vùng Gom Đáy (< Giá Vốn)' : '✨ Capitulation Buy Zone')
+        : (isVi ? 'Định Giá Thị Trường' : 'Market Valuation'),
     });
   }, [chartGeometry, isVi]);
 
@@ -985,7 +985,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                       <span className="absolute left-[40%] -translate-x-1/2">40</span>
                       <span className="absolute left-[60%] -translate-x-1/2">60</span>
                       <span className="absolute left-[80%] -translate-x-1/2">80</span>
-                      <span className="absolute right-0">{isVi ? '100 (Đáy Gom)' : '100 (Floor Buy)'}</span>
+                      <span className="absolute right-0">{isVi ? '100 (Gom)' : '100 (Buy)'}</span>
                     </div>
                   </div>
 
@@ -1102,10 +1102,10 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                       <span className="w-2.5 h-1 rounded-full bg-[#7C3AED]"></span> {isVi ? 'Giá Spot' : 'BTC Close'}
                     </span>
                     <span className="flex items-center gap-1.5 font-medium text-amber-600">
-                      <span className="w-2.5 h-0.5 border-t-2 border-dashed border-[#F59E0B]"></span> {isVi ? 'Định Giá DCA' : 'DCA Fair Value'}
+                      <span className="w-2.5 h-0.5 border-t-2 border-dashed border-[#F59E0B]"></span> {isVi ? 'Giá Vốn Realized' : 'Realized Price'}
                     </span>
                     <span className="hidden md:flex items-center gap-1.5 font-medium text-emerald-600">
-                      <span className="w-2 h-2 rounded bg-emerald-100 border border-emerald-300"></span> {isVi ? 'Vùng Mua Gom (<= DCA)' : 'Accumulation Zone'}
+                      <span className="w-2 h-2 rounded bg-emerald-100 border border-emerald-300"></span> {isVi ? 'Vùng Gom Đáy (<= Giá Vốn)' : 'Capitulation Zone'}
                     </span>
 
                     {/* Date Range Capsule */}
@@ -1224,9 +1224,10 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                       />
                     )}
 
-                    {/* LỚP 5: Đường tia ngang & Hộp giá Live Price Tag tách riêng ở lề phải (Không che điểm cắt hôm nay) */}
+                    {/* LỚP 5: Đường tia ngang & Hộp giá Live Price Tag & Realized Price Tag tách riêng ở lề phải */}
                     {chartGeometry.lastPoint && (
                       <g>
+                        {/* Tia ngang chấm bi tím theo giá Live */}
                         <line
                           x1={36}
                           y1={chartGeometry.lastPoint.yPrice}
@@ -1237,14 +1238,16 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                           strokeDasharray="2 3"
                           opacity="0.5"
                         />
+                        {/* Chấm tròn giá Spot */}
                         <circle
                           cx={chartGeometry.lastPoint.x}
                           cy={chartGeometry.lastPoint.yPrice}
                           r="4.5"
-                          fill="#10B981"
+                          fill={chartGeometry.lastPoint.isAccumulationZone ? '#10B981' : '#7C3AED'}
                           stroke="#FFFFFF"
                           strokeWidth="2"
                         />
+                        {/* Hộp nhãn giá Spot đen */}
                         <rect
                           x={chartGeometry.plotWidth + 6}
                           y={chartGeometry.lastPoint.yPrice - 11}
@@ -1260,6 +1263,34 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                           className="text-[10px] fill-white font-mono font-bold"
                         >
                           ${(chartGeometry.lastPoint.price / 1000).toFixed(1)}k
+                        </text>
+
+                        {/* Chấm tròn và nhãn cam cho Giá Vốn Realized Price On-chain */}
+                        <circle
+                          cx={chartGeometry.lastPoint.x}
+                          cy={chartGeometry.lastPoint.yFair}
+                          r="3.5"
+                          fill="#F59E0B"
+                          stroke="#FFFFFF"
+                          strokeWidth="1.5"
+                        />
+                        <rect
+                          x={chartGeometry.plotWidth + 6}
+                          y={chartGeometry.lastPoint.yFair - 9}
+                          width="50"
+                          height="18"
+                          rx="4"
+                          fill="#FEF3C7"
+                          stroke="#F59E0B"
+                          strokeWidth="1"
+                        />
+                        <text
+                          x={chartGeometry.plotWidth + 31}
+                          y={chartGeometry.lastPoint.yFair + 3}
+                          textAnchor="middle"
+                          className="text-[9px] fill-[#B45309] font-mono font-bold"
+                        >
+                          ${(chartGeometry.lastPoint.fairValue / 1000).toFixed(1)}k
                         </text>
                       </g>
                     )}
@@ -1280,7 +1311,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                         <span className="text-sm font-extrabold text-[#111827] font-mono">{splineTooltip.val}</span>
                       </div>
                       <div className="flex items-center justify-between text-[10px] mt-1 pt-1 border-t border-dashed border-gray-100 text-[#7C3AED] font-medium">
-                        <span>{isVi ? 'So Với Giá Hợp Lý' : 'vs Fair Value'}</span>
+                        <span>{isVi ? 'So Với Giá Vốn Realized' : 'vs Realized Price'}</span>
                         <span className="font-mono font-bold">{splineTooltip.chg}</span>
                       </div>
                     </div>

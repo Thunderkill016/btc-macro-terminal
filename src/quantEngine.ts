@@ -299,17 +299,36 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
         const dcaMultiplier =
           masterScore >= 80 ? 2.5 : masterScore >= 60 ? 1.5 : masterScore >= 45 ? 1.0 : 0;
 
-        const recent60Klines = cache.dailyKlines.slice(-60);
-        const splineChartPoints = recent60Klines.map((k) => {
+        const cmRealizedMapInit = new Map<string, number>();
+        if (cache.cmData && Array.isArray(cache.cmData.data)) {
+          for (const item of cache.cmData.data) {
+            if (item.time && item.PriceUSD && item.CapMVRVCur) {
+              const dateKey = item.time.slice(0, 10);
+              const mvrv = safeNum(item.CapMVRVCur, 0);
+              const p = safeNum(item.PriceUSD, 0);
+              if (mvrv > 0) cmRealizedMapInit.set(dateKey, p / mvrv);
+            }
+          }
+        }
+
+        let runRealizedInit = realizedPrice;
+        const allSplineChartPoints = cache.dailyKlines.map((k) => {
           const p = safeNum(k[4]);
-          const dateStr = new Date(k[0]).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+          const d = new Date(k[0]);
+          const dateStr = d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+          const dateIso = d.toISOString().slice(0, 10);
+          if (cmRealizedMapInit.has(dateIso)) {
+            runRealizedInit = cmRealizedMapInit.get(dateIso)!;
+          }
+          const realPrice = runRealizedInit;
           return {
             date: dateStr,
             price: p,
-            fairValue: Number(gma200d.toFixed(0)),
-            isBuyZone: p <= sma200d * 1.02,
+            fairValue: Number(realPrice.toFixed(0)),
+            isBuyZone: p <= realPrice * 1.02,
           };
         });
+        const splineChartPoints = allSplineChartPoints.slice(-60);
         const splineSvgPath = generateSmoothSvgPath(splineChartPoints.map((pt) => pt.price));
 
         const recent20Klines = cache.dailyKlines.slice(-20);
@@ -350,6 +369,7 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
           networkFeeSatVb,
           maxSpotDeltaMillions: 50,
           splineChartPoints,
+          allSplineChartPoints,
           splineSvgPath,
           netSpotFlows,
           radarScores: { ahrScore, mvrvScore, ma200wScore, mayerScore, rsiScore, sentimentScore },
@@ -510,17 +530,36 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
         const dcaMultiplier =
           masterScore >= 80 ? 2.5 : masterScore >= 60 ? 1.5 : masterScore >= 45 ? 1.0 : 0;
 
-        // 6. Dữ liệu Biểu đồ Đường cong Tím & Đường Định Giá DCA 200D thực tế (Rolling 200D SMA)
-        const allSplineChartPoints = dailyKlines.map((k, i) => {
+        // 6. Dữ liệu Biểu đồ Đường cong Tím & Đường Giá Vốn Realized Price On-chain thực tế từ CoinMetrics
+        const cmRealizedMap = new Map<string, number>();
+        if (cmData && Array.isArray(cmData.data)) {
+          for (const item of cmData.data) {
+            if (item.time && item.PriceUSD && item.CapMVRVCur) {
+              const dateKey = item.time.slice(0, 10);
+              const mvrv = safeNum(item.CapMVRVCur, 0);
+              const p = safeNum(item.PriceUSD, 0);
+              if (mvrv > 0) {
+                cmRealizedMap.set(dateKey, p / mvrv);
+              }
+            }
+          }
+        }
+
+        let runningRealized = realizedPrice;
+        const allSplineChartPoints = dailyKlines.map((k) => {
           const p = safeNum(k[4]);
-          const dateStr = new Date(k[0]).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
-          const window200 = dailyKlines.slice(Math.max(0, i - 199), i + 1);
-          const sma = window200.reduce((acc, item) => acc + safeNum(item[4]), 0) / window200.length;
+          const d = new Date(k[0]);
+          const dateStr = d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+          const dateIso = d.toISOString().slice(0, 10);
+          if (cmRealizedMap.has(dateIso)) {
+            runningRealized = cmRealizedMap.get(dateIso)!;
+          }
+          const realPrice = runningRealized;
           return {
             date: dateStr,
             price: p,
-            fairValue: Number(sma.toFixed(0)),
-            isBuyZone: p <= sma * 1.02,
+            fairValue: Number(realPrice.toFixed(0)),
+            isBuyZone: p <= realPrice * 1.02,
           };
         });
         const splineChartPoints = allSplineChartPoints.slice(-60);
