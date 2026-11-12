@@ -2574,7 +2574,7 @@ export function calculateDcaFairValueLine(dailyKlines: BinanceRawKline[]): {
     return {
       date: k.timeStr,
       close: Math.round(k.close),
-      fairValue: Math.round(expValuation),
+      fairValue: Math.round(dca200d),
       dca200d: Math.round(dca200d),
       isBuyZone,
       score: ahr <= 0.45 ? 90 : ahr <= 1.2 ? 65 : 35,

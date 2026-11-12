@@ -29,6 +29,10 @@ import {
   ArrowRight,
   HelpCircle,
   Send,
+  Bell,
+  FileText,
+  BookOpen,
+  Key,
 } from 'lucide-react';
 
 // Lazy-loaded secondary tabs
@@ -57,6 +61,10 @@ export const BitcoinHorizonDashboard: React.FC = () => {
   const setCommandPaletteOpen = useTerminalStore((s) => s.setCommandPaletteOpen);
   const setAddTransactionModalOpen = useTerminalStore((s) => s.setAddTransactionModalOpen);
   const setSelfCustodyModalOpen = useTerminalStore((s) => s.setSelfCustodyModalOpen);
+  const setTelegramModalOpen = useTerminalStore((s) => s.setTelegramModalOpen);
+  const setForecastLedgerModalOpen = useTerminalStore((s) => s.setForecastLedgerModalOpen);
+  const setInstitutionalModalOpen = useTerminalStore((s) => s.setInstitutionalModalOpen);
+  const setBinanceModalOpen = useTerminalStore((s) => s.setBinanceModalOpen);
 
   // Phase 1-3 Live Real-Time Quantitative Pipeline
   const initRealtimeQuantPipeline = useTerminalStore((s) => s.initRealtimeQuantPipeline);
@@ -176,136 +184,113 @@ export const BitcoinHorizonDashboard: React.FC = () => {
   const limit2Price = Math.min(Math.round(limit1Price - 150), rawLimit2);
 
   // 1. DYNAMIC SPLINE CURVE COMPUTATION: BTC SPOT PRICE VS DCA FAIR VALUE
-  const splineCandles = useMemo(() => {
+  const visibleSplinePoints = useMemo(() => {
     if (splineRange === '90D' && quantData.splineChartPoints.length > 0) {
-      return quantData.splineChartPoints.map((c) => ({
+      return quantData.splineChartPoints;
+    }
+    if (quantDcaFairValueSeries && quantDcaFairValueSeries.length > 0) {
+      const count = splineRange === '90D' ? 60 : splineRange === '1Y' ? 365 : 1000;
+      return quantDcaFairValueSeries.slice(-Math.min(quantDcaFairValueSeries.length, count)).map((c) => ({
         date: c.date,
-        close: c.price,
-        fairValue: c.fairValue,
-        dca200d: Math.round(c.price * 0.95),
-        isBuyZone: c.isBuyZone,
-        score: c.isBuyZone ? 88 : 65,
+        price: c.close,
+        fairValue: c.dca200d || c.fairValue,
+        isBuyZone: c.close <= (c.dca200d || c.fairValue) * 1.02,
       }));
     }
-    let list = quantDcaFairValueSeries;
-    if (!list || list.length === 0) {
-      list = quantData.splineChartPoints.map((c) => ({
-        date: c.date,
-        close: c.price,
-        fairValue: c.fairValue,
-        dca200d: Math.round(c.price * 0.95),
-        isBuyZone: c.isBuyZone,
-        score: c.isBuyZone ? 88 : 65,
-      }));
-    }
-    const count = splineRange === '90D' ? 60 : splineRange === '1Y' ? 365 : 1000;
-    return list.slice(-Math.min(list.length, count));
+    return quantData.splineChartPoints;
   }, [splineRange, quantData.splineChartPoints, quantDcaFairValueSeries]);
 
-  const minPrice = useMemo(() => {
-    if (splineCandles.length === 0) return 20000;
-    return Math.min(...splineCandles.map((c) => Math.min(c.close, c.fairValue))) * 0.92;
-  }, [splineCandles]);
+  const chartGeometry = useMemo(() => {
+    const width = 680;
+    const height = 220;
+    const padTop = 20;
+    const padBottom = 24;
+    const usableHeight = height - padTop - padBottom;
 
-  const maxPrice = useMemo(() => {
-    if (splineCandles.length === 0) return 100000;
-    return Math.max(...splineCandles.map((c) => Math.max(c.close, c.fairValue))) * 1.08;
-  }, [splineCandles]);
-
-  const svgXMin = 50;
-  const svgXMax = 810;
-  const svgYMin = 20;
-  const svgYMax = 220;
-
-  const splinePoints = useMemo(() => {
-    if (splineCandles.length < 2) return [];
-    const n = splineCandles.length;
-    return splineCandles.map((c, i) => {
-      const x = svgXMin + (i / (n - 1)) * (svgXMax - svgXMin);
-      const ratio = Math.max(0, Math.min(1, (c.close - minPrice) / (maxPrice - minPrice)));
-      const y = svgYMax - ratio * (svgYMax - svgYMin);
-      const fairRatio = Math.max(0, Math.min(1, (c.fairValue - minPrice) / (maxPrice - minPrice)));
-      const yFair = svgYMax - fairRatio * (svgYMax - svgYMin);
-      return { x, y, yFair, c };
-    });
-  }, [splineCandles, minPrice, maxPrice]);
-
-  const { pathLineD, pathAreaD, pathFairLineD, keypointMarkers, buyZoneBands } = useMemo(() => {
-    if (splinePoints.length < 2) {
+    if (!visibleSplinePoints || visibleSplinePoints.length === 0) {
       return {
-        pathLineD: 'M 50,180 L 810,60',
-        pathAreaD: 'M 50,180 L 810,60 L 810,234 L 50,234 Z',
-        pathFairLineD: 'M 50,150 L 810,80',
-        keypointMarkers: [],
-        buyZoneBands: [],
+        coords: [],
+        spotPathD: '',
+        dcaPathD: '',
+        areaPathD: '',
+        yTicks: [],
+        lastPoint: null,
+        width,
+        height,
+        padBottom,
       };
     }
 
-    let lineD = `M ${splinePoints[0].x.toFixed(1)},${splinePoints[0].y.toFixed(1)}`;
-    let fairLineD = `M ${splinePoints[0].x.toFixed(1)},${splinePoints[0].yFair.toFixed(1)}`;
+    // Lấy cả giá Spot và giá Fair Value (200D GMA) để tìm Min/Max chung cho toàn biểu đồ
+    const allValues = visibleSplinePoints.flatMap((p) => [p.price, p.fairValue]);
+    const rawMin = Math.min(...allValues);
+    const rawMax = Math.max(...allValues);
 
-    for (let i = 0; i < splinePoints.length - 1; i++) {
-      const p0 = splinePoints[Math.max(0, i - 1)];
-      const p1 = splinePoints[i];
-      const p2 = splinePoints[i + 1];
-      const p3 = splinePoints[Math.min(splinePoints.length - 1, i + 2)];
+    // Làm tròn biên độ trục Y về bội số $5,000 gần nhất (Chuẩn TradingView / Koyfin, không bao giờ nhảy lên $199k ảo)
+    const minBound = Math.floor((rawMin * 0.95) / 5000) * 5000;
+    const maxBound = Math.ceil((rawMax * 1.05) / 5000) * 5000;
+    const range = Math.max(maxBound - minBound, 10000);
 
-      const tension = 0.25;
-      const cp1x = p1.x + (p2.x - p0.x) * tension;
-      const cp1y = p1.y + (p2.y - p0.y) * tension;
-      const cp2x = p2.x - (p3.x - p1.x) * tension;
-      const cp2y = p2.y - (p3.y - p1.y) * tension;
+    const priceToY = (val: number) =>
+      Number((height - padBottom - ((val - minBound) / range) * usableHeight).toFixed(1));
 
-      lineD += ` C ${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
+    const coords = visibleSplinePoints.map((pt, idx) => {
+      const x = Number(((idx / Math.max(1, visibleSplinePoints.length - 1)) * width).toFixed(1));
+      return {
+        ...pt,
+        x,
+        yPrice: priceToY(pt.price),
+        yFair: priceToY(pt.fairValue),
+        // Đánh dấu Vùng Mua Gom thật khi Giá Spot <= Định giá DCA * 1.02
+        isAccumulationZone: pt.price <= pt.fairValue * 1.02,
+      };
+    });
 
-      const cp1yFair = p1.yFair + (p2.yFair - p0.yFair) * tension;
-      const cp2yFair = p2.yFair + (p3.yFair - p1.yFair) * tension;
-      fairLineD += ` C ${cp1x.toFixed(1)},${cp1yFair.toFixed(1)} ${cp2x.toFixed(1)},${cp2yFair.toFixed(1)} ${p2.x.toFixed(1)},${p2.yFair.toFixed(1)}`;
-    }
+    // Đường cong Bézier mượt cho Giá Spot (Màu tím đậm)
+    const spotPathD = coords.reduce((acc, pt, i, arr) => {
+      if (i === 0) return `M ${pt.x},${pt.yPrice}`;
+      const prev = arr[i - 1];
+      const cx = Number((prev.x + (pt.x - prev.x) / 2).toFixed(1));
+      return `${acc} C ${cx},${prev.yPrice} ${cx},${pt.yPrice} ${pt.x},${pt.yPrice}`;
+    }, '');
 
-    const last = splinePoints[splinePoints.length - 1];
-    const first = splinePoints[0];
-    const areaD = `${lineD} L ${last.x.toFixed(1)},234 L ${first.x.toFixed(1)},234 Z`;
+    // Đường cong mượt cho Định Giá DCA 200D thực tế (Màu cam nét đứt)
+    const dcaPathD = coords.reduce((acc, pt, i, arr) => {
+      if (i === 0) return `M ${pt.x},${pt.yFair}`;
+      const prev = arr[i - 1];
+      const cx = Number((prev.x + (pt.x - prev.x) / 2).toFixed(1));
+      return `${acc} C ${cx},${prev.yFair} ${cx},${pt.yFair} ${pt.x},${pt.yFair}`;
+    }, '');
 
-    const step = Math.floor((splinePoints.length - 1) / 3);
-    const keypointMarkers = [
-      splinePoints[0],
-      splinePoints[step],
-      splinePoints[step * 2],
-      splinePoints[splinePoints.length - 1],
+    // Vùng tô màu tím nhạt khép kín dưới đường Spot
+    const areaPathD =
+      coords.length > 1
+        ? `${spotPathD} L ${coords[coords.length - 1].x},${height - padBottom} L ${coords[0].x},${height - padBottom} Z`
+        : '';
+
+    // 4 nhãn trục Y khớp tuyệt đối với vị trí đường kẻ ngang (0%, 33%, 66%, 100%)
+    const yTicks = [
+      { label: `$${Math.round(maxBound / 1000)}k`, y: priceToY(maxBound) },
+      { label: `$${Math.round((minBound + range * 0.66) / 1000)}k`, y: priceToY(minBound + range * 0.66) },
+      { label: `$${Math.round((minBound + range * 0.33) / 1000)}k`, y: priceToY(minBound + range * 0.33) },
+      { label: `$${Math.round(minBound / 1000)}k`, y: priceToY(minBound) },
     ];
 
-    // Compute continuous Lavender-shaded highlight bands for MasterScore >= 75 / isBuyZone
-    const buyZoneBands: { x1: number; width: number }[] = [];
-    let startX: number | null = null;
-    for (let i = 0; i < splinePoints.length; i++) {
-      const pt = splinePoints[i];
-      if (pt.c.isBuyZone || pt.c.score >= 75) {
-        if (startX === null) startX = pt.x;
-      } else {
-        if (startX !== null) {
-          buyZoneBands.push({ x1: startX, width: Math.max(6, pt.x - startX) });
-          startX = null;
-        }
-      }
-    }
-    if (startX !== null) {
-      buyZoneBands.push({ x1: startX, width: Math.max(6, svgXMax - startX) });
-    }
+    const lastPoint = coords[coords.length - 1];
 
-    return { pathLineD: lineD, pathAreaD: areaD, pathFairLineD: fairLineD, keypointMarkers, buyZoneBands };
-  }, [splinePoints]);
+    return { coords, spotPathD, dcaPathD, areaPathD, yTicks, lastPoint, width, height, padBottom };
+  }, [visibleSplinePoints]);
 
   const xAxisLabels = useMemo(() => {
-    if (splinePoints.length === 0) return ['2022', '2023', '2024', '2025', '2026'];
-    const count = Math.min(6, splinePoints.length);
+    if (!visibleSplinePoints || visibleSplinePoints.length === 0) return ['2022', '2023', '2024', '2025', '2026'];
+    const count = Math.min(6, visibleSplinePoints.length);
     const labels: string[] = [];
     for (let i = 0; i < count; i++) {
-      const idx = Math.round((i / (count - 1)) * (splinePoints.length - 1));
-      labels.push(splinePoints[idx].c.date);
+      const idx = Math.round((i / (count - 1)) * (visibleSplinePoints.length - 1));
+      labels.push(visibleSplinePoints[idx].date);
     }
     return labels;
-  }, [splinePoints]);
+  }, [visibleSplinePoints]);
 
   // Spline Tooltip State
   const [splineTooltip, setSplineTooltip] = useState<{
@@ -329,15 +314,15 @@ export const BitcoinHorizonDashboard: React.FC = () => {
   const splineSvgRef = useRef<SVGSVGElement | null>(null);
 
   const handleSplineMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    if (!splineSvgRef.current || splinePoints.length === 0) return;
+    if (!splineSvgRef.current || chartGeometry.coords.length === 0) return;
     const rect = splineSvgRef.current.getBoundingClientRect();
     const clientX = e.clientX - rect.left;
     const normX = Math.max(0, Math.min(1, clientX / rect.width));
-    const targetSvgX = svgXMin + normX * (svgXMax - svgXMin);
+    const targetSvgX = normX * chartGeometry.width;
 
-    let nearest = splinePoints[0];
-    let minDist = Math.abs(splinePoints[0].x - targetSvgX);
-    for (const kp of splinePoints) {
+    let nearest = chartGeometry.coords[0];
+    let minDist = Math.abs(chartGeometry.coords[0].x - targetSvgX);
+    for (const kp of chartGeometry.coords) {
       const d = Math.abs(kp.x - targetSvgX);
       if (d < minDist) {
         minDist = d;
@@ -345,24 +330,23 @@ export const BitcoinHorizonDashboard: React.FC = () => {
       }
     }
 
-    const tipX = (nearest.x / 820) * rect.width;
-    const tipY = (nearest.y / 250) * rect.height - 12;
-    const c = nearest.c;
-    const diffFair = c.close - c.fairValue;
-    const diffPct = c.fairValue > 0 ? (diffFair / c.fairValue) * 100 : 0;
+    const tipX = (nearest.x / chartGeometry.width) * rect.width;
+    const tipY = (nearest.yPrice / chartGeometry.height) * rect.height - 12;
+    const diffFair = nearest.price - nearest.fairValue;
+    const diffPct = nearest.fairValue > 0 ? (diffFair / nearest.fairValue) * 100 : 0;
 
     setSplineTooltip({
       visible: true,
       x: tipX,
       y: tipY,
-      date: c.date,
-      val: formatUSD(c.close),
+      date: nearest.date,
+      val: formatUSD(nearest.price),
       chg: `${diffPct >= 0 ? '+' : ''}${diffPct.toFixed(1)}% vs Fair Value`,
-      tag: c.isBuyZone || c.score >= 75
+      tag: nearest.isAccumulationZone
         ? (isVi ? '✨ Vùng Mua Gom Đáy (Buy Zone)' : '✨ Generational Buy Zone')
         : (isVi ? 'Định Giá Trung Tính' : 'Cycle Neutral Range'),
     });
-  }, [splinePoints, isVi]);
+  }, [chartGeometry, isVi]);
 
   const handleSplineMouseLeave = useCallback(() => {
     setSplineTooltip((prev) => ({ ...prev, visible: false }));
@@ -630,79 +614,70 @@ export const BitcoinHorizonDashboard: React.FC = () => {
       <BearTrapBanner />
 
       {/* ======================================================== */}
-      {/* 1. LEFT PERSISTENT FLOATING SIDEBAR RAIL                 */}
+      {/* 1. LEFT PERSISTENT FLOATING SIDEBAR RAIL (QUICK TOOLS)   */}
       {/* ======================================================== */}
       <aside className="fixed left-4 sm:left-5 top-1/2 -translate-y-1/2 flex flex-col gap-3.5 z-40" aria-label="Sidebar Rail">
-        {/* Main Horizon Active Icon: Home Dashboard */}
+        {/* Quick Tool 1: Máy tính & Ngân sách DCA */}
         <button
-          aria-label={isVi ? 'Tín hiệu Tích sản Spot' : 'Terminal Home'}
-          onClick={() => handleNavChange('home')}
-          className={`w-12 h-12 rounded-full flex items-center justify-center shadow-lg transition-transform duration-200 ${
-            activeNav === 'home' ? 'bg-[#111827] text-white scale-105' : 'bg-white text-gray-500 hover:text-[#7C3AED] border border-[#EEF0F5]'
-          }`}
-          title={isVi ? 'Tín hiệu Tích sản Spot (Dashboard)' : 'Spot Accumulation Signals'}
+          aria-label={isVi ? 'Máy Tính & Cấu Hình Ngân Sách DCA' : 'DCA Calculator & Budget Setup'}
+          onClick={() => {
+            setTempBudgetInput(userBaseBudget);
+            setIsBudgetModalOpen(true);
+          }}
+          className="w-12 h-12 rounded-full bg-white text-gray-500 hover:text-[#7C3AED] hover:border-[#7C3AED] border border-[#EEF0F5] flex items-center justify-center shadow-sm hover:shadow-md transition-all duration-200 group"
+          title={isVi ? 'Máy Tính & Cấu Hình Ngân Sách DCA' : 'DCA Calculator & Budget Setup'}
         >
-          <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-            <path d="M5 3a2 2 0 00-2 2v2a2 2 0 002 2h2a2 2 0 002-2V5a2 2 0 00-2-2H5zM5 11a2 2 0 00-2 2v2a2 2 0 002 2h2a2 2 0 002-2v-2a2 2 0 00-2-2H5zM11 5a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V5zM11 13a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"></path>
-          </svg>
+          <Zap className="w-5 h-5 group-hover:scale-110 transition-transform text-amber-500" />
         </button>
 
-        {/* Cycle Valuation Models */}
+        {/* Quick Tool 2: Cài Đặt Cảnh Báo Telegram */}
         <button
-          aria-label={isVi ? 'Mô Hình Chu Kỳ' : 'Cycle Models'}
-          onClick={() => handleNavChange('models')}
-          className={`w-12 h-12 rounded-full flex items-center justify-center shadow-sm hover:shadow transition-all duration-200 group ${
-            activeNav === 'models' ? 'bg-[#7C3AED] text-white' : 'bg-white text-gray-500 hover:text-[#7C3AED] border border-[#EEF0F5]'
-          }`}
-          title={isVi ? 'Mô Hình Định Giá & Radar Đỉnh Đáy Chu Kỳ' : 'Cycle Valuation Models & Peak Radar'}
+          aria-label={isVi ? 'Cài Đặt Cảnh Báo Telegram Real-time' : 'Telegram Real-time Alerts'}
+          onClick={() => setTelegramModalOpen(true)}
+          className="w-12 h-12 rounded-full bg-white text-gray-500 hover:text-[#7C3AED] hover:border-[#7C3AED] border border-[#EEF0F5] flex items-center justify-center shadow-sm hover:shadow-md transition-all duration-200 group"
+          title={isVi ? 'Cài Đặt Cảnh Báo Telegram Real-time' : 'Telegram Real-time Alerts'}
         >
-          <BarChart2 className="w-5 h-5 group-hover:scale-110 transition-transform" />
+          <Bell className="w-5 h-5 group-hover:scale-110 transition-transform text-[#7C3AED]" />
         </button>
 
-        {/* Candlestick & Technicals */}
+        {/* Quick Tool 3: Sổ Lệnh Dự Báo & Kịch Bản Chu Kỳ */}
         <button
-          aria-label={isVi ? 'Biểu Đồ Kỹ Thuật' : 'Technical Chart'}
-          onClick={() => handleNavChange('candles')}
-          className={`w-12 h-12 rounded-full flex items-center justify-center shadow-sm hover:shadow transition-all duration-200 group ${
-            activeNav === 'candles' ? 'bg-[#7C3AED] text-white' : 'bg-white text-gray-500 hover:text-[#7C3AED] border border-[#EEF0F5]'
-          }`}
-          title={isVi ? 'Biểu Đồ Kỹ Thuật Đa Khung Thời Gian' : 'Multi-Timeframe Technical Charts'}
+          aria-label={isVi ? 'Sổ Kịch Bản & Dự Báo Đáy Đỉnh' : 'Forecast Scenarios & Cycle Ledger'}
+          onClick={() => setForecastLedgerModalOpen(true)}
+          className="w-12 h-12 rounded-full bg-white text-gray-500 hover:text-[#7C3AED] hover:border-[#7C3AED] border border-[#EEF0F5] flex items-center justify-center shadow-sm hover:shadow-md transition-all duration-200 group"
+          title={isVi ? 'Sổ Kịch Bản & Dự Báo Đáy Đỉnh' : 'Forecast Scenarios & Cycle Ledger'}
         >
-          <LineChart className="w-5 h-5 group-hover:scale-110 transition-transform" />
+          <FileText className="w-5 h-5 group-hover:scale-110 transition-transform text-blue-500" />
         </button>
 
-        {/* Portfolio & DCA Ledger */}
+        {/* Quick Tool 4: Cẩm Nang Định Lượng Cho Tổ Chức */}
         <button
-          aria-label={isVi ? 'Danh Mục & Sổ Lệnh' : 'Portfolio & DCA Ledger'}
-          onClick={() => handleNavChange('portfolio')}
-          className={`w-12 h-12 rounded-full flex items-center justify-center shadow-sm hover:shadow transition-all duration-200 group ${
-            activeNav === 'portfolio' ? 'bg-[#7C3AED] text-white' : 'bg-white text-gray-500 hover:text-[#7C3AED] border border-[#EEF0F5]'
-          }`}
-          title={isVi ? 'Danh Mục & Sổ Lệnh Tích Sản' : 'Portfolio & DCA Ledger'}
+          aria-label={isVi ? 'Cẩm Nang Định Lượng Cho Tổ Chức' : 'Institutional Quant Playbook'}
+          onClick={() => setInstitutionalModalOpen(true)}
+          className="w-12 h-12 rounded-full bg-white text-gray-500 hover:text-[#7C3AED] hover:border-[#7C3AED] border border-[#EEF0F5] flex items-center justify-center shadow-sm hover:shadow-md transition-all duration-200 group"
+          title={isVi ? 'Cẩm Nang Định Lượng Cho Tổ Chức' : 'Institutional Quant Playbook'}
         >
-          <PieChart className="w-5 h-5 group-hover:scale-110 transition-transform" />
+          <BookOpen className="w-5 h-5 group-hover:scale-110 transition-transform text-emerald-600" />
         </button>
 
-        {/* AI Quant Insights & Research */}
+        {/* Quick Tool 5: Kết Nối Binance API Read-Only */}
         <button
-          aria-label={isVi ? 'Nghiên Cứu Vĩ Mô' : 'Macro Research'}
-          onClick={() => handleNavChange('research')}
-          className={`w-12 h-12 rounded-full flex items-center justify-center shadow-sm hover:shadow transition-all duration-200 group ${
-            activeNav === 'research' ? 'bg-[#7C3AED] text-white' : 'bg-white text-gray-500 hover:text-[#7C3AED] border border-[#EEF0F5]'
-          }`}
-          title={isVi ? 'Nghiên Cứu Vĩ Mô & AI Quant Insights' : 'Macro Research & AI Quant Insights'}
+          aria-label={isVi ? 'Đồng Bộ Binance API (Read-only)' : 'Binance API Read-only Sync'}
+          onClick={() => setBinanceModalOpen(true)}
+          className="w-12 h-12 rounded-full bg-white text-gray-500 hover:text-[#7C3AED] hover:border-[#7C3AED] border border-[#EEF0F5] flex items-center justify-center shadow-sm hover:shadow-md transition-all duration-200 group"
+          title={isVi ? 'Đồng Bộ Binance API (Read-only)' : 'Binance API Read-only Sync'}
         >
-          <Globe className="w-5 h-5 group-hover:scale-110 transition-transform" />
+          <Key className="w-5 h-5 group-hover:scale-110 transition-transform text-yellow-600" />
         </button>
 
-        {/* Vault & Security Audit */}
+        {/* Quick Tool 6: Bảo Mật Ví Lạnh & Quản Lý Khóa */}
         <button
-          aria-label={isVi ? 'Bảo Mật Ví Lạnh' : 'Cold Storage Vault'}
+          aria-label={isVi ? 'Bảo Mật Ví Lạnh & Quản Lý Khóa' : 'Cold Storage Vault & Key Audit'}
           onClick={() => setSelfCustodyModalOpen(true)}
-          className="w-12 h-12 rounded-full bg-white text-gray-500 hover:text-[#7C3AED] border border-[#EEF0F5] flex items-center justify-center shadow-sm hover:shadow transition-all duration-200 group"
+          className="w-12 h-12 rounded-full bg-white text-gray-500 hover:text-[#7C3AED] hover:border-[#7C3AED] border border-[#EEF0F5] flex items-center justify-center shadow-sm hover:shadow-md transition-all duration-200 group"
           title={isVi ? 'Bảo Mật Ví Lạnh & Quản Lý Khóa' : 'Cold Storage Security & Key Vault'}
         >
-          <Shield className="w-5 h-5 group-hover:scale-110 transition-transform" />
+          <Shield className="w-5 h-5 group-hover:scale-110 transition-transform text-indigo-500" />
         </button>
       </aside>
 
@@ -1017,7 +992,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                         {currency === 'USD' ? `$${optimalDcaOrder.toLocaleString()}` : formatVND(optimalDcaOrder * 25850)}
                       </p>
                       <span className="inline-block mt-1 text-[10px] font-semibold text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded border border-purple-100">
-                        {multiplierLabel} {isVi ? 'Ngân sách' : 'Base Budget'}
+                        {multiplierLabel} {isVi ? 'Ngân sách • Cơ sở' : 'Base Budget • Base'} ${userBaseBudget}
                       </span>
                     </div>
                   </div>
@@ -1033,11 +1008,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                       </div>
                       <p className="text-xl font-bold text-[#111827] mt-0.5 font-mono">{mvrvPercentile}%</p>
                       <span className="inline-block mt-1 text-[9px] font-medium text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-100">
-                        {parseFloat(mvrvRaw) <= 1.0
-                          ? (isVi ? `${mvrvRaw}x Đáy Chu Kỳ` : `${mvrvRaw}x Floor Buy`)
-                          : parseFloat(mvrvRaw) <= 2.2
-                          ? (isVi ? `${mvrvRaw}x Vùng Tích Sản` : `${mvrvRaw}x DCA Value`)
-                          : (isVi ? `${mvrvRaw}x Vùng Quá Nhiệt` : `${mvrvRaw}x Overheated`)}
+                        {mvrvRaw}x • {isVi ? 'Giá vốn mạng lưới' : 'Realized Price'}: ${mvrvRatio > 0 ? Math.round(livePrice / mvrvRatio).toLocaleString() : '53,884'}
                       </span>
                     </div>
                   </div>
@@ -1053,11 +1024,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                       </div>
                       <p className="text-xl font-bold text-[#111827] mt-0.5 font-mono">{ahr999}</p>
                       <span className="inline-block mt-1 text-[9px] font-medium text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded border border-purple-100">
-                        {ahr999 < 0.45
-                          ? (isVi ? '<0.45 Gom Tất Tay' : '<0.45 All-in Buy')
-                          : ahr999 <= 1.2
-                          ? (isVi ? '0.45-1.2 Tích Sản Đều' : '0.45-1.2 Standard DCA')
-                          : (isVi ? '>1.2 Dừng DCA / Chốt Lời' : '>1.2 Take Profit')}
+                        &lt;0.45 {isVi ? 'Gom Mạnh' : 'Aggressive'} • MA200D: ${mayerMultiple > 0 ? Math.round(livePrice / mayerMultiple).toLocaleString() : '79,280'}
                       </span>
                     </div>
                   </div>
@@ -1074,7 +1041,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                       </div>
                       <p className="text-xl font-bold text-[#111827] mt-0.5 font-mono">{spotWinrate}%</p>
                       <span className="inline-block mt-1 text-[9px] font-medium text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-100">
-                        +{winrate180DAvgReturn}% {isVi ? 'Lãi TB' : 'Avg 180D Gain'}
+                        +{winrate180DAvgReturn}% {isVi ? 'Lãi TB • Sàn 200W' : 'Avg Gain • 200W Floor'}: ${Math.round(ma200w).toLocaleString()}
                       </span>
                     </div>
                   </div>
@@ -1095,11 +1062,11 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                     <span className="flex items-center gap-1.5 font-medium text-gray-600">
                       <span className="w-2.5 h-1 rounded-full bg-[#7C3AED]"></span> {isVi ? 'Giá Spot' : 'BTC Close'}
                     </span>
-                    <span className="flex items-center gap-1.5 font-medium text-purple-600">
-                      <span className="w-2.5 h-0.5 border-t border-dashed border-[#A78BFA]"></span> {isVi ? 'Định Giá DCA' : 'DCA Fair Value'}
+                    <span className="flex items-center gap-1.5 font-medium text-amber-600">
+                      <span className="w-2.5 h-0.5 border-t-2 border-dashed border-[#F59E0B]"></span> {isVi ? 'Định Giá DCA' : 'DCA Fair Value'}
                     </span>
-                    <span className="hidden md:flex items-center gap-1.5 font-medium text-[#7C3AED]">
-                      <span className="w-2 h-2 rounded bg-purple-100 border border-purple-200"></span> {isVi ? 'Vùng Mua Gom (>=75)' : 'Buy Zone (>=75)'}
+                    <span className="hidden md:flex items-center gap-1.5 font-medium text-emerald-600">
+                      <span className="w-2 h-2 rounded bg-emerald-100 border border-emerald-300"></span> {isVi ? 'Vùng Mua Gom (<= DCA)' : 'Accumulation Zone'}
                     </span>
 
                     {/* Date Range Capsule */}
@@ -1127,55 +1094,102 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                   onMouseMove={handleSplineMouseMove}
                   onMouseLeave={handleSplineMouseLeave}
                 >
-                  <svg ref={splineSvgRef} className="w-full h-full" preserveAspectRatio="none" viewBox="0 0 600 200">
+                  <svg ref={splineSvgRef} className="w-full h-full" preserveAspectRatio="none" viewBox={`0 0 ${chartGeometry.width} ${chartGeometry.height}`}>
                     <defs>
-                      <linearGradient id="purpleGradient" x1="0%" x2="0%" y1="0%" y2="100%">
-                        <stop offset="0%" stopColor="#7C3AED" stopOpacity="0.25"></stop>
-                        <stop offset="60%" stopColor="#8B5CF6" stopOpacity="0.06"></stop>
-                        <stop offset="100%" stopColor="#8B5CF6" stopOpacity="0.0"></stop>
+                      <linearGradient id="lavenderColumnGrad" x1="0%" x2="0%" y1="0%" y2="100%">
+                        <stop offset="0%" stopColor="#7C3AED" stopOpacity="0.22" />
+                        <stop offset="60%" stopColor="#8B5CF6" stopOpacity="0.06" />
+                        <stop offset="100%" stopColor="#8B5CF6" stopOpacity="0.0" />
                       </linearGradient>
                     </defs>
 
-                    {/* Dynamic Grid Lines & Y-Axis Price Labels */}
+                    {/* Dynamic Grid Lines & Y-Axis Price Labels (Unified priceToY Coordinate Scale) */}
                     <g className="text-[10px] fill-gray-400 font-mono" stroke="#EEF0F5" strokeDasharray="4,4" strokeWidth="1">
-                      <line x1="42" x2="600" y1="20" y2="20"></line>
-                      <line x1="42" x2="600" y1="65" y2="65"></line>
-                      <line x1="42" x2="600" y1="110" y2="110"></line>
-                      <line x1="42" x2="600" y1="155" y2="155"></line>
+                      {chartGeometry.yTicks.map((tick, i) => (
+                        <line key={`grid-${i}`} x1="42" x2={chartGeometry.width} y1={tick.y} y2={tick.y} />
+                      ))}
                     </g>
                     <g className="text-[9px] fill-gray-400 font-mono select-none pointer-events-none" stroke="none">
-                      <text x="6" y="24">${(maxPrice / 1000).toFixed(0)}k</text>
-                      <text x="6" y="69">${((maxPrice * 0.7 + minPrice * 0.3) / 1000).toFixed(0)}k</text>
-                      <text x="6" y="114">${((maxPrice * 0.38 + minPrice * 0.62) / 1000).toFixed(0)}k</text>
-                      <text x="6" y="159">${(minPrice / 1000).toFixed(0)}k</text>
+                      {chartGeometry.yTicks.map((tick, i) => (
+                        <text key={`lbl-${i}`} x="6" y={tick.y + 3}>
+                          {tick.label}
+                        </text>
+                      ))}
                     </g>
 
-                    {/* Gradient Area under wave */}
-                    <path
-                      d={`${splineSvgPath} L 600,200 L 0,200 Z`}
-                      fill="url(#purpleGradient)"
-                    ></path>
+                    {/* Vùng nền tím nhạt dưới đường giá */}
+                    {chartGeometry.areaPathD && (
+                      <path d={chartGeometry.areaPathD} fill="url(#lavenderColumnGrad)" />
+                    )}
 
-                    {/* Đường nét đứt Định Giá DCA (200D GMA Fair Value) */}
-                    <line
-                      x1={42}
-                      y1={124}
-                      x2={600}
-                      y2={96}
-                      stroke="#F59E0B"
-                      strokeWidth="2"
-                      strokeDasharray="6 6"
-                      opacity="0.8"
-                    />
+                    {/* Các dải cột dọc đánh dấu Vùng Mua Gom (Khi Giá Spot nằm dưới Định Giá DCA) */}
+                    {chartGeometry.coords.map((pt, i) => {
+                      if (!pt.isAccumulationZone) return null;
+                      const colW = chartGeometry.width / Math.max(1, chartGeometry.coords.length);
+                      return (
+                        <rect
+                          key={`buyzone-${i}`}
+                          x={pt.x - colW / 2}
+                          y={Math.min(pt.yPrice, pt.yFair)}
+                          width={colW + 0.5}
+                          height={Math.max(2, chartGeometry.height - chartGeometry.padBottom - Math.min(pt.yPrice, pt.yFair))}
+                          fill="#10B981"
+                          fillOpacity="0.10"
+                        />
+                      );
+                    })}
 
-                    {/* Main Spline Wave (BTC Close) */}
-                    <path
-                      d={splineSvgPath}
-                      fill="none"
-                      stroke="#7C3AED"
-                      strokeLinecap="round"
-                      strokeWidth="3.2"
-                    ></path>
+                    {/* Đường Định Giá DCA 200D uốn lượn theo dữ liệu thật */}
+                    {chartGeometry.dcaPathD && (
+                      <path
+                        d={chartGeometry.dcaPathD}
+                        fill="none"
+                        stroke="#F59E0B"
+                        strokeWidth="2"
+                        strokeDasharray="6 5"
+                      />
+                    )}
+
+                    {/* Đường Giá Spot BTC chính */}
+                    {chartGeometry.spotPathD && (
+                      <path
+                        d={chartGeometry.spotPathD}
+                        fill="none"
+                        stroke="#7C3AED"
+                        strokeWidth="2.8"
+                        strokeLinecap="round"
+                      />
+                    )}
+
+                    {/* Chấm tròn & Tag giá trực tiếp tại ngày hôm nay (Chuẩn TradingView/Koyfin) */}
+                    {chartGeometry.lastPoint && (
+                      <g>
+                        <circle
+                          cx={chartGeometry.lastPoint.x}
+                          cy={chartGeometry.lastPoint.yPrice}
+                          r="4.5"
+                          fill="#7C3AED"
+                          stroke="#FFFFFF"
+                          strokeWidth="2"
+                        />
+                        <rect
+                          x={chartGeometry.lastPoint.x - 54}
+                          y={chartGeometry.lastPoint.yPrice - 22}
+                          width="52"
+                          height="16"
+                          rx="4"
+                          fill="#111827"
+                        />
+                        <text
+                          x={chartGeometry.lastPoint.x - 28}
+                          y={chartGeometry.lastPoint.yPrice - 11}
+                          textAnchor="middle"
+                          className="text-[9px] fill-white font-mono font-bold"
+                        >
+                          ${(chartGeometry.lastPoint.price / 1000).toFixed(1)}k
+                        </text>
+                      </g>
+                    )}
                   </svg>
 
                   {/* Floating Tooltip Card */}
@@ -1433,10 +1447,10 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                         <tr className="text-[9px] font-bold text-gray-400 uppercase tracking-wider border-b border-gray-50">
                           {ledgerTab === 'recent' ? (
                             <>
-                              <th className="py-2 font-medium">{isVi ? 'Thời Gian' : 'Date'}</th>
-                              <th className="py-2 font-medium">{isVi ? 'Chỉ Báo & Điều Kiện' : 'Indicator & Condition'}</th>
-                              <th className="py-2 font-medium text-right">{isVi ? 'Giá Khớp' : 'Price'}</th>
-                              <th className="py-2 font-medium text-right">{isVi ? 'Hành Động Khuyến Nghị' : 'Action'}</th>
+                              <th className="py-2 font-medium">{isVi ? 'Trọng Số & Phân Lớp' : 'Weight & Pillar'}</th>
+                              <th className="py-2 font-medium">{isVi ? 'Chỉ Báo & Giá Trị' : 'Indicator & Value'}</th>
+                              <th className="py-2 font-medium text-right">{isVi ? 'Mốc Giá Kích Hoạt ($)' : 'Trigger Price ($)'}</th>
+                              <th className="py-2 font-medium text-right">{isVi ? 'Hành Động Khuyến Nghị' : 'Action Signal'}</th>
                             </>
                           ) : (
                             <>
@@ -1454,8 +1468,10 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                             {recentSignals && recentSignals.length > 0 ? (
                               recentSignals.map((sig, i) => (
                                 <tr key={i} className="hover:bg-purple-50/40 transition-colors group cursor-pointer">
-                                  <td className="py-2.5 text-gray-500 text-[10px]">
-                                    {sig.date}
+                                  <td className="py-2.5">
+                                    <div className="text-[10px] font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-full inline-block border border-purple-100 font-mono">
+                                      {sig.weight || sig.date}
+                                    </div>
                                   </td>
                                   <td className="py-2.5">
                                     <div className="font-bold text-gray-900 flex items-center gap-1.5 font-sans">
@@ -1464,7 +1480,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                                     <div className="text-[9px] text-gray-400 font-mono">{sig.value}</div>
                                   </td>
                                   <td className="py-2.5 text-right font-semibold text-gray-800">
-                                    ${(sig.price || livePrice).toLocaleString('en-US', { maximumFractionDigits: 0 })}
+                                    ${(sig.triggerPrice || sig.price || livePrice).toLocaleString('en-US', { maximumFractionDigits: 0 })}
                                   </td>
                                   <td className="py-2.5 text-right">
                                     <span

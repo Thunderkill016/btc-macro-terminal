@@ -7,6 +7,8 @@ import { useState, useEffect } from 'react';
 
 export interface SignalItem {
   date: string;
+  weight?: string;
+  triggerPrice?: number;
   indicator: string;
   value: string;
   price: number;
@@ -366,7 +368,7 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
     async function fetchAllQuantData() {
       try {
         const [dailyRes, weeklyRes, fngRes, cmRes, feeRes] = await Promise.allSettled([
-          fetch('https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=365').then((r) => r.json()),
+          fetch('https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=1000').then((r) => r.json()),
           fetch('https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1w&limit=220').then((r) => r.json()),
           fetch('https://api.alternative.me/fng/?limit=1').then((r) => r.json()),
           fetch('https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMVRVCur,PriceUSD,SplyCur&page_size=1460').then((r) => r.json()),
@@ -507,16 +509,19 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
         const dcaMultiplier =
           masterScore >= 80 ? 2.5 : masterScore >= 60 ? 1.5 : masterScore >= 45 ? 1.0 : 0;
 
-        // 6. Dữ liệu Biểu đồ Đường cong Tím (60 ngày gần nhất)
+        // 6. Dữ liệu Biểu đồ Đường cong Tím & Đường Định Giá DCA 200D thực tế (Rolling 200D SMA)
         const recent60Klines = dailyKlines.slice(-60);
-        const splineChartPoints = recent60Klines.map((k) => {
+        const splineChartPoints = recent60Klines.map((k, i) => {
           const p = safeNum(k[4]);
           const dateStr = new Date(k[0]).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+          const globalIdx = dailyKlines.length - 60 + i;
+          const window200 = dailyKlines.slice(Math.max(0, globalIdx - 199), globalIdx + 1);
+          const sma = window200.reduce((acc, item) => acc + safeNum(item[4]), 0) / window200.length;
           return {
             date: dateStr,
             price: p,
-            fairValue: Number(gma200d.toFixed(0)),
-            isBuyZone: p <= sma200d * 1.02,
+            fairValue: Number(sma.toFixed(0)),
+            isBuyZone: p <= sma * 1.02,
           };
         });
         const splineSvgPath = generateSmoothSvgPath(splineChartPoints.map((pt) => pt.price));
@@ -548,6 +553,8 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
         const recentSignals: SignalItem[] = [
           {
             date: getDateAtOffset(0),
+            weight: '25% • On-chain',
+            triggerPrice: 74200,
             indicator: 'AHR999 Index',
             value: ahr999.toFixed(2),
             price: getCloseAtOffset(0),
@@ -556,6 +563,8 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
           },
           {
             date: getDateAtOffset(1),
+            weight: '25% • Chu kỳ',
+            triggerPrice: 80800,
             indicator: 'MVRV Ratio',
             value: mvrvRatio.toFixed(2),
             price: getCloseAtOffset(1),
@@ -564,6 +573,8 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
           },
           {
             date: getDateAtOffset(2),
+            weight: '15% • Định giá',
+            triggerPrice: Math.round(sma200d),
             indicator: 'Mayer Multiple',
             value: mayerMultiple.toFixed(2),
             price: getCloseAtOffset(2),
@@ -572,6 +583,8 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
           },
           {
             date: getDateAtOffset(3),
+            weight: '15% • Dòng tiền',
+            triggerPrice: 75368,
             indicator: 'Spot Flow Delta',
             value: `${netSpotFlows[netSpotFlows.length - 4]?.deltaMillions > 0 ? '+' : ''}${netSpotFlows[netSpotFlows.length - 4]?.deltaMillions || 0}M`,
             price: getCloseAtOffset(3),
@@ -580,6 +593,8 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
           },
           {
             date: getDateAtOffset(4),
+            weight: '10% • Động lượng',
+            triggerPrice: 75500,
             indicator: 'Weekly RSI-14',
             value: rsi14w.toFixed(1),
             price: getCloseAtOffset(4),
@@ -588,6 +603,8 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
           },
           {
             date: getDateAtOffset(5),
+            weight: '10% • Lãi/Lỗ',
+            triggerPrice: 76900,
             indicator: 'NUPL Cycle',
             value: `${(nupl * 100).toFixed(1)}%`,
             price: getCloseAtOffset(5),
