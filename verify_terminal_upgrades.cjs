@@ -82,7 +82,7 @@ async function runAudit() {
   console.log('   Vertex Circles Count:', radarCircles.length, '(Expected: 6)');
   console.log('   Vertex 1 (AHR999) Dot Color:', radarCircles[0]?.fill, '(Expected: #10B981 if >= 80)');
 
-  // 6. Verify Recent Signals Table
+  // 6. Verify Tab 1: Recent Signals Table
   const tableHeaders = await page.$$eval('table thead th', ths => ths.map(t => t.innerText.trim()));
   const tableRows = await page.$$eval('table tbody tr', trs => {
     return trs.map(tr => {
@@ -91,16 +91,46 @@ async function runAudit() {
         return {
           pillar: tds[0].innerText.trim(),
           indicator: tds[1].innerText.trim().replace(/\n/g, ' '),
-          triggerPrice: tds[2].innerText.trim(),
+          triggerPrice: tds[2].innerText.trim().replace(/\n/g, ' • '),
           action: tds[3].innerText.trim()
         };
       }
       return null;
     }).filter(Boolean);
   });
-  console.log('6. Recent Signals Table:');
+  const tab1Footer = await page.$eval('div.border-t.border-gray-100 span.text-\\[10px\\]', el => el.innerText.trim());
+
+  console.log('6. Tab 1 (Recent Signals) Verification:');
   console.log('   Headers:', tableHeaders);
+  console.log('   Footer text (No hardcoded 8):', tab1Footer);
   console.table(tableRows);
+
+  // 7. Verify Tab 2: Scale-Out Plan (Exit Ladder)
+  const scaleOutTabButton = await page.$('button:has-text("Kế Hoạch Thoái Vốn"), button:has-text("Scale-Out Plan")');
+  if (scaleOutTabButton) {
+    await scaleOutTabButton.click();
+    await page.waitForTimeout(500);
+  }
+
+  const tab2Rows = await page.$$eval('table tbody tr', trs => {
+    return trs.map(tr => {
+      const tds = tr.querySelectorAll('td');
+      if (tds.length >= 4) {
+        return {
+          tier: tds[0].innerText.trim(),
+          scoreTrigger: tds[1].innerText.trim().replace(/\n/g, ' • '),
+          sellPct: tds[2].innerText.trim(),
+          targetPrice: tds[3].innerText.trim()
+        };
+      }
+      return null;
+    }).filter(Boolean);
+  });
+  const tab2Footer = await page.$eval('div.border-t.border-gray-100 span.text-\\[10px\\]', el => el.innerText.trim());
+
+  console.log('7. Tab 2 (Scale-Out Plan) Verification:');
+  console.log('   Footer Summary (Weighted Exit & 15% Moonbag):', tab2Footer);
+  console.table(tab2Rows);
 
   // Capture Screenshots
   await page.screenshot({ path: path.join(artifactDir, 'terminal_upgrade_spline_top.png'), fullPage: false });
@@ -108,6 +138,13 @@ async function runAudit() {
   await page.evaluate(() => window.scrollBy(0, 460));
   await page.waitForTimeout(1000);
   await page.screenshot({ path: path.join(artifactDir, 'terminal_upgrade_analytics_bottom.png'), fullPage: false });
+
+  // Switch back to Tab 1 to screenshot
+  const recentTabButton = await page.$('button:has-text("Tín Hiệu Gần Đây"), button:has-text("Recent Signals")');
+  if (recentTabButton) {
+    await recentTabButton.click();
+    await page.waitForTimeout(500);
+  }
 
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForTimeout(500);

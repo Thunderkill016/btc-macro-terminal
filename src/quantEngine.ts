@@ -6,12 +6,15 @@
 import { useState, useEffect } from 'react';
 
 export interface SignalItem {
-  date: string;
+  date?: string;
   weight?: string;
-  triggerPrice?: number;
+  weightLabel?: string;
+  triggerPrice?: number | string;
+  triggerNote?: string;
   indicator: string;
-  value: string;
-  price: number;
+  value?: string;
+  subValue?: string;
+  price?: number;
   action: string;
   isPositive: boolean;
 }
@@ -19,6 +22,7 @@ export interface SignalItem {
 export interface ScaleOutTranche {
   tier: string;
   scoreTrigger: string;
+  conditionNote?: string;
   sellPercent: string;
   targetPrice: string;
 }
@@ -43,6 +47,7 @@ export interface QuantTerminalData {
   formattedAvgReturn?: string;
   networkFeeSatVb: number;
   maxSpotDeltaMillions: number;
+  weightedAvgExit?: number;
   // Tọa độ & Dữ liệu vẽ 3 biểu đồ chuẩn giao diện mẫu
   splineChartPoints: { date: string; price: number; fairValue: number; isBuyZone: boolean }[];
   allSplineChartPoints?: { date: string; price: number; fairValue: number; isBuyZone: boolean }[];
@@ -352,6 +357,7 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
           radarSvgPointsBenchmark: generateHexagonPoints([88, 90, 92, 85, 86, 84]),
           recentSignals: [],
           scaleOutPlan: [],
+          weightedAvgExit: 195324,
         };
       } catch {
         return defaultState;
@@ -538,80 +544,116 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
           isPositive: d.deltaMillions >= 0,
         }));
 
-        const getCloseAtOffset = (daysBack: number) =>
-          splineChartPoints[splineChartPoints.length - 1 - daysBack]?.price || currentPrice;
-
-        const getDateAtOffset = (daysBack: number) =>
-          splineChartPoints[splineChartPoints.length - 1 - daysBack]?.date || 'Today';
+        const ahr045Price = Math.round(Math.sqrt(0.45 * gma200d * expValuation)); // Giá BTC để AHR999 chạm 0.45
+        const ahr120Price = Math.round(Math.sqrt(1.20 * gma200d * expValuation)); // Giá BTC để AHR999 chạm 1.20
 
         const recentSignals: SignalItem[] = [
           {
-            date: getDateAtOffset(0),
+            weightLabel: '25% • On-chain',
             weight: '25% • On-chain',
-            triggerPrice: 74200,
             indicator: 'AHR999 Index',
-            value: ahr999.toFixed(2),
-            price: getCloseAtOffset(0),
+            subValue: `${ahr999.toFixed(2)} (GMA200: $${Math.round(gma200d).toLocaleString('en-US')})`,
+            value: `${ahr999.toFixed(2)} (GMA200: $${Math.round(gma200d).toLocaleString('en-US')})`,
+            triggerPrice: `$${ahr045Price.toLocaleString('en-US')}`,
+            triggerNote: 'Ngưỡng < 0.45',
             action: ahr999 < 0.45 ? '+2.5x BUY' : ahr999 <= 1.2 ? '+1.5x DCA' : 'HODL',
             isPositive: ahr999 <= 1.2,
           },
           {
-            date: getDateAtOffset(1),
+            weightLabel: '25% • Chu kỳ',
             weight: '25% • Chu kỳ',
-            triggerPrice: 80800,
-            indicator: 'MVRV Ratio',
-            value: mvrvRatio.toFixed(2),
-            price: getCloseAtOffset(1),
-            action: mvrvRatio < 1.5 ? '+1.5x BUY' : mvrvRatio > 3.0 ? '-15% SELL' : 'ACCUMULATE',
-            isPositive: mvrvRatio < 2.5,
+            indicator: 'MVRV & NUPL',
+            subValue: `${mvrvRatio.toFixed(2)}x • NUPL ${(nupl * 100).toFixed(1)}%`,
+            value: `${mvrvRatio.toFixed(2)}x • NUPL ${(nupl * 100).toFixed(1)}%`,
+            triggerPrice: `$${Math.round(realizedPrice * 1.5).toLocaleString('en-US')}`,
+            triggerNote: 'Vùng Tích Sản < 1.5x',
+            action: mvrvRatio < 1.0 ? '+2.5x BOTTOM' : mvrvRatio < 1.6 ? '+1.5x BUY' : 'HODL',
+            isPositive: mvrvRatio < 2.0,
           },
           {
-            date: getDateAtOffset(2),
+            weightLabel: '15% • Giá sàn',
+            weight: '15% • Giá sàn',
+            indicator: '200W MA Floor',
+            subValue: `Cách sàn +${(((currentPrice - ma200w) / ma200w) * 100).toFixed(1)}%`,
+            value: `Cách sàn +${(((currentPrice - ma200w) / ma200w) * 100).toFixed(1)}%`,
+            triggerPrice: `$${Math.round(ma200w).toLocaleString('en-US')}`,
+            triggerNote: 'Giá Sàn Chu Kỳ',
+            action: currentPrice <= ma200w * 1.15 ? '+2.5x BUY' : 'VALUE ZONE',
+            isPositive: currentPrice <= ma200w * 1.6,
+          },
+          {
+            weightLabel: '15% • Định giá',
             weight: '15% • Định giá',
-            triggerPrice: Math.round(sma200d),
             indicator: 'Mayer Multiple',
-            value: mayerMultiple.toFixed(2),
-            price: getCloseAtOffset(2),
-            action: mayerMultiple < 0.85 ? '+2.0x BUY' : mayerMultiple < 1.4 ? '+1.0x DCA' : 'WAIT',
-            isPositive: mayerMultiple < 1.4,
+            subValue: `${mayerMultiple.toFixed(2)}x (SMA200D)`,
+            value: `${mayerMultiple.toFixed(2)}x (SMA200D)`,
+            triggerPrice: `$${Math.round(sma200d).toLocaleString('en-US')}`,
+            triggerNote: 'Ngưỡng 1.0x MA200D',
+            action: mayerMultiple < 0.85 ? '+2.0x BUY' : mayerMultiple <= 1.05 ? '+1.0x DCA' : 'WAIT',
+            isPositive: mayerMultiple <= 1.2,
           },
           {
-            date: getDateAtOffset(3),
-            weight: '15% • Dòng tiền',
-            triggerPrice: 75368,
-            indicator: 'Spot Flow Delta',
-            value: `${netSpotFlows[netSpotFlows.length - 4]?.deltaMillions > 0 ? '+' : ''}${netSpotFlows[netSpotFlows.length - 4]?.deltaMillions || 0}M`,
-            price: getCloseAtOffset(3),
-            action: netSpotFlows[netSpotFlows.length - 4]?.isPositive ? 'INFLOW' : 'OUTFLOW',
-            isPositive: Boolean(netSpotFlows[netSpotFlows.length - 4]?.isPositive),
-          },
-          {
-            date: getDateAtOffset(4),
+            weightLabel: '10% • Động lượng',
             weight: '10% • Động lượng',
-            triggerPrice: 75500,
             indicator: 'Weekly RSI-14',
-            value: rsi14w.toFixed(1),
-            price: getCloseAtOffset(4),
-            action: rsi14w <= 35 ? 'OVERSOLD' : rsi14w < 48 ? 'COOLING' : rsi14w > 75 ? 'OVERBOUGHT' : 'NEUTRAL',
-            isPositive: rsi14w <= 65,
+            subValue: `${rsi14w.toFixed(1)} điểm`,
+            value: `${rsi14w.toFixed(1)} điểm`,
+            triggerPrice: `$${Math.round(sma200d * 0.85).toLocaleString('en-US')}`,
+            triggerNote: 'Ngưỡng RSI < 40',
+            action: rsi14w <= 35 ? 'OVERSOLD' : rsi14w < 48 ? 'COOLING' : 'NEUTRAL',
+            isPositive: rsi14w < 55,
           },
           {
-            date: getDateAtOffset(5),
-            weight: '10% • Lãi/Lỗ',
-            triggerPrice: 76900,
-            indicator: 'NUPL Cycle',
-            value: `${(nupl * 100).toFixed(1)}%`,
-            price: getCloseAtOffset(5),
-            action: nupl < 0.5 ? 'VALUE ZONE' : '-10% SCALE',
-            isPositive: nupl < 0.6,
+            weightLabel: '10% • Dòng tiền',
+            weight: '10% • Dòng tiền',
+            indicator: 'Spot Flow & F&G',
+            subValue: `${netSpotFlows[netSpotFlows.length - 1]?.deltaMillions >= 0 ? '+' : ''}${netSpotFlows[netSpotFlows.length - 1]?.deltaMillions || 0}M • F&G: ${fearGreed}`,
+            value: `${netSpotFlows[netSpotFlows.length - 1]?.deltaMillions >= 0 ? '+' : ''}${netSpotFlows[netSpotFlows.length - 1]?.deltaMillions || 0}M • F&G: ${fearGreed}`,
+            triggerPrice: `$${Math.round(gma200d).toLocaleString('en-US')}`,
+            triggerNote: '200D Cost Basis',
+            action: netSpotFlows[netSpotFlows.length - 1]?.isPositive ? 'INFLOW' : 'OUTFLOW',
+            isPositive: Boolean(netSpotFlows[netSpotFlows.length - 1]?.isPositive),
           },
         ];
 
+        // 2. Cập nhật Scale-Out Plan: Dùng toLocaleString('en-US') để thống nhất dấu phẩy (,) và ghi rõ điều kiện On-chain từng tầng
+        const t1Price = Math.round(sma200d * 1.85);
+        const t2Price = Math.round(sma200d * 2.25);
+        const t3Price = Math.round(sma200d * 2.65);
+        const t4Price = Math.round(sma200d * 3.10);
+        const weightedAvgExit = Math.round(
+          (0.10 * t1Price + 0.15 * t2Price + 0.25 * t3Price + 0.35 * t4Price) / 0.85
+        );
+
         const scaleOutPlan: ScaleOutTranche[] = [
-          { tier: 'Tier 1 (Warm)', scoreTrigger: 'Score < 30', sellPercent: '10% BTC', targetPrice: `$${Math.round(sma200d * 1.85).toLocaleString()}` },
-          { tier: 'Tier 2 (Hot)', scoreTrigger: 'Score < 20', sellPercent: '15% BTC', targetPrice: `$${Math.round(sma200d * 2.25).toLocaleString()}` },
-          { tier: 'Tier 3 (Euphoria)', scoreTrigger: 'Score < 12', sellPercent: '25% BTC', targetPrice: `$${Math.round(sma200d * 2.65).toLocaleString()}` },
-          { tier: 'Tier 4 (Cycle Top)', scoreTrigger: 'Score < 5', sellPercent: '35% BTC', targetPrice: `$${Math.round(sma200d * 3.1).toLocaleString()}` },
+          {
+            tier: 'Tier 1 (Warm)',
+            scoreTrigger: 'Score < 30',
+            conditionNote: 'Mayer > 1.85x • MVRV > 2.4x',
+            sellPercent: '10% BTC',
+            targetPrice: `$${t1Price.toLocaleString('en-US')}`,
+          },
+          {
+            tier: 'Tier 2 (Hot)',
+            scoreTrigger: 'Score < 20',
+            conditionNote: 'Mayer > 2.25x • NUPL > 60% (Greed)',
+            sellPercent: '15% BTC',
+            targetPrice: `$${t2Price.toLocaleString('en-US')}`,
+          },
+          {
+            tier: 'Tier 3 (Euphoria)',
+            scoreTrigger: 'Score < 12',
+            conditionNote: 'Mayer > 2.65x • MVRV Z-Score > 3.5',
+            sellPercent: '25% BTC',
+            targetPrice: `$${t3Price.toLocaleString('en-US')}`,
+          },
+          {
+            tier: 'Tier 4 (Cycle Top)',
+            scoreTrigger: 'Score < 5',
+            conditionNote: 'Mayer > 3.10x • Weekly RSI > 80',
+            sellPercent: '35% BTC',
+            targetPrice: `$${t4Price.toLocaleString('en-US')}`,
+          },
         ];
 
         // 3. Chạy Backtest Lịch Sử THẬT 100% trên chuỗi 1.000 ngày nến Binance cho thẻ "Xác Suất Thắng 180D":
@@ -701,6 +743,7 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
           radarSvgPointsBenchmark: generateHexagonPoints([88, 90, 92, 85, 86, 84]),
           recentSignals,
           scaleOutPlan,
+          weightedAvgExit,
         });
       } catch (err) {
         console.error('Quant Engine Fallback Active:', err);

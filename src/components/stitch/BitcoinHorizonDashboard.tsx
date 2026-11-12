@@ -1677,17 +1677,20 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                                 <tr key={i} className="hover:bg-purple-50/40 transition-colors group cursor-pointer">
                                   <td className="py-2.5">
                                     <div className="text-[10px] font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-full inline-block border border-purple-100 font-mono">
-                                      {sig.weight || sig.date}
+                                      {sig.weightLabel || sig.weight || sig.date}
                                     </div>
                                   </td>
                                   <td className="py-2.5">
                                     <div className="font-bold text-gray-900 flex items-center gap-1.5 font-sans">
                                       {sig.indicator}
                                     </div>
-                                    <div className="text-[9px] text-gray-400 font-mono">{sig.value}</div>
+                                    <div className="text-[9px] text-gray-400 font-mono">{sig.subValue || sig.value}</div>
                                   </td>
                                   <td className="py-2.5 text-right font-semibold text-gray-800">
-                                    ${(sig.triggerPrice || sig.price || livePrice).toLocaleString('en-US', { maximumFractionDigits: 0 })}
+                                    <div>{typeof sig.triggerPrice === 'number' ? `$${sig.triggerPrice.toLocaleString('en-US')}` : sig.triggerPrice}</div>
+                                    {sig.triggerNote && (
+                                      <div className="text-[9px] text-gray-400 font-sans font-normal">{sig.triggerNote}</div>
+                                    )}
                                   </td>
                                   <td className="py-2.5 text-right">
                                     <span
@@ -1727,7 +1730,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                                       {tranche.scoreTrigger}
                                     </div>
                                     <div className="text-[9px] text-gray-400 font-sans">
-                                      {isVi ? 'Bảo toàn vốn theo chu kỳ' : 'Cycle exit target'}
+                                      {tranche.conditionNote || (isVi ? 'Bảo toàn vốn theo chu kỳ' : 'Cycle exit target')}
                                     </div>
                                   </td>
                                   <td className="py-2.5 text-right font-mono text-[10px]">
@@ -1755,10 +1758,20 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                 </div>
 
                 <div className="pt-2 text-right border-t border-gray-100 flex items-center justify-between">
-                  <span className="text-[10px] text-gray-400 font-sans">
-                    {ledgerTab === 'recent'
-                      ? (isVi ? `${quantRecentSignals.length} tín hiệu kích hoạt được quét` : `${quantRecentSignals.length} live signal events`)
-                      : (isVi ? `Thang đo 4 đợt bảo toàn vốn spot` : `4-tranche spot exit ladder`)}
+                  <span className="text-[10px] text-gray-500 font-sans">
+                    {ledgerTab === 'recent' ? (
+                      <span>
+                        {isVi
+                          ? `${recentSignals.filter((s) => s.isPositive).length}/6 trụ cột đang báo Tích sản Spot`
+                          : `${recentSignals.filter((s) => s.isPositive).length}/6 pillars signaling Spot Accumulation`}
+                      </span>
+                    ) : (
+                      <span>
+                        {isVi
+                          ? `Tổng thoát: 85% (Giữ 15% Moonbag) • Giá bán TB dự kiến: $${(quantData.weightedAvgExit || 195324).toLocaleString('en-US')}`
+                          : `Total Exit: 85% (15% Moonbag retained) • Est. Avg Exit: $${(quantData.weightedAvgExit || 195324).toLocaleString('en-US')}`}
+                      </span>
+                    )}
                   </span>
                   <button
                     onClick={() => setIsDcaModalOpen(true)}
