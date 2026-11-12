@@ -151,6 +151,17 @@ export const BitcoinHorizonDashboard: React.FC = () => {
 
   // Local UI States
   const [currency, setCurrency] = useState<'USD' | 'VND'>('USD');
+  const usdtVndRate = 25450;
+  const formatMoney = useCallback(
+    (usdAmount: number) => {
+      if (currency === 'VND') {
+        const vnd = Math.round((usdAmount * usdtVndRate) / 1000000);
+        return `${vnd.toLocaleString('en-US')}Tr ₫`;
+      }
+      return `$${usdAmount.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
+    },
+    [currency]
+  );
   const [ledgerTab, setLedgerTab] = useState<'recent' | 'scaleout'>('recent');
   const [aiPrompt, setAiPrompt] = useState<string>('');
   const [isDcaModalOpen, setIsDcaModalOpen] = useState<boolean>(false);
@@ -716,173 +727,153 @@ export const BitcoinHorizonDashboard: React.FC = () => {
       {/* 2. MAIN CONTENT WRAPPER (Full-Width Responsive Fluid)   */}
       {/* ======================================================== */}
       <div className="flex-1 ml-20 sm:ml-24 mr-4 sm:mr-6 lg:mr-8 my-5 flex flex-col gap-6 min-w-0">
-        {/* TOP BAR */}
-        <header className="flex flex-wrap items-center justify-between gap-4 py-1" data-purpose="top-navigation">
-          {/* Brand Logo & Live BTC Spot Ticker */}
-          <div className="flex items-center gap-4 sm:gap-6">
-            <div className="flex items-center gap-3 cursor-pointer group" onClick={() => handleNavChange('home')}>
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-amber-500 via-amber-400 to-yellow-300 text-slate-950 font-black text-lg flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform border border-amber-300/80 shrink-0">
+        {/* ================= HÀNG 1: TOP NAVIGATION BAR (Koyfin / Linear FinTech SaaS) ================= */}
+        <header className="bg-white/85 backdrop-blur-md rounded-2xl px-4 py-2.5 shadow-[0_2px_12px_rgba(15,23,42,0.04)] border border-slate-200/70 flex flex-wrap items-center justify-between gap-3" data-purpose="top-navigation">
+          {/* 1. TRÁI: BRAND + LIVE TICKER (Tự động đổi màu ngữ nghĩa theo biến động 24h, không xung đột màu) */}
+          <div className="flex items-center gap-3.5">
+            {/* Brand Identity */}
+            <div className="flex items-center gap-2.5 cursor-pointer group" onClick={() => handleNavChange('home')}>
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center text-slate-950 font-black text-lg shadow-xs group-hover:scale-105 transition-transform shrink-0">
                 ₿
               </div>
               <div>
                 <div className="flex items-center gap-1.5">
-                  <span className="text-sm font-extrabold tracking-tight text-[#111827] uppercase">
+                  <span className="font-extrabold text-sm tracking-tight text-slate-900">
                     BITCOIN MACRO
                   </span>
-                  <span className="text-[10px] px-2 py-0.2 rounded-full bg-purple-50 text-[#7C3AED] font-mono font-bold border border-purple-200">
+                  <span className="text-[10px] font-bold tracking-wider uppercase px-1.5 py-0.5 rounded-md bg-violet-50 text-violet-600 border border-violet-200/60">
                     TERMINAL
                   </span>
                 </div>
-                <div className="text-[10px] text-gray-400 font-medium">
-                  {isVi ? 'Trạm Định Lượng Chu Kỳ On-Chain' : 'Quantitative Cycle Intelligence'}
-                </div>
+                <p className="text-[11px] font-medium text-slate-400 leading-none mt-0.5">
+                  Institutional On-Chain Quant
+                </p>
               </div>
             </div>
 
-            {/* Live BTC Spot Price Ticker Pill */}
-            <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200/80 px-3.5 py-1.5 rounded-full shadow-sm">
+            <div className="hidden sm:block h-6 w-[1px] bg-slate-200/80" />
+
+            {/* Live BTC Ticker Badge (Nền xám trung tính, tự động đổi màu dot & badge theo xanh/đỏ) */}
+            <div className="flex items-center gap-2.5 bg-slate-50/90 hover:bg-slate-100/80 px-3 py-1.5 rounded-xl border border-slate-200/70 transition">
               <span className="relative flex h-2 w-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${isUp ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+                <span className={`relative inline-flex rounded-full h-2 w-2 ${isUp ? 'bg-emerald-500' : 'bg-rose-500'}`} />
               </span>
-              <span className="text-xs font-mono font-bold text-gray-900 tracking-tight">
-                BTC/USD {formatUSD(currentPrice, 0)}
+              <span className="text-xs font-semibold text-slate-500">BTC/{currency}</span>
+              <span className="text-sm font-extrabold font-mono text-slate-900">
+                {formatMoney(currentPrice)}
               </span>
-              <span className={`text-[11px] font-mono font-bold ${isUp ? 'text-emerald-600' : 'text-rose-600'}`}>
-                ({isUp ? '+' : ''}{change24h.toFixed(2)}%)
+              <span
+                className={`text-[11px] font-mono font-bold px-1.5 py-0.5 rounded-md ${
+                  isUp
+                    ? 'bg-emerald-500/10 text-emerald-600'
+                    : 'bg-rose-500/10 text-rose-600'
+                }`}
+              >
+                {isUp ? '▲ +' : '▼ '}
+                {change24h.toFixed(2)}%
               </span>
             </div>
           </div>
 
-          {/* Unified Page Selector Capsule */}
-          <nav className="flex items-center gap-1 bg-white border border-[#EEF0F5] rounded-full p-1 shadow-sm text-xs font-semibold overflow-x-auto">
-            <button
-              onClick={() => handleNavChange('home')}
-              className={`px-3.5 py-1.5 rounded-full transition-all flex items-center gap-1.5 ${
-                activeNav === 'home'
-                  ? 'bg-[#111827] text-white shadow-sm'
-                  : 'text-gray-500 hover:text-gray-900'
-              }`}
-            >
-              <Zap className="w-3.5 h-3.5 text-amber-400" />
-              <span>{isVi ? 'Tín Hiệu Spot' : 'Spot Signals'}</span>
-            </button>
-
-            <button
-              onClick={() => handleNavChange('models')}
-              className={`px-3.5 py-1.5 rounded-full transition-all flex items-center gap-1.5 ${
-                activeNav === 'models'
-                  ? 'bg-[#111827] text-white shadow-sm'
-                  : 'text-gray-500 hover:text-gray-900'
-              }`}
-            >
-              <BarChart2 className="w-3.5 h-3.5 text-[#7C3AED]" />
-              <span>{isVi ? 'Mô Hình Chu Kỳ' : 'Cycle Models'}</span>
-            </button>
-
-            <button
-              onClick={() => handleNavChange('candles')}
-              className={`px-3.5 py-1.5 rounded-full transition-all flex items-center gap-1.5 ${
-                activeNav === 'candles'
-                  ? 'bg-[#111827] text-white shadow-sm'
-                  : 'text-gray-500 hover:text-gray-900'
-              }`}
-            >
-              <LineChart className="w-3.5 h-3.5 text-emerald-500" />
-              <span>{isVi ? 'Biểu Đồ Nến' : 'Candle Chart'}</span>
-            </button>
-
-            <button
-              onClick={() => handleNavChange('portfolio')}
-              className={`px-3.5 py-1.5 rounded-full transition-all flex items-center gap-1.5 ${
-                activeNav === 'portfolio'
-                  ? 'bg-[#111827] text-white shadow-sm'
-                  : 'text-gray-500 hover:text-gray-900'
-              }`}
-            >
-              <PieChart className="w-3.5 h-3.5 text-sky-500" />
-              <span>{isVi ? 'Danh Mục & Ví' : 'Portfolio & Wallet'}</span>
-            </button>
-
-            <button
-              onClick={() => handleNavChange('research')}
-              className={`px-3.5 py-1.5 rounded-full transition-all flex items-center gap-1.5 ${
-                activeNav === 'research'
-                  ? 'bg-[#111827] text-white shadow-sm'
-                  : 'text-gray-500 hover:text-gray-900'
-              }`}
-            >
-              <Globe className="w-3.5 h-3.5 text-purple-500" />
-              <span>{isVi ? 'Nghiên Cứu Vĩ Mô' : 'Macro Research'}</span>
-            </button>
+          {/* 2. GIỮA: 5 TAB ĐIỀU HƯỚNG CHÍNH (Gọn & Cân đối) */}
+          <nav className="hidden lg:flex items-center bg-slate-100/80 p-1 rounded-xl border border-slate-200/50">
+            {[
+              { id: 'home', icon: '⚡', label: isVi ? 'Tín Hiệu Spot' : 'Spot Signals' },
+              { id: 'models', icon: '📊', label: isVi ? 'Mô Hình Chu Kỳ' : 'Cycle Models' },
+              { id: 'candles', icon: '📈', label: isVi ? 'Biểu Đồ Nến' : 'Candle Chart' },
+              { id: 'portfolio', icon: '💼', label: isVi ? 'Danh Mục & Ví' : 'Portfolio & Wallet' },
+              { id: 'research', icon: '🌐', label: isVi ? 'Nghiên Cứu Vĩ Mô' : 'Macro Research' },
+            ].map((tab) => {
+              const isActive = activeNav === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => handleNavChange(tab.id as HorizonTab)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                    isActive
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                  }`}
+                >
+                  <span className="text-[11px]">{tab.icon}</span>
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
           </nav>
 
-          {/* Right Controls: Language Capsule, Halving, Currency, Search, Profile */}
-          <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
-            {/* Language Switcher Capsule */}
-            <div className="flex items-center bg-white border border-[#EEF0F5] rounded-full p-0.5 text-xs font-semibold shadow-sm">
-              <button
-                type="button"
-                onClick={() => setLocale('vi')}
-                className={`px-2.5 py-1 rounded-full transition-all ${
-                  isVi ? 'bg-[#7C3AED] text-white shadow-sm font-bold' : 'text-gray-500 hover:text-gray-900'
-                }`}
-                title="Chuyển sang Tiếng Việt"
-              >
-                🇻🇳 VI
-              </button>
-              <button
-                type="button"
-                onClick={() => setLocale('en')}
-                className={`px-2.5 py-1 rounded-full transition-all ${
-                  !isVi ? 'bg-[#7C3AED] text-white shadow-sm font-bold' : 'text-gray-500 hover:text-gray-900'
-                }`}
-                title="Switch to English"
-              >
-                🇺🇸 EN
-              </button>
-            </div>
-
-            {/* Cycle Halving Pill */}
-            <div className="hidden xl:flex items-center gap-2 bg-white border border-[#EEF0F5] text-gray-700 px-3.5 py-1.5 rounded-full text-xs font-semibold shadow-sm">
-              <Calendar className="w-3.5 h-3.5 text-[#7C3AED]" />
-              <span>{isVi ? 'Chu Kỳ 1 Tuần • Halving 4 (Epoch 5)' : '1W Cycle • Halving 4 (Epoch 5)'}</span>
-            </div>
-
-            {/* Currency Selector Pill */}
-            <div className="flex items-center bg-white border border-[#EEF0F5] text-gray-700 px-3 py-1 rounded-full text-xs font-semibold shadow-sm">
+          {/* 3. PHẢI: CỤM CÔNG CỤ (Không dùng Emoji cờ gây lỗi VN VI / US EN trên Windows) */}
+          <div className="flex items-center gap-2">
+            {/* Chuyển đổi Tiền tệ ($ USD / ₫ VND) */}
+            <div className="flex items-center bg-slate-100/90 p-0.5 rounded-lg border border-slate-200/60 text-xs font-mono font-bold">
               <button
                 onClick={() => setCurrency('USD')}
-                className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold transition-all ${
-                  currency === 'USD' ? 'bg-purple-100 text-[#7C3AED]' : 'text-gray-400 hover:text-gray-600'
+                className={`px-2 py-1 rounded-md transition ${
+                  currency === 'USD'
+                    ? 'bg-white text-violet-600 shadow-2xs'
+                    : 'text-slate-400 hover:text-slate-700'
                 }`}
               >
-                $
+                $ USD
               </button>
-              <span className="text-gray-300 mx-1">/</span>
               <button
                 onClick={() => setCurrency('VND')}
-                className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold transition-all ${
-                  currency === 'VND' ? 'bg-purple-100 text-[#7C3AED]' : 'text-gray-400 hover:text-gray-600'
+                className={`px-2 py-1 rounded-md transition ${
+                  currency === 'VND'
+                    ? 'bg-white text-violet-600 shadow-2xs'
+                    : 'text-slate-400 hover:text-slate-700'
                 }`}
               >
-                ₫
+                ₫ VND
               </button>
             </div>
 
-            {/* Command Palette Trigger */}
+            {/* Chuyển đổi Ngôn ngữ (Chuẩn Typography, không bị lỗi VN VI / US EN trên Windows) */}
+            <div className="hidden sm:flex items-center bg-slate-100/90 p-0.5 rounded-lg border border-slate-200/60 text-[11px] font-bold">
+              <button
+                onClick={() => setLocale('vi')}
+                className={`px-2 py-1 rounded-md transition ${
+                  isVi
+                    ? 'bg-violet-600 text-white shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                VI
+              </button>
+              <button
+                onClick={() => setLocale('en')}
+                className={`px-2 py-1 rounded-md transition ${
+                  !isVi
+                    ? 'bg-violet-600 text-white shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                EN
+              </button>
+            </div>
+
+            {/* Nút Tìm kiếm & Command Palette */}
             <button
-              aria-label={isVi ? 'Mở tìm kiếm và AI' : 'Open Command Palette'}
               onClick={handleOpenAi}
-              className="w-9 h-9 rounded-full bg-white border border-[#EEF0F5] flex items-center justify-center text-gray-600 hover:text-[#7C3AED] shadow-sm transition-colors"
               title={isVi ? 'Tìm kiếm & AI Command Palette (⌘K)' : 'Search & Command Palette (⌘K)'}
+              className="w-8 h-8 rounded-lg bg-slate-100/80 hover:bg-slate-200/70 text-slate-600 flex items-center justify-center text-xs border border-slate-200/60 transition cursor-pointer"
             >
-              <Search className="w-4 h-4" />
+              <Search className="w-3.5 h-3.5" />
             </button>
 
-            {/* User Avatar */}
-            <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-[#7C3AED] to-[#8B5CF6] text-white font-bold flex items-center justify-center text-xs shadow-sm ring-2 ring-white">
-              ₿
+            {/* Nút Cài đặt / Ngân sách */}
+            <button
+              onClick={() => setIsBudgetModalOpen(true)}
+              title={isVi ? 'Cấu hình Ngân sách DCA & Danh mục' : 'Configure DCA Budget & Portfolio'}
+              className="w-8 h-8 rounded-lg bg-slate-100/80 hover:bg-slate-200/70 text-slate-600 flex items-center justify-center text-xs border border-slate-200/60 transition cursor-pointer"
+            >
+              ⚙️
+            </button>
+
+            {/* User Avatar (Chữ TK tối giản, không trùng biểu tượng Bitcoin) */}
+            <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center text-xs font-bold shadow-2xs">
+              TK
             </div>
           </div>
         </header>
@@ -894,38 +885,62 @@ export const BitcoinHorizonDashboard: React.FC = () => {
         {/* TAB 1: SPOT ACCUMULATION & CYCLE DASHBOARD */}
         {activeNav === 'home' && (
           <div className="space-y-6 animate-fadeIn pb-32 sm:pb-36">
-            {/* GREETING & HERO ACTION BAR */}
-            <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
+            {/* ================= HÀNG 2: EXECUTIVE COMMAND & CYCLE CONTEXT BAR ================= */}
+            <div className="flex flex-wrap items-center justify-between gap-4 px-1 pt-1">
+              {/* Trái: Tiêu đề Chính + Huy hiệu Ngữ cảnh Chu kỳ (Đưa từ hàng 1 xuống cho thoáng) */}
               <div>
-                <p className="text-xs font-medium text-gray-400 tracking-wide capitalize">
-                  {new Date().toLocaleDateString(isVi ? 'vi-VN' : 'en-US', {
-                    weekday: 'long',
-                    year: 'numeric',
-                    month: isVi ? 'numeric' : 'short',
-                    day: 'numeric',
-                  })}
-                </p>
-                <h1 className="text-2xl lg:text-3xl font-extrabold text-[#111827] tracking-tight mt-0.5">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500 mb-1.5">
+                  <span>
+                    {new Date().toLocaleDateString(isVi ? 'vi-VN' : 'en-US', {
+                      weekday: 'long',
+                      day: '2-digit',
+                      month: isVi ? '2-digit' : 'short',
+                      year: 'numeric',
+                    })}
+                  </span>
+                  <span className="text-slate-300">•</span>
+                  <span className="inline-flex items-center gap-1 bg-white px-2.5 py-0.5 rounded-full text-[11px] font-semibold text-slate-700 border border-slate-200/80 shadow-2xs">
+                    📅 {isVi ? 'Chu Kỳ 1W • Halving 4 (Epoch 5)' : '1W Cycle • Halving 4 (Epoch 5)'}
+                  </span>
+                  <span className="hidden md:inline-flex items-center gap-1 bg-white px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold text-slate-600 border border-slate-200/80 shadow-2xs">
+                    ⚓ 200W MA Floor: ${quantData.ma200w.toLocaleString('en-US')}
+                  </span>
+                  <span className="hidden lg:inline-flex items-center gap-1 bg-emerald-50/80 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold text-emerald-700 border border-emerald-200/60">
+                    ⛓️ {isVi ? 'Phí rút ví lạnh' : 'Mempool fee'}: {quantData.networkFeeSatVb} sat/vB
+                  </span>
+                </div>
+
+                <h1 className="text-xl md:text-2xl font-extrabold tracking-tight text-slate-900">
                   {isVi ? 'Trạm Định Lượng Chu Kỳ & Tích Sản Spot Bitcoin' : 'Bitcoin Cycle & Spot Accumulation Terminal'}
                 </h1>
               </div>
 
-              {/* Action Buttons */}
+              {/* Phải: Cụm Tóm tắt Vốn & Nút Hành Động Thực Thi DCA */}
               <div className="flex items-center gap-3">
+                <div className="hidden sm:flex flex-col items-end text-right">
+                  <span className="text-[11px] font-medium text-slate-400">
+                    {isVi
+                      ? `Khuyến nghị giải ngân hôm nay (${multiplierLabel})`
+                      : `Recommended DCA today (${multiplierLabel})`}
+                  </span>
+                  <span className="text-sm font-extrabold font-mono text-emerald-600">
+                    {formatMoney(quantData.optimalDcaOrder)}{' '}
+                    <span className="text-[11px] font-normal text-slate-400">
+                      / {isVi ? 'gốc' : 'base'} {formatMoney(userBaseBudget)}
+                    </span>
+                  </span>
+                </div>
+
                 <button
                   onClick={() => setIsDcaModalOpen(true)}
-                  className="bg-[#111827] hover:bg-black text-white px-5 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 shadow-sm transition-all hover:scale-[1.02]"
+                  className="bg-slate-900 hover:bg-slate-800 active:scale-[0.99] text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md shadow-slate-900/10 flex items-center gap-2 transition cursor-pointer"
                 >
-                  <span className="text-amber-400 font-bold">⚡</span>
-                  <span>{isVi ? 'Kích Hoạt Lệnh Tích Sản DCA' : 'Execute Dynamic DCA'}</span>
-                </button>
-                <button
-                  onClick={handleOpenAi}
-                  aria-label={isVi ? 'Góc nhìn đa chiều' : 'Perspective View'}
-                  className="w-10 h-10 rounded-full bg-white border border-[#EEF0F5] flex items-center justify-center text-gray-600 hover:text-black shadow-sm transition-colors"
-                  title={isVi ? 'Chế độ phân tích 3D / Đa góc nhìn' : '3D Multi-Perspective Mode'}
-                >
-                  <Box className="w-4 h-4" />
+                  <span className="text-amber-400">⚡</span>
+                  <span>
+                    {isVi
+                      ? `Kích Hoạt Lệnh DCA (${formatMoney(quantData.optimalDcaOrder)})`
+                      : `Execute DCA Order (${formatMoney(quantData.optimalDcaOrder)})`}
+                  </span>
                 </button>
               </div>
             </div>
