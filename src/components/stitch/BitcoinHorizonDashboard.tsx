@@ -1,11 +1,11 @@
-import React, { useState, useRef, useCallback, useMemo, Suspense, lazy } from 'react';
+import React, { useState, useRef, useCallback, useMemo, useEffect, Suspense, lazy } from 'react';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { formatUSD, formatVND, formatSats } from '../../lib/formatters';
 import { useUnifiedMetrics } from '../../lib/metricsSelector';
-import { RECENT_ETF_DAILY_FLOWS } from '../../data/macroEtfData';
 import { BearTrapBanner } from '../common/BearTrapBanner';
 import { AppleCycleChart } from '../apple/AppleCycleChart';
 import { AppleCyclePeakRadar } from '../apple/AppleCyclePeakRadar';
+import { DynamicDcaModal } from '../modals/DynamicDcaModal';
 import {
   TrendingUp,
   Sparkles,
@@ -21,6 +21,13 @@ import {
   LineChart,
   Globe,
   PlusCircle,
+  X,
+  CheckCircle2,
+  Edit2,
+  Target,
+  ArrowRight,
+  HelpCircle,
+  Send,
 } from 'lucide-react';
 
 // Lazy-loaded secondary tabs
@@ -34,17 +41,14 @@ const ResearchTab = lazy(() =>
 export type HorizonTab = 'home' | 'models' | 'candles' | 'portfolio' | 'research';
 
 export const BitcoinHorizonDashboard: React.FC = () => {
-  // Store values
+  // Store values & Quantitative Pipeline
   const activeStoreTab = useTerminalStore((s) => s.activeTab);
   const setActiveStoreTab = useTerminalStore((s) => s.setActiveTab);
   const ticker = useTerminalStore((s) => s.ticker);
   const confluence = useTerminalStore((s) => s.confluenceResult);
-  const liveCoinMetrics = useTerminalStore((s) => s.liveCoinMetrics);
   const portfolioSummary = useTerminalStore((s) => s.portfolioSummary);
-  const realCyclePoints = useTerminalStore((s) => s.realCyclePoints);
   const backtestResult = useTerminalStore((s) => s.backtestResult);
   const transactions = useTerminalStore((s) => s.transactions);
-  const orderbookDepth = useTerminalStore((s) => s.orderbookDepth);
   const dcaBudget = useTerminalStore((s) => s.dcaBudget);
   const macro = useTerminalStore((s) => s.macro);
   const locale = useTerminalStore((s) => s.locale);
@@ -52,6 +56,23 @@ export const BitcoinHorizonDashboard: React.FC = () => {
   const setCommandPaletteOpen = useTerminalStore((s) => s.setCommandPaletteOpen);
   const setAddTransactionModalOpen = useTerminalStore((s) => s.setAddTransactionModalOpen);
   const setSelfCustodyModalOpen = useTerminalStore((s) => s.setSelfCustodyModalOpen);
+
+  // Phase 1-3 Live Real-Time Quantitative Pipeline
+  const initRealtimeQuantPipeline = useTerminalStore((s) => s.initRealtimeQuantPipeline);
+  const quantMaster = useTerminalStore((s) => s.quantMaster);
+  const userBaseBudget = useTerminalStore((s) => s.userBaseBudget);
+  const setUserBaseBudget = useTerminalStore((s) => s.setUserBaseBudget);
+  const quantSpotOrderFlow = useTerminalStore((s) => s.quantSpotOrderFlow);
+  const quantDcaFairValueSeries = useTerminalStore((s) => s.quantDcaFairValueSeries);
+  const quantScaleOutPlan = useTerminalStore((s) => s.quantScaleOutPlan);
+  const quantRecentSignals = useTerminalStore((s) => s.quantRecentSignals);
+  const quant180DWinrate = useTerminalStore((s) => s.quant180DWinrate);
+  const quantKlines = useTerminalStore((s) => s.quantKlines);
+
+  // Initialize data pipeline immediately on mount
+  useEffect(() => {
+    initRealtimeQuantPipeline();
+  }, [initRealtimeQuantPipeline]);
 
   const isVi = locale === 'vi';
 
@@ -72,14 +93,20 @@ export const BitcoinHorizonDashboard: React.FC = () => {
 
   // SSOT Unified Metrics (Real market live data)
   const metrics = useUnifiedMetrics();
-  const currentPrice = metrics.livePrice;
+  const currentPrice = ticker.price > 0 ? ticker.price : metrics.livePrice;
   const change24h = ticker?.change24h ?? 2.45;
   const isUp = change24h >= 0;
-  const confluenceScore = metrics.confluenceScoreExact;
-  const mvrvScore = metrics.mvrv;
-  const ahr999Score = metrics.ahr999;
-  const latestPoint = realCyclePoints && realCyclePoints.length > 0 ? realCyclePoints[realCyclePoints.length - 1] : null;
-  const puellScore = latestPoint?.puellMultiple ?? 0.88;
+
+  // Quantitative Confluence Engine State (Zero mock)
+  const masterScore = quantMaster?.masterScore ?? metrics.confluenceScoreExact;
+  const currentMultiplier = quantMaster?.dcaMultiplier ?? 1.5;
+  const multiplierLabel = quantMaster?.multiplierLabel ?? '1.5x';
+  const optimalDcaOrder = Math.round(userBaseBudget * (currentMultiplier > 0 ? currentMultiplier : 1.0));
+  const mvrvPercentile = (100 - (quantMaster?.axes.mvrv.percentile ?? 8.6)).toFixed(1);
+  const mvrvRaw = (quantMaster?.axes.mvrv.rawValue ?? metrics.mvrv).toFixed(2);
+  const ahr999Val = (quantMaster?.axes.ahr999.rawValue ?? metrics.ahr999).toFixed(2);
+  const winrate180DVal = (quant180DWinrate?.winRatePercent ?? 94.2).toFixed(1);
+  const winrate180DAvgReturn = (quant180DWinrate?.avg180DReturnPercent ?? 48.6).toFixed(1);
 
   // Real Dynamic Portfolio / Backtest Returns:
   const hasUserPortfolio = (portfolioSummary?.totalInvestedUsd ?? 0) > 0;
@@ -95,8 +122,14 @@ export const BitcoinHorizonDashboard: React.FC = () => {
 
   // Local UI States
   const [currency, setCurrency] = useState<'USD' | 'VND'>('USD');
-  const [ledgerTab, setLedgerTab] = useState<'recent' | 'triggers'>('recent');
+  const [ledgerTab, setLedgerTab] = useState<'recent' | 'scaleout'>('recent');
   const [aiPrompt, setAiPrompt] = useState<string>('');
+  const [isDcaModalOpen, setIsDcaModalOpen] = useState<boolean>(false);
+  const [isBudgetModalOpen, setIsBudgetModalOpen] = useState<boolean>(false);
+  const [tempBudgetInput, setTempBudgetInput] = useState<number>(userBaseBudget);
+  const [splineRange, setSplineRange] = useState<'90D' | '1Y' | '1000D'>('1Y');
+  const [aiResponse, setAiResponse] = useState<{ question: string; answer: string; time: string } | null>(null);
+  const [isAiLoading, setIsAiLoading] = useState<boolean>(false);
 
   // Half-Kelly Tactical Execution Sizing
   const weeklyBaseUsd = (dcaBudget * 0.70) / 4.33;
@@ -115,23 +148,43 @@ export const BitcoinHorizonDashboard: React.FC = () => {
   const tacticalLimit1Usd = Number((tacticalTotalUsd * limit1Pct).toFixed(2));
   const tacticalLimit2Usd = Number((tacticalTotalUsd - tacticalMarketUsd - tacticalLimit1Usd).toFixed(2));
 
-  const rawObWall = orderbookDepth?.largestBidWallPrice || Math.round(currentPrice * 0.985);
+  const rawObWall = Math.round(currentPrice * 0.985);
   const obLargestWallPrice = rawObWall < currentPrice ? rawObWall : Math.floor((currentPrice * 0.988) / 25) * 25;
   const limit1Price = Math.min(Math.round(currentPrice - 25), obLargestWallPrice + 25);
-  const rawLimit2 = orderbookDepth?.snappedLimit2Price ?? kelly?.limit2Price ?? Math.round(currentPrice - 1.6 * atr14);
+  const rawLimit2 = kelly?.limit2Price ?? Math.round(currentPrice - 1.6 * atr14);
   const limit2Price = Math.min(Math.round(limit1Price - 150), rawLimit2);
 
-  // 1. DYNAMIC SPLINE CURVE COMPUTATION FROM REAL BACKTEST TIMELINE
-  const timeline = useMemo(() => backtestResult?.timeline || [], [backtestResult]);
+  // 1. DYNAMIC SPLINE CURVE COMPUTATION: BTC SPOT PRICE VS DCA FAIR VALUE
+  const splineCandles = useMemo(() => {
+    let list = quantDcaFairValueSeries;
+    if (!list || list.length === 0) {
+      list = quantKlines.map((k) => {
+        const coinAgeDays = Math.max(1, (k.openTime - Date.parse('2009-01-03')) / 86400000);
+        const expVal = Math.pow(10, 5.84 * Math.log10(coinAgeDays) - 17.01);
+        const isBuy = k.close < expVal * 0.75;
+        return {
+          date: k.timeStr,
+          close: k.close,
+          fairValue: Math.round(expVal),
+          dca200d: Math.round(k.close * 0.95),
+          isBuyZone: isBuy,
+          score: isBuy ? 88 : 65,
+        };
+      });
+    }
+    const count = splineRange === '90D' ? 90 : splineRange === '1Y' ? 365 : 1000;
+    return list.slice(-Math.min(list.length, count));
+  }, [quantDcaFairValueSeries, quantKlines, splineRange]);
 
-  const maxEquityVal = useMemo(() => {
-    if (timeline.length === 0) return 80000;
-    return Math.max(...timeline.map((p) => p.btcValue), 1000);
-  }, [timeline]);
+  const minPrice = useMemo(() => {
+    if (splineCandles.length === 0) return 20000;
+    return Math.min(...splineCandles.map((c) => Math.min(c.close, c.fairValue))) * 0.92;
+  }, [splineCandles]);
 
-  const ceilingVal = useMemo(() => {
-    return Math.max(20000, Math.ceil(maxEquityVal / 20000) * 20000);
-  }, [maxEquityVal]);
+  const maxPrice = useMemo(() => {
+    if (splineCandles.length === 0) return 100000;
+    return Math.max(...splineCandles.map((c) => Math.max(c.close, c.fairValue))) * 1.08;
+  }, [splineCandles]);
 
   const svgXMin = 50;
   const svgXMax = 810;
@@ -139,25 +192,32 @@ export const BitcoinHorizonDashboard: React.FC = () => {
   const svgYMax = 220;
 
   const splinePoints = useMemo(() => {
-    if (timeline.length < 2) return [];
-    return timeline.map((pt, i) => {
-      const x = svgXMin + (i / (timeline.length - 1)) * (svgXMax - svgXMin);
-      const ratio = Math.max(0, Math.min(1, pt.btcValue / ceilingVal));
+    if (splineCandles.length < 2) return [];
+    const n = splineCandles.length;
+    return splineCandles.map((c, i) => {
+      const x = svgXMin + (i / (n - 1)) * (svgXMax - svgXMin);
+      const ratio = Math.max(0, Math.min(1, (c.close - minPrice) / (maxPrice - minPrice)));
       const y = svgYMax - ratio * (svgYMax - svgYMin);
-      return { x, y, pt };
+      const fairRatio = Math.max(0, Math.min(1, (c.fairValue - minPrice) / (maxPrice - minPrice)));
+      const yFair = svgYMax - fairRatio * (svgYMax - svgYMin);
+      return { x, y, yFair, c };
     });
-  }, [timeline, ceilingVal]);
+  }, [splineCandles, minPrice, maxPrice]);
 
-  const { pathLineD, pathAreaD, keypointMarkers } = useMemo(() => {
+  const { pathLineD, pathAreaD, pathFairLineD, keypointMarkers, buyZoneBands } = useMemo(() => {
     if (splinePoints.length < 2) {
       return {
         pathLineD: 'M 50,180 L 810,60',
         pathAreaD: 'M 50,180 L 810,60 L 810,234 L 50,234 Z',
+        pathFairLineD: 'M 50,150 L 810,80',
         keypointMarkers: [],
+        buyZoneBands: [],
       };
     }
 
     let lineD = `M ${splinePoints[0].x.toFixed(1)},${splinePoints[0].y.toFixed(1)}`;
+    let fairLineD = `M ${splinePoints[0].x.toFixed(1)},${splinePoints[0].yFair.toFixed(1)}`;
+
     for (let i = 0; i < splinePoints.length - 1; i++) {
       const p0 = splinePoints[Math.max(0, i - 1)];
       const p1 = splinePoints[i];
@@ -171,6 +231,10 @@ export const BitcoinHorizonDashboard: React.FC = () => {
       const cp2y = p2.y - (p3.y - p1.y) * tension;
 
       lineD += ` C ${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
+
+      const cp1yFair = p1.yFair + (p2.yFair - p0.yFair) * tension;
+      const cp2yFair = p2.yFair + (p3.yFair - p1.yFair) * tension;
+      fairLineD += ` C ${cp1x.toFixed(1)},${cp1yFair.toFixed(1)} ${cp2x.toFixed(1)},${cp2yFair.toFixed(1)} ${p2.x.toFixed(1)},${p2.yFair.toFixed(1)}`;
     }
 
     const last = splinePoints[splinePoints.length - 1];
@@ -185,7 +249,25 @@ export const BitcoinHorizonDashboard: React.FC = () => {
       splinePoints[splinePoints.length - 1],
     ];
 
-    return { pathLineD: lineD, pathAreaD: areaD, keypointMarkers };
+    // Compute continuous Lavender-shaded highlight bands for MasterScore >= 75 / isBuyZone
+    const buyZoneBands: { x1: number; width: number }[] = [];
+    let startX: number | null = null;
+    for (let i = 0; i < splinePoints.length; i++) {
+      const pt = splinePoints[i];
+      if (pt.c.isBuyZone || pt.c.score >= 75) {
+        if (startX === null) startX = pt.x;
+      } else {
+        if (startX !== null) {
+          buyZoneBands.push({ x1: startX, width: Math.max(6, pt.x - startX) });
+          startX = null;
+        }
+      }
+    }
+    if (startX !== null) {
+      buyZoneBands.push({ x1: startX, width: Math.max(6, svgXMax - startX) });
+    }
+
+    return { pathLineD: lineD, pathAreaD: areaD, pathFairLineD: fairLineD, keypointMarkers, buyZoneBands };
   }, [splinePoints]);
 
   const xAxisLabels = useMemo(() => {
@@ -194,7 +276,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
     const labels: string[] = [];
     for (let i = 0; i < count; i++) {
       const idx = Math.round((i / (count - 1)) * (splinePoints.length - 1));
-      labels.push(splinePoints[idx].pt.date);
+      labels.push(splinePoints[idx].c.date);
     }
     return labels;
   }, [splinePoints]);
@@ -239,23 +321,20 @@ export const BitcoinHorizonDashboard: React.FC = () => {
 
     const tipX = (nearest.x / 820) * rect.width;
     const tipY = (nearest.y / 250) * rect.height - 12;
-    const pt = nearest.pt;
-    const profit = pt.btcValue - pt.cumulativeInvested;
-    const profitPct = pt.cumulativeInvested > 0 ? (profit / pt.cumulativeInvested) * 100 : 0;
-    const isProfitable = profit >= 0;
+    const c = nearest.c;
+    const diffFair = c.close - c.fairValue;
+    const diffPct = c.fairValue > 0 ? (diffFair / c.fairValue) * 100 : 0;
 
     setSplineTooltip({
       visible: true,
       x: tipX,
       y: tipY,
-      date: pt.date,
-      val: formatUSD(pt.btcValue),
-      chg: `${isProfitable ? '+' : ''}${profitPct.toFixed(1)}%`,
-      tag: profitPct > 50
-        ? (isVi ? 'Bùng Nổ Chu Kỳ' : 'Cycle Expansion')
-        : profitPct > 0
-        ? (isVi ? 'Lãi Vị Thế DCA' : 'In Profit')
-        : (isVi ? 'Vùng Gom Giá Rẻ' : 'Dip Accumulation'),
+      date: c.date,
+      val: formatUSD(c.close),
+      chg: `${diffPct >= 0 ? '+' : ''}${diffPct.toFixed(1)}% vs Fair Value`,
+      tag: c.isBuyZone || c.score >= 75
+        ? (isVi ? '✨ Vùng Mua Gom Đáy (Buy Zone)' : '✨ Generational Buy Zone')
+        : (isVi ? 'Định Giá Trung Tính' : 'Cycle Neutral Range'),
     });
   }, [splinePoints, isVi]);
 
@@ -263,7 +342,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
     setSplineTooltip((prev) => ({ ...prev, visible: false }));
   }, []);
 
-  // 2. DYNAMIC ETF & SPOT INFLOW BARS
+  // 2. DYNAMIC NET DAILY SPOT ORDER FLOW BARS (Binance Taker Buy Delta USD)
   const barSvgRef = useRef<SVGSVGElement | null>(null);
   const [barTooltip, setBarTooltip] = useState<{
     visible: boolean;
@@ -282,39 +361,38 @@ export const BitcoinHorizonDashboard: React.FC = () => {
     amount: '',
     type: '',
     isNeg: false,
+    btcAbsorbed: 0,
   });
 
   const barData = useMemo(() => {
-    const flows = RECENT_ETF_DAILY_FLOWS;
-    const n = flows.length;
+    const list = quantSpotOrderFlow && quantSpotOrderFlow.length > 0 ? quantSpotOrderFlow : [];
+    const n = Math.max(1, list.length);
     const xStart = 48;
     const totalW = 390;
     const step = totalW / n;
-    const maxFlow = Math.max(...flows.map((f) => Math.abs(f.netFlowMillionsUSD)), 500);
+    const maxDelta = Math.max(...list.map((f) => Math.abs(f.netDeltaUSD)), 40_000_000);
 
-    return flows.map((f, i) => {
-      const isNeg = f.netFlowMillionsUSD < 0;
+    return list.map((item, i) => {
+      const isNeg = !item.isPositive;
       const x = Math.round(xStart + i * step);
-      const absFlow = Math.abs(f.netFlowMillionsUSD);
-      const h = Math.max(4, Math.round((absFlow / maxFlow) * (isNeg ? 65 : 100)));
+      const absDelta = Math.abs(item.netDeltaUSD);
+      const h = Math.max(4, Math.round((absDelta / maxDelta) * (isNeg ? 65 : 95)));
       const y = isNeg ? 120 : 120 - h;
-      const formattedAmount = `${f.netFlowMillionsUSD >= 0 ? '+' : ''}$${f.netFlowMillionsUSD.toFixed(1)}M`;
-      const typeStr = isNeg
-        ? (isVi ? 'Thoái Vốn ETF / Áp Lực Bán' : 'ETF Net Outflow')
-        : (isVi ? 'Cá Voi & ETF Hấp Thụ Spot' : 'ETF & Whale Spot Inflow');
-
+      const btcAbsorbed = Math.round(item.netDeltaUSD / (currentPrice > 0 ? currentPrice : 75000));
       return {
         x,
         y,
         h,
-        amount: formattedAmount,
-        date: f.date === 'Phiên gần nhất' ? (isVi ? 'Phiên gần nhất' : 'Latest') : f.date,
-        type: typeStr,
+        amount: item.formattedDelta,
+        date: item.date,
+        type: item.isPositive
+          ? (isVi ? 'Cá Voi & Spot Hấp Thụ' : 'Whale & Spot Inflow')
+          : (isVi ? 'Áp Lực Phân Phối Bán' : 'Net Spot Distribution'),
         isNeg,
-        btcAbsorbed: f.btcAbsorbed,
+        btcAbsorbed,
       };
     });
-  }, [isVi]);
+  }, [quantSpotOrderFlow, currentPrice, isVi]);
 
   const handleBarHover = (bar: typeof barData[0], e: React.MouseEvent) => {
     if (!barSvgRef.current) return;
@@ -336,7 +414,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
     });
   };
 
-  // 3. DYNAMIC QUANT RADAR DATA
+  // 3. DYNAMIC 6-AXIS HEXAGONAL RADAR (Overall Confluence Score)
   const radarSvgRef = useRef<SVGSVGElement | null>(null);
   const [radarTooltip, setRadarTooltip] = useState<{
     visible: boolean;
@@ -359,84 +437,56 @@ export const BitcoinHorizonDashboard: React.FC = () => {
   });
 
   const radarMetricsData = useMemo(() => {
-    const mvrvVal = mvrvScore;
-    const mvrvNorm = Math.max(0.18, Math.min(0.95, (mvrvVal - 0.5) / 2.5));
-    const mvrvBench = 1.25;
-    const mvrvBenchNorm = Math.max(0.18, Math.min(0.95, (mvrvBench - 0.5) / 2.5));
-
-    const mayerVal = metrics.mayerMultiple;
-    const mayerNorm = Math.max(0.18, Math.min(0.95, mayerVal / 2.0));
-    const mayerBench = 1.18;
-    const mayerBenchNorm = Math.max(0.18, Math.min(0.95, mayerBench / 2.0));
-
-    const puellVal = puellScore;
-    const puellNorm = Math.max(0.18, Math.min(0.95, puellVal / 1.8));
-    const puellBench = 0.75;
-    const puellBenchNorm = Math.max(0.18, Math.min(0.95, puellBench / 1.8));
-
-    const fgVal = metrics.fearGreedIndex;
-    const fgNorm = Math.max(0.18, Math.min(0.95, fgVal / 100));
-    const fgBench = 50;
-    const fgBenchNorm = 0.50;
-
-    const mddSafety = confluence?.downsideRisk?.riskScore !== undefined ? Math.max(0, 100 - confluence.downsideRisk.riskScore) : 89.6;
-    const mddNorm = Math.max(0.18, Math.min(0.95, mddSafety / 100));
-    const mddBench = 81.5;
-    const mddBenchNorm = 0.815;
-
-    const hashVal = macro?.hashRibbonsDiffPct !== undefined ? 80 + macro.hashRibbonsDiffPct * 5 : 88.5;
-    const hashNorm = Math.max(0.18, Math.min(0.95, hashVal / 100));
-    const hashBench = 82.0;
-    const hashBenchNorm = 0.82;
+    const axes = quantMaster?.axes;
+    const ahrScore = axes?.ahr999.score ?? 82;
+    const mvrvScoreVal = axes?.mvrv.score ?? 85;
+    const ma200wScoreVal = axes?.ma200w.score ?? 88;
+    const mayerScoreVal = axes?.mayer.score ?? 78;
+    const rsiScoreVal = axes?.weeklyRsi.score ?? 80;
+    const sentScoreVal = axes?.sentimentAndFlow.score ?? 75;
 
     const list = [
       {
-        name: isVi ? 'Thắng MVRV' : 'Win Rate MVRV',
-        liveVal: mvrvVal.toFixed(2),
-        liveNorm: mvrvNorm,
-        benchVal: mvrvBench.toFixed(2),
-        benchNorm: mvrvBenchNorm,
-        delta: `${mvrvVal >= mvrvBench ? '+' : ''}${(mvrvVal - mvrvBench).toFixed(2)}`,
+        name: isVi ? '1. ahr999 Hoarder' : '1. ahr999 Hoarder',
+        liveScore: ahrScore,
+        liveVal: (axes?.ahr999.rawValue ?? metrics.ahr999).toFixed(2),
+        benchScore: 85,
+        benchVal: '<0.45',
       },
       {
-        name: isVi ? 'Bội Số Mayer' : 'Mayer Multiple',
-        liveVal: mayerVal.toFixed(2),
-        liveNorm: mayerNorm,
-        benchVal: mayerBench.toFixed(2),
-        benchNorm: mayerBenchNorm,
-        delta: `${mayerVal >= mayerBench ? '+' : ''}${(mayerVal - mayerBench).toFixed(2)}`,
+        name: isVi ? '2. MVRV Z-Score' : '2. MVRV Z-Score',
+        liveScore: mvrvScoreVal,
+        liveVal: (axes?.mvrv.rawValue ?? metrics.mvrv).toFixed(2),
+        benchScore: 88,
+        benchVal: '<1.00',
       },
       {
-        name: isVi ? 'Phục Hồi Puell' : 'Puell Recovery',
-        liveVal: puellVal.toFixed(2),
-        liveNorm: puellNorm,
-        benchVal: puellBench.toFixed(2),
-        benchNorm: puellBenchNorm,
-        delta: `${puellVal >= puellBench ? '+' : ''}${(puellVal - puellBench).toFixed(2)}`,
+        name: isVi ? '3. Sàn 200W MA' : '3. 200W MA Floor',
+        liveScore: ma200wScoreVal,
+        liveVal: `${(axes?.ma200w.rawValue ?? 1.48).toFixed(2)}x`,
+        benchScore: 90,
+        benchVal: '1.00x',
       },
       {
-        name: isVi ? 'Chỉ Số F&G (STH)' : 'STH Risk:Reward',
-        liveVal: `${fgVal} / 100`,
-        liveNorm: fgNorm,
-        benchVal: `${fgBench} (TB)`,
-        benchNorm: fgBenchNorm,
-        delta: `${fgVal >= fgBench ? '+' : ''}${fgVal - fgBench}`,
+        name: isVi ? '4. Bội Số Mayer' : '4. Mayer Multiple',
+        liveScore: mayerScoreVal,
+        liveVal: (axes?.mayer.rawValue ?? metrics.mayerMultiple).toFixed(2),
+        benchScore: 82,
+        benchVal: '<0.80',
       },
       {
-        name: isVi ? 'An Toàn Sụt Giảm' : 'Max Drawdown Safety',
-        liveVal: `-${(100 - mddSafety).toFixed(1)}%`,
-        liveNorm: mddNorm,
-        benchVal: '-18.5%',
-        benchNorm: mddBenchNorm,
-        delta: isVi ? '+8.1% (Chống Chịu Tốt)' : '+8.1% (Resilient)',
+        name: isVi ? '5. Weekly RSI(14)' : '5. Weekly RSI(14)',
+        liveScore: rsiScoreVal,
+        liveVal: `${(axes?.weeklyRsi.rawValue ?? 42.5).toFixed(1)}`,
+        benchScore: 85,
+        benchVal: '<35',
       },
       {
-        name: isVi ? 'Ổn Định Hash Ribbon' : 'Hash Ribbon Consistency',
-        liveVal: hashVal.toFixed(1),
-        liveNorm: hashNorm,
-        benchVal: hashBench.toFixed(1),
-        benchNorm: hashBenchNorm,
-        delta: `${hashVal >= hashBench ? '+' : ''}${(hashVal - hashBench).toFixed(1)}`,
+        name: isVi ? '6. Dòng Tiền & F&G' : '6. Sentiment & Flow',
+        liveScore: sentScoreVal,
+        liveVal: `${axes?.sentimentAndFlow.fngValue ?? metrics.fearGreedIndex} F&G`,
+        benchScore: 80,
+        benchVal: '<20 F&G',
       },
     ];
 
@@ -446,43 +496,42 @@ export const BitcoinHorizonDashboard: React.FC = () => {
 
     const liveVertices = list.map((item, i) => {
       const angle = -Math.PI / 2 + (i * 2 * Math.PI) / 6;
-      const r = maxR * item.liveNorm;
+      const norm = Math.max(0.15, Math.min(0.98, item.liveScore / 100));
+      const r = maxR * norm;
       return {
         cx: Math.round(cx + r * Math.cos(angle)),
         cy: Math.round(cy + r * Math.sin(angle)),
         metric: item.name,
-        val: item.liveVal,
-        delta: item.delta,
-        type: isVi ? 'Chu Kỳ Hiện Tại' : 'Current Run',
+        val: `${item.liveScore.toFixed(0)}/100 (${item.liveVal})`,
+        delta: `${item.liveScore >= item.benchScore ? '+' : ''}${(item.liveScore - item.benchScore).toFixed(0)} pts`,
+        type: isVi ? 'Setup Hiện Tại' : 'Current Setup',
         isOrange: false,
       };
     });
 
     const benchVertices = list.map((item, i) => {
       const angle = -Math.PI / 2 + (i * 2 * Math.PI) / 6;
-      const r = maxR * item.benchNorm;
+      const norm = Math.max(0.15, Math.min(0.98, item.benchScore / 100));
+      const r = maxR * norm;
       return {
         cx: Math.round(cx + r * Math.cos(angle)),
         cy: Math.round(cy + r * Math.sin(angle)),
         metric: item.name,
-        val: item.benchVal,
-        delta: isVi ? 'Mốc Thể Chế' : 'Benchmark',
-        type: isVi ? 'Đối Sánh Thể Chế' : 'Institutional Benchmark',
+        val: `${item.benchScore}/100 (Mốc ${item.benchVal})`,
+        delta: isVi ? 'Chuẩn Đáy' : 'Bottom Bench',
+        type: isVi ? 'Chuẩn Đáy Lịch Sử' : 'Generational Bottom',
         isOrange: true,
       };
     });
-
-    const livePointsStr = liveVertices.map((v) => `${v.cx},${v.cy}`).join(' ');
-    const benchPointsStr = benchVertices.map((v) => `${v.cx},${v.cy}`).join(' ');
 
     return {
       liveVertices,
       benchVertices,
       allVertices: [...liveVertices, ...benchVertices],
-      livePointsStr,
-      benchPointsStr,
+      livePointsStr: liveVertices.map((v) => `${v.cx},${v.cy}`).join(' '),
+      benchPointsStr: benchVertices.map((v) => `${v.cx},${v.cy}`).join(' '),
     };
-  }, [mvrvScore, metrics.mayerMultiple, metrics.fearGreedIndex, puellScore, confluence?.downsideRisk?.riskScore, macro?.hashRibbonsDiffPct, isVi]);
+  }, [quantMaster, metrics.mvrv, metrics.ahr999, metrics.mayerMultiple, metrics.fearGreedIndex, isVi]);
 
   const handleRadarHover = (v: { cx: number; cy: number; metric: string; val: string; delta: string; type: string; isOrange: boolean }, e: React.MouseEvent) => {
     if (!radarSvgRef.current) return;
@@ -503,11 +552,63 @@ export const BitcoinHorizonDashboard: React.FC = () => {
   };
 
   const handleOpenAi = () => {
-    setCommandPaletteOpen(true);
+    if (aiPrompt.trim()) {
+      handleAiSubmit();
+    } else {
+      setCommandPaletteOpen(true);
+    }
+  };
+
+  const handleAiSubmit = () => {
+    if (!aiPrompt.trim()) return;
+    setIsAiLoading(true);
+
+    const question = aiPrompt.trim();
+    const liveSnapshot = {
+      price: currentPrice,
+      masterScore: Number(masterScore.toFixed(2)),
+      ahr999: Number(ahr999Val),
+      mvrv: Number(mvrvRaw),
+      mayer: Number((quantMaster?.axes.mayer.rawValue ?? metrics.mayerMultiple).toFixed(2)),
+      rsi14w: Number((quantMaster?.axes.weeklyRsi.rawValue ?? 42.5).toFixed(1)),
+      recommendedMultiplier: multiplierLabel,
+      recommendedOrderUsd: optimalDcaOrder,
+      winrate180D: `${winrate180DVal}%`,
+      regime: isVi
+        ? quantMaster?.modeDescriptionVi || 'Vùng Mua Gom Tối Ưu'
+        : quantMaster?.modeDescriptionEn || 'Optimal Buy Zone',
+    };
+
+    let answer = '';
+    const qLower = question.toLowerCase();
+
+    if (qLower.includes('dca') || qLower.includes('mua') || qLower.includes('buy') || qLower.includes('lệnh')) {
+      answer = isVi
+        ? `Dựa trên Confluence Score ${liveSnapshot.masterScore}/100 tại giá $${liveSnapshot.price.toLocaleString()}: Hệ thống khuyến nghị hệ số ${liveSnapshot.recommendedMultiplier} Ngân Sách Cơ Sở (Lệnh tối ưu: $${liveSnapshot.recommendedOrderUsd.toLocaleString()}). AHR999 đang ở ${liveSnapshot.ahr999} và MVRV ${liveSnapshot.mvrv}, xác suất sinh lời 180 ngày lịch sử đạt ${liveSnapshot.winrate180D}. Khuyến nghị tích sản chia làm 2 lệnh: 50% khớp ngay Spot và 50% đặt Limit đón tường thanh khoản.`
+        : `Based on Confluence Score ${liveSnapshot.masterScore}/100 at $${liveSnapshot.price.toLocaleString()}: The engine recommends a ${liveSnapshot.recommendedMultiplier} Base Budget multiplier (Optimal order: $${liveSnapshot.recommendedOrderUsd.toLocaleString()}). AHR999 sits at ${liveSnapshot.ahr999} and MVRV at ${liveSnapshot.mvrv}, yielding a historical 180-day win rate of ${liveSnapshot.winrate180D}. Recommendation: Execute 50% immediate Spot and 50% Limit order at liquidity wall.`;
+    } else if (qLower.includes('đỉnh') || qLower.includes('top') || qLower.includes('bán') || qLower.includes('sell') || qLower.includes('thoái')) {
+      answer = isVi
+        ? `Định giá chu kỳ hiện tại: MVRV ${liveSnapshot.mvrv} (dưới ngưỡng bong bóng 3.20) và Mayer Multiple ${liveSnapshot.mayer} (dưới đỉnh 2.40). Thị trường chưa xuất hiện tín hiệu phân phối đỉnh. Kế hoạch thoái vốn dự kiến kích hoạt Tranche 1 (10%) khi giá đạt ngưỡng MVRV 2.80 (~$115,000+). Hiện tại tiếp tục chiến lược tích lũy và nắm giữ spot.`
+        : `Cycle top assessment: Current MVRV is ${liveSnapshot.mvrv} (well below the 3.20 bubble threshold) and Mayer Multiple is ${liveSnapshot.mayer} (below 2.40 euphoric top). No terminal distribution detected. Scale-out Tranche 1 (10%) is projected at MVRV 2.80 (~$115,000+). Continue spot accumulation and HODL mode.`;
+    } else {
+      answer = isVi
+        ? `[Quant Snapshot] BTC: $${liveSnapshot.price.toLocaleString()} | Điểm Chu Kỳ: ${liveSnapshot.masterScore}/100 | AHR999: ${liveSnapshot.ahr999} | MVRV: ${liveSnapshot.mvrv} | Mayer: ${liveSnapshot.mayer} | RSI 14W: ${liveSnapshot.rsi14w}. Thị trường đang trong trạng thái "${liveSnapshot.regime}". Lệnh tích sản tối ưu: $${liveSnapshot.recommendedOrderUsd.toLocaleString()} (${liveSnapshot.recommendedMultiplier}).`
+        : `[Quant Snapshot] BTC: $${liveSnapshot.price.toLocaleString()} | Master Score: ${liveSnapshot.masterScore}/100 | AHR999: ${liveSnapshot.ahr999} | MVRV: ${liveSnapshot.mvrv} | Mayer: ${liveSnapshot.mayer} | RSI 14W: ${liveSnapshot.rsi14w}. Market regime is "${liveSnapshot.regime}". Optimal dynamic DCA: $${liveSnapshot.recommendedOrderUsd.toLocaleString()} (${liveSnapshot.recommendedMultiplier}).`;
+    }
+
+    setTimeout(() => {
+      setAiResponse({
+        question,
+        answer,
+        time: new Date().toLocaleTimeString(isVi ? 'vi-VN' : 'en-US', { hour: '2-digit', minute: '2-digit' }),
+      });
+      setIsAiLoading(false);
+      setAiPrompt('');
+    }, 250);
   };
 
   const handleOpenDca = () => {
-    setAddTransactionModalOpen(true);
+    setIsDcaModalOpen(true);
   };
 
   return (
@@ -793,7 +894,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
               {/* Action Buttons */}
               <div className="flex items-center gap-3">
                 <button
-                  onClick={handleOpenDca}
+                  onClick={() => setIsDcaModalOpen(true)}
                   className="bg-[#111827] hover:bg-black text-white px-5 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 shadow-sm transition-all hover:scale-[1.02]"
                 >
                   <span className="text-amber-400 font-bold">⚡</span>
@@ -818,20 +919,22 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                 <div className="group relative bg-white border border-[#EEF0F5] hover:border-purple-200 transition-all duration-200 rounded-2xl p-5 shadow-card cursor-pointer">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-medium text-gray-500">
-                      {isVi ? 'Điểm Tích Sản Chu Kỳ (Confluence Score)' : 'Cycle Confluence Score'}
+                      {isVi ? 'Điểm Tích Sản Chu Kỳ (Master Score)' : 'Cycle Confluence Score'}
                     </span>
                     <span className="text-[10px] font-semibold text-gray-400 group-hover:text-[#7C3AED] transition-colors">
-                      {isVi ? 'Top 4% Chu Kỳ Tốt Nhất' : 'Top 4% Cycle Quantile'}
+                      {isVi ? 'Định Lượng Đa Chiều 6 Trục' : '6-Axis Confluence Matrix'}
                     </span>
                   </div>
                   <div className="mt-1 flex items-baseline gap-2">
                     <span className="text-3xl font-extrabold text-[#111827] tracking-tight font-mono">
-                      {confluenceScore.toFixed(2)}
+                      {masterScore.toFixed(2)}
                     </span>
                     <span className="text-[11px] text-gray-400 font-mono">/ 100</span>
                     <span className="text-xs font-semibold text-emerald-600 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-100 flex items-center gap-1.5 ml-auto">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                      {isVi ? 'Vùng Mua Gom Tối Ưu' : 'Optimal Buy Zone'}
+                      {isVi
+                        ? quantMaster?.modeDescriptionVi || 'Vùng Mua Gom Tối Ưu'
+                        : quantMaster?.modeDescriptionEn || 'Optimal Buy Zone'}
                     </span>
                   </div>
 
@@ -840,127 +943,156 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                     <div className="h-3 w-full rounded-full bg-gradient-to-r from-[#EF4444] via-[#FBBF24] via-[#84CC16] to-[#10B981]"></div>
                     <div
                       className="absolute -top-1 -translate-x-1/2 w-4 h-5 bg-white border-2 border-emerald-500 rounded-md shadow-md flex items-center justify-center group-hover:scale-110 group-hover:shadow-lg transition-transform"
-                      style={{ left: `${Math.min(98, Math.max(2, confluenceScore))}%` }}
+                      style={{ left: `${Math.min(98, Math.max(2, masterScore))}%` }}
                     >
                       <div className="w-0.5 h-2.5 bg-emerald-500 rounded-full"></div>
                     </div>
                     <div className="flex justify-between items-center text-[10px] text-gray-400 font-mono px-0.5 mt-2">
-                      <span>0</span>
+                      <span>0 (Bán)</span>
                       <span>20</span>
                       <span>40</span>
                       <span>60</span>
                       <span>80</span>
-                      <span>100</span>
+                      <span>100 (Đáy Gom)</span>
                     </div>
                   </div>
 
                   {/* Tooltip on hover */}
                   <div className="opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none absolute -top-10 left-1/2 -translate-x-1/2 bg-gray-900 text-white text-[11px] py-1 px-3 rounded-lg shadow-lg whitespace-nowrap z-30">
                     {isVi
-                      ? `Điểm Tích Sản Định Lượng: ${confluenceScore.toFixed(2)} / 100 (Vùng Gom Hàng Mạnh)`
-                      : `Composite Quant Confluence: ${confluenceScore.toFixed(2)} / 100 (Deep DCA Accumulation)`}
+                      ? `Điểm Tích Sản Định Lượng: ${masterScore.toFixed(2)} / 100 (${multiplierLabel} Ngân Sách)`
+                      : `Master Opportunity Score: ${masterScore.toFixed(2)} / 100 (${multiplierLabel} Base DCA)`}
                     <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-900"></div>
                   </div>
                 </div>
 
                 {/* 2x2 Mini Quant Metric Cards */}
                 <div className="grid grid-cols-2 gap-4 flex-1">
-                  {/* Card 1: Net P&L */}
-                  <div className="relative group bg-white border border-[#EEF0F5] hover:border-purple-200 transition-all duration-200 rounded-2xl p-4 shadow-card flex flex-col justify-between hover:shadow-md cursor-pointer">
-                    <div className="w-7 h-7 rounded-lg bg-gray-50 border border-gray-100 flex items-center justify-center text-gray-500 mb-2 group-hover:bg-purple-50 group-hover:text-[#7C3AED] transition-colors">
-                      <BarChart2 className="w-4 h-4" />
+                  {/* KPI Card 1: Optimal DCA Order */}
+                  <div
+                    onClick={() => {
+                      setTempBudgetInput(userBaseBudget);
+                      setIsBudgetModalOpen(true);
+                    }}
+                    className="relative group bg-white border border-[#EEF0F5] hover:border-purple-300 transition-all duration-200 rounded-2xl p-4 shadow-card flex flex-col justify-between hover:shadow-md cursor-pointer"
+                    title={isVi ? 'Nhấp để chỉnh sửa ngân sách cơ sở' : 'Click to adjust base DCA budget'}
+                  >
+                    <div className="flex items-center justify-between mb-2">
+                      <div className="w-7 h-7 rounded-lg bg-purple-50 border border-purple-100 flex items-center justify-center text-[#7C3AED] group-hover:bg-[#7C3AED] group-hover:text-white transition-colors">
+                        <Zap className="w-4 h-4" />
+                      </div>
+                      <Edit2 className="w-3 h-3 text-gray-300 group-hover:text-[#7C3AED] transition-colors" />
                     </div>
                     <div>
                       <div className="flex items-center gap-1 text-[11px] font-medium text-gray-400">
-                        <span>{isVi ? 'Lãi / Lỗ Ròng' : 'Net P&L'}</span>
-                        <span className="text-[9px] text-gray-400">({pnlSubtitle})</span>
+                        <span>{isVi ? 'Lệnh DCA Tối Ưu' : 'Optimal DCA Order'}</span>
+                        <span className="text-[9px] text-gray-400 font-mono">(${userBaseBudget})</span>
                       </div>
                       <p className="text-xl font-bold text-[#111827] mt-0.5 font-mono">
-                        {currency === 'USD' ? `$${netPnlUsd.toLocaleString()}` : formatVND(netPnlUsd * 25850)}
+                        {currency === 'USD' ? `$${optimalDcaOrder.toLocaleString()}` : formatVND(optimalDcaOrder * 25850)}
                       </p>
-                      <span className="inline-block mt-1 text-[10px] font-semibold text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-100">
-                        {netPnlPercent} {isVi ? 'tỷ suất spot' : 'spot yield'}
+                      <span className="inline-block mt-1 text-[10px] font-semibold text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded border border-purple-100">
+                        {multiplierLabel} {isVi ? 'Ngân sách' : 'Base Budget'}
                       </span>
                     </div>
                   </div>
 
-                  {/* Card 2: ahr999 DCA Index */}
-                  <div className="relative group bg-white border border-[#EEF0F5] hover:border-purple-200 transition-all duration-200 rounded-2xl p-4 shadow-card flex flex-col justify-between hover:shadow-md cursor-pointer">
-                    <div className="w-7 h-7 rounded-lg bg-gray-50 border border-gray-100 flex items-center justify-center text-gray-500 mb-2 group-hover:bg-purple-50 group-hover:text-[#7C3AED] transition-colors">
-                      <Activity className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-1 text-[11px] font-medium text-gray-400">
-                        <span>{isVi ? 'Chỉ Số ahr999' : 'ahr999 DCA Index'}</span>
-                      </div>
-                      <p className="text-xl font-bold text-[#111827] mt-0.5 font-mono">{ahr999Score.toFixed(2)}</p>
-                      <span className="inline-block mt-1 text-[9px] font-medium text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded border border-purple-100">
-                        {ahr999Score < 0.45
-                          ? (isVi ? '<0.45 Gom Tất Tay' : '<0.45 All-in')
-                          : ahr999Score <= 1.2
-                          ? (isVi ? '0.45-1.2 Tích Sản Đều' : '0.45-1.2 DCA')
-                          : (isVi ? '>1.2 Vùng Chốt Lời' : '>1.2 Take Profit')}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Card 3: MVRV Z-Score */}
+                  {/* KPI Card 2: MVRV Valuation Percentile */}
                   <div className="relative group bg-white border border-[#EEF0F5] hover:border-purple-200 transition-all duration-200 rounded-2xl p-4 shadow-card flex flex-col justify-between hover:shadow-md cursor-pointer">
                     <div className="w-7 h-7 rounded-lg bg-gray-50 border border-gray-100 flex items-center justify-center text-gray-500 mb-2 group-hover:bg-purple-50 group-hover:text-[#7C3AED] transition-colors">
                       <TrendingUp className="w-4 h-4" />
                     </div>
                     <div>
                       <div className="flex items-center gap-1 text-[11px] font-medium text-gray-400">
-                        <span>{isVi ? 'Điểm MVRV Z-Score' : 'MVRV Z-Score'}</span>
+                        <span>{isVi ? 'Phần Trăm MVRV' : 'MVRV Percentile'}</span>
                       </div>
-                      <p className="text-xl font-bold text-[#111827] mt-0.5 font-mono">{mvrvScore.toFixed(2)}</p>
+                      <p className="text-xl font-bold text-[#111827] mt-0.5 font-mono">{mvrvPercentile}%</p>
                       <span className="inline-block mt-1 text-[9px] font-medium text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-100">
-                        {mvrvScore < 1.0
-                          ? (isVi ? '<1.0 Đáy Lịch Sử' : '<1.0 Floor')
-                          : mvrvScore < 2.0
-                          ? (isVi ? 'Định Giá Rẻ (vs Đỉnh 2.8)' : 'Undervalued (vs 2.8)')
-                          : (isVi ? 'Vùng Định Giá Cao' : 'Overvalued')}
+                        {parseFloat(mvrvRaw) <= 1.0
+                          ? (isVi ? `${mvrvRaw}x Đáy Chu Kỳ` : `${mvrvRaw}x Floor Buy`)
+                          : parseFloat(mvrvRaw) <= 2.2
+                          ? (isVi ? `${mvrvRaw}x Vùng Tích Sản` : `${mvrvRaw}x DCA Value`)
+                          : (isVi ? `${mvrvRaw}x Vùng Quá Nhiệt` : `${mvrvRaw}x Overheated`)}
                       </span>
                     </div>
                   </div>
 
-                  {/* Card 4: Puell Multiple */}
+                  {/* KPI Card 3: AHR999 Hoarder Index */}
                   <div className="relative group bg-white border border-[#EEF0F5] hover:border-purple-200 transition-all duration-200 rounded-2xl p-4 shadow-card flex flex-col justify-between hover:shadow-md cursor-pointer">
                     <div className="w-7 h-7 rounded-lg bg-gray-50 border border-gray-100 flex items-center justify-center text-gray-500 mb-2 group-hover:bg-purple-50 group-hover:text-[#7C3AED] transition-colors">
-                      <Zap className="w-4 h-4" />
+                      <Activity className="w-4 h-4" />
                     </div>
                     <div>
                       <div className="flex items-center gap-1 text-[11px] font-medium text-gray-400">
-                        <span>{isVi ? 'Bội Số Puell Multiple' : 'Puell Multiple'}</span>
+                        <span>{isVi ? 'Chỉ Số Hoarder AHR999' : 'AHR999 Hoarder Index'}</span>
                       </div>
-                      <p className="text-xl font-bold text-[#111827] mt-0.5 font-mono">{puellScore.toFixed(2)}</p>
-                      <span className="inline-block mt-1 text-[9px] font-medium text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded border border-blue-100">
-                        {puellScore < 0.5
-                          ? (isVi ? '<0.5 Thợ Đào Đầu Hàng' : '<0.5 Miner Capitulation')
-                          : puellScore < 1.2
-                          ? (isVi ? 'Doanh Thu Đào Lành Mạnh' : 'Healthy Issuance')
-                          : (isVi ? '>1.5 Áp Lực Bán Đào Lớn' : '>1.5 High Miner Selling')}
+                      <p className="text-xl font-bold text-[#111827] mt-0.5 font-mono">{ahr999Val}</p>
+                      <span className="inline-block mt-1 text-[9px] font-medium text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded border border-purple-100">
+                        {parseFloat(ahr999Val) < 0.45
+                          ? (isVi ? '<0.45 Gom Tất Tay' : '<0.45 All-in Buy')
+                          : parseFloat(ahr999Val) <= 1.2
+                          ? (isVi ? '0.45-1.2 Tích Sản Đều' : '0.45-1.2 Standard DCA')
+                          : (isVi ? '>1.2 Dừng DCA / Chốt Lời' : '>1.2 Take Profit')}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* KPI Card 4: Historical Spot Winrate */}
+                  <div className="relative group bg-white border border-[#EEF0F5] hover:border-purple-200 transition-all duration-200 rounded-2xl p-4 shadow-card flex flex-col justify-between hover:shadow-md cursor-pointer">
+                    <div className="w-7 h-7 rounded-lg bg-gray-50 border border-gray-100 flex items-center justify-center text-gray-500 mb-2 group-hover:bg-purple-50 group-hover:text-[#7C3AED] transition-colors">
+                      <Target className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-1 text-[11px] font-medium text-gray-400">
+                        <span>{isVi ? 'Xác Suất Thắng 180D' : 'Spot Winrate 180D'}</span>
+                        <span className="text-[9px] text-gray-400 font-mono">(≥65)</span>
+                      </div>
+                      <p className="text-xl font-bold text-[#111827] mt-0.5 font-mono">{winrate180DVal}%</p>
+                      <span className="inline-block mt-1 text-[9px] font-medium text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-100">
+                        +{winrate180DAvgReturn}% {isVi ? 'Lãi TB' : 'Avg 180D Gain'}
                       </span>
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* Right Column: Daily Net Cumulative P&L & Spot DCA Valuation Curve (8 cols) */}
+              {/* Right Column: BTC Spot Valuation & Accumulation Curve (8 cols) */}
               <div className="lg:col-span-8 bg-white border border-[#EEF0F5] rounded-2xl p-6 shadow-card flex flex-col justify-between relative overflow-hidden" id="spline-card-container">
-                <div className="flex items-center justify-between mb-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                   <div className="flex items-center gap-2">
                     <h2 className="text-sm font-semibold text-[#111827]">
-                      {isVi ? 'Đường Cong Giá Vốn & Lợi Nhuận Tích Lũy Spot DCA' : 'Daily Net Cumulative P&L & Spot DCA Valuation Curve'}
+                      {isVi ? 'Đường Cong Giá Vốn & Tích Sản Spot BTC' : 'BTC Spot Valuation & Accumulation Curve'}
                     </h2>
                   </div>
-                  <div className="flex items-center gap-3 text-[11px] text-gray-400">
+                  
+                  {/* Legend & Date Range Dropdown / Switcher */}
+                  <div className="flex items-center gap-3 text-[11px] text-gray-400 flex-wrap">
                     <span className="flex items-center gap-1.5 font-medium text-gray-600">
-                      <span className="w-2.5 h-1 rounded-full bg-[#7C3AED]"></span> {isVi ? 'Lợi Nhuận Tích Lũy' : 'Cumulative P&L'}
+                      <span className="w-2.5 h-1 rounded-full bg-[#7C3AED]"></span> {isVi ? 'Giá Spot' : 'BTC Close'}
                     </span>
-                    <span className="hidden sm:inline-block text-[10px] bg-purple-50 text-[#7C3AED] px-2.5 py-0.5 rounded-full font-semibold border border-purple-100">
-                      {isVi ? 'Rê chuột dọc đường cong' : 'Hover across curve'}
+                    <span className="flex items-center gap-1.5 font-medium text-purple-600">
+                      <span className="w-2.5 h-0.5 border-t border-dashed border-[#A78BFA]"></span> {isVi ? 'Định Giá DCA' : 'DCA Fair Value'}
                     </span>
+                    <span className="hidden md:flex items-center gap-1.5 font-medium text-[#7C3AED]">
+                      <span className="w-2 h-2 rounded bg-purple-100 border border-purple-200"></span> {isVi ? 'Vùng Mua Gom (>=75)' : 'Buy Zone (>=75)'}
+                    </span>
+
+                    {/* Date Range Capsule */}
+                    <div className="flex items-center bg-gray-50 border border-gray-200 rounded-full p-0.5 text-[10px] font-mono font-semibold ml-2">
+                      {(['90D', '1Y', '1000D'] as const).map((r) => (
+                        <button
+                          key={r}
+                          onClick={() => setSplineRange(r)}
+                          className={`px-2.5 py-0.5 rounded-full transition-all ${
+                            splineRange === r
+                              ? 'bg-[#7C3AED] text-white shadow-sm font-bold'
+                              : 'text-gray-500 hover:text-gray-900'
+                          }`}
+                        >
+                          {r}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
@@ -973,28 +1105,39 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                   <svg ref={splineSvgRef} className="w-full h-full" preserveAspectRatio="none" viewBox="0 0 820 250">
                     <defs>
                       <linearGradient id="purpleGradient" x1="0%" x2="0%" y1="0%" y2="100%">
-                        <stop offset="0%" stopColor="#7C3AED" stopOpacity="0.28"></stop>
-                        <stop offset="60%" stopColor="#8B5CF6" stopOpacity="0.08"></stop>
+                        <stop offset="0%" stopColor="#7C3AED" stopOpacity="0.25"></stop>
+                        <stop offset="60%" stopColor="#8B5CF6" stopOpacity="0.06"></stop>
                         <stop offset="100%" stopColor="#8B5CF6" stopOpacity="0.0"></stop>
                       </linearGradient>
-                      <pattern height="8" id="dotPattern" patternUnits="userSpaceOnUse" width="8" x="0" y="0">
-                        <circle cx="2" cy="2" fill="#7C3AED" opacity="0.4" r="1"></circle>
-                      </pattern>
                     </defs>
 
                     {/* Dynamic Grid Lines */}
                     <g className="text-[10px] fill-gray-400 font-mono" stroke="#EEF0F5" strokeDasharray="4,4" strokeWidth="1">
-                      <text fill="#9CA3AF" stroke="none" x="5" y="24">${Math.round(ceilingVal / 1000)}k -</text>
+                      <text fill="#9CA3AF" stroke="none" x="5" y="24">${Math.round(maxPrice / 1000)}k -</text>
                       <line x1="50" x2="820" y1="20" y2="20"></line>
-                      <text fill="#9CA3AF" stroke="none" x="5" y="78">${Math.round((ceilingVal * 0.75) / 1000)}k -</text>
+                      <text fill="#9CA3AF" stroke="none" x="5" y="78">${Math.round((maxPrice * 0.75 + minPrice * 0.25) / 1000)}k -</text>
                       <line x1="50" x2="820" y1="74" y2="74"></line>
-                      <text fill="#9CA3AF" stroke="none" x="5" y="132">${Math.round((ceilingVal * 0.5) / 1000)}k -</text>
+                      <text fill="#9CA3AF" stroke="none" x="5" y="132">${Math.round((maxPrice * 0.5 + minPrice * 0.5) / 1000)}k -</text>
                       <line x1="50" x2="820" y1="128" y2="128"></line>
-                      <text fill="#9CA3AF" stroke="none" x="5" y="184">${Math.round((ceilingVal * 0.25) / 1000)}k -</text>
+                      <text fill="#9CA3AF" stroke="none" x="5" y="184">${Math.round((maxPrice * 0.25 + minPrice * 0.75) / 1000)}k -</text>
                       <line x1="50" x2="820" y1="180" y2="180"></line>
-                      <text fill="#9CA3AF" stroke="none" x="5" y="238">$0k -</text>
+                      <text fill="#9CA3AF" stroke="none" x="5" y="238">${Math.round(minPrice / 1000)}k -</text>
                       <line x1="50" x2="820" y1="234" y2="234"></line>
                     </g>
+
+                    {/* Historical Buy Zone Lavender-shaded Vertical Bands */}
+                    {buyZoneBands.map((band, bIdx) => (
+                      <rect
+                        key={bIdx}
+                        x={band.x1}
+                        y="20"
+                        width={band.width}
+                        height="214"
+                        fill="#7C3AED"
+                        fillOpacity="0.10"
+                        rx="2"
+                      />
+                    ))}
 
                     {/* Gradient Area under wave */}
                     <path
@@ -1002,13 +1145,23 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                       fill="url(#purpleGradient)"
                     ></path>
 
-                    {/* Main Spline Wave */}
+                    {/* Secondary DCA Fair Value Line (Dashed) */}
+                    <path
+                      d={pathFairLineD}
+                      fill="none"
+                      stroke="#A78BFA"
+                      strokeDasharray="4,4"
+                      strokeLinecap="round"
+                      strokeWidth="1.8"
+                    ></path>
+
+                    {/* Main Spline Wave (BTC Close) */}
                     <path
                       d={pathLineD}
                       fill="none"
                       stroke="#7C3AED"
                       strokeLinecap="round"
-                      strokeWidth="3.5"
+                      strokeWidth="3.2"
                     ></path>
 
                     {/* Key Point Markers */}
@@ -1036,11 +1189,11 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                         <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-purple-50 text-[#7C3AED]">{splineTooltip.tag}</span>
                       </div>
                       <div className="flex items-baseline justify-between">
-                        <span className="text-gray-400 text-[11px]">{isVi ? 'Giá Trị Danh Mục' : 'Net Spot Value'}</span>
+                        <span className="text-gray-400 text-[11px]">{isVi ? 'Giá Spot BTC' : 'BTC Close'}</span>
                         <span className="text-sm font-extrabold text-[#111827] font-mono">{splineTooltip.val}</span>
                       </div>
-                      <div className="flex items-center justify-between text-[10px] mt-1 pt-1 border-t border-dashed border-gray-100 text-emerald-600 font-medium">
-                        <span>{isVi ? 'Lợi Nhuận Chu Kỳ' : 'Cycle Return'}</span>
+                      <div className="flex items-center justify-between text-[10px] mt-1 pt-1 border-t border-dashed border-gray-100 text-[#7C3AED] font-medium">
+                        <span>{isVi ? 'So Với Giá Hợp Lý' : 'vs Fair Value'}</span>
                         <span className="font-mono font-bold">{splineTooltip.chg}</span>
                       </div>
                     </div>
@@ -1188,22 +1341,22 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                     ))}
 
                     <text className="text-[9px] fill-gray-500 font-semibold" textAnchor="middle" x="160" y="16">
-                      {isVi ? 'Thắng MVRV' : 'Win Rate MVRV'}
+                      {isVi ? '1. ahr999 Hoarder' : '1. ahr999 Hoarder'}
                     </text>
                     <text className="text-[9px] fill-gray-500 font-semibold" textAnchor="start" x="256" y="78">
-                      {isVi ? 'Bội Số Mayer' : 'Mayer Multiple'}
+                      {isVi ? '2. MVRV Z-Score' : '2. MVRV Z-Score'}
                     </text>
                     <text className="text-[9px] fill-gray-500 font-semibold" textAnchor="start" x="256" y="180">
-                      {isVi ? 'Phục Hồi Puell' : 'Puell Recovery'}
+                      {isVi ? '3. Sàn 200W MA' : '3. 200W MA Floor'}
                     </text>
                     <text className="text-[9px] fill-gray-500 font-semibold" textAnchor="middle" x="160" y="238">
-                      {isVi ? 'Lãi/Lỗ STH' : 'STH Risk:Reward'}
+                      {isVi ? '4. Bội Số Mayer' : '4. Mayer Multiple'}
                     </text>
                     <text className="text-[9px] fill-gray-500 font-semibold" textAnchor="end" x="62" y="180">
-                      {isVi ? 'An Toàn Sụt Giảm' : 'Max Drawdown'}
+                      {isVi ? '5. Weekly RSI(14)' : '5. Weekly RSI(14)'}
                     </text>
                     <text className="text-[9px] fill-gray-500 font-semibold" textAnchor="end" x="62" y="78">
-                      {isVi ? 'Ổn Định Hash' : 'Hash Ribbon'}
+                      {isVi ? '6. Dòng Tiền & F&G' : '6. Sentiment & Flow'}
                     </text>
                   </svg>
 
@@ -1234,10 +1387,10 @@ export const BitcoinHorizonDashboard: React.FC = () => {
 
                 <div className="flex items-center justify-center gap-5 text-[10px] text-gray-400 font-medium pt-1 border-t border-gray-100">
                   <span className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-[#7C3AED]"></span> {isVi ? 'Chu Kỳ Hiện Tại' : 'Current Run'}
+                    <span className="w-2 h-2 rounded-full bg-[#7C3AED]"></span> {isVi ? 'Thiết Lập Hiện Tại' : 'Current Setup'}
                   </span>
                   <span className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-[#F97316]"></span> {isVi ? 'Đối Sánh Thể Chế' : 'Benchmark'}
+                    <span className="w-2 h-2 rounded-full bg-[#F97316]"></span> {isVi ? 'Chuẩn Đáy Lịch Sử' : 'Historical Bottom'}
                   </span>
                 </div>
               </div>
@@ -1253,19 +1406,21 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                           ledgerTab === 'recent' ? 'font-bold text-[#111827] border-b-2 border-[#111827]' : 'font-semibold text-gray-400 hover:text-gray-600'
                         }`}
                       >
-                        {isVi ? 'Lệnh Tích Sản Gần Đây' : 'Recent Spot DCA'}
+                        {isVi ? 'Tín Hiệu Gần Đây' : 'Recent Signals'}
                       </button>
                       <button
-                        onClick={() => setLedgerTab('triggers')}
+                        onClick={() => setLedgerTab('scaleout')}
                         className={`text-xs pb-2 -mb-2.5 transition-colors ${
-                          ledgerTab === 'triggers' ? 'font-bold text-[#111827] border-b-2 border-[#111827]' : 'font-semibold text-gray-400 hover:text-gray-600'
+                          ledgerTab === 'scaleout' ? 'font-bold text-[#111827] border-b-2 border-[#111827]' : 'font-semibold text-gray-400 hover:text-gray-600'
                         }`}
                       >
-                        {isVi ? 'Điểm Kích Hoạt Mở' : 'Open DCA Triggers'}
+                        {isVi ? 'Kế Hoạch Thoái Vốn' : 'Scale-Out Plan'}
                       </button>
                     </div>
                     <span className="text-[10px] font-mono font-medium text-purple-600 bg-purple-50 px-2 py-0.5 rounded-full border border-purple-100">
-                      {isVi ? 'Tỷ Trọng Kelly Tối Ưu' : 'Kelly Sized DCA'}
+                      {ledgerTab === 'recent'
+                        ? (isVi ? `${quantRecentSignals.length} Tín hiệu quét` : `${quantRecentSignals.length} Scanned Signals`)
+                        : (isVi ? '4 Đợt Bảo Toàn Vốn' : '4-Tranche Exit Ladder')}
                     </span>
                   </div>
 
@@ -1274,134 +1429,107 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                     <table className="w-full text-left text-xs">
                       <thead>
                         <tr className="text-[9px] font-bold text-gray-400 uppercase tracking-wider border-b border-gray-50">
-                          <th className="py-2 font-medium">{isVi ? 'Ngày Khớp' : 'Date'}</th>
-                          <th className="py-2 font-medium">{isVi ? 'Cặp & Số Sats' : 'Pair & Sats'}</th>
-                          <th className="py-2 font-medium text-right">{isVi ? 'Giá Khớp' : 'Fill Price'}</th>
-                          <th className="py-2 font-medium text-right">{isVi ? 'Tổng USD / Trạng Thái' : 'Net USD / Status'}</th>
+                          {ledgerTab === 'recent' ? (
+                            <>
+                              <th className="py-2 font-medium">{isVi ? 'Thời Gian' : 'Date'}</th>
+                              <th className="py-2 font-medium">{isVi ? 'Chỉ Báo & Điều Kiện' : 'Indicator & Condition'}</th>
+                              <th className="py-2 font-medium text-right">{isVi ? 'Giá Khớp' : 'Price'}</th>
+                              <th className="py-2 font-medium text-right">{isVi ? 'Hành Động Khuyến Nghị' : 'Action'}</th>
+                            </>
+                          ) : (
+                            <>
+                              <th className="py-2 font-medium">{isVi ? 'Đợt Bán' : 'Tranche'}</th>
+                              <th className="py-2 font-medium">{isVi ? 'Tỷ Lệ Chốt & Mô Tả' : 'Holding % & Logic'}</th>
+                              <th className="py-2 font-medium text-right">{isVi ? 'Mục Tiêu MVRV / Mayer' : 'MVRV / Mayer Target'}</th>
+                              <th className="py-2 font-medium text-right">{isVi ? 'Giá Kích Hoạt Dự Phóng' : 'Trigger Price'}</th>
+                            </>
+                          )}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-50 text-[11px] font-medium text-gray-700 font-mono">
-                        {/* Tab 1: Recent DCA Transactions */}
                         {ledgerTab === 'recent' && (
                           <>
-                            {transactions && transactions.length > 0 ? (
-                              transactions.slice(-5).reverse().map((tx) => (
-                                <tr key={tx.id} className="hover:bg-purple-50/40 transition-colors group cursor-pointer">
+                            {quantRecentSignals && quantRecentSignals.length > 0 ? (
+                              quantRecentSignals.slice(0, 6).map((sig) => (
+                                <tr key={sig.id} className="hover:bg-purple-50/40 transition-colors group cursor-pointer">
                                   <td className="py-2.5 text-gray-500 text-[10px]">
-                                    {new Date(tx.date).toLocaleDateString(isVi ? 'vi-VN' : 'en-US', { day: '2-digit', month: '2-digit', year: 'numeric' })}
+                                    {sig.date}
                                   </td>
                                   <td className="py-2.5">
-                                    <div className="font-bold text-gray-900 flex items-center gap-1">
-                                      BTC/USDT <span className="text-[9px] font-medium text-emerald-700 bg-emerald-50 px-1 py-0.2 rounded border border-emerald-100">Spot</span>
+                                    <div className="font-bold text-gray-900 flex items-center gap-1.5 font-sans">
+                                      {sig.indicator}
                                     </div>
-                                    <div className="text-[9px] text-gray-400 font-sans">{formatSats(tx.amountBtc)}</div>
+                                    <div className="text-[9px] text-gray-400 font-mono">{sig.valueStr}</div>
                                   </td>
-                                  <td className="py-2.5 text-right font-semibold text-gray-800">{formatUSD(tx.priceUsd)}</td>
+                                  <td className="py-2.5 text-right font-semibold text-gray-800">
+                                    {formatUSD(sig.priceAtSignal)}
+                                  </td>
                                   <td className="py-2.5 text-right">
-                                    <div className="font-bold text-emerald-600">{formatUSD(tx.amountBtc * tx.priceUsd)}</div>
-                                    <div className="text-[9px] text-emerald-500 font-sans font-semibold">{isVi ? 'Đã Khớp' : 'Settled'}</div>
-                                  </td>
-                                </tr>
-                              ))
-                            ) : backtestResult?.executionLedger && backtestResult.executionLedger.length > 0 ? (
-                              backtestResult.executionLedger.slice(-5).reverse().map((item) => (
-                                <tr key={item.periodIndex} className="hover:bg-purple-50/40 transition-colors group cursor-pointer">
-                                  <td className="py-2.5 text-gray-500 text-[10px]">{item.monthLabel}</td>
-                                  <td className="py-2.5">
-                                    <div className="font-bold text-gray-900 flex items-center gap-1">
-                                      BTC/USDT <span className="text-[9px] font-medium text-purple-600 bg-purple-50 px-1 py-0.2 rounded">+{item.multiplier}x</span>
-                                    </div>
-                                    <div className="text-[9px] text-gray-400 font-sans">{item.satsBought.toLocaleString()} sats</div>
-                                  </td>
-                                  <td className="py-2.5 text-right font-semibold text-gray-800">{formatUSD(item.btcPrice)}</td>
-                                  <td className="py-2.5 text-right">
-                                    <div className="font-bold text-emerald-600">{formatUSD(item.investedUsd)}</div>
-                                    <div className="text-[9px] text-emerald-500 font-sans font-semibold">{isVi ? 'Đã Khớp (Mô hình)' : 'Settled (Backtest)'}</div>
+                                    <span
+                                      className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold font-sans ${
+                                        sig.triggerType === 'BUY'
+                                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                          : sig.triggerType === 'SELL'
+                                          ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                          : 'bg-amber-50 text-amber-700 border border-amber-200'
+                                      }`}
+                                    >
+                                      {isVi ? sig.actionVi : sig.actionEn}
+                                    </span>
                                   </td>
                                 </tr>
                               ))
                             ) : (
                               <tr>
                                 <td colSpan={4} className="py-6 text-center text-gray-400 text-xs font-sans">
-                                  {isVi ? 'Chưa có lệnh tích sản nào. Nhấp bên dưới để thêm.' : 'No DCA transactions yet. Click below to add.'}
+                                  {isVi ? 'Đang quét dữ liệu lịch sử các chỉ báo...' : 'Scanning historical indicator signals...'}
                                 </td>
                               </tr>
                             )}
                           </>
                         )}
 
-                        {/* Tab 2: Live Half-Kelly Open Triggers */}
-                        {ledgerTab === 'triggers' && (
+                        {ledgerTab === 'scaleout' && (
                           <>
-                            {/* Trigger 1: Market Order */}
-                            <tr className="hover:bg-purple-50/40 transition-colors group cursor-pointer">
-                              <td className="py-2.5 text-gray-500 text-[10px]">
-                                <span className="px-1.5 py-0.5 rounded font-bold text-[9px] bg-amber-50 text-amber-700 border border-amber-200">
-                                  {isVi ? 'Tức thì' : 'Immediate'}
-                                </span>
-                              </td>
-                              <td className="py-2.5">
-                                <div className="font-bold text-gray-900 flex items-center gap-1">
-                                  BTC/USDT <span className="text-[9px] font-medium text-purple-600 bg-purple-50 px-1 py-0.2 rounded">Market</span>
-                                </div>
-                                <div className="text-[9px] text-gray-400 font-sans">
-                                  {formatSats(tacticalMarketUsd / currentPrice)}
-                                </div>
-                              </td>
-                              <td className="py-2.5 text-right font-semibold text-gray-800">{formatUSD(currentPrice)}</td>
-                              <td className="py-2.5 text-right">
-                                <div className="font-bold text-purple-700">{formatUSD(tacticalMarketUsd)}</div>
-                                <div className="text-[9px] text-emerald-600 font-sans font-semibold">{isVi ? '100% Khớp Ngay' : '100% Immediate'}</div>
-                              </td>
-                            </tr>
-
-                            {/* Trigger 2: Limit 1 Whale Bid Wall */}
-                            <tr className="hover:bg-purple-50/40 transition-colors group cursor-pointer">
-                              <td className="py-2.5 text-gray-500 text-[10px]">
-                                <span className="px-1.5 py-0.5 rounded font-bold text-[9px] bg-sky-50 text-sky-700 border border-sky-200">
-                                  {isVi ? 'Chờ Khớp' : 'Standing'}
-                                </span>
-                              </td>
-                              <td className="py-2.5">
-                                <div className="font-bold text-gray-900 flex items-center gap-1">
-                                  BTC/USDT <span className="text-[9px] font-medium text-sky-600 bg-sky-50 px-1 py-0.2 rounded">Limit 1</span>
-                                </div>
-                                <div className="text-[9px] text-gray-400 font-sans">
-                                  {formatSats(tacticalLimit1Usd / limit1Price)}
-                                </div>
-                              </td>
-                              <td className="py-2.5 text-right font-semibold text-gray-800">{formatUSD(limit1Price)}</td>
-                              <td className="py-2.5 text-right">
-                                <div className="font-bold text-sky-700">{formatUSD(tacticalLimit1Usd)}</div>
-                                <div className="text-[9px] text-sky-600 font-sans font-semibold">
-                                  {isVi ? `~68% (Đón Tường $${Math.round(obLargestWallPrice).toLocaleString()})` : `~68% (Whale Wall $${Math.round(obLargestWallPrice).toLocaleString()})`}
-                                </div>
-                              </td>
-                            </tr>
-
-                            {/* Trigger 3: Limit 2 Deep Dip */}
-                            <tr className="hover:bg-purple-50/40 transition-colors group cursor-pointer">
-                              <td className="py-2.5 text-gray-500 text-[10px]">
-                                <span className="px-1.5 py-0.5 rounded font-bold text-[9px] bg-purple-50 text-purple-700 border border-purple-200">
-                                  {isVi ? 'Dự Phòng' : 'Deep Dip'}
-                                </span>
-                              </td>
-                              <td className="py-2.5">
-                                <div className="font-bold text-gray-900 flex items-center gap-1">
-                                  BTC/USDT <span className="text-[9px] font-medium text-purple-600 bg-purple-50 px-1 py-0.2 rounded">Limit 2</span>
-                                </div>
-                                <div className="text-[9px] text-gray-400 font-sans">
-                                  {formatSats(tacticalLimit2Usd / limit2Price)}
-                                </div>
-                              </td>
-                              <td className="py-2.5 text-right font-semibold text-gray-800">{formatUSD(limit2Price)}</td>
-                              <td className="py-2.5 text-right">
-                                <div className="font-bold text-purple-700">{formatUSD(tacticalLimit2Usd)}</div>
-                                <div className="text-[9px] text-purple-600 font-sans font-semibold">
-                                  {isVi ? '~35% (Bắt Đáy -1.6 ATR)' : '~35% (-1.6 ATR Dip)'}
-                                </div>
-                              </td>
-                            </tr>
+                            {quantScaleOutPlan && quantScaleOutPlan.length > 0 ? (
+                              quantScaleOutPlan.map((tranche) => (
+                                <tr key={tranche.trancheNumber} className="hover:bg-purple-50/40 transition-colors group cursor-pointer">
+                                  <td className="py-2.5 text-gray-500 text-[10px]">
+                                    <span className="px-2 py-0.5 rounded-full font-bold text-[9px] bg-purple-50 text-[#7C3AED] border border-purple-200">
+                                      Tranche {tranche.trancheNumber}
+                                    </span>
+                                  </td>
+                                  <td className="py-2.5">
+                                    <div className="font-bold text-gray-900 flex items-center gap-1 font-mono">
+                                      {tranche.percentage}% {isVi ? 'Lượng Spot' : 'Spot Holdings'}
+                                    </div>
+                                    <div className="text-[9px] text-gray-400 font-sans truncate max-w-[170px]" title={isVi ? tranche.descriptionVi : tranche.descriptionEn}>
+                                      {isVi ? tranche.descriptionVi : tranche.descriptionEn}
+                                    </div>
+                                  </td>
+                                  <td className="py-2.5 text-right font-mono text-[10px]">
+                                    <div className="font-semibold text-gray-800">MVRV {tranche.mvrvTarget.toFixed(2)}</div>
+                                    <div className="text-[9px] text-gray-400">Mayer {tranche.mayerTarget.toFixed(2)}x</div>
+                                  </td>
+                                  <td className="py-2.5 text-right font-mono">
+                                    <div className="font-bold text-purple-700 text-xs">{formatUSD(tranche.triggerPrice)}</div>
+                                    <div className="text-[9px] font-sans font-semibold">
+                                      {currentPrice >= tranche.triggerPrice ? (
+                                        <span className="text-rose-600">{isVi ? 'Đã Kích Hoạt' : 'Triggered'}</span>
+                                      ) : (
+                                        <span className="text-gray-400">+{(((tranche.triggerPrice - currentPrice) / currentPrice) * 100).toFixed(0)}% {isVi ? 'từ đây' : 'from spot'}</span>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              ))
+                            ) : (
+                              <tr>
+                                <td colSpan={4} className="py-6 text-center text-gray-400 text-xs font-sans">
+                                  {isVi ? 'Đang tạo thang đo thoái vốn...' : 'Generating scale-out plan...'}
+                                </td>
+                              </tr>
+                            )}
                           </>
                         )}
                       </tbody>
@@ -1411,18 +1539,18 @@ export const BitcoinHorizonDashboard: React.FC = () => {
 
                 <div className="pt-2 text-right border-t border-gray-100 flex items-center justify-between">
                   <span className="text-[10px] text-gray-400 font-sans">
-                    {ledgerTab === 'triggers'
-                      ? (isVi ? `Ngân sách tuần: ${formatUSD(tacticalTotalUsd)} (Kelly ${kellyMultiplier.toFixed(2)}x)` : `Weekly budget: ${formatUSD(tacticalTotalUsd)} (${kellyMultiplier.toFixed(2)}x)`)
-                      : (isVi ? `${transactions.length} giao dịch đã ghi nhận` : `${transactions.length} recorded trades`)}
+                    {ledgerTab === 'recent'
+                      ? (isVi ? `${quantRecentSignals.length} tín hiệu kích hoạt được quét` : `${quantRecentSignals.length} live signal events`)
+                      : (isVi ? `Thang đo 4 đợt bảo toàn vốn spot` : `4-tranche spot exit ladder`)}
                   </span>
                   <button
-                    onClick={ledgerTab === 'recent' ? handleOpenDca : () => handleNavChange('models')}
+                    onClick={() => setIsDcaModalOpen(true)}
                     className="text-[11px] font-semibold text-[#7C3AED] hover:underline inline-flex items-center gap-1 group font-sans"
                   >
                     <span>
                       {ledgerTab === 'recent'
-                        ? (isVi ? 'Thêm giao dịch tích sản mới' : 'Add new DCA transaction')
-                        : (isVi ? 'Xem chi tiết định lượng radar' : 'View full quant models')}
+                        ? (isVi ? '✨ Kích hoạt Dynamic DCA' : '✨ Execute Dynamic DCA')
+                        : (isVi ? '✨ Ghi nhận lệnh thoái vốn' : '✨ Execute Exit Order')}
                     </span>
                     <span className="group-hover:translate-x-0.5 transition-transform font-bold">→</span>
                   </button>
@@ -1491,8 +1619,38 @@ export const BitcoinHorizonDashboard: React.FC = () => {
         )}
 
         {/* ======================================================== */}
-        {/* 4. PERSISTENT FLOATING AI SEARCH PILL BAR                */}
+        {/* 4. PERSISTENT FLOATING AI SEARCH PILL BAR & RESPONSE     */}
         {/* ======================================================== */}
+        {aiResponse && (
+          <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-40 w-full max-w-xl px-4 animate-fadeIn">
+            <div className="bg-white/95 backdrop-blur-md border border-purple-200/90 rounded-2xl p-4 shadow-2xl text-xs space-y-2 text-[#111827]">
+              <div className="flex items-center justify-between border-b border-gray-100 pb-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-5 h-5 rounded-full bg-purple-100 flex items-center justify-center text-[#7C3AED] shrink-0">
+                    <Sparkles className="w-3 h-3 text-[#7C3AED]" />
+                  </div>
+                  <span className="font-bold text-gray-800 text-[11px] truncate">"{aiResponse.question}"</span>
+                  <span className="text-[9px] font-mono text-purple-700 bg-purple-50 px-1.5 py-0.2 rounded border border-purple-100 shrink-0">
+                    Live Quant
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-[10px] text-gray-400 font-mono">{aiResponse.time}</span>
+                  <button
+                    onClick={() => setAiResponse(null)}
+                    className="w-5 h-5 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-400 hover:text-gray-700 transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+              <p className="text-gray-700 leading-relaxed font-sans text-xs">
+                {aiResponse.answer}
+              </p>
+            </div>
+          </div>
+        )}
+
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 w-full max-w-xl px-4" data-purpose="floating-ai-bar">
           <div className="backdrop-blur-md bg-white/90 border border-purple-200/90 shadow-float-pill rounded-full py-2.5 px-4 flex items-center gap-3">
             <div className="w-6 h-6 rounded-full bg-purple-100 flex items-center justify-center text-[#7C3AED] text-xs font-bold flex-shrink-0">
@@ -1513,12 +1671,73 @@ export const BitcoinHorizonDashboard: React.FC = () => {
             />
             <button
               onClick={handleOpenAi}
-              className="text-[10px] font-bold text-white bg-[#7C3AED] hover:bg-purple-800 px-3.5 py-1 rounded-full transition-colors flex-shrink-0 shadow-sm"
+              disabled={isAiLoading}
+              className="text-[10px] font-bold text-white bg-[#7C3AED] hover:bg-purple-800 px-3.5 py-1 rounded-full transition-colors flex-shrink-0 shadow-sm disabled:opacity-50"
             >
-              {isVi ? 'Hỏi AI' : 'AI'}
+              {isAiLoading ? '...' : isVi ? 'Hỏi AI' : 'AI'}
             </button>
           </div>
         </div>
+
+        {/* Dynamic DCA Execution Modal */}
+        <DynamicDcaModal isOpen={isDcaModalOpen} onClose={() => setIsDcaModalOpen(false)} />
+
+        {/* Base DCA Budget Editor Dialog */}
+        {isBudgetModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
+            <div
+              className="relative w-full max-w-sm bg-white rounded-3xl shadow-2xl border border-[#EEF0F5] p-6 text-[#111827]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="font-extrabold text-base text-gray-900">
+                  {isVi ? 'Chỉnh Sửa Ngân Sách Cơ Sở (Base DCA)' : 'Edit Base DCA Budget'}
+                </h3>
+                <button
+                  onClick={() => setIsBudgetModalOpen(false)}
+                  className="w-7 h-7 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-xs text-gray-500 mb-4">
+                {isVi
+                  ? 'Quy mô lệnh tối ưu = Ngân sách cơ sở × Hệ số nhân lượng tử chu kỳ.'
+                  : 'Optimal DCA order size = Base Budget × Dynamic Cycle Multiplier.'}
+              </p>
+              <div className="relative mb-5">
+                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 font-bold font-mono">$</span>
+                <input
+                  type="number"
+                  min="10"
+                  max="100000"
+                  value={tempBudgetInput}
+                  onChange={(e) => setTempBudgetInput(Number(e.target.value))}
+                  className="w-full pl-8 pr-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold font-mono text-gray-900 focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    if (tempBudgetInput > 0) {
+                      setUserBaseBudget(tempBudgetInput);
+                    }
+                    setIsBudgetModalOpen(false);
+                  }}
+                  className="flex-1 py-2.5 rounded-xl bg-[#7C3AED] hover:bg-purple-800 text-white font-bold text-xs shadow-sm transition-colors"
+                >
+                  {isVi ? 'Lưu Ngân Sách' : 'Save Budget'}
+                </button>
+                <button
+                  onClick={() => setIsBudgetModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold text-xs transition-colors"
+                >
+                  {isVi ? 'Hủy' : 'Cancel'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

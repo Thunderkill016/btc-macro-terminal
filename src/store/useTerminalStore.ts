@@ -58,8 +58,25 @@ import {
   calculateTechnicalMetrics,
   computeConfluenceScore,
   getScenarioPresetState,
+  calculateMasterCycleConfluence,
+  calculateNetDailySpotOrderFlow,
+  calculateDcaFairValueLine,
+  generateScaleOutPlan,
+  scanRecentIndicatorSignals,
+  MasterCycleScoreResult,
+  NetSpotOrderFlowItem,
+  ScaleOutTranche,
+  IndicatorCrossSignal,
 } from '../lib/quantEngine';
-import { runBacktest } from '../lib/backtester';
+import { runBacktest, calculateHistoricalSpotWinrate180D, SpotWinrateResult } from '../lib/backtester';
+import {
+  BinanceRawKline,
+  CoinMetricsItem,
+  FearAndGreedItem,
+  MempoolFees,
+  fetchAllQuantitativeData,
+  connectLiveTickerWebSocket,
+} from '../services/api';
 import {
   saveEncryptedBinanceVault,
   getEncryptedBinanceVaultMeta,
@@ -73,6 +90,18 @@ import { useQuantTerminalStore } from './useQuantTerminalStore';
 const STORAGE_PORTFOLIO_KEY = 'btc_terminal_portfolio_ledger_v1';
 const STORAGE_LOCALE_KEY = 'btc_terminal_locale_v3';
 const STORAGE_BINANCE_KEYS = 'btc_terminal_binance_keys_v1';
+const STORAGE_BASE_BUDGET_KEY = 'btc_terminal_user_base_budget';
+
+function loadInitialBaseBudget(): number {
+  try {
+    const raw = localStorage.getItem(STORAGE_BASE_BUDGET_KEY);
+    if (raw) {
+      const parsed = parseFloat(raw);
+      if (!isNaN(parsed) && parsed > 0) return parsed;
+    }
+  } catch {}
+  return 500;
+}
 
 let lastQuantRecalcTime = 0;
 let quantRecalcTimer: number | null = null;
@@ -223,6 +252,31 @@ interface TerminalState {
   setDcaFrequency: (freq: ExecutionFrequency) => void;
   setBacktestParams: (params: Partial<BacktestParams>) => void;
   triggerBacktest: () => void;
+
+  // Quantitative Engine & User Budget
+  userBaseBudget: number;
+  setUserBaseBudget: (budget: number) => void;
+  quantMaster: MasterCycleScoreResult | null;
+  quantKlines: BinanceRawKline[];
+  quantWeeklyKlines: BinanceRawKline[];
+  quantCoinMetrics: CoinMetricsItem[];
+  quantFearGreed: FearAndGreedItem[];
+  quantMempoolFees: MempoolFees;
+  quantSpotOrderFlow: NetSpotOrderFlowItem[];
+  quantDcaFairValueSeries: {
+    date: string;
+    close: number;
+    fairValue: number;
+    dca200d: number;
+    isBuyZone: boolean;
+    score: number;
+  }[];
+  quantScaleOutPlan: ScaleOutTranche[];
+  quantRecentSignals: IndicatorCrossSignal[];
+  quant180DWinrate: SpotWinrateResult | null;
+  isQuantPipelineInitialized: boolean;
+  initRealtimeQuantPipeline: () => Promise<void>;
+  executeSpotDca: (amountUsd: number, priceUsd: number) => void;
 
   // Modal actions
   setTelegramModalOpen: (open: boolean) => void;
@@ -1008,6 +1062,115 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
     setSelectedPillarKey: (key) => {
       useQuantTerminalStore.getState().setSelectedPillarKey(key);
       set({ selectedPillarKey: key });
+    },
+
+    // Quantitative Engine & User Budget
+    userBaseBudget: loadInitialBaseBudget(),
+    setUserBaseBudget: (budget: number) => {
+      try {
+        localStorage.setItem(STORAGE_BASE_BUDGET_KEY, budget.toString());
+      } catch {}
+      set({ userBaseBudget: budget });
+    },
+    quantMaster: null,
+    quantKlines: [],
+    quantWeeklyKlines: [],
+    quantCoinMetrics: [],
+    quantFearGreed: [],
+    quantMempoolFees: { fastestFee: 8, halfHourFee: 6, economyFee: 4, minimumFee: 2 },
+    quantSpotOrderFlow: [],
+    quantDcaFairValueSeries: [],
+    quantScaleOutPlan: [],
+    quantRecentSignals: [],
+    quant180DWinrate: null,
+    isQuantPipelineInitialized: false,
+
+    initRealtimeQuantPipeline: async () => {
+      if (get().isQuantPipelineInitialized) return;
+      set({ isQuantPipelineInitialized: true });
+
+      try {
+        const payload = await fetchAllQuantitativeData();
+        const currentPrice = get().ticker.price || (payload.dailyKlines.length > 0 ? payload.dailyKlines[payload.dailyKlines.length - 1].close : 75925);
+        const realizedPrice = payload.coinMetrics.length > 0 ? payload.coinMetrics[payload.coinMetrics.length - 1].PriceUSD : 55500;
+
+        const master = calculateMasterCycleConfluence(
+          currentPrice,
+          payload.dailyKlines,
+          payload.weeklyKlines,
+          payload.coinMetrics,
+          payload.fearAndGreed
+        );
+
+        const orderFlow = calculateNetDailySpotOrderFlow(payload.dailyKlines, 30);
+        const dcaFairValueSeries = calculateDcaFairValueLine(payload.dailyKlines);
+        const scaleOutPlan = generateScaleOutPlan(currentPrice, realizedPrice);
+        const recentSignals = scanRecentIndicatorSignals(payload.dailyKlines, payload.weeklyKlines, payload.fearAndGreed);
+        const winrate180D = calculateHistoricalSpotWinrate180D(payload.dailyKlines, 65);
+
+        set({
+          quantMaster: master,
+          quantKlines: payload.dailyKlines,
+          quantWeeklyKlines: payload.weeklyKlines,
+          quantCoinMetrics: payload.coinMetrics,
+          quantFearGreed: payload.fearAndGreed,
+          quantMempoolFees: payload.mempoolFees,
+          quantSpotOrderFlow: orderFlow,
+          quantDcaFairValueSeries: dcaFairValueSeries,
+          quantScaleOutPlan: scaleOutPlan,
+          quantRecentSignals: recentSignals,
+          quant180DWinrate: winrate180D,
+        });
+
+        // Live WebSocket Price Feed listener
+        connectLiveTickerWebSocket((live) => {
+          const state = get();
+          state.updateSpotTicker({
+            price: live.price,
+            change24h: live.change24h,
+            high24h: live.high24h,
+            low24h: live.low24h,
+            volume24h: live.volume24h,
+            lastUpdated: live.timestamp,
+          });
+
+          // Fast recalculation on each price tick
+          if (state.quantKlines.length > 0) {
+            const updatedMaster = calculateMasterCycleConfluence(
+              live.price,
+              state.quantKlines,
+              state.quantWeeklyKlines,
+              state.quantCoinMetrics,
+              state.quantFearGreed
+            );
+            const updatedScaleOut = generateScaleOutPlan(live.price, realizedPrice);
+            set({
+              quantMaster: updatedMaster,
+              quantScaleOutPlan: updatedScaleOut,
+            });
+          }
+        });
+      } catch (err) {
+        console.warn('[Quant Pipeline] Failed to initialize:', err);
+      }
+    },
+
+    executeSpotDca: (amountUsd: number, priceUsd: number) => {
+      const state = get();
+      const amountBtc = amountUsd / Math.max(1, priceUsd);
+      const feeSats = (state.quantMempoolFees?.halfHourFee || 6) * 140;
+      const feeUsd = (feeSats / 100_000_000) * priceUsd;
+
+      const newTx: PortfolioTransaction = {
+        id: `tx-dca-${Date.now()}`,
+        date: new Date().toISOString().slice(0, 10),
+        type: 'BUY',
+        amountBtc,
+        priceUsd,
+        feeUsd,
+        notes: `Dynamic DCA Order (${state.quantMaster?.multiplierLabel || '1.0x'})`,
+      };
+      state.addTransaction(newTx);
     },
 
     recalculateQuantState: () => {

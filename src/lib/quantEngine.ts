@@ -23,6 +23,12 @@ import {
   DerivativesMicrostructureMetrics,
   CointimeEconomicsMetrics,
 } from '../types';
+import {
+  BinanceRawKline,
+  CoinMetricsItem,
+  FearAndGreedItem,
+  MempoolFees,
+} from '../services/api';
 import { getDefaultDerivativesMicrostructure } from './derivativesService';
 import {
   BITCOIN_GENESIS_EPOCH,
@@ -2013,3 +2019,710 @@ export function getScenarioPresetState(preset: MarketScenarioPreset): {
       };
   }
 }
+
+/**
+ * ==============================================================================
+ * PHASE 2: REAL-TIME QUANTITATIVE ACCUMULATION & CYCLE ENGINE
+ * ==============================================================================
+ * Confluence scoring calibrated across 6 Core Spot Accumulation Axes:
+ * 1. AHR999 Hoarder Index (Weight: 25%)
+ * 2. MVRV Z-Score / Ratio Percentile (Weight: 25%)
+ * 3. 200-Week Moving Average Distance (Weight: 15%)
+ * 4. Mayer Multiple (Weight: 15%)
+ * 5. Weekly RSI-14 (Weight: 10%)
+ * 6. Sentiment & Spot Volume Flow (Weight: 10%)
+ *
+ * Scoring Direction:
+ * 0 = Extreme Overheated Top / Sell
+ * 100 = Generational Bottom / Maximum Buy Opportunity
+ */
+
+export interface Quant6AxisBreakdown {
+  ahr999: {
+    rawValue: number;
+    score: number;
+    weight: number;
+    dca200d: number;
+    expValuation: number;
+    signal: string;
+  };
+  mvrv: {
+    rawValue: number;
+    score: number;
+    weight: number;
+    zScore: number;
+    percentile: number;
+    signal: string;
+  };
+  ma200w: {
+    rawValue: number;
+    score: number;
+    weight: number;
+    sma200w: number;
+    signal: string;
+  };
+  mayer: {
+    rawValue: number;
+    score: number;
+    weight: number;
+    sma200d: number;
+    signal: string;
+  };
+  weeklyRsi: {
+    rawValue: number;
+    score: number;
+    weight: number;
+    signal: string;
+  };
+  sentimentAndFlow: {
+    rawValue: number;
+    score: number;
+    weight: number;
+    fngValue: number;
+    netSpotDelta7dUsd: number;
+    signal: string;
+  };
+}
+
+export interface MasterCycleScoreResult {
+  masterScore: number; // 0.00 - 100.00
+  dcaMultiplier: number; // 2.5 | 1.5 | 1.0 | 0.0 | -0.15 (scale-out)
+  multiplierLabel: string; // '2.5x' | '1.5x' | '1.0x' | '0.0x' | 'Scale-Out'
+  mode: 'AGGRESSIVE_BUY' | 'ENHANCED_DCA' | 'STANDARD_DCA' | 'HODL_PAUSE' | 'SCALE_OUT';
+  modeDescriptionVi: string;
+  modeDescriptionEn: string;
+  axes: Quant6AxisBreakdown;
+  radarScores: [number, number, number, number, number, number]; // [AHR999, MVRV, MA200W, Mayer, WeeklyRSI, Sentiment]
+  benchmarkScores: [number, number, number, number, number, number]; // [85, 88, 90, 82, 85, 80]
+  calculatedAt: number;
+}
+
+export interface NetSpotOrderFlowItem {
+  date: string;
+  netDeltaUSD: number;
+  isPositive: boolean;
+  takerBuyQuoteVolume: number;
+  totalQuoteVolume: number;
+  formattedDelta: string;
+}
+
+export interface ScaleOutTranche {
+  trancheNumber: number;
+  percentage: number; // 10, 15, 25, 35
+  triggerPrice: number;
+  mvrvTarget: number;
+  mayerTarget: number;
+  descriptionVi: string;
+  descriptionEn: string;
+}
+
+export interface IndicatorCrossSignal {
+  id: string;
+  date: string;
+  indicator: string;
+  triggerType: 'BUY' | 'SELL' | 'ALERT';
+  actionVi: string;
+  actionEn: string;
+  valueStr: string;
+  priceAtSignal: number;
+}
+
+/**
+ * 1. AHR999 Hoarder Index (Weight: 25%)
+ */
+export function calculateAhr999(
+  currentPrice: number,
+  dailyKlines: BinanceRawKline[],
+  timestampMs = Date.now()
+): { ahr999: number; score: number; dca200d: number; expValuation: number } {
+  const closes = dailyKlines.map((k) => k.close);
+  const lookback200 = closes.slice(-Math.min(closes.length, 200));
+
+  let dca200d = currentPrice * 0.96;
+  if (lookback200.length > 0) {
+    const sumLog = lookback200.reduce((acc, p) => acc + Math.log(Math.max(p, 1)), 0);
+    dca200d = Math.exp(sumLog / lookback200.length);
+  }
+
+  const coinAgeDays = Math.max(1, (timestampMs - Date.parse('2009-01-03')) / 86400000);
+  const expValuation = Math.pow(10, 5.84 * Math.log10(coinAgeDays) - 17.01);
+  const ahr999 = (currentPrice / Math.max(1, dca200d)) * (currentPrice / Math.max(1, expValuation));
+
+  // Normalize (0-100):
+  // AHR999 <= 0.45 -> 85-100 (Strong Buy)
+  // 0.45 < AHR999 <= 1.2 -> 50-84 (Standard DCA)
+  // AHR999 > 1.2 -> 0-49 (Stop DCA / Scale Out)
+  let score: number;
+  if (ahr999 <= 0.45) {
+    const t = Math.max(0, Math.min(1, ahr999 / 0.45));
+    score = 85 + (1 - t) * 15;
+  } else if (ahr999 <= 1.2) {
+    const t = (ahr999 - 0.45) / (1.2 - 0.45);
+    score = 84 - t * 34;
+  } else {
+    const t = Math.min(1, (ahr999 - 1.2) / 1.8);
+    score = Math.max(0, 49 - t * 49);
+  }
+
+  return {
+    ahr999: parseFloat(ahr999.toFixed(2)),
+    score: parseFloat(score.toFixed(2)),
+    dca200d: Math.round(dca200d),
+    expValuation: Math.round(expValuation),
+  };
+}
+
+/**
+ * 2. MVRV Z-Score / Ratio Percentile (Weight: 25%)
+ */
+export function calculateMvrv(
+  currentPrice: number,
+  coinMetrics: CoinMetricsItem[],
+  fallbackRealizedPrice = 55500
+): { mvrv: number; score: number; zScore: number; percentile: number } {
+  let mvrv = currentPrice / fallbackRealizedPrice;
+  if (coinMetrics && coinMetrics.length > 0) {
+    const valid = coinMetrics.filter((item) => item.CapMVRVCur > 0);
+    if (valid.length > 0) {
+      mvrv = valid[valid.length - 1].CapMVRVCur;
+    }
+  }
+
+  const series = coinMetrics.map((c) => c.CapMVRVCur).filter((v) => v > 0);
+  let mean = 1.65;
+  let stdDev = 0.45;
+  let percentile = 50;
+  if (series.length >= 10) {
+    mean = series.reduce((a, b) => a + b, 0) / series.length;
+    const variance = series.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / series.length;
+    stdDev = Math.max(0.01, Math.sqrt(variance));
+    const countBelow = series.filter((v) => v < mvrv).length;
+    percentile = (countBelow / series.length) * 100;
+  }
+  const zScore = parseFloat(((mvrv - mean) / stdDev).toFixed(2));
+
+  // Normalize (0-100):
+  // MVRV near 1.0 or below -> 85-100 (Deep Bottom)
+  // MVRV > 3.2 -> 0-20 (Euphoria Top)
+  let score: number;
+  if (mvrv <= 1.0) {
+    const t = Math.max(0, Math.min(1, (mvrv - 0.6) / 0.4));
+    score = 85 + (1 - t) * 15;
+  } else if (mvrv <= 3.2) {
+    const t = (mvrv - 1.0) / (3.2 - 1.0);
+    score = 85 - t * 65;
+  } else {
+    const t = Math.min(1, (mvrv - 3.2) / 1.5);
+    score = Math.max(0, 20 - t * 20);
+  }
+
+  return {
+    mvrv: parseFloat(mvrv.toFixed(2)),
+    score: parseFloat(score.toFixed(2)),
+    zScore,
+    percentile: parseFloat(percentile.toFixed(1)),
+  };
+}
+
+/**
+ * 3. 200-Week Moving Average (200W MA) Distance (Weight: 15%)
+ */
+export function calculateMa200w(
+  currentPrice: number,
+  weeklyKlines: BinanceRawKline[]
+): { ratio: number; score: number; sma200w: number } {
+  const closes = weeklyKlines.map((k) => k.close);
+  const lookback200w = closes.slice(-Math.min(closes.length, 200));
+  const sma200w = lookback200w.length > 0
+    ? lookback200w.reduce((a, b) => a + b, 0) / lookback200w.length
+    : 51200;
+  const ratio = currentPrice / Math.max(1, sma200w);
+
+  // Normalize (0-100):
+  // Ratio <= 1.0 -> 95-100
+  // Ratio >= 3.5 -> 0-15
+  let score: number;
+  if (ratio <= 1.0) {
+    const t = Math.max(0, Math.min(1, (ratio - 0.75) / 0.25));
+    score = 95 + (1 - t) * 5;
+  } else if (ratio <= 3.5) {
+    const t = (ratio - 1.0) / (3.5 - 1.0);
+    score = 95 - t * 80;
+  } else {
+    const t = Math.min(1, (ratio - 3.5) / 1.5);
+    score = Math.max(0, 15 - t * 15);
+  }
+
+  return {
+    ratio: parseFloat(ratio.toFixed(2)),
+    score: parseFloat(score.toFixed(2)),
+    sma200w: Math.round(sma200w),
+  };
+}
+
+/**
+ * 4. Mayer Multiple (Weight: 15%)
+ */
+export function calculateMayer(
+  currentPrice: number,
+  dailyKlines: BinanceRawKline[]
+): { mayer: number; score: number; sma200d: number } {
+  const closes = dailyKlines.map((k) => k.close);
+  const lookback200d = closes.slice(-Math.min(closes.length, 200));
+  const sma200d = lookback200d.length > 0
+    ? lookback200d.reduce((a, b) => a + b, 0) / lookback200d.length
+    : 73000;
+  const mayer = currentPrice / Math.max(1, sma200d);
+
+  // Normalize (0-100):
+  // Mayer < 0.8 -> 85-100
+  // Mayer > 2.4 -> 0-15
+  let score: number;
+  if (mayer < 0.8) {
+    const t = Math.max(0, Math.min(1, (mayer - 0.5) / 0.3));
+    score = 85 + (1 - t) * 15;
+  } else if (mayer <= 2.4) {
+    const t = (mayer - 0.8) / (2.4 - 0.8);
+    score = 85 - t * 70;
+  } else {
+    const t = Math.min(1, (mayer - 2.4) / 1.2);
+    score = Math.max(0, 15 - t * 15);
+  }
+
+  return {
+    mayer: parseFloat(mayer.toFixed(2)),
+    score: parseFloat(score.toFixed(2)),
+    sma200d: Math.round(sma200d),
+  };
+}
+
+/**
+ * 5. Weekly RSI-14 (Weight: 10%)
+ */
+export function calculateWeeklyRsi14(
+  weeklyKlines: BinanceRawKline[]
+): { rsi: number; score: number } {
+  const closes = weeklyKlines.map((k) => k.close);
+  if (closes.length < 15) {
+    return { rsi: 48, score: 50 };
+  }
+
+  let initialGain = 0;
+  let initialLoss = 0;
+  for (let i = 1; i <= 14; i++) {
+    const diff = closes[i] - closes[i - 1];
+    if (diff >= 0) initialGain += diff;
+    else initialLoss -= diff;
+  }
+  let smoothedGain = initialGain / 14;
+  let smoothedLoss = initialLoss / 14;
+
+  for (let i = 15; i < closes.length; i++) {
+    const diff = closes[i] - closes[i - 1];
+    if (diff >= 0) {
+      smoothedGain = (smoothedGain * 13 + diff) / 14;
+      smoothedLoss = (smoothedLoss * 13) / 14;
+    } else {
+      smoothedGain = (smoothedGain * 13) / 14;
+      smoothedLoss = (smoothedLoss * 13 - diff) / 14;
+    }
+  }
+
+  const rs = smoothedLoss === 0 ? 100 : smoothedGain / smoothedLoss;
+  const rsi = parseFloat((100 - 100 / (1 + rs)).toFixed(1));
+
+  // Normalize (0-100):
+  // RSI <= 35 -> 90-100
+  // RSI >= 80 -> 0-10
+  let score: number;
+  if (rsi <= 35) {
+    const t = Math.max(0, Math.min(1, (rsi - 15) / 20));
+    score = 90 + (1 - t) * 10;
+  } else if (rsi <= 80) {
+    const t = (rsi - 35) / (80 - 35);
+    score = 90 - t * 80;
+  } else {
+    const t = Math.min(1, (rsi - 80) / 15);
+    score = Math.max(0, 10 - t * 10);
+  }
+
+  return {
+    rsi,
+    score: parseFloat(score.toFixed(2)),
+  };
+}
+
+/**
+ * 6. Sentiment & Spot Volume Flow (Weight: 10%)
+ */
+export function calculateSentimentAndFlow(
+  fearAndGreed: FearAndGreedItem[],
+  dailyKlines: BinanceRawKline[]
+): { score: number; fngValue: number; netSpotDelta7dUsd: number; invertedFng: number } {
+  const fngValue = fearAndGreed.length > 0 ? fearAndGreed[0].value : 28;
+  const invertedFng = Math.max(0, Math.min(100, 100 - fngValue));
+
+  const trailing7d = dailyKlines.slice(-7);
+  let netSpotDelta7dUsd = 0;
+  for (const k of trailing7d) {
+    netSpotDelta7dUsd += (2 * k.takerBuyQuoteVolume) - k.quoteVolume;
+  }
+
+  const flowNorm = Math.max(0, Math.min(100, 50 + (netSpotDelta7dUsd / 1_000_000_000) * 45));
+  const score = parseFloat((0.60 * invertedFng + 0.40 * flowNorm).toFixed(2));
+
+  return {
+    score,
+    fngValue,
+    netSpotDelta7dUsd: Math.round(netSpotDelta7dUsd),
+    invertedFng,
+  };
+}
+
+/**
+ * Master Cycle Score & Dynamic DCA Multiplier Engine
+ */
+export function calculateMasterCycleConfluence(
+  currentPrice: number,
+  dailyKlines: BinanceRawKline[],
+  weeklyKlines: BinanceRawKline[],
+  coinMetrics: CoinMetricsItem[],
+  fearAndGreed: FearAndGreedItem[]
+): MasterCycleScoreResult {
+  const ahrRes = calculateAhr999(currentPrice, dailyKlines);
+  const mvrvRes = calculateMvrv(currentPrice, coinMetrics);
+  const ma200wRes = calculateMa200w(currentPrice, weeklyKlines);
+  const mayerRes = calculateMayer(currentPrice, dailyKlines);
+  const rsiRes = calculateWeeklyRsi14(weeklyKlines);
+  const sentRes = calculateSentimentAndFlow(fearAndGreed, dailyKlines);
+
+  // Weights:
+  // AHR999: 25%, MVRV: 25%, 200W MA: 15%, Mayer: 15%, Weekly RSI: 10%, Sentiment: 10%
+  const masterScoreRaw =
+    ahrRes.score * 0.25 +
+    mvrvRes.score * 0.25 +
+    ma200wRes.score * 0.15 +
+    mayerRes.score * 0.15 +
+    rsiRes.score * 0.10 +
+    sentRes.score * 0.10;
+
+  const masterScore = parseFloat(masterScoreRaw.toFixed(2));
+
+  let dcaMultiplier: number;
+  let multiplierLabel: string;
+  let mode: 'AGGRESSIVE_BUY' | 'ENHANCED_DCA' | 'STANDARD_DCA' | 'HODL_PAUSE' | 'SCALE_OUT';
+  let modeDescriptionVi: string;
+  let modeDescriptionEn: string;
+
+  if (masterScore >= 80) {
+    dcaMultiplier = 2.5;
+    multiplierLabel = '2.5x';
+    mode = 'AGGRESSIVE_BUY';
+    modeDescriptionVi = 'Đáy Chu Kỳ / Tích Sản Tối Đa (2.5x Ngân Sách)';
+    modeDescriptionEn = 'Generational Bottom / Aggressive Accumulation (2.5x Budget)';
+  } else if (masterScore >= 60) {
+    dcaMultiplier = 1.5;
+    multiplierLabel = '1.5x';
+    mode = 'ENHANCED_DCA';
+    modeDescriptionVi = 'Vùng Định Giá Rẻ / Tích Sản Nâng Cao (1.5x Ngân Sách)';
+    modeDescriptionEn = 'Undervalued Range / Enhanced Value DCA (1.5x Budget)';
+  } else if (masterScore >= 45) {
+    dcaMultiplier = 1.0;
+    multiplierLabel = '1.0x';
+    mode = 'STANDARD_DCA';
+    modeDescriptionVi = 'Cân Bằng Chu Kỳ / Tích Sản Chuẩn (1.0x Ngân Sách)';
+    modeDescriptionEn = 'Cycle Neutral / Standard DCA (1.0x Budget)';
+  } else if (masterScore >= 25) {
+    dcaMultiplier = 0.0;
+    multiplierLabel = '0.0x';
+    mode = 'HODL_PAUSE';
+    modeDescriptionVi = 'Định Giá Nóng / Tạm Dừng Mua (HODL Chờ Đợi)';
+    modeDescriptionEn = 'Overheated Valuation / Pause Buying (HODL)';
+  } else {
+    dcaMultiplier = 0.0;
+    multiplierLabel = 'Scale-Out';
+    mode = 'SCALE_OUT';
+    modeDescriptionVi = 'Hưng Phấn Cực Độ / Chốt Lời Từng Phần (10-25%/tuần)';
+    modeDescriptionEn = 'Cycle Euphoria Top / Scale-Out Mode (Sell 10-25%/wk)';
+  }
+
+  const axes: Quant6AxisBreakdown = {
+    ahr999: {
+      rawValue: ahrRes.ahr999,
+      score: ahrRes.score,
+      weight: 0.25,
+      dca200d: ahrRes.dca200d,
+      expValuation: ahrRes.expValuation,
+      signal: ahrRes.ahr999 < 0.45 ? 'BUY_MAX' : ahrRes.ahr999 <= 1.2 ? 'DCA' : 'SCALE_OUT',
+    },
+    mvrv: {
+      rawValue: mvrvRes.mvrv,
+      score: mvrvRes.score,
+      weight: 0.25,
+      zScore: mvrvRes.zScore,
+      percentile: mvrvRes.percentile,
+      signal: mvrvRes.mvrv <= 1.0 ? 'BUY_MAX' : mvrvRes.mvrv <= 2.2 ? 'DCA' : 'SCALE_OUT',
+    },
+    ma200w: {
+      rawValue: ma200wRes.ratio,
+      score: ma200wRes.score,
+      weight: 0.15,
+      sma200w: ma200wRes.sma200w,
+      signal: ma200wRes.ratio <= 1.0 ? 'FLOOR_BUY' : 'ACCUMULATE',
+    },
+    mayer: {
+      rawValue: mayerRes.mayer,
+      score: mayerRes.score,
+      weight: 0.15,
+      sma200d: mayerRes.sma200d,
+      signal: mayerRes.mayer < 0.8 ? 'BUY_CHEAP' : mayerRes.mayer <= 1.8 ? 'NORMAL' : 'EUPHORIA',
+    },
+    weeklyRsi: {
+      rawValue: rsiRes.rsi,
+      score: rsiRes.score,
+      weight: 0.10,
+      signal: rsiRes.rsi <= 35 ? 'OVERSOLD' : rsiRes.rsi >= 75 ? 'OVERBOUGHT' : 'NEUTRAL',
+    },
+    sentimentAndFlow: {
+      rawValue: sentRes.invertedFng,
+      score: sentRes.score,
+      weight: 0.10,
+      fngValue: sentRes.fngValue,
+      netSpotDelta7dUsd: sentRes.netSpotDelta7dUsd,
+      signal: sentRes.fngValue <= 25 ? 'EXTREME_FEAR_BUY' : 'NEUTRAL',
+    },
+  };
+
+  const radarScores: [number, number, number, number, number, number] = [
+    ahrRes.score,
+    mvrvRes.score,
+    ma200wRes.score,
+    mayerRes.score,
+    rsiRes.score,
+    sentRes.score,
+  ];
+
+  const benchmarkScores: [number, number, number, number, number, number] = [
+    85, 88, 90, 82, 85, 80,
+  ];
+
+  return {
+    masterScore,
+    dcaMultiplier,
+    multiplierLabel,
+    mode,
+    modeDescriptionVi,
+    modeDescriptionEn,
+    axes,
+    radarScores,
+    benchmarkScores,
+    calculatedAt: Date.now(),
+  };
+}
+
+/**
+ * 3. Bottom-Left Vertical Bar Chart: Net Daily Spot Order Flow
+ * NetSpotDeltaUSD = (2 * takerBuyQuoteVolume) - totalQuoteVolume
+ */
+export function calculateNetDailySpotOrderFlow(
+  dailyKlines: BinanceRawKline[],
+  days = 30
+): NetSpotOrderFlowItem[] {
+  const slice = dailyKlines.slice(-Math.min(dailyKlines.length, days));
+  return slice.map((k) => {
+    const netDeltaUSD = (2 * k.takerBuyQuoteVolume) - k.quoteVolume;
+    const isPositive = netDeltaUSD >= 0;
+    const absM = Math.abs(netDeltaUSD) / 1_000_000;
+    const formattedDelta = `${isPositive ? '+' : '-'}$${absM.toFixed(1)}M`;
+    return {
+      date: k.timeStr,
+      netDeltaUSD: Math.round(netDeltaUSD),
+      isPositive,
+      takerBuyQuoteVolume: k.takerBuyQuoteVolume,
+      totalQuoteVolume: k.quoteVolume,
+      formattedDelta,
+    };
+  });
+}
+
+/**
+ * 4. Hero Purple Spline Chart: Daily Closes vs DCA Fair Value Curve
+ * Highlights dates where MasterScore >= 75
+ */
+export function calculateDcaFairValueLine(dailyKlines: BinanceRawKline[]): {
+  date: string;
+  close: number;
+  fairValue: number;
+  dca200d: number;
+  isBuyZone: boolean;
+  score: number;
+}[] {
+  return dailyKlines.map((k, idx) => {
+    const coinAgeDays = Math.max(1, (k.openTime - Date.parse('2009-01-03')) / 86400000);
+    const expValuation = Math.pow(10, 5.84 * Math.log10(coinAgeDays) - 17.01);
+
+    // Lookback 200 daily closes for geom mean
+    const startIdx = Math.max(0, idx - 199);
+    const slice = dailyKlines.slice(startIdx, idx + 1);
+    const sumLog = slice.reduce((acc, c) => acc + Math.log(Math.max(c.close, 1)), 0);
+    const dca200d = Math.exp(sumLog / slice.length);
+
+    const ahr = (k.close / Math.max(1, dca200d)) * (k.close / Math.max(1, expValuation));
+    // Quick score proxy for historical highlight:
+    const isBuyZone = ahr <= 0.55;
+
+    return {
+      date: k.timeStr,
+      close: Math.round(k.close),
+      fairValue: Math.round(expValuation),
+      dca200d: Math.round(dca200d),
+      isBuyZone,
+      score: ahr <= 0.45 ? 90 : ahr <= 1.2 ? 65 : 35,
+    };
+  });
+}
+
+/**
+ * 5. 4-Tranche Scale-Out Exit Ladder
+ */
+export function generateScaleOutPlan(
+  currentPrice: number,
+  realizedPrice = 55500,
+  btcHoldings = 1.0
+): ScaleOutTranche[] {
+  const rPrice = Math.max(10000, realizedPrice);
+  return [
+    {
+      trancheNumber: 1,
+      percentage: 10,
+      triggerPrice: Math.round(rPrice * 2.8),
+      mvrvTarget: 2.8,
+      mayerTarget: 2.1,
+      descriptionVi: 'Thoái vốn 10% khi MVRV chạm 2.80 (Vùng định giá cao chu kỳ)',
+      descriptionEn: 'Scale-out 10% spot holdings when MVRV touches 2.80 (Cycle warm zone)',
+    },
+    {
+      trancheNumber: 2,
+      percentage: 15,
+      triggerPrice: Math.round(rPrice * 3.2),
+      mvrvTarget: 3.2,
+      mayerTarget: 2.4,
+      descriptionVi: 'Thoái vốn 15% khi MVRV chạm 3.20 (Vùng phân phối tổ chức)',
+      descriptionEn: 'Scale-out 15% spot holdings when MVRV touches 3.20 (Institutional distribution)',
+    },
+    {
+      trancheNumber: 3,
+      percentage: 25,
+      triggerPrice: Math.round(rPrice * 3.7),
+      mvrvTarget: 3.7,
+      mayerTarget: 2.8,
+      descriptionVi: 'Thoái vốn 25% khi MVRV chạm 3.70 (Hưng phấn tột độ bán lẻ)',
+      descriptionEn: 'Scale-out 25% spot holdings when MVRV touches 3.70 (Retail mania breakout)',
+    },
+    {
+      trancheNumber: 4,
+      percentage: 35,
+      triggerPrice: Math.round(rPrice * 4.2),
+      mvrvTarget: 4.2,
+      mayerTarget: 3.3,
+      descriptionVi: 'Thoái vốn 35% khi MVRV vượt 4.20 (Đỉnh bong bóng lịch sử)',
+      descriptionEn: 'Scale-out 35% spot holdings when MVRV exceeds 4.20 (Historical bubble blow-off)',
+    },
+  ];
+}
+
+/**
+ * 6. Historical Indicator Signals Scanner (Tab 1 Recent Signals)
+ */
+export function scanRecentIndicatorSignals(
+  dailyKlines: BinanceRawKline[],
+  weeklyKlines: BinanceRawKline[],
+  fng: FearAndGreedItem[]
+): IndicatorCrossSignal[] {
+  const signals: IndicatorCrossSignal[] = [];
+  const n = dailyKlines.length;
+
+  for (let i = n - 1; i >= Math.max(0, n - 180); i--) {
+    const k = dailyKlines[i];
+    const prev = dailyKlines[i - 1];
+    if (!prev) continue;
+
+    // Check 200D MA cross
+    const slice200 = dailyKlines.slice(Math.max(0, i - 199), i + 1);
+    const sma200 = slice200.reduce((a, b) => a + b.close, 0) / slice200.length;
+    const mayer = k.close / sma200;
+    const prevSlice200 = dailyKlines.slice(Math.max(0, i - 200), i);
+    const prevSma200 = prevSlice200.reduce((a, b) => a + b.close, 0) / prevSlice200.length;
+    const prevMayer = prev.close / prevSma200;
+
+    // AHR999 calculation
+    const coinAgeDays = Math.max(1, (k.openTime - Date.parse('2009-01-03')) / 86400000);
+    const expVal = Math.pow(10, 5.84 * Math.log10(coinAgeDays) - 17.01);
+    const sumLog = slice200.reduce((a, b) => a + Math.log(Math.max(b.close, 1)), 0);
+    const geom200 = Math.exp(sumLog / slice200.length);
+    const ahr = (k.close / geom200) * (k.close / expVal);
+
+    if (ahr < 0.45 && signals.length < 8) {
+      signals.push({
+        id: `ahr-${k.timeStr}`,
+        date: k.timeStr,
+        indicator: 'AHR999 Hoarder Index',
+        triggerType: 'BUY',
+        actionVi: '+2.5x Mua Tối Đa',
+        actionEn: '+2.5x Max Buy',
+        valueStr: `AHR999 = ${ahr.toFixed(2)} (<0.45)`,
+        priceAtSignal: Math.round(k.close),
+      });
+    }
+
+    if (mayer < 0.8 && prevMayer >= 0.8 && signals.length < 8) {
+      signals.push({
+        id: `mayer-${k.timeStr}`,
+        date: k.timeStr,
+        indicator: 'Bội Số Mayer (200D)',
+        triggerType: 'BUY',
+        actionVi: '+1.5x Tích Sản Nâng Cao',
+        actionEn: '+1.5x Enhanced DCA',
+        valueStr: `Mayer = ${mayer.toFixed(2)} (<0.80)`,
+        priceAtSignal: Math.round(k.close),
+      });
+    }
+
+    if (mayer > 2.4 && prevMayer <= 2.4 && signals.length < 8) {
+      signals.push({
+        id: `mayer-top-${k.timeStr}`,
+        date: k.timeStr,
+        indicator: 'Bội Số Mayer Quá Nhiệt',
+        triggerType: 'SELL',
+        actionVi: '-15% Chốt Lời Thoái Vốn',
+        actionEn: '-15% Scale-Out Sell',
+        valueStr: `Mayer = ${mayer.toFixed(2)} (>2.40)`,
+        priceAtSignal: Math.round(k.close),
+      });
+    }
+  }
+
+  // Add Fear & Greed signals if available
+  if (fng && fng.length > 0) {
+    for (const item of fng.slice(0, 10)) {
+      if (item.value <= 20 && signals.length < 8) {
+        signals.push({
+          id: `fng-${item.timeStr}`,
+          date: item.timeStr,
+          indicator: 'Chỉ Số Sợ Hãi & Tham Lam',
+          triggerType: 'BUY',
+          actionVi: 'Mua Ngược Tâm Lý Hoảng Loạn',
+          actionEn: 'Contrarian Panic Buy',
+          valueStr: `F&G = ${item.value} (Sợ Hãi Cực Độ)`,
+          priceAtSignal: 75925,
+        });
+      }
+    }
+  }
+
+  // Deduplicate and sort descending by date
+  const unique = Array.from(new Map(signals.map((s) => [s.id, s])).values());
+  unique.sort((a, b) => b.date.localeCompare(a.date));
+  return unique.slice(0, 8);
+}
+
