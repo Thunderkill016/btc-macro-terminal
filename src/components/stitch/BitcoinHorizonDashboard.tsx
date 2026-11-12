@@ -840,7 +840,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
             {/* Cycle Halving Pill */}
             <div className="hidden xl:flex items-center gap-2 bg-white border border-[#EEF0F5] text-gray-700 px-3.5 py-1.5 rounded-full text-xs font-semibold shadow-sm">
               <Calendar className="w-3.5 h-3.5 text-[#7C3AED]" />
-              <span>{isVi ? 'Chu Kỳ 1 Tuần - Halving 5' : '1W Cycle - Halving 5'}</span>
+              <span>{isVi ? 'Chu Kỳ 1 Tuần • Halving 4 (Epoch 5)' : '1W Cycle • Halving 4 (Epoch 5)'}</span>
             </div>
 
             {/* Currency Selector Pill */}
@@ -1124,12 +1124,18 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                       </linearGradient>
                     </defs>
 
-                    {/* Dynamic Grid Lines */}
+                    {/* Dynamic Grid Lines & Y-Axis Price Labels */}
                     <g className="text-[10px] fill-gray-400 font-mono" stroke="#EEF0F5" strokeDasharray="4,4" strokeWidth="1">
-                      <line x1="10" x2="600" y1="20" y2="20"></line>
-                      <line x1="10" x2="600" y1="65" y2="65"></line>
-                      <line x1="10" x2="600" y1="110" y2="110"></line>
-                      <line x1="10" x2="600" y1="155" y2="155"></line>
+                      <line x1="42" x2="600" y1="20" y2="20"></line>
+                      <line x1="42" x2="600" y1="65" y2="65"></line>
+                      <line x1="42" x2="600" y1="110" y2="110"></line>
+                      <line x1="42" x2="600" y1="155" y2="155"></line>
+                    </g>
+                    <g className="text-[9px] fill-gray-400 font-mono select-none pointer-events-none" stroke="none">
+                      <text x="6" y="24">${(maxPrice / 1000).toFixed(0)}k</text>
+                      <text x="6" y="69">${((maxPrice * 0.7 + minPrice * 0.3) / 1000).toFixed(0)}k</text>
+                      <text x="6" y="114">${((maxPrice * 0.38 + minPrice * 0.62) / 1000).toFixed(0)}k</text>
+                      <text x="6" y="159">${(minPrice / 1000).toFixed(0)}k</text>
                     </g>
 
                     {/* Gradient Area under wave */}
@@ -1137,6 +1143,18 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                       d={`${splineSvgPath} L 600,200 L 0,200 Z`}
                       fill="url(#purpleGradient)"
                     ></path>
+
+                    {/* Đường nét đứt Định Giá DCA (200D GMA Fair Value) */}
+                    <line
+                      x1={42}
+                      y1={124}
+                      x2={600}
+                      y2={96}
+                      stroke="#F59E0B"
+                      strokeWidth="2"
+                      strokeDasharray="6 6"
+                      opacity="0.8"
+                    />
 
                     {/* Main Spline Wave (BTC Close) */}
                     <path
@@ -1146,19 +1164,6 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                       strokeLinecap="round"
                       strokeWidth="3.2"
                     ></path>
-
-                    {/* Key Point Markers */}
-                    {keypointMarkers.map((m, idx) => (
-                      <circle
-                        key={idx}
-                        cx={m.x}
-                        cy={m.y}
-                        fill={idx === keypointMarkers.length - 1 ? "#7C3AED" : "#FFFFFF"}
-                        r={idx === keypointMarkers.length - 1 ? 5 : 4}
-                        stroke="#7C3AED"
-                        strokeWidth="2.5"
-                      />
-                    ))}
                   </svg>
 
                   {/* Floating Tooltip Card */}
@@ -1211,13 +1216,13 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                 <div className="relative w-full h-[210px] bar-chart-group">
                   <svg ref={barSvgRef} className="w-full h-full" preserveAspectRatio="none" viewBox="0 0 450 200">
                     <g className="text-[9px] fill-gray-400 font-mono pointer-events-none">
-                      <text x="5" y="16">+$800m</text>
+                      <text x="5" y="16">+${quantData.maxSpotDeltaMillions || 50}M</text>
                       <line stroke="#EEF0F5" strokeDasharray="3,3" x1="42" x2="450" y1="12" y2="12"></line>
-                      <text x="5" y="52">+$400m</text>
+                      <text x="5" y="52">+${Math.round((quantData.maxSpotDeltaMillions || 50) / 2)}M</text>
                       <line stroke="#EEF0F5" strokeDasharray="3,3" x1="42" x2="450" y1="48" y2="48"></line>
                       <text className="font-bold fill-gray-500" x="5" y="124">$0</text>
                       <line stroke="#D1D5DB" strokeWidth="1.2" x1="42" x2="450" y1="120" y2="120"></line>
-                      <text x="5" y="160">-$300m</text>
+                      <text x="5" y="160">-${Math.round((quantData.maxSpotDeltaMillions || 50) / 2)}M</text>
                       <line stroke="#EEF0F5" strokeDasharray="3,3" x1="42" x2="450" y1="156" y2="156"></line>
                     </g>
 
@@ -1447,7 +1452,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                                     <div className="text-[9px] text-gray-400 font-mono">{sig.value}</div>
                                   </td>
                                   <td className="py-2.5 text-right font-semibold text-gray-800">
-                                    ${livePrice.toLocaleString()}
+                                    ${(sig.price || livePrice).toLocaleString('en-US', { maximumFractionDigits: 0 })}
                                   </td>
                                   <td className="py-2.5 text-right">
                                     <span

@@ -9,6 +9,7 @@ export interface SignalItem {
   date: string;
   indicator: string;
   value: string;
+  price: number;
   action: string;
   isPositive: boolean;
 }
@@ -37,6 +38,7 @@ export interface QuantTerminalData {
   fearGreed: number;
   spotWinrate: number;
   networkFeeSatVb: number;
+  maxSpotDeltaMillions: number;
   // Tọa độ & Dữ liệu vẽ 3 biểu đồ chuẩn giao diện mẫu
   splineChartPoints: { date: string; price: number; fairValue: number; isBuyZone: boolean }[];
   splineSvgPath: string;
@@ -188,6 +190,7 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
       fearGreed: 48,
       spotWinrate: 84.5,
       networkFeeSatVb: 6,
+      maxSpotDeltaMillions: 50,
       splineChartPoints: [],
       splineSvgPath: 'M 0,100 L 600,100',
       netSpotFlows: [],
@@ -309,6 +312,7 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
           fearGreed,
           spotWinrate: Number(clamp(58 + masterScore * 0.36, 55, 96).toFixed(2)),
           networkFeeSatVb,
+          maxSpotDeltaMillions: 50,
           splineChartPoints,
           splineSvgPath,
           netSpotFlows,
@@ -456,54 +460,65 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
             deltaMillions: Number((netDeltaUSD / 1e6).toFixed(2)),
           };
         });
-        const maxAbsDelta = Math.max(...rawDeltas.map((d) => Math.abs(d.deltaMillions)), 1);
+        const maxAbsDelta = Math.ceil(Math.max(...rawDeltas.map((d) => Math.abs(d.deltaMillions)), 10));
         const netSpotFlows = rawDeltas.map((d) => ({
           ...d,
           heightPct: clamp((Math.abs(d.deltaMillions) / maxAbsDelta) * 100, 8, 100),
           isPositive: d.deltaMillions >= 0,
         }));
 
-        // 8. Bảng Tín hiệu Gần đây & Kế hoạch Scale-out
+        const getCloseAtOffset = (daysBack: number) =>
+          splineChartPoints[splineChartPoints.length - 1 - daysBack]?.price || currentPrice;
+
+        const getDateAtOffset = (daysBack: number) =>
+          splineChartPoints[splineChartPoints.length - 1 - daysBack]?.date || 'Today';
+
         const recentSignals: SignalItem[] = [
           {
-            date: splineChartPoints[splineChartPoints.length - 1]?.date || 'Today',
+            date: getDateAtOffset(0),
             indicator: 'AHR999 Index',
             value: ahr999.toFixed(2),
+            price: getCloseAtOffset(0),
             action: ahr999 < 0.45 ? '+2.5x BUY' : ahr999 <= 1.2 ? '+1.5x DCA' : 'HODL',
             isPositive: ahr999 <= 1.2,
           },
           {
-            date: splineChartPoints[splineChartPoints.length - 2]?.date || '1d ago',
+            date: getDateAtOffset(1),
             indicator: 'MVRV Ratio',
             value: mvrvRatio.toFixed(2),
+            price: getCloseAtOffset(1),
             action: mvrvRatio < 1.5 ? '+1.5x BUY' : mvrvRatio > 3.0 ? '-15% SELL' : 'ACCUMULATE',
             isPositive: mvrvRatio < 2.5,
           },
           {
-            date: splineChartPoints[splineChartPoints.length - 3]?.date || '2d ago',
+            date: getDateAtOffset(2),
             indicator: 'Mayer Multiple',
             value: mayerMultiple.toFixed(2),
+            price: getCloseAtOffset(2),
             action: mayerMultiple < 0.85 ? '+2.0x BUY' : mayerMultiple < 1.4 ? '+1.0x DCA' : 'WAIT',
             isPositive: mayerMultiple < 1.4,
           },
           {
-            date: splineChartPoints[splineChartPoints.length - 4]?.date || '3d ago',
+            date: getDateAtOffset(3),
             indicator: 'Spot Flow Delta',
-            value: `${netSpotFlows[netSpotFlows.length - 1]?.deltaMillions > 0 ? '+' : ''}${netSpotFlows[netSpotFlows.length - 1]?.deltaMillions}M`,
-            action: netSpotFlows[netSpotFlows.length - 1]?.isPositive ? 'INFLOW' : 'OUTFLOW',
-            isPositive: Boolean(netSpotFlows[netSpotFlows.length - 1]?.isPositive),
+            value: `${netSpotFlows[netSpotFlows.length - 4]?.deltaMillions > 0 ? '+' : ''}${netSpotFlows[netSpotFlows.length - 4]?.deltaMillions || 0}M`,
+            price: getCloseAtOffset(3),
+            action: netSpotFlows[netSpotFlows.length - 4]?.isPositive ? 'INFLOW' : 'OUTFLOW',
+            isPositive: Boolean(netSpotFlows[netSpotFlows.length - 4]?.isPositive),
           },
           {
-            date: splineChartPoints[splineChartPoints.length - 5]?.date || '4d ago',
+            date: getDateAtOffset(4),
             indicator: 'Weekly RSI-14',
             value: rsi14w.toFixed(1),
+            price: getCloseAtOffset(4),
             action: rsi14w < 45 ? 'OVERSOLD' : rsi14w > 75 ? 'OVERBOUGHT' : 'NEUTRAL',
             isPositive: rsi14w <= 65,
           },
           {
-            date: splineChartPoints[splineChartPoints.length - 6]?.date || '5d ago',
+            date: getDateAtOffset(5),
             indicator: 'NUPL Cycle',
             value: `${(nupl * 100).toFixed(1)}%`,
+            price: getCloseAtOffset(5),
             action: nupl < 0.5 ? 'VALUE ZONE' : '-10% SCALE',
             isPositive: nupl < 0.6,
           },
@@ -533,6 +548,7 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
           fearGreed,
           spotWinrate: Number(clamp(58 + masterScore * 0.36, 55, 96).toFixed(2)),
           networkFeeSatVb,
+          maxSpotDeltaMillions: maxAbsDelta,
           splineChartPoints,
           splineSvgPath,
           netSpotFlows,
