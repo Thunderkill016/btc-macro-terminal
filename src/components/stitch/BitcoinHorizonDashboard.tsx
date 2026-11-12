@@ -183,28 +183,31 @@ export const BitcoinHorizonDashboard: React.FC = () => {
   const rawLimit2 = kelly?.limit2Price ?? Math.round(currentPrice - 1.6 * atr14);
   const limit2Price = Math.min(Math.round(limit1Price - 150), rawLimit2);
 
-  // 1. DYNAMIC SPLINE CURVE COMPUTATION: BTC SPOT PRICE VS DCA FAIR VALUE
+  // 1. DYNAMIC SPLINE CURVE COMPUTATION: BTC SPOT PRICE VS DCA FAIR VALUE (200D Rolling SMA)
   const visibleSplinePoints = useMemo(() => {
-    if (splineRange === '90D' && quantData.splineChartPoints.length > 0) {
-      return quantData.splineChartPoints;
-    }
-    if (quantDcaFairValueSeries && quantDcaFairValueSeries.length > 0) {
-      const count = splineRange === '90D' ? 60 : splineRange === '1Y' ? 365 : 1000;
-      return quantDcaFairValueSeries.slice(-Math.min(quantDcaFairValueSeries.length, count)).map((c) => ({
-        date: c.date,
-        price: c.close,
-        fairValue: c.dca200d || c.fairValue,
-        isBuyZone: c.close <= (c.dca200d || c.fairValue) * 1.02,
-      }));
-    }
-    return quantData.splineChartPoints;
-  }, [splineRange, quantData.splineChartPoints, quantDcaFairValueSeries]);
+    const fullList =
+      quantData.allSplineChartPoints && quantData.allSplineChartPoints.length > 0
+        ? quantData.allSplineChartPoints
+        : quantDcaFairValueSeries && quantDcaFairValueSeries.length > 0
+        ? quantDcaFairValueSeries.map((c) => ({
+            date: c.date,
+            price: c.close,
+            fairValue: c.dca200d || c.fairValue,
+            isBuyZone: c.close <= (c.dca200d || c.fairValue) * 1.02,
+          }))
+        : quantData.splineChartPoints;
+
+    const count = splineRange === '90D' ? 90 : splineRange === '1Y' ? 365 : 1000;
+    return fullList.slice(-Math.min(fullList.length, count));
+  }, [splineRange, quantData.allSplineChartPoints, quantData.splineChartPoints, quantDcaFairValueSeries]);
 
   const chartGeometry = useMemo(() => {
     const width = 680;
-    const height = 220;
-    const padTop = 20;
-    const padBottom = 24;
+    const height = 230;
+    const padTop = 16;
+    const padBottom = 26;
+    const padRight = 58; // Chừa lề phải 58px cho hộp giá Live Price Tag không đè lên đường biểu đồ
+    const plotWidth = width - padRight;
     const usableHeight = height - padTop - padBottom;
 
     if (!visibleSplinePoints || visibleSplinePoints.length === 0) {
@@ -212,41 +215,44 @@ export const BitcoinHorizonDashboard: React.FC = () => {
         coords: [],
         spotPathD: '',
         dcaPathD: '',
-        areaPathD: '',
+        spotAreaD: '',
+        belowDcaAreaD: '',
+        aboveSpotAreaD: '',
         yTicks: [],
         lastPoint: null,
         width,
+        plotWidth,
         height,
+        bottomY: height - padBottom,
         padBottom,
       };
     }
 
-    // Lấy cả giá Spot và giá Fair Value (200D GMA) để tìm Min/Max chung cho toàn biểu đồ
     const allValues = visibleSplinePoints.flatMap((p) => [p.price, p.fairValue]);
     const rawMin = Math.min(...allValues);
     const rawMax = Math.max(...allValues);
 
-    // Làm tròn biên độ trục Y về bội số $5,000 gần nhất (Chuẩn TradingView / Koyfin, không bao giờ nhảy lên $199k ảo)
-    const minBound = Math.floor((rawMin * 0.95) / 5000) * 5000;
-    const maxBound = Math.ceil((rawMax * 1.05) / 5000) * 5000;
-    const range = Math.max(maxBound - minBound, 10000);
+    // Chia bước nhảy trục Y chẵn $20,000 ($60k, $80k, $100k, $120k) chuẩn TradingView
+    const step = 20000;
+    const minBound = Math.floor((rawMin * 0.96) / step) * step;
+    const maxBound = Math.ceil((rawMax * 1.04) / step) * step;
+    const range = Math.max(maxBound - minBound, step * 2);
 
     const priceToY = (val: number) =>
       Number((height - padBottom - ((val - minBound) / range) * usableHeight).toFixed(1));
 
     const coords = visibleSplinePoints.map((pt, idx) => {
-      const x = Number(((idx / Math.max(1, visibleSplinePoints.length - 1)) * width).toFixed(1));
+      const x = Number(((idx / Math.max(1, visibleSplinePoints.length - 1)) * plotWidth).toFixed(1));
       return {
         ...pt,
         x,
         yPrice: priceToY(pt.price),
         yFair: priceToY(pt.fairValue),
-        // Đánh dấu Vùng Mua Gom thật khi Giá Spot <= Định giá DCA * 1.02
         isAccumulationZone: pt.price <= pt.fairValue * 1.02,
       };
     });
 
-    // Đường cong Bézier mượt cho Giá Spot (Màu tím đậm)
+    // Đường cong mượt cho Giá Spot (Tím)
     const spotPathD = coords.reduce((acc, pt, i, arr) => {
       if (i === 0) return `M ${pt.x},${pt.yPrice}`;
       const prev = arr[i - 1];
@@ -254,7 +260,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
       return `${acc} C ${cx},${prev.yPrice} ${cx},${pt.yPrice} ${pt.x},${pt.yPrice}`;
     }, '');
 
-    // Đường cong mượt cho Định Giá DCA 200D thực tế (Màu cam nét đứt)
+    // Đường cong mượt cho Định Giá DCA 200D (Cam nét đứt)
     const dcaPathD = coords.reduce((acc, pt, i, arr) => {
       if (i === 0) return `M ${pt.x},${pt.yFair}`;
       const prev = arr[i - 1];
@@ -262,23 +268,48 @@ export const BitcoinHorizonDashboard: React.FC = () => {
       return `${acc} C ${cx},${prev.yFair} ${cx},${pt.yFair} ${pt.x},${pt.yFair}`;
     }, '');
 
-    // Vùng tô màu tím nhạt khép kín dưới đường Spot
-    const areaPathD =
-      coords.length > 1
-        ? `${spotPathD} L ${coords[coords.length - 1].x},${height - padBottom} L ${coords[0].x},${height - padBottom} Z`
-        : '';
+    const bottomY = height - padBottom;
+    const firstX = coords[0]?.x ?? 0;
+    const lastX = coords[coords.length - 1]?.x ?? plotWidth;
 
-    // 4 nhãn trục Y khớp tuyệt đối với vị trí đường kẻ ngang (0%, 33%, 66%, 100%)
-    const yTicks = [
-      { label: `$${Math.round(maxBound / 1000)}k`, y: priceToY(maxBound) },
-      { label: `$${Math.round((minBound + range * 0.66) / 1000)}k`, y: priceToY(minBound + range * 0.66) },
-      { label: `$${Math.round((minBound + range * 0.33) / 1000)}k`, y: priceToY(minBound + range * 0.33) },
-      { label: `$${Math.round(minBound / 1000)}k`, y: priceToY(minBound) },
-    ];
+    // Vùng diện tích dưới đường Giá Spot
+    const spotAreaD =
+      coords.length > 1 ? `${spotPathD} L ${lastX},${bottomY} L ${firstX},${bottomY} Z` : '';
+
+    // Vùng diện tích dưới đường Định giá DCA (Dùng cho ClipPath tô Vùng Mua Gom mượt không sọc dọc)
+    const belowDcaAreaD =
+      coords.length > 1 ? `${dcaPathD} L ${lastX},${bottomY} L ${firstX},${bottomY} Z` : '';
+
+    // Vùng diện tích phía trên đường Giá Spot (Giao với belowDcaAreaD để tô túi chiết khấu giữa 2 đường)
+    const aboveSpotAreaD =
+      coords.length > 1 ? `${spotPathD} L ${lastX},0 L ${firstX},0 Z` : '';
+
+    // Tạo danh sách mốc trục Y chẵn ($60k, $80k, $100k, $120k)
+    const yTicks: { label: string; y: number }[] = [];
+    for (let val = maxBound; val >= minBound; val -= step) {
+      yTicks.push({
+        label: `$${Math.round(val / 1000)}k`,
+        y: priceToY(val),
+      });
+    }
 
     const lastPoint = coords[coords.length - 1];
 
-    return { coords, spotPathD, dcaPathD, areaPathD, yTicks, lastPoint, width, height, padBottom };
+    return {
+      coords,
+      spotPathD,
+      dcaPathD,
+      spotAreaD,
+      belowDcaAreaD,
+      aboveSpotAreaD,
+      yTicks,
+      lastPoint,
+      width,
+      plotWidth,
+      height,
+      bottomY,
+      padBottom,
+    };
   }, [visibleSplinePoints]);
 
   const xAxisLabels = useMemo(() => {
@@ -1102,63 +1133,87 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                   onMouseMove={handleSplineMouseMove}
                   onMouseLeave={handleSplineMouseLeave}
                 >
-                  <svg ref={splineSvgRef} className="w-full h-full" preserveAspectRatio="none" viewBox={`0 0 ${chartGeometry.width} ${chartGeometry.height}`}>
+                  <svg
+                    ref={splineSvgRef}
+                    viewBox={`0 0 ${chartGeometry.width} ${chartGeometry.height}`}
+                    className="w-full h-full overflow-visible"
+                    preserveAspectRatio="none"
+                  >
                     <defs>
-                      <linearGradient id="lavenderColumnGrad" x1="0%" x2="0%" y1="0%" y2="100%">
-                        <stop offset="0%" stopColor="#7C3AED" stopOpacity="0.22" />
-                        <stop offset="60%" stopColor="#8B5CF6" stopOpacity="0.06" />
-                        <stop offset="100%" stopColor="#8B5CF6" stopOpacity="0.0" />
+                      {/* Gradient Tím nhạt khi Giá Spot > Định Giá DCA */}
+                      <linearGradient id="spotPurpleGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#8B5CF6" stopOpacity="0.18" />
+                        <stop offset="100%" stopColor="#8B5CF6" stopOpacity="0.01" />
                       </linearGradient>
+
+                      {/* Gradient Xanh Ngọc Lục Bảo mượt cho Vùng Mua Gom (Khi Giá Spot <= Định Giá DCA) */}
+                      <linearGradient id="emeraldAccumulationGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#10B981" stopOpacity="0.28" />
+                        <stop offset="100%" stopColor="#10B981" stopOpacity="0.03" />
+                      </linearGradient>
+
+                      {/* Mặt nạ cắt chỉ lấy vùng nằm dưới đường Định Giá DCA */}
+                      <clipPath id="clipBelowDca">
+                        <path d={chartGeometry.belowDcaAreaD} />
+                      </clipPath>
+
+                      {/* Mặt nạ cắt chỉ lấy vùng nằm trên đường Giá Spot */}
+                      <clipPath id="clipAboveSpot">
+                        <path d={chartGeometry.aboveSpotAreaD} />
+                      </clipPath>
                     </defs>
 
-                    {/* Dynamic Grid Lines & Y-Axis Price Labels (Unified priceToY Coordinate Scale) */}
-                    <g className="text-[10px] fill-gray-400 font-mono" stroke="#EEF0F5" strokeDasharray="4,4" strokeWidth="1">
-                      {chartGeometry.yTicks.map((tick, i) => (
-                        <line key={`grid-${i}`} x1="42" x2={chartGeometry.width} y1={tick.y} y2={tick.y} />
-                      ))}
-                    </g>
+                    {/* Đường lưới ngang khớp chính xác với các mốc chẵn $60k, $80k, $100k, $120k */}
+                    {chartGeometry.yTicks.map((tick, idx) => (
+                      <line
+                        key={`grid-${idx}`}
+                        x1={36}
+                        y1={tick.y}
+                        x2={chartGeometry.plotWidth}
+                        y2={tick.y}
+                        stroke="#EEF2F6"
+                        strokeWidth="1.2"
+                        strokeDasharray="4 4"
+                      />
+                    ))}
+
+                    {/* Nhãn giá trục Y */}
                     <g className="text-[9px] fill-gray-400 font-mono select-none pointer-events-none" stroke="none">
-                      {chartGeometry.yTicks.map((tick, i) => (
-                        <text key={`lbl-${i}`} x="6" y={tick.y + 3}>
+                      {chartGeometry.yTicks.map((tick, idx) => (
+                        <text key={`lbl-${idx}`} x="6" y={tick.y + 3}>
                           {tick.label}
                         </text>
                       ))}
                     </g>
 
-                    {/* Vùng nền tím nhạt dưới đường giá */}
-                    {chartGeometry.areaPathD && (
-                      <path d={chartGeometry.areaPathD} fill="url(#lavenderColumnGrad)" />
+                    {/* LỚP 1: Nền tím nhạt mặc định dưới đường Giá Spot */}
+                    {chartGeometry.spotAreaD && (
+                      <path d={chartGeometry.spotAreaD} fill="url(#spotPurpleGrad)" />
                     )}
 
-                    {/* Các dải cột dọc đánh dấu Vùng Mua Gom (Khi Giá Spot nằm dưới Định Giá DCA) */}
-                    {chartGeometry.coords.map((pt, i) => {
-                      if (!pt.isAccumulationZone) return null;
-                      const colW = chartGeometry.width / Math.max(1, chartGeometry.coords.length);
-                      return (
-                        <rect
-                          key={`buyzone-${i}`}
-                          x={pt.x - colW / 2}
-                          y={Math.min(pt.yPrice, pt.yFair)}
-                          width={colW + 0.5}
-                          height={Math.max(2, chartGeometry.height - chartGeometry.padBottom - Math.min(pt.yPrice, pt.yFair))}
+                    {/* LỚP 2: Dải mây chiết khấu (Discount Cloud) kẹp giữa đường Cam và đường Tím khi Spot < DCA */}
+                    {chartGeometry.belowDcaAreaD && chartGeometry.aboveSpotAreaD && (
+                      <g clipPath="url(#clipBelowDca)">
+                        <path
+                          d={chartGeometry.aboveSpotAreaD}
                           fill="#10B981"
-                          fillOpacity="0.10"
+                          fillOpacity="0.14"
                         />
-                      );
-                    })}
+                      </g>
+                    )}
 
-                    {/* Đường Định Giá DCA 200D uốn lượn theo dữ liệu thật */}
+                    {/* LỚP 3: Đường Định Giá DCA 200D (Cam nét đứt) */}
                     {chartGeometry.dcaPathD && (
                       <path
                         d={chartGeometry.dcaPathD}
                         fill="none"
                         stroke="#F59E0B"
-                        strokeWidth="2"
+                        strokeWidth="2.2"
                         strokeDasharray="6 5"
                       />
                     )}
 
-                    {/* Đường Giá Spot BTC chính */}
+                    {/* LỚP 4: Đường Giá Spot BTC (Tím đậm) */}
                     {chartGeometry.spotPathD && (
                       <path
                         d={chartGeometry.spotPathD}
@@ -1169,30 +1224,40 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                       />
                     )}
 
-                    {/* Chấm tròn & Tag giá trực tiếp tại ngày hôm nay (Chuẩn TradingView/Koyfin) */}
+                    {/* LỚP 5: Đường tia ngang & Hộp giá Live Price Tag tách riêng ở lề phải (Không che điểm cắt hôm nay) */}
                     {chartGeometry.lastPoint && (
                       <g>
+                        <line
+                          x1={36}
+                          y1={chartGeometry.lastPoint.yPrice}
+                          x2={chartGeometry.plotWidth + 6}
+                          y2={chartGeometry.lastPoint.yPrice}
+                          stroke="#7C3AED"
+                          strokeWidth="1"
+                          strokeDasharray="2 3"
+                          opacity="0.5"
+                        />
                         <circle
                           cx={chartGeometry.lastPoint.x}
                           cy={chartGeometry.lastPoint.yPrice}
                           r="4.5"
-                          fill="#7C3AED"
+                          fill="#10B981"
                           stroke="#FFFFFF"
                           strokeWidth="2"
                         />
                         <rect
-                          x={chartGeometry.lastPoint.x - 54}
-                          y={chartGeometry.lastPoint.yPrice - 22}
-                          width="52"
-                          height="16"
-                          rx="4"
-                          fill="#111827"
+                          x={chartGeometry.plotWidth + 6}
+                          y={chartGeometry.lastPoint.yPrice - 11}
+                          width="50"
+                          height="22"
+                          rx="6"
+                          fill="#0F172A"
                         />
                         <text
-                          x={chartGeometry.lastPoint.x - 28}
-                          y={chartGeometry.lastPoint.yPrice - 11}
+                          x={chartGeometry.plotWidth + 31}
+                          y={chartGeometry.lastPoint.yPrice + 3.5}
                           textAnchor="middle"
-                          className="text-[9px] fill-white font-mono font-bold"
+                          className="text-[10px] fill-white font-mono font-bold"
                         >
                           ${(chartGeometry.lastPoint.price / 1000).toFixed(1)}k
                         </text>
@@ -1223,7 +1288,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                 </div>
 
                 {/* Timeline X-Axis Labels (Dynamic) */}
-                <div className="flex justify-between items-center text-[11px] text-gray-400 font-mono font-medium pl-10 pr-2 pt-2 border-t border-gray-100">
+                <div className="flex justify-between items-center text-[11px] text-gray-400 font-mono font-medium pl-10 pr-16 pt-2 border-t border-gray-100">
                   {xAxisLabels.map((lbl, idx) => (
                     <span key={idx}>{lbl}</span>
                   ))}

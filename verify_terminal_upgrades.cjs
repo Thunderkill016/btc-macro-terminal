@@ -43,18 +43,21 @@ async function runAudit() {
   console.log('2. 4 KPI Cards & Concrete USD Benchmarks:');
   console.table(kpiCards);
 
-  // 3. Verify Spline Chart (Unified Coordinates, Y-Axis Ticks, DCA Curve, Green Bands, End Tag)
+  // 3. Verify Spline Chart (Unified Coordinates, Y-Axis Ticks, DCA Curve, ClipPath Cloud, End Tag)
   const splineYAxisText = await page.$$eval('#spline-card-container svg text', els => els.map(e => e.textContent.trim()));
   const dcaPathCount = await page.$$eval('#spline-card-container svg path[stroke="#F59E0B"]', els => els.length);
   const spotPathCount = await page.$$eval('#spline-card-container svg path[stroke="#7C3AED"]', els => els.length);
-  const buyZoneRectCount = await page.$$eval('#spline-card-container svg rect[fill="#10B981"]', els => els.length);
+  const barcodeRectCount = await page.$$eval('#spline-card-container svg rect[fill="#10B981"]', els => els.length);
+  const clipPathCount = await page.$$eval('#spline-card-container svg clipPath', els => els.length);
+  const discountCloudCount = await page.$$eval('#spline-card-container svg g[clip-path="url(#clipBelowDca)"] path', els => els.length);
   const endPriceTag = await page.$$eval('#spline-card-container svg g text.fill-white', els => els.map(e => e.textContent.trim()));
 
   console.log('3. Spline Chart Verification:');
-  console.log('   Y-Axis Ticks:', splineYAxisText.slice(0, 4));
+  console.log('   Y-Axis Ticks (Clean Multiples of $20k):', splineYAxisText.slice(0, 4));
   console.log('   Dynamic 200D DCA Fair Value Path Count:', dcaPathCount, '(Expected: 1)');
   console.log('   Spot Price Spline Path Count:', spotPathCount, '(Expected: 1)');
-  console.log('   Green Accumulation Band Rectangles:', buyZoneRectCount, '(Expected: > 0)');
+  console.log('   Barcode Rect Count (Old Striping):', barcodeRectCount, '(Expected: 0)');
+  console.log('   ClipPath Count for Smooth Cloud:', clipPathCount, '(Expected: 2)');
   console.log('   Live Price Tag Pinned At End:', endPriceTag);
 
   // 4. Verify Recent Signals Table

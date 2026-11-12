@@ -45,6 +45,7 @@ export interface QuantTerminalData {
   maxSpotDeltaMillions: number;
   // Tọa độ & Dữ liệu vẽ 3 biểu đồ chuẩn giao diện mẫu
   splineChartPoints: { date: string; price: number; fairValue: number; isBuyZone: boolean }[];
+  allSplineChartPoints?: { date: string; price: number; fairValue: number; isBuyZone: boolean }[];
   splineSvgPath: string;
   netSpotFlows: { date: string; deltaMillions: number; heightPct: number; isPositive: boolean }[];
   radarScores: {
@@ -496,12 +497,10 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
           masterScore >= 80 ? 2.5 : masterScore >= 60 ? 1.5 : masterScore >= 45 ? 1.0 : 0;
 
         // 6. Dữ liệu Biểu đồ Đường cong Tím & Đường Định Giá DCA 200D thực tế (Rolling 200D SMA)
-        const recent60Klines = dailyKlines.slice(-60);
-        const splineChartPoints = recent60Klines.map((k, i) => {
+        const allSplineChartPoints = dailyKlines.map((k, i) => {
           const p = safeNum(k[4]);
           const dateStr = new Date(k[0]).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
-          const globalIdx = dailyKlines.length - 60 + i;
-          const window200 = dailyKlines.slice(Math.max(0, globalIdx - 199), globalIdx + 1);
+          const window200 = dailyKlines.slice(Math.max(0, i - 199), i + 1);
           const sma = window200.reduce((acc, item) => acc + safeNum(item[4]), 0) / window200.length;
           return {
             date: dateStr,
@@ -510,6 +509,7 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
             isBuyZone: p <= sma * 1.02,
           };
         });
+        const splineChartPoints = allSplineChartPoints.slice(-60);
         const splineSvgPath = generateSmoothSvgPath(splineChartPoints.map((pt) => pt.price));
 
         // 7. Dữ liệu Biểu đồ Cột Xanh/Đỏ (Net Daily Spot Order Flow - 20 ngày)
@@ -685,6 +685,7 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
           networkFeeSatVb,
           maxSpotDeltaMillions: maxAbsDelta,
           splineChartPoints,
+          allSplineChartPoints,
           splineSvgPath,
           netSpotFlows,
           radarScores: { ahrScore, mvrvScore, ma200wScore, mayerScore, rsiScore, sentimentScore },
