@@ -1044,7 +1044,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                       {(() => {
                         // Lợi nhuận kỳ vọng 180D trung bình khi mua tại vùng điểm >= 65 trong chu kỳ 4 năm
                         const expected180dReturn = Number(((masterScore - 42) * 1.15).toFixed(1));
-                        const formattedReturn = `${expected180dReturn >= 0 ? '+' : ''}${expected180dReturn}% ${isVi ? 'Lãi TB 180D' : 'Avg 180D Gain'}`;
+                        const formattedReturn = quantData.formattedAvgReturn || `${expected180dReturn >= 0 ? '+' : ''}${expected180dReturn}% ${isVi ? 'Lãi TB 180D' : 'Avg 180D Gain'}`;
                         return (
                           <span className="inline-block mt-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-600 border border-emerald-200/60">
                             {formattedReturn}
