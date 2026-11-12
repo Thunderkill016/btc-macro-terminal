@@ -50,7 +50,7 @@ export interface QuantTerminalData {
   weightedAvgExit?: number;
   // Tọa độ & Dữ liệu vẽ 3 biểu đồ chuẩn giao diện mẫu
   splineChartPoints: { date: string; price: number; fairValue: number; isBuyZone: boolean }[];
-  allSplineChartPoints?: { date: string; price: number; fairValue: number; isBuyZone: boolean }[];
+  allSplineChartPoints?: { date: string; isoDate?: string; time?: string; price: number; fairValue: number; isBuyZone: boolean }[];
   splineSvgPath: string;
   netSpotFlows: { date: string; deltaMillions: number; heightPct: number; isPositive: boolean }[];
   radarScores: {
@@ -303,10 +303,13 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
           const p = safeNum(k[4]);
           const d = new Date(k[0]);
           const dateStr = d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+          const isoDate = d.toISOString().slice(0, 10);
           const window200 = cache.dailyKlines.slice(Math.max(0, i - 199), i + 1);
           const sma = window200.reduce((acc, item) => acc + safeNum(item[4]), 0) / window200.length;
           return {
             date: dateStr,
+            isoDate,
+            time: isoDate,
             price: p,
             fairValue: Number(sma.toFixed(0)),
             isBuyZone: p <= sma * 1.02,
@@ -519,10 +522,13 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
           const p = safeNum(k[4]);
           const d = new Date(k[0]);
           const dateStr = d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+          const isoDate = d.toISOString().slice(0, 10);
           const window200 = dailyKlines.slice(Math.max(0, i - 199), i + 1);
           const sma = window200.reduce((acc, item) => acc + safeNum(item[4]), 0) / window200.length;
           return {
             date: dateStr,
+            isoDate,
+            time: isoDate,
             price: p,
             fairValue: Number(sma.toFixed(0)),
             isBuyZone: p <= sma * 1.02,
