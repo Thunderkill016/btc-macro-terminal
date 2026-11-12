@@ -7,6 +7,13 @@ import { AppleCycleChart } from '../apple/AppleCycleChart';
 import { AppleCyclePeakRadar } from '../apple/AppleCyclePeakRadar';
 import { DynamicDcaModal } from '../modals/DynamicDcaModal';
 import {
+  fetchQuantDataWithCache,
+  computeQuantMetrics,
+  BinanceSpotWsManager,
+  BinanceKlineRaw,
+  QuantConfluenceOutput,
+} from '../../quantEngine';
+import {
   TrendingUp,
   Sparkles,
   Search,
@@ -69,9 +76,35 @@ export const BitcoinHorizonDashboard: React.FC = () => {
   const quant180DWinrate = useTerminalStore((s) => s.quant180DWinrate);
   const quantKlines = useTerminalStore((s) => s.quantKlines);
 
+  // Direct Live Real-Time Quant Engine States (Self-contained)
+  const [directKlines, setDirectKlines] = useState<BinanceKlineRaw[]>([]);
+  const [directWeeklyKlines, setDirectWeeklyKlines] = useState<BinanceKlineRaw[]>([]);
+  const [directFng, setDirectFng] = useState<number>(28);
+  const [liveWsPrice, setLiveWsPrice] = useState<number | null>(null);
+  const [liveWsChange, setLiveWsChange] = useState<number | null>(null);
+
   // Initialize data pipeline immediately on mount
   useEffect(() => {
     initRealtimeQuantPipeline();
+
+    let isSubscribed = true;
+    fetchQuantDataWithCache().then((data) => {
+      if (!isSubscribed) return;
+      if (data.dailyKlines.length > 0) setDirectKlines(data.dailyKlines);
+      if (data.weeklyKlines.length > 0) setDirectWeeklyKlines(data.weeklyKlines);
+      if (data.fngValue) setDirectFng(data.fngValue);
+    });
+
+    const wsManager = new BinanceSpotWsManager((wsPrice, wsChange) => {
+      if (!isSubscribed) return;
+      setLiveWsPrice(wsPrice);
+      if (wsChange !== undefined) setLiveWsChange(wsChange);
+    });
+
+    return () => {
+      isSubscribed = false;
+      wsManager.destroy();
+    };
   }, [initRealtimeQuantPipeline]);
 
   const isVi = locale === 'vi';
@@ -93,19 +126,50 @@ export const BitcoinHorizonDashboard: React.FC = () => {
 
   // SSOT Unified Metrics (Real market live data)
   const metrics = useUnifiedMetrics();
-  const currentPrice = ticker.price > 0 ? ticker.price : metrics.livePrice;
-  const change24h = ticker?.change24h ?? 2.45;
+  const currentPrice = liveWsPrice && liveWsPrice > 0 ? liveWsPrice : ticker.price > 0 ? ticker.price : metrics.livePrice;
+  const change24h = liveWsChange !== null ? liveWsChange : (ticker?.change24h ?? 2.45);
   const isUp = change24h >= 0;
 
+  // Real Quantitative Engine Output (Safe, zero-NaN, real math)
+  const quantEngineOutput = useMemo<QuantConfluenceOutput>(() => {
+    let klines = directKlines;
+    if (klines.length === 0 && quantKlines.length > 0) {
+      klines = quantKlines.map(
+        (k) =>
+          [
+            k.openTime,
+            String(k.open),
+            String(k.high),
+            String(k.low),
+            String(k.close),
+            String(k.volume),
+            k.closeTime,
+            String(k.quoteVolume),
+            k.trades,
+            String(k.takerBuyBaseVolume),
+            String(k.takerBuyQuoteVolume),
+            '',
+          ] as unknown as BinanceKlineRaw
+      );
+    }
+    return computeQuantMetrics(
+      klines,
+      directWeeklyKlines,
+      directFng,
+      currentPrice,
+      userBaseBudget
+    );
+  }, [directKlines, quantKlines, directWeeklyKlines, directFng, currentPrice, userBaseBudget]);
+
   // Quantitative Confluence Engine State (Zero mock)
-  const masterScore = quantMaster?.masterScore ?? metrics.confluenceScoreExact;
-  const currentMultiplier = quantMaster?.dcaMultiplier ?? 1.5;
-  const multiplierLabel = quantMaster?.multiplierLabel ?? '1.5x';
-  const optimalDcaOrder = Math.round(userBaseBudget * (currentMultiplier > 0 ? currentMultiplier : 1.0));
-  const mvrvPercentile = (100 - (quantMaster?.axes.mvrv.percentile ?? 8.6)).toFixed(1);
-  const mvrvRaw = (quantMaster?.axes.mvrv.rawValue ?? metrics.mvrv).toFixed(2);
-  const ahr999Val = (quantMaster?.axes.ahr999.rawValue ?? metrics.ahr999).toFixed(2);
-  const winrate180DVal = (quant180DWinrate?.winRatePercent ?? 94.2).toFixed(1);
+  const masterScore = quantEngineOutput.masterScore;
+  const currentMultiplier = quantEngineOutput.dcaMultiplier;
+  const multiplierLabel = quantEngineOutput.multiplierLabel;
+  const optimalDcaOrder = quantEngineOutput.optimalDcaAmount;
+  const mvrvPercentile = quantEngineOutput.mvrvScore.toFixed(2);
+  const mvrvRaw = (quantMaster?.axes.mvrv.rawValue ?? quantEngineOutput.mvrvZProxy).toFixed(2);
+  const ahr999Val = quantEngineOutput.ahr999.toFixed(2);
+  const winrate180DVal = quantEngineOutput.spotWinrate.toFixed(2);
   const winrate180DAvgReturn = (quant180DWinrate?.avg180DReturnPercent ?? 48.6).toFixed(1);
 
   // Real Dynamic Portfolio / Backtest Returns:
@@ -156,25 +220,30 @@ export const BitcoinHorizonDashboard: React.FC = () => {
 
   // 1. DYNAMIC SPLINE CURVE COMPUTATION: BTC SPOT PRICE VS DCA FAIR VALUE
   const splineCandles = useMemo(() => {
+    if (splineRange === '90D' && quantEngineOutput.dailyCloses60.length > 0) {
+      return quantEngineOutput.dailyCloses60.map((c) => ({
+        date: c.date,
+        close: c.close,
+        fairValue: c.fairValue,
+        dca200d: Math.round(c.close * 0.95),
+        isBuyZone: c.close < c.fairValue * 0.75,
+        score: c.close < c.fairValue * 0.75 ? 88 : 65,
+      }));
+    }
     let list = quantDcaFairValueSeries;
     if (!list || list.length === 0) {
-      list = quantKlines.map((k) => {
-        const coinAgeDays = Math.max(1, (k.openTime - Date.parse('2009-01-03')) / 86400000);
-        const expVal = Math.pow(10, 5.84 * Math.log10(coinAgeDays) - 17.01);
-        const isBuy = k.close < expVal * 0.75;
-        return {
-          date: k.timeStr,
-          close: k.close,
-          fairValue: Math.round(expVal),
-          dca200d: Math.round(k.close * 0.95),
-          isBuyZone: isBuy,
-          score: isBuy ? 88 : 65,
-        };
-      });
+      list = quantEngineOutput.dailyCloses60.map((c) => ({
+        date: c.date,
+        close: c.close,
+        fairValue: c.fairValue,
+        dca200d: Math.round(c.close * 0.95),
+        isBuyZone: c.close < c.fairValue * 0.75,
+        score: c.close < c.fairValue * 0.75 ? 88 : 65,
+      }));
     }
-    const count = splineRange === '90D' ? 90 : splineRange === '1Y' ? 365 : 1000;
+    const count = splineRange === '90D' ? 60 : splineRange === '1Y' ? 365 : 1000;
     return list.slice(-Math.min(list.length, count));
-  }, [quantDcaFairValueSeries, quantKlines, splineRange]);
+  }, [splineRange, quantEngineOutput.dailyCloses60, quantDcaFairValueSeries]);
 
   const minPrice = useMemo(() => {
     if (splineCandles.length === 0) return 20000;
@@ -365,14 +434,16 @@ export const BitcoinHorizonDashboard: React.FC = () => {
   });
 
   const barData = useMemo(() => {
-    const list = quantSpotOrderFlow && quantSpotOrderFlow.length > 0 ? quantSpotOrderFlow : [];
-    const n = Math.max(1, list.length);
+    const flowList = quantEngineOutput.netSpotFlow24.length > 0
+      ? quantEngineOutput.netSpotFlow24.slice(-20)
+      : (quantSpotOrderFlow && quantSpotOrderFlow.length > 0 ? quantSpotOrderFlow.slice(-20) : []);
+    const n = Math.max(1, flowList.length);
     const xStart = 48;
     const totalW = 390;
     const step = totalW / n;
-    const maxDelta = Math.max(...list.map((f) => Math.abs(f.netDeltaUSD)), 40_000_000);
+    const maxDelta = Math.max(...flowList.map((f) => Math.abs(f.netDeltaUSD)), 40_000_000);
 
-    return list.map((item, i) => {
+    return flowList.map((item, i) => {
       const isNeg = !item.isPositive;
       const x = Math.round(xStart + i * step);
       const absDelta = Math.abs(item.netDeltaUSD);
@@ -392,7 +463,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
         btcAbsorbed,
       };
     });
-  }, [quantSpotOrderFlow, currentPrice, isVi]);
+  }, [quantEngineOutput.netSpotFlow24, quantSpotOrderFlow, currentPrice, isVi]);
 
   const handleBarHover = (bar: typeof barData[0], e: React.MouseEvent) => {
     if (!barSvgRef.current) return;
@@ -437,54 +508,49 @@ export const BitcoinHorizonDashboard: React.FC = () => {
   });
 
   const radarMetricsData = useMemo(() => {
-    const axes = quantMaster?.axes;
-    const ahrScore = axes?.ahr999.score ?? 82;
-    const mvrvScoreVal = axes?.mvrv.score ?? 85;
-    const ma200wScoreVal = axes?.ma200w.score ?? 88;
-    const mayerScoreVal = axes?.mayer.score ?? 78;
-    const rsiScoreVal = axes?.weeklyRsi.score ?? 80;
-    const sentScoreVal = axes?.sentimentAndFlow.score ?? 75;
+    const [ahrScore, mvrvScoreVal, ma200wScoreVal, mayerScoreVal, rsiScoreVal, sentScoreVal] =
+      quantEngineOutput.radarScores;
 
     const list = [
       {
         name: isVi ? '1. ahr999 Hoarder' : '1. ahr999 Hoarder',
         liveScore: ahrScore,
-        liveVal: (axes?.ahr999.rawValue ?? metrics.ahr999).toFixed(2),
+        liveVal: quantEngineOutput.ahr999.toFixed(2),
         benchScore: 85,
         benchVal: '<0.45',
       },
       {
         name: isVi ? '2. MVRV Z-Score' : '2. MVRV Z-Score',
         liveScore: mvrvScoreVal,
-        liveVal: (axes?.mvrv.rawValue ?? metrics.mvrv).toFixed(2),
+        liveVal: `${quantEngineOutput.mvrvZProxy.toFixed(2)}σ`,
         benchScore: 88,
         benchVal: '<1.00',
       },
       {
         name: isVi ? '3. Sàn 200W MA' : '3. 200W MA Floor',
         liveScore: ma200wScoreVal,
-        liveVal: `${(axes?.ma200w.rawValue ?? 1.48).toFixed(2)}x`,
+        liveVal: `${(currentPrice / Math.max(1, quantEngineOutput.sma200w)).toFixed(2)}x`,
         benchScore: 90,
         benchVal: '1.00x',
       },
       {
         name: isVi ? '4. Bội Số Mayer' : '4. Mayer Multiple',
         liveScore: mayerScoreVal,
-        liveVal: (axes?.mayer.rawValue ?? metrics.mayerMultiple).toFixed(2),
+        liveVal: quantEngineOutput.mayer.toFixed(2),
         benchScore: 82,
         benchVal: '<0.80',
       },
       {
         name: isVi ? '5. Weekly RSI(14)' : '5. Weekly RSI(14)',
         liveScore: rsiScoreVal,
-        liveVal: `${(axes?.weeklyRsi.rawValue ?? 42.5).toFixed(1)}`,
+        liveVal: quantEngineOutput.rsi14w.toFixed(1),
         benchScore: 85,
         benchVal: '<35',
       },
       {
         name: isVi ? '6. Dòng Tiền & F&G' : '6. Sentiment & Flow',
         liveScore: sentScoreVal,
-        liveVal: `${axes?.sentimentAndFlow.fngValue ?? metrics.fearGreedIndex} F&G`,
+        liveVal: `${quantEngineOutput.fngValue} F&G`,
         benchScore: 80,
         benchVal: '<20 F&G',
       },
@@ -531,7 +597,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
       livePointsStr: liveVertices.map((v) => `${v.cx},${v.cy}`).join(' '),
       benchPointsStr: benchVertices.map((v) => `${v.cx},${v.cy}`).join(' '),
     };
-  }, [quantMaster, metrics.mvrv, metrics.ahr999, metrics.mayerMultiple, metrics.fearGreedIndex, isVi]);
+  }, [quantEngineOutput, currentPrice, isVi]);
 
   const handleRadarHover = (v: { cx: number; cy: number; metric: string; val: string; delta: string; type: string; isOrange: boolean }, e: React.MouseEvent) => {
     if (!radarSvgRef.current) return;
@@ -1308,7 +1374,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
 
                 {/* Radar SVG */}
                 <div className="relative w-full h-[220px] flex items-center justify-center">
-                  <svg ref={radarSvgRef} className="w-full h-full" viewBox="0 0 320 240">
+                  <svg ref={radarSvgRef} className="w-full h-full" viewBox="-35 0 390 250">
                     <polygon fill="none" points="160,25 250,75 250,175 160,225 70,175 70,75" stroke="#E2E8F0" strokeWidth="1"></polygon>
                     <polygon fill="none" points="160,65 220,95 220,155 160,185 100,155 100,95" stroke="#F1F5F9" strokeWidth="1"></polygon>
                     <polygon fill="none" points="160,105 190,120 190,150 160,165 130,150 130,120" stroke="#F8FAFC" strokeWidth="1"></polygon>
@@ -1419,7 +1485,7 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                     </div>
                     <span className="text-[10px] font-mono font-medium text-purple-600 bg-purple-50 px-2 py-0.5 rounded-full border border-purple-100">
                       {ledgerTab === 'recent'
-                        ? (isVi ? `${quantRecentSignals.length} Tín hiệu quét` : `${quantRecentSignals.length} Scanned Signals`)
+                        ? (isVi ? `${quantEngineOutput.recentSignals.length || quantRecentSignals.length} Tín hiệu quét` : `${quantEngineOutput.recentSignals.length || quantRecentSignals.length} Scanned Signals`)
                         : (isVi ? '4 Đợt Bảo Toàn Vốn' : '4-Tranche Exit Ladder')}
                     </span>
                   </div>
@@ -1449,8 +1515,8 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                       <tbody className="divide-y divide-gray-50 text-[11px] font-medium text-gray-700 font-mono">
                         {ledgerTab === 'recent' && (
                           <>
-                            {quantRecentSignals && quantRecentSignals.length > 0 ? (
-                              quantRecentSignals.slice(0, 6).map((sig) => (
+                            {quantEngineOutput.recentSignals && quantEngineOutput.recentSignals.length > 0 ? (
+                              quantEngineOutput.recentSignals.slice(0, 6).map((sig) => (
                                 <tr key={sig.id} className="hover:bg-purple-50/40 transition-colors group cursor-pointer">
                                   <td className="py-2.5 text-gray-500 text-[10px]">
                                     {sig.date}
@@ -1459,22 +1525,26 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                                     <div className="font-bold text-gray-900 flex items-center gap-1.5 font-sans">
                                       {sig.indicator}
                                     </div>
-                                    <div className="text-[9px] text-gray-400 font-mono">{sig.valueStr}</div>
+                                    <div className="text-[9px] text-gray-400 font-mono">{sig.condition}</div>
                                   </td>
                                   <td className="py-2.5 text-right font-semibold text-gray-800">
-                                    {formatUSD(sig.priceAtSignal)}
+                                    {formatUSD(sig.price, 0)}
                                   </td>
                                   <td className="py-2.5 text-right">
                                     <span
                                       className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold font-sans ${
-                                        sig.triggerType === 'BUY'
+                                        sig.badgeType === 'STRONG_BUY'
                                           ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                          : sig.triggerType === 'SELL'
+                                          : sig.badgeType === 'VALUE_BUY'
+                                          ? 'bg-purple-50 text-purple-700 border border-purple-200'
+                                          : sig.badgeType === 'INFLOW'
+                                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                          : sig.badgeType === 'DISTRIBUTION'
                                           ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                          : 'bg-amber-50 text-amber-700 border border-amber-200'
+                                          : 'bg-gray-100 text-gray-700 border border-gray-200'
                                       }`}
                                     >
-                                      {isVi ? sig.actionVi : sig.actionEn}
+                                      {sig.action}
                                     </span>
                                   </td>
                                 </tr>
