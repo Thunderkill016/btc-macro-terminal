@@ -57,6 +57,17 @@ async function verifyQuantEngine() {
   await page.screenshot({ path: signalsPath, fullPage: false });
   console.log('📸 Saved Full Signals Table Screenshot to:', signalsPath);
 
+  // Click on Scale-out Plan tab and capture screenshot
+  const scaleOutTabBtn = page.locator('button:has-text("Kế Hoạch Thoái Vốn"), button:has-text("Scale-Out Plan")');
+  if (await scaleOutTabBtn.isVisible()) {
+    console.log('Clicking Scale-Out Plan Tab...');
+    await scaleOutTabBtn.click();
+    await page.waitForTimeout(600);
+    const scaleOutPath = path.join(artifactDir, 'quant_engine_scaleout_live.png');
+    await page.screenshot({ path: scaleOutPath, fullPage: false });
+    console.log('📸 Saved Scale-Out Plan Screenshot to:', scaleOutPath);
+  }
+
   await browser.close();
   console.log('✨ Quant Engine Verification Completed Successfully!');
 }
