@@ -946,8 +946,20 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                     <span className="text-xs font-semibold text-emerald-600 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-100 flex items-center gap-1.5 ml-auto">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
                       {isVi
-                        ? quantMaster?.modeDescriptionVi || 'Vùng Mua Gom Tối Ưu'
-                        : quantMaster?.modeDescriptionEn || 'Optimal Buy Zone'}
+                        ? masterScore >= 80
+                          ? 'Đáy Chu Kỳ / Mua Mạnh (2.5x)'
+                          : masterScore >= 60
+                          ? 'Vùng Tích Lũy Tốt (DCA 1.5x)'
+                          : masterScore >= 45
+                          ? 'Vùng Trung Tính (DCA 1.0x)'
+                          : 'Vùng Quá Nhiệt / Chờ Chốt Lời'
+                        : masterScore >= 80
+                        ? 'Cycle Floor / Heavy Buy (2.5x)'
+                        : masterScore >= 60
+                        ? 'Value Zone / DCA 1.5x'
+                        : masterScore >= 45
+                        ? 'Neutral Zone / DCA 1.0x'
+                        : 'Overheated / Exit Tranche'}
                     </span>
                   </div>
 
