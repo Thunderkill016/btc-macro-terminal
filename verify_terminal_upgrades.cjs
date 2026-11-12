@@ -60,7 +60,29 @@ async function runAudit() {
   console.log('   ClipPath Count for Smooth Cloud:', clipPathCount, '(Expected: 2)');
   console.log('   Live Price Tag Pinned At End:', endPriceTag);
 
-  // 4. Verify Recent Signals Table
+  // 4. Verify Bottom Left Bar Chart (Symmetrical 5 Ticks & 20D Net Badge)
+  const barYAxisTicks = await page.$$eval('#bar-card-container .text-\\[10px\\].font-mono.text-gray-400.text-right span', els => els.map(e => e.textContent.trim()));
+  const cumulativeBadge = await page.$eval('#bar-card-container span.rounded-full', el => el.textContent.trim());
+  const barElementsCount = await page.$$eval('#bar-card-container [title*="USDT"]', els => els.length);
+  console.log('4. Net Spot Inflows Verification:');
+  console.log('   Symmetrical 5 Y-Axis Ticks:', barYAxisTicks);
+  console.log('   20D Net Cumulative Badge:', cumulativeBadge);
+  console.log('   Rendered Bar Elements Count:', barElementsCount, '(Expected: 20)');
+
+  // 5. Verify Radar Chart (80 Benchmark, Uppercase Labels, Vertex Circles, Score Readouts)
+  const radarLabels = await page.$$eval('#radar-card-container svg text.fill-slate-600', els => els.map(e => e.textContent.trim()));
+  const radarScores = await page.$$eval('#radar-card-container svg text[class*="font-mono"]', els => els.map(e => e.textContent.trim()));
+  const radarCircles = await page.$$eval('#radar-card-container svg circle', els => els.map(c => ({
+    r: c.getAttribute('r'),
+    fill: c.getAttribute('fill')
+  })));
+  console.log('5. Radar Chart Verification:');
+  console.log('   6 Axis Labels:', radarLabels);
+  console.log('   6 Axis Scores (/100):', radarScores);
+  console.log('   Vertex Circles Count:', radarCircles.length, '(Expected: 6)');
+  console.log('   Vertex 1 (AHR999) Dot Color:', radarCircles[0]?.fill, '(Expected: #10B981 if >= 80)');
+
+  // 6. Verify Recent Signals Table
   const tableHeaders = await page.$$eval('table thead th', ths => ths.map(t => t.innerText.trim()));
   const tableRows = await page.$$eval('table tbody tr', trs => {
     return trs.map(tr => {
@@ -76,7 +98,7 @@ async function runAudit() {
       return null;
     }).filter(Boolean);
   });
-  console.log('4. Recent Signals Table:');
+  console.log('6. Recent Signals Table:');
   console.log('   Headers:', tableHeaders);
   console.table(tableRows);
 

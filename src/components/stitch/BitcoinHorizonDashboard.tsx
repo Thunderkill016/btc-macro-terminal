@@ -1299,190 +1299,324 @@ export const BitcoinHorizonDashboard: React.FC = () => {
             {/* BOTTOM ANALYTICS GRID (Bars + Radar + DCA Ledger) */}
             <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch relative" data-purpose="secondary-confluence-analytics">
               {/* Column 1: Net Daily Spot Inflows & Whale Absorption (4 cols) */}
-              <div className="lg:col-span-4 bg-white border border-[#EEF0F5] rounded-2xl p-5 shadow-card flex flex-col justify-between relative overflow-hidden" id="bar-card-container">
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-semibold text-[#111827]">
-                      {isVi ? 'Dòng Tiền Mua Ròng Spot & Hấp Thụ Cá Voi' : 'Net Daily Spot Inflows & Whale Absorption'}
-                    </h3>
-                  </div>
-                  <span className="text-[10px] font-mono font-semibold text-gray-400">
-                    {isVi ? `${netSpotFlows.length} Phiên Gần Nhất` : `${netSpotFlows.length} Recorded Sessions`}
-                  </span>
-                </div>
+              {(() => {
+                // Làm tròn mốc Max trục Y lên bội số chẵn $20M hoặc $40M gần nhất (ví dụ 218M -> 240M, nửa vạch = 120M)
+                const rawMax = Math.max(...netSpotFlows.map((d) => Math.abs(d.deltaMillions)), 20);
+                const niceMax = Math.ceil(rawMax / 40) * 40;
+                const niceHalf = niceMax / 2;
 
-                {/* Bar Chart Component */}
-                <div className="relative w-full h-[210px] bar-chart-group">
-                  <svg ref={barSvgRef} className="w-full h-full" preserveAspectRatio="none" viewBox="0 0 450 200">
-                    <g className="text-[9px] fill-gray-400 font-mono pointer-events-none">
-                      <text x="5" y="16">+${quantData.maxSpotDeltaMillions || 50}M</text>
-                      <line stroke="#EEF0F5" strokeDasharray="3,3" x1="42" x2="450" y1="12" y2="12"></line>
-                      <text x="5" y="52">+${Math.round((quantData.maxSpotDeltaMillions || 50) / 2)}M</text>
-                      <line stroke="#EEF0F5" strokeDasharray="3,3" x1="42" x2="450" y1="48" y2="48"></line>
-                      <text className="font-bold fill-gray-500" x="5" y="124">$0</text>
-                      <line stroke="#D1D5DB" strokeWidth="1.2" x1="42" x2="450" y1="120" y2="120"></line>
-                      <text x="5" y="160">-${Math.round((quantData.maxSpotDeltaMillions || 50) / 2)}M</text>
-                      <line stroke="#EEF0F5" strokeDasharray="3,3" x1="42" x2="450" y1="156" y2="156"></line>
-                    </g>
+                // Tính tổng lũy kế dòng tiền Spot trong 20 phiên (20D Cumulative Net Flow)
+                const cumulative20d = Number(
+                  netSpotFlows.reduce((sum, item) => sum + item.deltaMillions, 0).toFixed(1)
+                );
 
-                    {netSpotFlows.map((bar, i) => {
-                      const totalBars = Math.max(1, netSpotFlows.length);
-                      const step = 390 / totalBars;
-                      const x = Math.round(48 + i * step);
-                      const barH = Math.max(4, Math.round((bar.heightPct / 100) * (bar.isPositive ? 95 : 65)));
-                      const y = bar.isPositive ? 120 - barH : 120;
-                      return (
-                        <rect
-                          key={i}
-                          className={`interactive-bar ${!bar.isPositive ? 'bar-negative' : ''}`}
-                          fill={bar.isPositive ? '#10B981' : '#EF4444'}
-                          height={barH}
-                          rx="1.5"
-                          width="10"
-                          x={x}
-                          y={y}
-                          onMouseEnter={(e) => handleBarHover({
-                            x,
-                            y,
-                            h: barH,
-                            amount: `${bar.deltaMillions > 0 ? '+' : ''}${bar.deltaMillions}M`,
-                            date: bar.date,
-                            type: bar.isPositive
-                              ? (isVi ? 'Cá Voi & Spot Hấp Thụ' : 'Whale & Spot Inflow')
-                              : (isVi ? 'Áp Lực Phân Phối Bán' : 'Net Spot Distribution'),
-                            isNeg: !bar.isPositive,
-                            btcAbsorbed: Math.round((bar.deltaMillions * 1e6) / (currentPrice > 0 ? currentPrice : 75000)),
-                          }, e)}
-                          onMouseLeave={() => setBarTooltip((prev) => ({ ...prev, visible: false }))}
-                        />
-                      );
-                    })}
-                  </svg>
-
-                  {barTooltip.visible && (
-                    <div
-                      className="absolute pointer-events-none transition-all duration-100 z-30 bg-gray-900 text-white rounded-lg px-3 py-2 text-xs shadow-xl -translate-x-1/2 -translate-y-full"
-                      style={{ top: `${barTooltip.y}px`, left: `${barTooltip.x}px` }}
-                    >
-                      <div className="flex items-center justify-between gap-3 text-[10px] text-gray-400 border-b border-gray-800 pb-1 mb-1">
-                        <span>{barTooltip.date}</span>
+                return (
+                  <div
+                    className="lg:col-span-4 bg-white border border-[#EEF0F5] rounded-2xl p-5 shadow-card flex flex-col justify-between relative overflow-hidden"
+                    id="bar-card-container"
+                  >
+                    {/* Header + Huy hiệu Tổng 20 Phiên */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                      <h3 className="text-sm font-semibold text-[#111827]">
+                        {isVi ? 'Dòng Tiền Mua Ròng Spot & Hấp Thụ Cá Voi' : 'Net Daily Spot Inflows & Whale Absorption'}
+                      </h3>
+                      <div className="flex items-center gap-2">
                         <span
-                          className={`px-1.5 py-0.5 rounded font-semibold text-[9px] ${
-                            barTooltip.isNeg
-                              ? 'bg-red-950 text-red-300 border border-red-800/50'
-                              : 'bg-emerald-950 text-emerald-300 border border-emerald-800/50'
+                          className={`text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full ${
+                            cumulative20d >= 0
+                              ? 'bg-emerald-50 text-emerald-600 border border-emerald-200/60'
+                              : 'bg-rose-50 text-rose-600 border border-rose-200/60'
                           }`}
                         >
-                          {barTooltip.isNeg ? (isVi ? 'Dòng Tiền Bán' : 'Outflow') : (isVi ? 'Cá Voi Hấp Thụ' : 'Whale Absorption')}
+                          20D Net: {cumulative20d >= 0 ? '+' : ''}${cumulative20d}M
+                        </span>
+                        <span className="text-[10px] font-mono font-semibold text-gray-400">
+                          {isVi ? `${netSpotFlows.length} Phiên` : `${netSpotFlows.length} Sessions`}
                         </span>
                       </div>
-                      <div className={`font-bold font-mono text-sm tracking-tight ${barTooltip.isNeg ? 'text-red-400' : 'text-emerald-400'}`}>
-                        {barTooltip.amount}
-                      </div>
-                      <div className="text-[9px] text-gray-400 mt-0.5">{barTooltip.type}</div>
-                      {barTooltip.btcAbsorbed !== undefined && (
-                        <div className="text-[9px] font-mono text-emerald-400 mt-0.5">
-                          {barTooltip.btcAbsorbed >= 0 ? '+' : ''}{barTooltip.btcAbsorbed.toLocaleString()} BTC
-                        </div>
-                      )}
                     </div>
-                  )}
-                </div>
 
-                <div className="flex justify-between text-[10px] text-gray-400 font-mono font-medium pl-8 pr-3 pt-1 border-t border-gray-100">
-                  <span>{netSpotFlows[0]?.date}</span>
-                  <span>{netSpotFlows[Math.floor(netSpotFlows.length * 0.25)]?.date}</span>
-                  <span>{netSpotFlows[Math.floor(netSpotFlows.length * 0.5)]?.date}</span>
-                  <span>{netSpotFlows[Math.floor(netSpotFlows.length * 0.75)]?.date}</span>
-                  <span>{netSpotFlows[netSpotFlows.length - 1]?.date}</span>
-                </div>
-              </div>
+                    {/* Khu vực Biểu đồ Cột Đối Xứng 5 Vạch Chuẩn */}
+                    <div className="flex items-center gap-3">
+                      {/* 5 Nhãn Trục Y Đối Xứng Tuyệt Đối (+niceMax, +niceHalf, $0, -niceHalf, -niceMax) */}
+                      <div className="flex flex-col justify-between h-48 text-[10px] font-mono text-gray-400 text-right w-12 select-none">
+                        <span>+${niceMax}M</span>
+                        <span>+${niceHalf}M</span>
+                        <span className="font-bold text-gray-600">$0</span>
+                        <span>-${niceHalf}M</span>
+                        <span>-${niceMax}M</span>
+                      </div>
+
+                      {/* Khung Lưới & 20 Cột Nến */}
+                      <div className="relative flex-1 h-48 flex items-center px-1">
+                        {/* 5 Đường kẻ ngang (0%, 25%, 50% Zero Line, 75%, 100%) */}
+                        <div className="absolute inset-0 flex flex-col justify-between pointer-events-none">
+                          <div className="border-t border-dashed border-gray-100 w-full" />
+                          <div className="border-t border-dashed border-gray-100 w-full" />
+                          <div className="border-t border-gray-300 w-full" />
+                          <div className="border-t border-dashed border-gray-100 w-full" />
+                          <div className="border-t border-dashed border-gray-100 w-full" />
+                        </div>
+
+                        {/* Các cột tính chiều cao chuẩn theo niceMax (Không bao giờ vượt khung) */}
+                        <div className="w-full h-full flex items-center justify-between gap-1.5 z-10">
+                          {netSpotFlows.map((bar, idx) => {
+                            const barPct = Math.min(100, Math.max(6, (Math.abs(bar.deltaMillions) / niceMax) * 100));
+                            return (
+                              <div
+                                key={idx}
+                                title={`${bar.date}: ${bar.deltaMillions >= 0 ? '+' : ''}$${bar.deltaMillions}M USDT`}
+                                className="flex-1 h-full flex flex-col justify-center items-center group cursor-pointer"
+                                onMouseEnter={(e) => {
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  const containerRect = document.getElementById('bar-card-container')?.getBoundingClientRect();
+                                  const relX = containerRect ? rect.left + rect.width / 2 - containerRect.left : 100;
+                                  const relY = containerRect ? rect.top - containerRect.top + 60 : 100;
+                                  handleBarHover({
+                                    x: relX,
+                                    y: relY,
+                                    h: 0,
+                                    amount: `${bar.deltaMillions >= 0 ? '+' : ''}$${bar.deltaMillions}M`,
+                                    date: bar.date,
+                                    type: bar.isPositive
+                                      ? (isVi ? 'Cá Voi & Spot Hấp Thụ' : 'Whale & Spot Inflow')
+                                      : (isVi ? 'Áp Lực Phân Phối Bán' : 'Net Spot Distribution'),
+                                    isNeg: !bar.isPositive,
+                                    btcAbsorbed: Math.round((bar.deltaMillions * 1e6) / (currentPrice > 0 ? currentPrice : 71500)),
+                                  }, e);
+                                }}
+                                onMouseLeave={() => setBarTooltip((prev) => ({ ...prev, visible: false }))}
+                              >
+                                {/* Nửa trên: Mua ròng (Xanh lá) */}
+                                <div className="w-full h-1/2 flex items-end justify-center pb-[1px]">
+                                  {bar.isPositive && (
+                                    <div
+                                      className="w-full max-w-[11px] bg-[#10B981] group-hover:bg-emerald-400 rounded-t-[3px] transition-all duration-300"
+                                      style={{ height: `${barPct}%` }}
+                                    />
+                                  )}
+                                </div>
+                                {/* Nửa dưới: Bán ròng (Đỏ cam) */}
+                                <div className="w-full h-1/2 flex items-start justify-center pt-[1px]">
+                                  {!bar.isPositive && (
+                                    <div
+                                      className="w-full max-w-[11px] bg-[#EF4444] group-hover:bg-rose-400 rounded-b-[3px] transition-all duration-300"
+                                      style={{ height: `${barPct}%` }}
+                                    />
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Floating Tooltip if active */}
+                    {barTooltip.visible && (
+                      <div
+                        className="absolute pointer-events-none transition-all duration-100 z-30 bg-gray-900 text-white rounded-lg px-3 py-2 text-xs shadow-xl -translate-x-1/2 -translate-y-full"
+                        style={{ top: `${barTooltip.y}px`, left: `${barTooltip.x}px` }}
+                      >
+                        <div className="flex items-center justify-between gap-3 text-[10px] text-gray-400 border-b border-gray-800 pb-1 mb-1">
+                          <span>{barTooltip.date}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-semibold text-[9px] ${
+                              barTooltip.isNeg
+                                ? 'bg-red-950 text-red-300 border border-red-800/50'
+                                : 'bg-emerald-950 text-emerald-300 border border-emerald-800/50'
+                            }`}
+                          >
+                            {barTooltip.isNeg ? (isVi ? 'Dòng Tiền Bán' : 'Outflow') : (isVi ? 'Cá Voi Hấp Thụ' : 'Whale Absorption')}
+                          </span>
+                        </div>
+                        <div className={`font-bold font-mono text-sm tracking-tight ${barTooltip.isNeg ? 'text-red-400' : 'text-emerald-400'}`}>
+                          {barTooltip.amount}
+                        </div>
+                        <div className="text-[9px] text-gray-400 mt-0.5">{barTooltip.type}</div>
+                        {barTooltip.btcAbsorbed !== undefined && (
+                          <div className="text-[9px] font-mono text-emerald-400 mt-0.5">
+                            {barTooltip.btcAbsorbed >= 0 ? '+' : ''}{barTooltip.btcAbsorbed.toLocaleString()} BTC
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Nhãn Ngày Trục X */}
+                    <div className="flex justify-between text-[10px] font-mono text-gray-400 pl-14 pr-2 pt-2 border-t border-gray-100 mt-1">
+                      <span>{netSpotFlows[0]?.date || '24 Oct'}</span>
+                      <span>{netSpotFlows[Math.floor(netSpotFlows.length * 0.25)]?.date || '29 Oct'}</span>
+                      <span>{netSpotFlows[Math.floor(netSpotFlows.length * 0.5)]?.date || '03 Nov'}</span>
+                      <span>{netSpotFlows[Math.floor(netSpotFlows.length * 0.75)]?.date || '08 Nov'}</span>
+                      <span>{netSpotFlows[netSpotFlows.length - 1]?.date || '12 Nov'}</span>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Column 2: Overall Cycle Score Radar v2.4 (3 cols) */}
-              <div className="lg:col-span-3 bg-white border border-[#EEF0F5] rounded-2xl p-5 shadow-card flex flex-col justify-between relative overflow-hidden" id="radar-card-container">
-                <div className="flex items-center justify-between mb-1">
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-semibold text-[#111827]">
-                      {isVi ? 'Radar Đánh Giá Đa Chiều Chu Kỳ' : 'Overall Cycle Score Radar'}
-                    </h3>
-                  </div>
-                  <span className="text-[10px] font-semibold text-[#7C3AED] bg-purple-50 px-2 py-0.5 rounded-full border border-purple-100">
-                    Radar v2.4
-                  </span>
-                </div>
+              {(() => {
+                const cx = 130;
+                const cy = 110;
+                const maxR = 74;
 
-                {/* Radar SVG */}
-                <div className="relative w-full h-[220px] flex items-center justify-center">
-                  <svg ref={radarSvgRef} className="w-full h-full" viewBox="-20 0 240 205">
-                    <polygon fill="none" points="100,25 165,62.5 165,137.5 100,175 35,137.5 35,62.5" stroke="#E2E8F0" strokeWidth="1"></polygon>
-                    <polygon fill="none" points="100,55 140,78 140,122 100,145 60,122 60,78" stroke="#F1F5F9" strokeWidth="1"></polygon>
+                // 6 Trục dữ liệu thật (Khi AHR999 = 0.38 < 0.45, điểm AHR999 đạt ~90 sẽ vượt ra ngoài mốc Chuẩn Đáy 80)
+                const axes = [
+                  {
+                    label: '1. AHR999',
+                    score: Math.round(
+                      ahr999 <= 0.45
+                        ? Math.max(quantData.radarScores?.ahrScore ?? 0, 80 + ((0.45 - ahr999) / 0.15) * 22)
+                        : quantData.radarScores?.ahrScore ?? 75
+                    ),
+                    benchmark: 80,
+                  },
+                  { label: '2. MVRV', score: Math.round(quantData.radarScores?.mvrvScore ?? 70), benchmark: 80 },
+                  { label: '3. 200W MA', score: Math.round(quantData.radarScores?.ma200wScore ?? 65), benchmark: 80 },
+                  { label: '4. Mayer', score: Math.round(quantData.radarScores?.mayerScore ?? 72), benchmark: 80 },
+                  { label: '5. RSI(14)', score: Math.round(quantData.radarScores?.rsiScore ?? 64), benchmark: 80 },
+                  { label: '6. Flow & F&G', score: Math.round(quantData.radarScores?.sentimentScore ?? 52), benchmark: 80 },
+                ];
 
-                    <line stroke="#E2E8F0" strokeWidth="0.8" x1="100" x2="100" y1="100" y2="25"></line>
-                    <line stroke="#E2E8F0" strokeWidth="0.8" x1="100" x2="165" y1="100" y2="62.5"></line>
-                    <line stroke="#E2E8F0" strokeWidth="0.8" x1="100" x2="165" y1="100" y2="137.5"></line>
-                    <line stroke="#E2E8F0" strokeWidth="0.8" x1="100" x2="100" y1="100" y2="175"></line>
-                    <line stroke="#E2E8F0" strokeWidth="0.8" x1="100" x2="35" y1="100" y2="137.5"></line>
-                    <line stroke="#E2E8F0" strokeWidth="0.8" x1="100" x2="35" y1="100" y2="62.5"></line>
+                const getCoord = (scoreVal: number, idx: number, radius = maxR) => {
+                  const angle = (Math.PI / 3) * idx - Math.PI / 2;
+                  const r = (Math.max(10, Math.min(100, scoreVal)) / 100) * radius;
+                  return {
+                    x: Number((cx + r * Math.cos(angle)).toFixed(1)),
+                    y: Number((cy + r * Math.sin(angle)).toFixed(1)),
+                  };
+                };
 
-                    {/* Dynamic Live Quantitative Polygon */}
-                    <polygon fill="#7C3AED" fillOpacity="0.2" points={radarSvgPointsLive} stroke="#7C3AED" strokeLinejoin="round" strokeWidth="2.5"></polygon>
-                    {/* Dynamic Benchmark Polygon */}
-                    <polygon fill="none" points={radarSvgPointsBenchmark} stroke="#F97316" strokeLinejoin="round" strokeWidth="2.2"></polygon>
+                const liveCoords = axes.map((a, i) => getCoord(a.score, i));
+                const benchCoords = axes.map((a, i) => getCoord(a.benchmark, i));
 
-                    <text className="text-[8px] fill-gray-500 font-semibold" textAnchor="middle" x="100" y="16">
-                      {isVi ? '1. ahr999' : '1. ahr999'}
-                    </text>
-                    <text className="text-[8px] fill-gray-500 font-semibold" textAnchor="start" x="170" y="65">
-                      {isVi ? '2. MVRV' : '2. MVRV'}
-                    </text>
-                    <text className="text-[8px] fill-gray-500 font-semibold" textAnchor="start" x="170" y="142">
-                      {isVi ? '3. 200W MA' : '3. 200W MA'}
-                    </text>
-                    <text className="text-[8px] fill-gray-500 font-semibold" textAnchor="middle" x="100" y="192">
-                      {isVi ? '4. Mayer' : '4. Mayer'}
-                    </text>
-                    <text className="text-[8px] fill-gray-500 font-semibold" textAnchor="end" x="30" y="142">
-                      {isVi ? '5. RSI(14)' : '5. RSI(14)'}
-                    </text>
-                    <text className="text-[8px] fill-gray-500 font-semibold" textAnchor="end" x="30" y="65">
-                      {isVi ? '6. Flow & F&G' : '6. Flow & F&G'}
-                    </text>
-                  </svg>
+                const livePointsStr = liveCoords.map((p) => `${p.x},${p.y}`).join(' ');
+                const benchPointsStr = benchCoords.map((p) => `${p.x},${p.y}`).join(' ');
 
-                  {radarTooltip.visible && (
-                    <div
-                      className="absolute pointer-events-none transition-all duration-100 z-30 bg-white/95 backdrop-blur-md border border-gray-200 shadow-elevated-tooltip rounded-xl p-2.5 text-xs w-48 -translate-x-1/2 -translate-y-full"
-                      style={{ top: `${radarTooltip.y}px`, left: `${radarTooltip.x}px` }}
-                    >
-                      <div className="flex items-center justify-between border-b border-gray-100 pb-1 mb-1">
-                        <span className="font-bold text-gray-800 text-[11px]">{radarTooltip.metric}</span>
-                        <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded ${radarTooltip.isOrange ? 'bg-orange-50 text-[#F97316]' : 'bg-purple-50 text-[#7C3AED]'}`}>
-                          {radarTooltip.type}
-                        </span>
-                      </div>
-                      <div className="flex items-baseline justify-between text-xs">
-                        <span className="text-gray-400 text-[10px]">{isVi ? 'Giá Trị Lượng Tử' : 'Quant Value'}</span>
-                        <span className="font-extrabold text-[#111827] text-sm font-mono">{radarTooltip.val}</span>
-                      </div>
-                      <div className="flex items-center justify-between text-[10px] text-gray-500 mt-1 pt-1 border-t border-dashed border-gray-100">
-                        <span>{isVi ? 'So Với Chuẩn' : 'Benchmark / Delta'}</span>
-                        <span className={`font-semibold font-mono ${radarTooltip.isOrange ? 'text-orange-600' : 'text-emerald-600'}`}>
-                          {radarTooltip.delta}
-                        </span>
-                      </div>
+                return (
+                  <div
+                    className="lg:col-span-3 bg-white border border-[#EEF0F5] rounded-2xl p-5 shadow-card flex flex-col justify-between relative overflow-hidden"
+                    id="radar-card-container"
+                  >
+                    <div className="flex items-center justify-between mb-1">
+                      <h3 className="text-sm font-semibold text-[#111827]">
+                        {isVi ? 'Radar Đánh Giá Đa Chiều Chu Kỳ' : 'Overall Cycle Score Radar'}
+                      </h3>
+                      <span className="text-[10px] font-semibold text-violet-600 bg-violet-50 px-2.5 py-0.5 rounded-full border border-violet-100">
+                        Radar v2.4
+                      </span>
                     </div>
-                  )}
-                </div>
 
-                <div className="flex items-center justify-center gap-5 text-[10px] text-gray-400 font-medium pt-1 border-t border-gray-100">
-                  <span className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-[#7C3AED]"></span> {isVi ? 'Thiết Lập Hiện Tại' : 'Current Setup'}
-                  </span>
-                  <span className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-[#F97316]"></span> {isVi ? 'Chuẩn Đáy Lịch Sử' : 'Historical Bottom'}
-                  </span>
-                </div>
-              </div>
+                    <div className="flex items-center justify-center my-auto">
+                      <svg viewBox="0 0 260 220" className="w-full max-w-[260px] h-auto overflow-visible">
+                        {/* 4 Vòng Lưới Lục Giác Đồng Tâm (25%, 50%, 75%, 100%) */}
+                        {[0.25, 0.5, 0.75, 1].map((scale, idx) => {
+                          const ringPts = [0, 1, 2, 3, 4, 5]
+                            .map((i) => {
+                              const pt = getCoord(100 * scale, i);
+                              return `${pt.x},${pt.y}`;
+                            })
+                            .join(' ');
+                          return (
+                            <polygon
+                              key={idx}
+                              points={ringPts}
+                              fill="none"
+                              stroke="#E2E8F0"
+                              strokeWidth="1"
+                            />
+                          );
+                        })}
+
+                        {/* 6 Trục Tâm Lục Giác */}
+                        {[0, 1, 2, 3, 4, 5].map((i) => {
+                          const outer = getCoord(100, i);
+                          return (
+                            <line
+                              key={i}
+                              x1={cx}
+                              y1={cy}
+                              x2={outer.x}
+                              y2={outer.y}
+                              stroke="#E2E8F0"
+                              strokeWidth="1"
+                            />
+                          );
+                        })}
+
+                        {/* Đa giác Cam: Chuẩn Đáy Lịch Sử (Ngưỡng 80/100) */}
+                        <polygon
+                          points={benchPointsStr}
+                          fill="rgba(249, 115, 22, 0.06)"
+                          stroke="#F97316"
+                          strokeWidth="1.8"
+                          strokeDasharray="4 2"
+                        />
+
+                        {/* Đa giác Tím: Thiết Lập Hiện Tại */}
+                        <polygon
+                          points={livePointsStr}
+                          fill="rgba(124, 58, 237, 0.20)"
+                          stroke="#7C3AED"
+                          strokeWidth="2.4"
+                        />
+
+                        {/* 6 Chấm Tròn Tại Đỉnh Đa Giác Tím (Nổi bật xanh lá nếu vượt Chuẩn Đáy >= 80) */}
+                        {liveCoords.map((pt, i) => (
+                          <circle
+                            key={i}
+                            cx={pt.x}
+                            cy={pt.y}
+                            r="3.5"
+                            fill={axes[i].score >= axes[i].benchmark ? '#10B981' : '#7C3AED'}
+                            stroke="#FFFFFF"
+                            strokeWidth="1.5"
+                          />
+                        ))}
+
+                        {/* Nhãn 6 Trục kèm Điểm Số Thực Tế */}
+                        {axes.map((a, i) => {
+                          const labelPos = getCoord(122, i);
+                          const anchor =
+                            i === 0 || i === 3 ? 'middle' : i === 1 || i === 2 ? 'start' : 'end';
+                          return (
+                            <g key={i}>
+                              <text
+                                x={labelPos.x}
+                                y={labelPos.y - 3}
+                                textAnchor={anchor}
+                                className="text-[9.5px] fill-slate-600 font-bold"
+                              >
+                                {a.label}
+                              </text>
+                              <text
+                                x={labelPos.x}
+                                y={labelPos.y + 8}
+                                textAnchor={anchor}
+                                className={`text-[9px] font-mono font-bold ${
+                                  a.score >= 80 ? 'fill-emerald-600' : 'fill-violet-600'
+                                }`}
+                              >
+                                {a.score}/100
+                              </text>
+                            </g>
+                          );
+                        })}
+                      </svg>
+                    </div>
+
+                    {/* Chú thích */}
+                    <div className="flex items-center justify-center gap-5 text-[11px] font-medium text-slate-500 pt-2 border-t border-slate-50">
+                      <span className="flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-full bg-[#7C3AED]" /> {isVi ? 'Thiết Lập Hiện Tại' : 'Current Setup'}
+                      </span>
+                      <span className="flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-full bg-[#F97316]" /> {isVi ? 'Chuẩn Đáy (80đ)' : 'Bottom Bench (80pts)'}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Column 3: Spot DCA Execution Ledger (5 cols) */}
               <div className="lg:col-span-5 bg-white border border-[#EEF0F5] rounded-2xl p-5 shadow-card flex flex-col justify-between">

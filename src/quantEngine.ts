@@ -269,7 +269,11 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
         const fearGreed = cache.fngData?.data?.[0] ? safeNum(cache.fngData.data[0].value, 50) : 50;
         const networkFeeSatVb = cache.feeData?.economyFee ? safeNum(cache.feeData.economyFee, 8) : 8;
 
-        const ahrScore = clamp(82 - ((ahr999 - 0.35) / 1.25) * 60);
+        const ahrScore = clamp(
+          ahr999 <= 0.45
+            ? Math.round(80 + ((0.45 - ahr999) / 0.15) * 22)
+            : Math.round(80 - ((ahr999 - 0.45) / 0.75) * 30)
+        );
         const mvrvScore = clamp(100 - mvrv4YPercentile);
         const ma200wScore = clamp(86 - ((currentPrice / realizedPrice - 1.0) / 1.2) * 85);
         const mayerScore = clamp(84 - ((mayerMultiple - 0.65) / 1.4) * 80);
@@ -465,7 +469,11 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
 
         // 5. Chuẩn hóa 6 trục theo chuẩn Định chế Tài chính (Không báo "Đáy Chu Kỳ" ảo khi MVRV > 1.0)
         // - AHR999: < 0.45 đạt 80-95 điểm; = 0.80 đạt 60 điểm; > 1.20 dưới 40 điểm
-        const ahrScore = clamp(82 - ((ahr999 - 0.35) / 1.25) * 60);
+        const ahrScore = clamp(
+          ahr999 <= 0.45
+            ? Math.round(80 + ((0.45 - ahr999) / 0.15) * 22)
+            : Math.round(80 - ((ahr999 - 0.45) / 0.75) * 30)
+        );
 
         // - MVRV Score: Dựa trực tiếp trên Bách phân vị 4 năm (Percentile 32% -> Score = 68 điểm; Chỉ khi MVRV <= 1.0 mới đạt > 90 điểm)
         const mvrvScore = clamp(100 - mvrv4YPercentile);
