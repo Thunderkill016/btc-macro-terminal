@@ -474,3 +474,4 @@ export async function fetchAllQuantitativeData(): Promise<AllQuantitativeApiPayl
     timestamp: Date.now(),
   };
 }
+

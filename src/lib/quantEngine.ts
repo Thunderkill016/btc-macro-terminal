@@ -981,7 +981,7 @@ export function computePeakRadarStatus(
       statusLevel: 'CALM',
       badgeTextVi: 'RỦI RO TẠO ĐỈNH THẤP (0/5 CHỈ BÁO)',
       badgeTextEn: 'LOW CYCLE TOP RISK (0/5 ACTIVE)',
-      badgeColorClass: 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300',
+      badgeColorClass: 'bg-emerald-50 border-emerald-200 text-emerald-700',
       paragraphVi:
         'Hiện tại 0/5 chỉ báo tạo đỉnh bị kích hoạt (tiến trình chu kỳ thực tế chuẩn hóa Min-Max chỉ ở mức 19% – 29%). Thị trường chưa xuất hiện tín hiệu phân phối đa chu kỳ hay bong bóng đòn bẩy.',
       paragraphEn:
@@ -996,7 +996,7 @@ export function computePeakRadarStatus(
       statusLevel: 'CAUTION',
       badgeTextVi: `CẢNH GIÁC THEO DÕI (${count}/${total} CHỈ BÁO)`,
       badgeTextEn: `ELEVATED WATCH (${count}/${total} ACTIVE)`,
-      badgeColorClass: 'bg-amber-500/15 border-amber-500/30 text-amber-300',
+      badgeColorClass: 'bg-amber-50 border-amber-200 text-amber-800',
       paragraphVi: `Phát hiện ${count}/${total} chỉ báo chớm kích hoạt (${names}). Thị trường đang gia tăng độ nóng, cần theo dõi sát các ngưỡng chốt lời từng phần.`,
       paragraphEn: `${count} of ${total} peak metrics are triggered (${names}). Caution advised as market heat expands.`,
       ...baseStats,
@@ -1009,7 +1009,7 @@ export function computePeakRadarStatus(
       statusLevel: 'DANGER',
       badgeTextVi: `BÁO ĐỘNG ĐỈNH CHU KỲ (${count}/${total} CHỈ BÁO)`,
       badgeTextEn: `CYCLE TOP ALERT (${count}/${total} ACTIVE)`,
-      badgeColorClass: 'bg-rose-500/20 border-rose-500/40 text-rose-300 animate-pulse',
+      badgeColorClass: 'bg-rose-50 border-rose-200 text-rose-700 animate-pulse',
       paragraphVi: `BÁO ĐỘNG: Có ${count}/${total} chỉ báo xác nhận phân phối đỉnh chu kỳ (${names}). Khuyến nghị kích hoạt chiến lược hạ tỷ trọng và bảo toàn lợi nhuận.`,
       paragraphEn: `ALERT: ${count} of ${total} indicators confirm cycle top distribution (${names}). Recommend executing profit-taking schedule.`,
       ...baseStats,
@@ -1913,8 +1913,8 @@ export function classifyFearAndGreed(score: number): {
       labelVi: 'Sợ Hãi Cực Độ',
       subtextVi: 'Hoảng loạn bán tháo, cơ hội gom đáy chu kỳ',
       subtextEn: 'Panic capitulation, generational bottom',
-      dotColor: 'text-rose-500',
-      badgeClass: 'bg-rose-500/15 text-rose-400 border-rose-500/30',
+      dotColor: 'text-rose-600',
+      badgeClass: 'bg-rose-50 text-rose-700 border border-rose-200',
     };
   }
   if (s <= 49) {
@@ -1923,8 +1923,8 @@ export function classifyFearAndGreed(score: number): {
       labelVi: 'Sợ Hãi',
       subtextVi: 'Tâm lý thận trọng, đầu cơ nguội lạnh',
       subtextEn: 'Cautious sentiment, speculation washed out',
-      dotColor: 'text-amber-400',
-      badgeClass: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
+      dotColor: 'text-amber-600',
+      badgeClass: 'bg-amber-50 text-amber-800 border border-amber-200',
     };
   }
   if (s <= 54) {
@@ -1933,8 +1933,8 @@ export function classifyFearAndGreed(score: number): {
       labelVi: 'Trung Lập',
       subtextVi: 'Cân bằng cung cầu, thị trường giằng co',
       subtextEn: 'Balanced supply and demand',
-      dotColor: 'text-slate-300',
-      badgeClass: 'bg-slate-500/15 text-slate-300 border-slate-500/30',
+      dotColor: 'text-slate-500',
+      badgeClass: 'bg-slate-50 text-slate-700 border border-slate-200',
     };
   }
   if (s <= 74) {
@@ -1943,8 +1943,8 @@ export function classifyFearAndGreed(score: number): {
       labelVi: 'Tham Lam',
       subtextVi: 'Hưng phấn gia tăng, đà tăng chiếm ưu thế',
       subtextEn: 'Growing optimism, bull momentum',
-      dotColor: 'text-emerald-400',
-      badgeClass: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+      dotColor: 'text-emerald-600',
+      badgeClass: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
     };
   }
   return {
@@ -1952,8 +1952,8 @@ export function classifyFearAndGreed(score: number): {
     labelVi: 'Tham Lam Cực Độ',
     subtextVi: 'FOMO hưng phấn tột độ, rủi ro phân phối đỉnh',
     subtextEn: 'Extreme FOMO, distribution top risk',
-    dotColor: 'text-red-500',
-    badgeClass: 'bg-red-500/20 text-red-400 border-red-500/40',
+    dotColor: 'text-rose-600',
+    badgeClass: 'bg-rose-50 text-rose-700 border border-rose-200',
   };
 }
 

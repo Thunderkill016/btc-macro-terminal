@@ -216,3 +216,4 @@ export const DynamicDcaModal: React.FC<DynamicDcaModalProps> = ({ isOpen, onClos
     </div>
   );
 };
+

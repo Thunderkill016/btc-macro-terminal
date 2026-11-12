@@ -390,7 +390,7 @@ export const AppleCyclePeakRadar: React.FC = () => {
                   : 'text-gray-500 hover:text-gray-900'
               }`}
             >
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
               <span>{isVi ? 'Radar 5 Chỉ Báo Đỉnh' : '5-Indicator Peak Radar'}</span>
             </button>
 
@@ -452,9 +452,9 @@ export const AppleCyclePeakRadar: React.FC = () => {
             {/* Single Concise Summary Banner */}
             <div className="p-3.5 rounded-xl bg-[#F4F6F9] border border-[#EEF0F5] flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
               <div className="flex items-start gap-2.5">
-                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                 <div className="text-[#343B43] leading-relaxed">
-                  <strong className="text-emerald-400 font-semibold">{isVi ? radarStatus.badgeTextVi : radarStatus.badgeTextEn}</strong> —{' '}
+                  <strong className="text-emerald-700 font-semibold">{isVi ? radarStatus.badgeTextVi : radarStatus.badgeTextEn}</strong> —{' '}
                   {isVi ? radarStatus.paragraphVi : radarStatus.paragraphEn}{' '}
                   <span className="text-[#64748B] text-[11px] block sm:inline mt-0.5 sm:mt-0 font-mono">
                     [{isVi ? 'Lưu ý định lượng: Bắt 3/4 đỉnh lớn; đợt 10/2025 giảm >30% dù 0/30 chỉ báo on-chain chạm đỉnh theo CoinGlass' : 'Historical recall 75%; Oct 2025 >30% drop had 0/30 metrics triggered per CoinGlass'}]
@@ -462,7 +462,7 @@ export const AppleCyclePeakRadar: React.FC = () => {
                 </div>
               </div>
               <div className="shrink-0 flex items-center gap-2 text-[10px] font-mono bg-white px-2.5 py-1.5 rounded-lg border border-[#EEF0F5] text-[#343B43] self-start md:self-auto">
-                <span className="text-emerald-400 font-bold">{isVi ? 'Bắt 3/4 đỉnh' : 'Recall'}: {radarStatus.hitRatePercent}%</span>
+                <span className="text-emerald-700 font-bold">{isVi ? 'Bắt 3/4 đỉnh' : 'Recall'}: {radarStatus.hitRatePercent}%</span>
                 <span>•</span>
                 <span className="text-[#64748B]">{isVi ? 'Báo động giả' : 'False alarm'}: {radarStatus.falseAlarmPercent}%</span>
               </div>
@@ -475,9 +475,9 @@ export const AppleCyclePeakRadar: React.FC = () => {
                   type="button"
                   key={ind.id}
                   onClick={() => setSelectedModalIndicator(ind)}
-                  className={`text-left p-4 rounded-xl border transition-all duration-200 cursor-pointer flex flex-col justify-between space-y-3 group focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none ${
+                  className={`text-left p-4 rounded-xl border transition-all duration-200 cursor-pointer flex flex-col justify-between space-y-3 group focus-visible:ring-2 focus-visible:ring-purple-400 focus-visible:outline-none ${
                     ind.triggered
-                      ? 'bg-rose-500/10 border-rose-500/30 hover:border-rose-400'
+                      ? 'bg-rose-50 border-rose-200 hover:border-rose-400'
                       : 'bg-[#F4F6F9] hover:bg-[#FFFFFF] border-[#EEF0F5]'
                   }`}
                 >
@@ -488,10 +488,10 @@ export const AppleCyclePeakRadar: React.FC = () => {
                         {isVi ? ind.shortVi : ind.shortEn}
                       </span>
                       <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold tabular-nums shrink-0 ${
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold tabular-nums shrink-0 border ${
                           ind.triggered
-                            ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
-                            : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                         }`}
                       >
                         {ind.triggered ? (isVi ? 'BÁO ĐỘNG' : 'TRIGGERED') : (isVi ? 'CHƯA KÍCH HOẠT' : 'NORMAL')}
@@ -509,7 +509,7 @@ export const AppleCyclePeakRadar: React.FC = () => {
                         <span className="inline-block px-2 py-0.5 rounded bg-white border border-[#EEF0F5] text-[10px] font-mono text-[#343B43] tabular-nums whitespace-nowrap">
                           {ind.line2Display}
                         </span>
-                        <span className="text-[10px] font-mono text-emerald-400 font-semibold tabular-nums">
+                        <span className="text-[10px] font-mono text-emerald-700 font-semibold tabular-nums">
                           {ind.progressPct}%
                         </span>
                       </div>
@@ -524,8 +524,8 @@ export const AppleCyclePeakRadar: React.FC = () => {
                         <div
                           className={`h-full transition-all duration-500 ${
                             ind.triggered
-                              ? 'bg-rose-500'
-                              : 'bg-gradient-to-r from-emerald-500 via-cyan-400 to-amber-400'
+                              ? 'bg-rose-600'
+                              : 'bg-gradient-to-r from-emerald-500 via-cyan-500 to-amber-500'
                           }`}
                           style={{ width: `${Math.min(100, Math.max(3, ind.progressPct))}%` }}
                         />
@@ -539,7 +539,7 @@ export const AppleCyclePeakRadar: React.FC = () => {
                   </div>
 
                   {/* Row 4: Subtle Modal Trigger */}
-                  <div className="w-full pt-2 border-t border-[#EEF0F5] text-[10px] text-[#64748B] group-hover:text-cyan-400 font-medium flex items-center justify-between transition-colors">
+                  <div className="w-full pt-2 border-t border-[#EEF0F5] text-[10px] text-[#64748B] group-hover:text-purple-600 font-medium flex items-center justify-between transition-colors">
                     <span className="flex items-center gap-1">
                       <Info className="w-3 h-3" />
                       {isVi ? 'Xem phân tích & công thức' : 'Analysis & formula'}
@@ -574,15 +574,15 @@ export const AppleCyclePeakRadar: React.FC = () => {
               </div>
 
               <div className="shrink-0 flex flex-wrap items-center gap-2 text-[11px] font-mono bg-white px-3 py-1.5 rounded-lg border border-[#EEF0F5] text-[#343B43]">
-                <span>σ_Eff (EWMA+GK): <strong className="text-cyan-300">{sigmaEffAnn}%</strong></span>
+                <span>σ_Eff (EWMA+GK): <strong className="text-cyan-700">{sigmaEffAnn}%</strong></span>
                 <span className="text-[#64748B]">•</span>
                 <span>σ_Mix: <strong className="text-[#191F2C]">{sigmaMix}%</strong></span>
                 <span className="text-[#64748B]">•</span>
-                <span>Skew S: <strong className="text-amber-300">{skewS}</strong></span>
+                <span>Skew S: <strong className="text-amber-800">{skewS}</strong></span>
                 <span className="text-[#64748B]">•</span>
-                <span>Kurt K: <strong className="text-purple-300">{kurtK}</strong></span>
+                <span>Kurt K: <strong className="text-purple-700">{kurtK}</strong></span>
                 <span className="text-[#64748B]">•</span>
-                <span>μ_OU: <strong className="text-emerald-400">{(ouDrift * 100).toFixed(3)}%/d</strong></span>
+                <span>μ_OU: <strong className="text-emerald-700">{(ouDrift * 100).toFixed(3)}%/d</strong></span>
               </div>
             </div>
 
@@ -592,10 +592,10 @@ export const AppleCyclePeakRadar: React.FC = () => {
               <div className="p-4 rounded-xl bg-[#F4F6F9] border border-[#EEF0F5] space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-[#191F2C] flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-cyan-400" />
+                    <span className="w-2 h-2 rounded-full bg-cyan-600" />
                     <span>{isVi ? 'Dự Phóng 30 Ngày (30D Horizon)' : '30-Day Forward Cone'}</span>
                   </span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-50 text-cyan-700 border border-cyan-200">
                     τ = 30D • 70% CI
                   </span>
                 </div>
@@ -603,24 +603,24 @@ export const AppleCyclePeakRadar: React.FC = () => {
                 <div className="grid grid-cols-3 gap-2 font-mono text-center">
                   <div className="p-2.5 rounded-lg bg-white border border-[#EEF0F5]">
                     <div className="text-[10px] text-[#64748B] font-sans">{isVi ? 'P15 (Đáy Rũ)' : 'P15 (Lower)'}</div>
-                    <div className="text-sm font-bold text-rose-400 mt-1 tabular-nums">{formatUSD(cone30.p15, 0)}</div>
-                    <div className="text-[10px] text-rose-400/80 tabular-nums mt-0.5">
+                    <div className="text-sm font-bold text-rose-600 mt-1 tabular-nums">{formatUSD(cone30.p15, 0)}</div>
+                    <div className="text-[10px] text-rose-600/80 tabular-nums mt-0.5">
                       {(((cone30.p15 - price) / price) * 100).toFixed(1)}%
                     </div>
                   </div>
 
-                  <div className="p-2.5 rounded-lg bg-white border border-cyan-500/30">
-                    <div className="text-[10px] text-cyan-300 font-sans font-semibold">{isVi ? 'P50 (Trung Vị)' : 'P50 (Median)'}</div>
+                  <div className="p-2.5 rounded-lg bg-white border border-cyan-200">
+                    <div className="text-[10px] text-cyan-700 font-sans font-semibold">{isVi ? 'P50 (Trung Vị)' : 'P50 (Median)'}</div>
                     <div className="text-sm font-bold text-[#191F2C] mt-1 tabular-nums">{formatUSD(cone30.p50, 0)}</div>
-                    <div className="text-[10px] text-cyan-400 tabular-nums mt-0.5">
+                    <div className="text-[10px] text-cyan-600 tabular-nums mt-0.5">
                       {cone30.p50 >= price ? '+' : ''}{(((cone30.p50 - price) / price) * 100).toFixed(1)}%
                     </div>
                   </div>
 
                   <div className="p-2.5 rounded-lg bg-white border border-[#EEF0F5]">
                     <div className="text-[10px] text-[#64748B] font-sans">{isVi ? 'P85 (Bứt Phá)' : 'P85 (Upper)'}</div>
-                    <div className="text-sm font-bold text-emerald-400 mt-1 tabular-nums">{formatUSD(cone30.p85, 0)}</div>
-                    <div className="text-[10px] text-emerald-400/80 tabular-nums mt-0.5">
+                    <div className="text-sm font-bold text-emerald-700 mt-1 tabular-nums">{formatUSD(cone30.p85, 0)}</div>
+                    <div className="text-[10px] text-emerald-700/80 tabular-nums mt-0.5">
                       +{(((cone30.p85 - price) / price) * 100).toFixed(1)}%
                     </div>
                   </div>
@@ -637,10 +637,10 @@ export const AppleCyclePeakRadar: React.FC = () => {
               <div className="p-4 rounded-xl bg-[#F4F6F9] border border-[#EEF0F5] space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-[#191F2C] flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-purple-400" />
+                    <span className="w-2 h-2 rounded-full bg-purple-600" />
                     <span>{isVi ? 'Dự Phóng 90 Ngày (90D Horizon)' : '90-Day Forward Cone'}</span>
                   </span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
                     τ = 90D • 70% CI
                   </span>
                 </div>
@@ -648,24 +648,24 @@ export const AppleCyclePeakRadar: React.FC = () => {
                 <div className="grid grid-cols-3 gap-2 font-mono text-center">
                   <div className="p-2.5 rounded-lg bg-white border border-[#EEF0F5]">
                     <div className="text-[10px] text-[#64748B] font-sans">{isVi ? 'P15 (Đáy Rũ)' : 'P15 (Lower)'}</div>
-                    <div className="text-sm font-bold text-rose-400 mt-1 tabular-nums">{formatUSD(cone90.p15, 0)}</div>
-                    <div className="text-[10px] text-rose-400/80 tabular-nums mt-0.5">
+                    <div className="text-sm font-bold text-rose-600 mt-1 tabular-nums">{formatUSD(cone90.p15, 0)}</div>
+                    <div className="text-[10px] text-rose-600/80 tabular-nums mt-0.5">
                       {(((cone90.p15 - price) / price) * 100).toFixed(1)}%
                     </div>
                   </div>
 
-                  <div className="p-2.5 rounded-lg bg-white border border-purple-500/30">
-                    <div className="text-[10px] text-purple-300 font-sans font-semibold">{isVi ? 'P50 (Trung Vị)' : 'P50 (Median)'}</div>
+                  <div className="p-2.5 rounded-lg bg-white border border-purple-200">
+                    <div className="text-[10px] text-purple-700 font-sans font-semibold">{isVi ? 'P50 (Trung Vị)' : 'P50 (Median)'}</div>
                     <div className="text-sm font-bold text-[#191F2C] mt-1 tabular-nums">{formatUSD(cone90.p50, 0)}</div>
-                    <div className="text-[10px] text-purple-400 tabular-nums mt-0.5">
+                    <div className="text-[10px] text-purple-600 tabular-nums mt-0.5">
                       {cone90.p50 >= price ? '+' : ''}{(((cone90.p50 - price) / price) * 100).toFixed(1)}%
                     </div>
                   </div>
 
                   <div className="p-2.5 rounded-lg bg-white border border-[#EEF0F5]">
                     <div className="text-[10px] text-[#64748B] font-sans">{isVi ? 'P85 (Bứt Phá)' : 'P85 (Upper)'}</div>
-                    <div className="text-sm font-bold text-emerald-400 mt-1 tabular-nums">{formatUSD(cone90.p85, 0)}</div>
-                    <div className="text-[10px] text-emerald-400/80 tabular-nums mt-0.5">
+                    <div className="text-sm font-bold text-emerald-700 mt-1 tabular-nums">{formatUSD(cone90.p85, 0)}</div>
+                    <div className="text-[10px] text-emerald-700/80 tabular-nums mt-0.5">
                       +{(((cone90.p85 - price) / price) * 100).toFixed(1)}%
                     </div>
                   </div>
@@ -682,10 +682,10 @@ export const AppleCyclePeakRadar: React.FC = () => {
               <div className="p-4 rounded-xl bg-[#F4F6F9] border border-[#EEF0F5] flex flex-col justify-between space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-[#191F2C] flex items-center gap-2">
-                    <BarChart3 className="w-4 h-4 text-emerald-400" />
+                    <BarChart3 className="w-4 h-4 text-emerald-600" />
                     <span>{isVi ? 'Xác Suất Khớp Lệnh Limit 7 Ngày' : '7-Day First-Passage Touch Prob'}</span>
                   </span>
-                  <span className="text-[10px] font-mono text-emerald-400">Reflection Principle</span>
+                  <span className="text-[10px] font-mono text-emerald-700 font-semibold">Reflection Principle</span>
                 </div>
 
                 <div className="space-y-2.5 font-mono text-xs">
@@ -694,11 +694,11 @@ export const AppleCyclePeakRadar: React.FC = () => {
                       <span className="text-[#343B43] font-sans font-medium">
                         Limit 1 (-0.8×ATR): <strong className="text-[#191F2C] font-mono">{formatUSD(limit1Price, 0)}</strong>
                       </span>
-                      <span className="text-emerald-400 font-bold tabular-nums">{limit1TouchProb.toFixed(1)}%</span>
+                      <span className="text-emerald-700 font-bold tabular-nums">{limit1TouchProb.toFixed(1)}%</span>
                     </div>
                     <div className="h-1.5 w-full bg-white rounded-full overflow-hidden">
                       <div
-                        className="h-full bg-emerald-400 rounded-full"
+                        className="h-full bg-emerald-600 rounded-full"
                         style={{ width: `${Math.min(100, Math.max(5, limit1TouchProb))}%` }}
                       />
                     </div>
@@ -709,11 +709,11 @@ export const AppleCyclePeakRadar: React.FC = () => {
                       <span className="text-[#343B43] font-sans font-medium">
                         Limit 2 (-1.6×ATR): <strong className="text-[#191F2C] font-mono">{formatUSD(limit2Price, 0)}</strong>
                       </span>
-                      <span className="text-amber-300 font-bold tabular-nums">{limit2TouchProb.toFixed(1)}%</span>
+                      <span className="text-amber-800 font-bold tabular-nums">{limit2TouchProb.toFixed(1)}%</span>
                     </div>
                     <div className="h-1.5 w-full bg-white rounded-full overflow-hidden">
                       <div
-                        className="h-full bg-amber-400 rounded-full"
+                        className="h-full bg-amber-500 rounded-full"
                         style={{ width: `${Math.min(100, Math.max(5, limit2TouchProb))}%` }}
                       />
                     </div>
@@ -738,16 +738,16 @@ export const AppleCyclePeakRadar: React.FC = () => {
             {/* Downside Summary Banner */}
             <div className="p-3.5 rounded-xl bg-[#F4F6F9] border border-[#EEF0F5] flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2.5">
-                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                 <div className="text-[#343B43]">
-                  <strong className="text-amber-300 font-semibold">
+                  <strong className="text-amber-800 font-semibold">
                     {isVi ? (confluence?.downsideRisk?.riskLabelVi || 'RỦI RO ĐIỀU CHỈNH THẤP') : (confluence?.downsideRisk?.riskLabelEn || 'LOW DOWNSIDE RISK')}
                   </strong>{' '}
                   — {isVi ? 'Đo lường rủi ro rũ bỏ & quét thanh lý ngắn hạn kết hợp tường thanh khoản sổ lệnh Binance Spot trực tiếp.' : 'Measures short-term liquidation flush risks and live Binance Spot orderbook liquidity walls.'}
                 </div>
               </div>
               <div className="shrink-0 flex items-center gap-2 text-[10px] font-mono bg-white px-2.5 py-1.5 rounded-lg border border-[#EEF0F5] text-[#343B43] self-start md:self-auto">
-                <span className="text-emerald-400 font-bold">{isVi ? 'Bắt 4/5 đợt giảm >25%' : 'Recall'}: 80.0%</span>
+                <span className="text-emerald-700 font-bold">{isVi ? 'Bắt 4/5 đợt giảm >25%' : 'Recall'}: 80.0%</span>
                 <span>•</span>
                 <span className="text-[#64748B]">{isVi ? 'Báo động giả' : 'False alarm'}: 14.3%</span>
               </div>
@@ -766,10 +766,10 @@ export const AppleCyclePeakRadar: React.FC = () => {
                       <span
                         className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border ${
                           item.status === 'DANGER'
-                            ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
                             : item.status === 'CAUTION'
-                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                            : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                         }`}
                       >
                         {isVi ? item.statusVi : item.statusEn}
@@ -797,8 +797,8 @@ export const AppleCyclePeakRadar: React.FC = () => {
                     <span>🐋</span>
                     <span>{isVi ? 'Sổ Lệnh Sâu (limit=1000, Cụm $25) & VPVR 30D' : 'Deep Orderbook (limit=1000, $25 Bins) & VPVR'}</span>
                   </span>
-                  <span className={`font-mono font-bold px-2 py-0.5 rounded text-[11px] ${
-                    obImbalance >= 0 ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'
+                  <span className={`font-mono font-bold px-2 py-0.5 rounded text-[11px] border ${
+                    obImbalance >= 0 ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'
                   }`}>
                     Imbalance: {obImbalance >= 0 ? '+' : ''}{obImbalance.toFixed(1)}%
                   </span>
@@ -806,7 +806,7 @@ export const AppleCyclePeakRadar: React.FC = () => {
 
                 <div className="h-2 w-full bg-white rounded-full overflow-hidden flex border border-[#EEF0F5]">
                   <div
-                    className="h-full bg-emerald-400 transition-all duration-500"
+                    className="h-full bg-emerald-500 transition-all duration-500"
                     style={{ width: `${obBidSharePct}%` }}
                   />
                   <div
@@ -816,39 +816,39 @@ export const AppleCyclePeakRadar: React.FC = () => {
                 </div>
 
                 <div className="flex justify-between text-[11px] font-mono tabular-nums text-[#64748B]">
-                  <span className="text-emerald-400">Bids (-3%): <strong>{obBidVol.toFixed(1)} BTC</strong></span>
-                  <span className="text-cyan-300">POC 30D: <strong>{formatUSD(vpvrPoc, 0)} ({vpvrPocVol.toFixed(0)} BTC)</strong></span>
-                  <span className="text-rose-400">Asks (+3%): <strong>{obAskVol.toFixed(1)} BTC</strong></span>
+                  <span className="text-emerald-700">Bids (-3%): <strong>{obBidVol.toFixed(1)} BTC</strong></span>
+                  <span className="text-cyan-700">POC 30D: <strong>{formatUSD(vpvrPoc, 0)} ({vpvrPocVol.toFixed(0)} BTC)</strong></span>
+                  <span className="text-rose-600">Asks (+3%): <strong>{obAskVol.toFixed(1)} BTC</strong></span>
                 </div>
               </div>
 
               <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-3 gap-2.5 lg:border-l lg:border-[#EEF0F5] lg:pl-4 font-mono">
                 <div className="p-2.5 rounded-lg bg-white border border-[#EEF0F5]">
                   <div className="text-[10px] text-[#64748B] font-sans uppercase">{isVi ? 'Tường Bid Cụm $25' : 'Largest $25 Bid Cluster'}</div>
-                  <div className="text-sm font-bold text-cyan-300 mt-0.5 tabular-nums">
+                  <div className="text-sm font-bold text-cyan-700 mt-0.5 tabular-nums">
                     {formatUSD(obWallPrice, 0)} <span className="text-[11px] text-[#343B43]">({obWallVol.toFixed(1)} BTC)</span>
                   </div>
-                  <div className="text-[10px] text-emerald-400 font-sans mt-0.5">
+                  <div className="text-[10px] text-emerald-700 font-sans mt-0.5">
                     Front-run: <strong className="font-mono">{formatUSD(obFrontRun, 0)}</strong>
                   </div>
                 </div>
 
                 <div className="p-2.5 rounded-lg bg-white border border-[#EEF0F5]">
                   <div className="text-[10px] text-[#64748B] font-sans uppercase">{isVi ? 'Nút HVN Hỗ Trợ 1 (Limit 1)' : 'HVN Support Node 1'}</div>
-                  <div className="text-sm font-bold text-emerald-400 mt-0.5 tabular-nums">
+                  <div className="text-sm font-bold text-emerald-700 mt-0.5 tabular-nums">
                     {formatUSD(hvnZone1, 0)} <span className="text-[11px] text-[#343B43]">({hvnZone1Vol.toFixed(0)} BTC)</span>
                   </div>
-                  <div className="text-[10px] text-cyan-300 font-sans mt-0.5">
+                  <div className="text-[10px] text-cyan-700 font-sans mt-0.5">
                     Snap +$25: <strong className="font-mono">{formatUSD(limit1Price, 0)}</strong> ({limit1TouchProb.toFixed(0)}%)
                   </div>
                 </div>
 
                 <div className="p-2.5 rounded-lg bg-white border border-[#EEF0F5]">
                   <div className="text-[10px] text-[#64748B] font-sans uppercase">{isVi ? 'Nút HVN Quét Râu 2 (Limit 2)' : 'HVN Deep Node 2'}</div>
-                  <div className="text-sm font-bold text-purple-300 mt-0.5 tabular-nums">
+                  <div className="text-sm font-bold text-purple-700 mt-0.5 tabular-nums">
                     {formatUSD(hvnZone2, 0)} <span className="text-[11px] text-[#343B43]">({hvnZone2Vol.toFixed(0)} BTC)</span>
                   </div>
-                  <div className="text-[10px] text-amber-300 font-sans mt-0.5">
+                  <div className="text-[10px] text-amber-800 font-sans mt-0.5">
                     Snap +$25: <strong className="font-mono">{formatUSD(limit2Price, 0)}</strong> ({limit2TouchProb.toFixed(0)}%)
                   </div>
                 </div>
@@ -867,10 +867,10 @@ export const AppleCyclePeakRadar: React.FC = () => {
                     <span>🐋</span>
                     <span>{isVi ? 'Độ Lệch Vị Thế Cá Voi vs Nhỏ Lẻ (Binance Futures)' : 'Whale vs. Retail Positioning Spread'}</span>
                   </span>
-                  <span className={`font-mono font-bold px-2 py-0.5 rounded text-[11px] ${
+                  <span className={`font-mono font-bold px-2 py-0.5 rounded text-[11px] border ${
                     micro.whaleRetailSpread >= 0
-                      ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                      : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
                   }`}>
                     Spread: {micro.whaleRetailSpread >= 0 ? '+' : ''}{micro.whaleRetailSpread.toFixed(1)}%
                   </span>
@@ -879,11 +879,11 @@ export const AppleCyclePeakRadar: React.FC = () => {
                 <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
                   <div className="p-2 rounded-lg bg-white border border-[#EEF0F5] flex items-center justify-between">
                     <span className="text-[#64748B] font-sans">{isVi ? 'Top Trader Long:' : 'Whale Long:'}</span>
-                    <strong className="text-emerald-400 tabular-nums">{micro.topPositionLongPct.toFixed(1)}%</strong>
+                    <strong className="text-emerald-700 tabular-nums">{micro.topPositionLongPct.toFixed(1)}%</strong>
                   </div>
                   <div className="p-2 rounded-lg bg-white border border-[#EEF0F5] flex items-center justify-between">
                     <span className="text-[#64748B] font-sans">{isVi ? 'Nhỏ Lẻ Long:' : 'Retail Long:'}</span>
-                    <strong className="text-amber-300 tabular-nums">{micro.retailAccountLongPct.toFixed(1)}%</strong>
+                    <strong className="text-amber-800 tabular-nums">{micro.retailAccountLongPct.toFixed(1)}%</strong>
                   </div>
                 </div>
 
@@ -896,10 +896,10 @@ export const AppleCyclePeakRadar: React.FC = () => {
               <div className="space-y-2 lg:border-l lg:border-[#EEF0F5] lg:pl-4">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-[#191F2C] flex items-center gap-1.5">
-                    <Activity className="w-3.5 h-3.5 text-cyan-400" />
+                    <Activity className="w-3.5 h-3.5 text-cyan-600" />
                     <span>{isVi ? 'Vi Cấu Trúc Dòng Lệnh: Spot vs Phái Sinh (7D)' : 'Spot vs. Perp Orderflow Regime (7D)'}</span>
                   </span>
-                  <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                  <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-cyan-50 text-cyan-700 border border-cyan-200">
                     {micro.orderflowRegime}
                   </span>
                 </div>
@@ -907,11 +907,11 @@ export const AppleCyclePeakRadar: React.FC = () => {
                 <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
                   <div className="p-2 rounded-lg bg-white border border-[#EEF0F5] flex items-center justify-between">
                     <span className="text-[#64748B] font-sans">Spot Taker Buy:</span>
-                    <strong className="text-emerald-400 tabular-nums">{micro.spotTakerBuyPct7D.toFixed(2)}%</strong>
+                    <strong className="text-emerald-700 tabular-nums">{micro.spotTakerBuyPct7D.toFixed(2)}%</strong>
                   </div>
                   <div className="p-2 rounded-lg bg-white border border-[#EEF0F5] flex items-center justify-between">
                     <span className="text-[#64748B] font-sans">Perp Taker Buy:</span>
-                    <strong className="text-purple-300 tabular-nums">{micro.perpTakerBuyPct7D.toFixed(2)}%</strong>
+                    <strong className="text-purple-700 tabular-nums">{micro.perpTakerBuyPct7D.toFixed(2)}%</strong>
                   </div>
                 </div>
 
@@ -934,18 +934,18 @@ export const AppleCyclePeakRadar: React.FC = () => {
                   </span>
                   <span className={`font-mono font-bold px-2 py-0.5 rounded text-[11px] border ${
                     vrpVal < 0
-                      ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
-                      : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                      ? 'bg-purple-50 text-purple-700 border-purple-200'
+                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                   }`}>
                     VRP: {vrpVal >= 0 ? '+' : ''}{vrpVal.toFixed(1)}%
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-[#343B43]">
-                  <span>DVOL (IV): <strong className="text-cyan-300">{dvolVal.toFixed(1)}%</strong></span>
+                  <span>DVOL (IV): <strong className="text-cyan-700">{dvolVal.toFixed(1)}%</strong></span>
                   <span className="text-[#64748B]">•</span>
                   <span>σ_Eff (RV): <strong className="text-[#191F2C]">{sigmaEffAnn.toFixed(1)}%</strong></span>
                   <span className="text-[#64748B]">•</span>
-                  <span>Perp Basis: <strong className="text-emerald-400">{perpBasisBps >= 0 ? '+' : ''}{perpBasisBps.toFixed(1)} bps</strong></span>
+                  <span>Perp Basis: <strong className="text-emerald-700">{perpBasisBps >= 0 ? '+' : ''}{perpBasisBps.toFixed(1)} bps</strong></span>
                 </div>
                 <div className="text-[11px] text-[#64748B]">
                   {isVi
@@ -957,17 +957,17 @@ export const AppleCyclePeakRadar: React.FC = () => {
               <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-3 gap-2.5 lg:border-l lg:border-[#EEF0F5] lg:pl-4 font-mono">
                 <div className="p-2.5 rounded-lg bg-white border border-[#EEF0F5]">
                   <div className="text-[10px] text-[#64748B] font-sans uppercase">{isVi ? 'Cụm Thanh Lý Long 50x' : '50x Long Liq Cluster'}</div>
-                  <div className="text-sm font-bold text-amber-300 mt-0.5 tabular-nums">{formatUSD(liq50xLong, 0)}</div>
+                  <div className="text-sm font-bold text-amber-800 mt-0.5 tabular-nums">{formatUSD(liq50xLong, 0)}</div>
                   <div className="text-[10px] text-[#64748B] font-sans mt-0.5">{isVi ? 'Biên độ quét -1.6% từ Spot' : '-1.6% from Spot'}</div>
                 </div>
                 <div className="p-2.5 rounded-lg bg-white border border-[#EEF0F5]">
                   <div className="text-[10px] text-[#64748B] font-sans uppercase">{isVi ? 'Cụm Thanh Lý Long 25x' : '25x Long Liq Cluster'}</div>
-                  <div className="text-sm font-bold text-rose-400 mt-0.5 tabular-nums">{formatUSD(liq25xLong, 0)}</div>
+                  <div className="text-sm font-bold text-rose-600 mt-0.5 tabular-nums">{formatUSD(liq25xLong, 0)}</div>
                   <div className="text-[10px] text-[#64748B] font-sans mt-0.5">{isVi ? 'Nam châm thanh khoản -3.6%' : '-3.6% Liquidity Magnet'}</div>
                 </div>
                 <div className="p-2.5 rounded-lg bg-white border border-[#EEF0F5]">
                   <div className="text-[10px] text-[#64748B] font-sans uppercase">{isVi ? 'Cụm Quét Short 25x' : '25x Short Squeeze Zone'}</div>
-                  <div className="text-sm font-bold text-emerald-400 mt-0.5 tabular-nums">{formatUSD(liq25xShort, 0)}</div>
+                  <div className="text-sm font-bold text-emerald-700 mt-0.5 tabular-nums">{formatUSD(liq25xShort, 0)}</div>
                   <div className="text-[10px] text-[#64748B] font-sans mt-0.5">{isVi ? 'Vùng kích hoạt Short Squeeze +3.6%' : '+3.6% Short Squeeze Trigger'}</div>
                 </div>
               </div>
@@ -986,16 +986,16 @@ export const AppleCyclePeakRadar: React.FC = () => {
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-[#191F2C] flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5 text-amber-400" />
+                    <Clock className="w-3.5 h-3.5 text-amber-600" />
                     <span>{isVi ? 'Tiến Trình Chu Kỳ Halving 4' : 'Bitcoin 4th Halving Cycle'}</span>
                   </span>
-                  <span className="text-[10px] font-mono font-bold text-amber-400 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/20">
+                  <span className="text-[10px] font-mono font-bold text-amber-800 px-2 py-0.5 rounded bg-amber-50 border border-amber-200">
                     {isVi ? `Đã qua ${daysSinceHalving} ngày (${cycleProgressPct}% chu kỳ)` : `Day ${daysSinceHalving} (${cycleProgressPct}%)`}
                   </span>
                 </div>
                 <div className="h-2 w-full bg-white rounded-full overflow-hidden">
                   <div
-                    className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-500"
+                    className="h-full bg-gradient-to-r from-cyan-500 to-emerald-500 transition-all duration-500"
                     style={{ width: `${cycleProgressPct}%` }}
                   />
                 </div>
@@ -1010,16 +1010,16 @@ export const AppleCyclePeakRadar: React.FC = () => {
               <div className="space-y-2 md:border-l md:border-[#EEF0F5] md:pl-4">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-[#191F2C] flex items-center gap-1.5">
-                    <Activity className="w-3.5 h-3.5 text-cyan-400" />
+                    <Activity className="w-3.5 h-3.5 text-cyan-600" />
                     <span>{isVi ? 'Chỉ Số NUPL On-Chain (Lãi/Lỗ Ròng Chưa Chốt)' : 'Net Unrealized Profit/Loss (NUPL)'}</span>
                   </span>
-                  <span className="text-[10px] font-mono font-bold text-emerald-400 px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20">
+                  <span className="text-[10px] font-mono font-bold text-emerald-700 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200">
                     NUPL: +{nuplPercent}%
                   </span>
                 </div>
                 <div className="h-2 w-full bg-white rounded-full overflow-hidden">
                   <div
-                    className="h-full bg-emerald-400 transition-all duration-500"
+                    className="h-full bg-emerald-500 transition-all duration-500"
                     style={{ width: `${Math.min(100, Math.max(10, nuplPercent + 20))}%` }}
                   />
                 </div>
@@ -1035,12 +1035,12 @@ export const AppleCyclePeakRadar: React.FC = () => {
               <div className="p-4 rounded-xl bg-[#F4F6F9] hover:bg-[#FFFFFF] border border-[#EEF0F5] transition-all space-y-1.5 font-mono">
                 <div className="flex items-center justify-between text-[11px] font-sans">
                   <span className="font-semibold text-[#343B43]">{isVi ? 'Puell Multiple (Thợ Đào)' : 'Puell Multiple'}</span>
-                  <span className="text-emerald-400 font-semibold text-[10px]">Capriole</span>
+                  <span className="text-emerald-700 font-semibold text-[10px]">Capriole</span>
                 </div>
                 <div className="text-base font-bold text-[#191F2C] tabular-nums">
                   {(latestPoint?.puellMultiple ?? 0.98).toFixed(2)}x
                 </div>
-                <div className="text-[11px] text-emerald-400 font-sans">
+                <div className="text-[11px] text-emerald-700 font-sans">
                   {(latestPoint?.puellMultiple ?? 0.98) < 1.2 ? (isVi ? 'Vùng gom tích lũy chu kỳ' : 'Optimal Accumulation') : (isVi ? 'Vùng giữa chu kỳ' : 'Mid Cycle')}
                 </div>
                 <p className="text-[11px] text-[#64748B] font-sans border-t border-[#EEF0F5] pt-1.5">
@@ -1052,7 +1052,7 @@ export const AppleCyclePeakRadar: React.FC = () => {
               <div className="p-4 rounded-xl bg-[#F4F6F9] hover:bg-[#FFFFFF] border border-[#EEF0F5] transition-all space-y-1.5 font-mono">
                 <div className="flex items-center justify-between text-[11px] font-sans">
                   <span className="font-semibold text-[#343B43]">Spot Taker CVD 7D</span>
-                  <span className="text-cyan-400 font-semibold text-[10px]">Binance API</span>
+                  <span className="text-cyan-700 font-semibold text-[10px]">Binance API</span>
                 </div>
                 <div className="text-base font-bold text-[#191F2C] tabular-nums">
                   {(derivatives.takerBuyRatio7D ?? 49.83).toFixed(2)}%
@@ -1069,12 +1069,12 @@ export const AppleCyclePeakRadar: React.FC = () => {
               <div className="p-4 rounded-xl bg-[#F4F6F9] hover:bg-[#FFFFFF] border border-[#EEF0F5] transition-all space-y-1.5 font-mono">
                 <div className="flex items-center justify-between text-[11px] font-sans">
                   <span className="font-semibold text-[#343B43]">{isVi ? 'BTC / Vàng (PAXG) Mayer' : 'BTC / Gold Mayer'}</span>
-                  <span className="text-amber-400 font-semibold text-[10px]">Cross-Asset</span>
+                  <span className="text-amber-800 font-semibold text-[10px]">Cross-Asset</span>
                 </div>
                 <div className="text-base font-bold text-[#191F2C] tabular-nums">
                   {(macro.btcGoldMayer ?? 1.07).toFixed(2)}x
                 </div>
-                <div className="text-[11px] text-emerald-400 font-sans">
+                <div className="text-[11px] text-emerald-700 font-sans">
                   {isVi ? 'Định giá hấp dẫn so với Vàng' : 'Undervalued vs Gold'}
                 </div>
                 <p className="text-[11px] text-[#64748B] font-sans border-t border-[#EEF0F5] pt-1.5">
@@ -1086,12 +1086,12 @@ export const AppleCyclePeakRadar: React.FC = () => {
               <div className="p-4 rounded-xl bg-[#F4F6F9] hover:bg-[#FFFFFF] border border-[#EEF0F5] transition-all space-y-1.5 font-mono">
                 <div className="flex items-center justify-between text-[11px] font-sans">
                   <span className="font-semibold text-[#343B43]">Hash Ribbons (30D/60D)</span>
-                  <span className="text-purple-400 font-semibold text-[10px]">Mempool.space</span>
+                  <span className="text-purple-700 font-semibold text-[10px]">Mempool.space</span>
                 </div>
                 <div className="text-sm font-bold text-[#191F2C] truncate">
                   {isVi ? (macro.hashRibbonsStatusVi || 'Mạng Lưới Mở Rộng') : (macro.hashRibbonsStatus || 'EXPANSION')}
                 </div>
-                <div className="text-[11px] text-emerald-400 font-sans">
+                <div className="text-[11px] text-emerald-700 font-sans">
                   SMA 30D &gt; 60D (+{macro.hashRibbonsDiffPct ?? 3.9}%)
                 </div>
                 <p className="text-[11px] text-[#64748B] font-sans border-t border-[#EEF0F5] pt-1.5">
@@ -1111,12 +1111,12 @@ export const AppleCyclePeakRadar: React.FC = () => {
                   <span className="font-semibold text-[#191F2C]">
                     {isVi ? 'True Market Mean & AVIV Ratio' : 'True Market Mean & AVIV'}
                   </span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-50 text-cyan-700 border border-cyan-200">
                     Cointime Economics
                   </span>
                 </div>
                 <div className="flex items-baseline justify-between font-mono pt-0.5">
-                  <span className="text-sm font-bold text-cyan-300 tabular-nums">
+                  <span className="text-sm font-bold text-cyan-700 tabular-nums">
                     {formatUSD(cointime.trueMarketMeanPrice, 0)}
                   </span>
                   <span className="text-xs font-bold text-[#191F2C] tabular-nums">
@@ -1136,12 +1136,12 @@ export const AppleCyclePeakRadar: React.FC = () => {
                   <span className="font-semibold text-[#191F2C]">
                     {isVi ? 'Hằng Số Cạn Kiệt Lực Bán (ARK)' : 'ARK Seller Exhaustion Constant'}
                   </span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
                     ARK × David Puell
                   </span>
                 </div>
                 <div className="flex items-baseline justify-between font-mono pt-0.5">
-                  <span className="text-sm font-bold text-emerald-400 tabular-nums">
+                  <span className="text-sm font-bold text-emerald-700 tabular-nums">
                     {cointime.sellerExhaustionConstant.toFixed(3)}
                   </span>
                   <span className="text-[11px] text-[#343B43] font-sans truncate max-w-[200px]">
@@ -1161,16 +1161,16 @@ export const AppleCyclePeakRadar: React.FC = () => {
                   <span className="font-semibold text-[#191F2C]">
                     {isVi ? 'Giá Trị Năng Lượng Bitcoin (Capriole)' : 'Capriole Bitcoin Energy Value'}
                   </span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
                     Joule Thermodynamics
                   </span>
                 </div>
                 <div className="flex items-baseline justify-between font-mono pt-0.5">
-                  <span className="text-sm font-bold text-amber-300 tabular-nums">
+                  <span className="text-sm font-bold text-amber-800 tabular-nums">
                     {formatUSD(cointime.energyValueUsd, 0)}
                   </span>
                   <span className={`text-xs font-bold tabular-nums ${
-                    cointime.energyValueDiscountPct <= 0 ? 'text-emerald-400' : 'text-amber-300'
+                    cointime.energyValueDiscountPct <= 0 ? 'text-emerald-700' : 'text-amber-800'
                   }`}>
                     {cointime.energyValueDiscountPct >= 0 ? '+' : ''}{cointime.energyValueDiscountPct.toFixed(1)}% vs Spot
                   </span>

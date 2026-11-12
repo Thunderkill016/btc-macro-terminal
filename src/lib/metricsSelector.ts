@@ -8,6 +8,7 @@ import { RealCyclePoint, RealCoinMetricsData, RealFuturesData } from './realData
 import { ConfluenceAccumulationResult, TickerData, DerivativesData, MacroData } from '../types';
 import { useTerminalStore } from '../store/useTerminalStore';
 import { ForecastModelSSOT, buildForecastModelSSOT } from './forecastModelSSOT';
+import { MasterCycleScoreResult } from './quantEngine';
 
 export interface UnifiedTerminalMetrics {
   // Live Market & Pricing
@@ -80,6 +81,7 @@ export interface MetricSelectorInputs {
   realFutures?: RealFuturesData | null;
   derivatives?: Partial<DerivativesData>;
   macro?: Partial<MacroData>;
+  quantMaster?: MasterCycleScoreResult | null;
 }
 
 export function selectUnifiedMetrics(inputs: MetricSelectorInputs): UnifiedTerminalMetrics {
@@ -91,6 +93,7 @@ export function selectUnifiedMetrics(inputs: MetricSelectorInputs): UnifiedTermi
     realFutures,
     derivatives,
     macro,
+    quantMaster,
   } = inputs;
 
   const livePrice = ticker.price && ticker.price > 0 ? ticker.price : 75925;
@@ -114,17 +117,17 @@ export function selectUnifiedMetrics(inputs: MetricSelectorInputs): UnifiedTermi
   const piCycleTop = latestPoint?.piCycleTop ?? sma350d2x;
   const sma200d = latestPoint?.sma200d ?? 73209;
   const geom200d = latestPoint?.geom200d ?? 72733;
-  const mayerMultiple = parseFloat((livePrice / sma200d).toFixed(2));
-  const ahr999 = parseFloat(((livePrice / powerLawFairValue) * (livePrice / geom200d)).toFixed(3));
+  const mayerMultiple = quantMaster?.axes.mayer.rawValue ?? parseFloat((livePrice / sma200d).toFixed(2));
+  const ahr999 = quantMaster?.axes.ahr999.rawValue ?? parseFloat(((livePrice / powerLawFairValue) * (livePrice / geom200d)).toFixed(3));
 
-  // On-Chain Cost Basis & MVRV (CoinMetrics SSOT)
+  // On-Chain Cost Basis & MVRV (CoinMetrics SSOT / Live quantMaster)
   const realizedPrice = liveCoinMetrics?.realizedPrice && liveCoinMetrics.realizedPrice > 0
     ? liveCoinMetrics.realizedPrice
     : 53950;
-  const rawMvrv = liveCoinMetrics?.mvrv ?? (realizedPrice > 0 ? livePrice / realizedPrice : 1.39);
+  const rawMvrv = quantMaster?.axes.mvrv.rawValue ?? liveCoinMetrics?.mvrv ?? (realizedPrice > 0 ? livePrice / realizedPrice : 1.39);
   const mvrv = parseFloat(rawMvrv.toFixed(2));
-  const mvrvZScore = confluenceResult?.radarZScores?.mvrv?.zScore ?? -1.36;
-  const mvrvPercentile = confluenceResult?.radarZScores?.mvrv?.percentile ?? 8.6;
+  const mvrvZScore = quantMaster?.axes.mvrv.zScore ?? (confluenceResult?.radarZScores?.mvrv?.zScore ?? -1.36);
+  const mvrvPercentile = quantMaster?.axes.mvrv.percentile ?? (confluenceResult?.radarZScores?.mvrv?.percentile ?? 8.6);
 
   // Short-Term Holder (STH) Cost Basis: On-Chain UTXO Realized Price Benchmark ($75,700)
   const sthCostBasis = latestPoint?.sthCostBasis ?? 75700;
@@ -136,10 +139,10 @@ export function selectUnifiedMetrics(inputs: MetricSelectorInputs): UnifiedTermi
   // Cointime Economics Active-Investor Cost Basis (Glassnode & ARK Invest Benchmark)
   const trueMarketMeanPrice = 77700;
 
-  // Confluence Scoring
-  const confluenceScore = confluenceResult?.totalScore ?? 71;
-  const confluenceScoreExact = confluenceResult?.totalScoreExact ?? confluenceResult?.totalScore ?? 71.4;
-  const confluenceMultiplier = confluenceResult?.recommendedMultiplier ?? 1.35;
+  // Confluence Scoring (Synchronized with quantMaster)
+  const confluenceScore = quantMaster ? Math.round(quantMaster.masterScore) : (confluenceResult?.totalScore ?? 71);
+  const confluenceScoreExact = quantMaster ? quantMaster.masterScore : (confluenceResult?.totalScoreExact ?? confluenceResult?.totalScore ?? 71.4);
+  const confluenceMultiplier = quantMaster ? quantMaster.dcaMultiplier : (confluenceResult?.recommendedMultiplier ?? 1.35);
 
   // 5-Phase Spatial Cycle Valuation Model
   const phase1Ceiling = realizedPrice;
@@ -260,6 +263,7 @@ export function useUnifiedMetrics(): UnifiedTerminalMetrics {
       realFutures: s.realFutures,
       derivatives: s.derivatives,
       macro: s.macro,
+      quantMaster: s.quantMaster,
     })
   );
 }

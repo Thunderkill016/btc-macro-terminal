@@ -27,17 +27,18 @@ export const InstitutionalPlaybookModal: React.FC = () => {
   const confluence = useTerminalStore((s) => s.confluenceResult);
   const realCyclePoints = useTerminalStore((s) => s.realCyclePoints);
   const liveCoinMetrics = useTerminalStore((s) => s.liveCoinMetrics);
+  const quantMaster = useTerminalStore((s) => s.quantMaster);
 
   const isVi = locale === 'vi';
 
   const price = ticker.price || 75925;
   const latestPoint = realCyclePoints.length > 0 ? realCyclePoints[realCyclePoints.length - 1] : null;
   const piCycleTarget = latestPoint?.piCycleTop ?? 151524;
-  const fairValue = latestPoint?.powerLawFairValue ?? 88478;
-  const floorSma200w = latestPoint?.sma200w ?? 68033;
+  const fairValue = quantMaster?.axes.ahr999.expValuation ?? latestPoint?.powerLawFairValue ?? 88478;
+  const floorSma200w = quantMaster?.axes.ma200w.rawValue ?? latestPoint?.sma200w ?? 68033;
   const realizedPrice = liveCoinMetrics?.realizedPrice || Math.round(floorSma200w * 0.82) || 55568;
-  const currentMvrv = liveCoinMetrics?.mvrv || (realizedPrice > 0 ? price / realizedPrice : 1.36);
-  const score = confluence?.totalScore ?? 71;
+  const currentMvrv = quantMaster?.axes.mvrv.rawValue || liveCoinMetrics?.mvrv || (realizedPrice > 0 ? price / realizedPrice : 1.36);
+  const score = quantMaster?.masterScore ?? confluence?.totalScore ?? 71;
   const activePhase = currentMvrv < 1.0 ? 1 : currentMvrv < 2.0 ? 2 : currentMvrv < 2.8 ? 3 : currentMvrv < 3.7 ? 4 : 5;
 
   React.useEffect(() => {

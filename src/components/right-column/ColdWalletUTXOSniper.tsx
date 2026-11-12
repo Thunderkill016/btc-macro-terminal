@@ -13,6 +13,7 @@ import {
 
 export const ColdWalletUTXOSniper: React.FC = () => {
   const mempool = useTerminalStore((s) => s.mempool);
+  const quantMempoolFees = useTerminalStore((s) => s.quantMempoolFees);
   const ticker = useTerminalStore((s) => s.ticker);
   const locale = useTerminalStore((s) => s.locale);
   const setTelegramModalOpen = useTerminalStore((s) => s.setTelegramModalOpen);
@@ -20,7 +21,7 @@ export const ColdWalletUTXOSniper: React.FC = () => {
   const summary = useTerminalStore((s) => s.portfolioSummary);
 
   const isVi = locale === 'vi';
-  const fee = mempool.halfHourFee || 1.0;
+  const fee = quantMempoolFees?.halfHourFee || mempool.halfHourFee || 1.0;
   const isFeeLow = fee <= 10;
   const livePrice = ticker.price || 75925;
   const p2pRate = ticker.p2pUsdtVndRate || 25600;

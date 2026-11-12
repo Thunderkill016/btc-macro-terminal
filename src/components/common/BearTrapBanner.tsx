@@ -6,6 +6,7 @@ import { ShieldAlert, CheckCircle2, X } from 'lucide-react';
 export const BearTrapBanner: React.FC = () => {
   const [dismissed, setDismissed] = useState(false);
   const confluence = useTerminalStore((s) => s.confluenceResult);
+  const quantMaster = useTerminalStore((s) => s.quantMaster);
   const locale = useTerminalStore((s) => s.locale);
   const alert = confluence.bearTrapAlert;
 
@@ -15,6 +16,7 @@ export const BearTrapBanner: React.FC = () => {
   const headline = locale === 'vi' ? alert.headlineVi : alert.headlineEn;
   const description = locale === 'vi' ? alert.descriptionVi : alert.descriptionEn;
   const factors = locale === 'vi' ? alert.triggerFactorsVi : alert.triggerFactorsEn;
+  const multiplierText = quantMaster?.multiplierLabel ?? '2.0X';
 
   return (
     <div className="w-full bg-purple-50 border-b border-purple-200 py-2.5 shadow-sm relative z-30 text-xs font-mono">
@@ -54,7 +56,7 @@ export const BearTrapBanner: React.FC = () => {
             <div className="text-[9px] uppercase tracking-wider text-emerald-600">
               {t('multiplierBadge', locale)}
             </div>
-            <div className="text-base font-extrabold font-mono">2.0X DEPLOY</div>
+            <div className="text-base font-extrabold font-mono">{multiplierText} DEPLOY</div>
           </div>
 
           {/* Close button */}

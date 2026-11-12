@@ -23,6 +23,7 @@ export const ExitLadderStrategy: React.FC = () => {
   const p2pRate = metrics.p2pRate;
   const binancePortfolio = useTerminalStore((s) => s.binancePortfolio);
   const summary = useTerminalStore((s) => s.portfolioSummary);
+  const qPlan = useTerminalStore((s) => s.quantScaleOutPlan);
 
   const isVi = locale === 'vi';
   const piCycleTarget = metrics.piCycleTop;
@@ -62,25 +63,25 @@ export const ExitLadderStrategy: React.FC = () => {
   const initialCapitalVnd = Math.round(initialCapitalUsd * p2pRate);
 
   // 4 Ladder Rungs Definition - Strictly Ascending Progression (Target 1 < Target 2 < Target 3)
-  const target2Price = piCycleTarget > 0 ? piCycleTarget : 151444; // Pi Cycle Top Target (~$151.4k)
-  const target1Price = Math.min(115000, Math.round(target2Price * 0.76)); // Psychological Milestone 1 (~$115k)
-  const target3Price = metrics.powerLawBubbleCeiling; // Power Law Bubble Ceiling ($203,500) unified with Tab 1 SSOT
+  const target1Price = qPlan && qPlan.length > 0 ? qPlan[0].triggerPrice : Math.min(115000, Math.round((piCycleTarget || 151444) * 0.76));
+  const target2Price = qPlan && qPlan.length > 1 ? qPlan[1].triggerPrice : (piCycleTarget > 0 ? piCycleTarget : 151444);
+  const target3Price = qPlan && qPlan.length > 2 ? qPlan[2].triggerPrice : metrics.powerLawBubbleCeiling;
 
-  // Calculations for Rung 1 (Sell 35% at Milestone 1 ~$115k)
+  // Calculations for Rung 1 (Sell 35% at Milestone 1)
   const r1Btc = activeBtc * 0.35;
   const r1Sats = Math.round(r1Btc * 1e8);
   const r1Usd = r1Btc * target1Price;
   const r1Vnd = Math.round(r1Usd * p2pRate);
   const r1DistPct = ((target1Price - livePrice) / livePrice) * 100;
 
-  // Calculations for Rung 2 (Sell 35% at Pi Cycle ~$151.4k)
+  // Calculations for Rung 2 (Sell 35% at Target 2)
   const r2Btc = activeBtc * 0.35;
   const r2Sats = Math.round(r2Btc * 1e8);
   const r2Usd = r2Btc * target2Price;
   const r2Vnd = Math.round(r2Usd * p2pRate);
   const r2DistPct = ((target2Price - livePrice) / livePrice) * 100;
 
-  // Calculations for Rung 3 (Sell 15% at Power Law Bubble ~$203.5k)
+  // Calculations for Rung 3 (Sell 15% at Target 3)
   const r3Btc = activeBtc * 0.15;
   const r3Sats = Math.round(r3Btc * 1e8);
   const r3Usd = r3Btc * target3Price;
@@ -100,62 +101,62 @@ export const ExitLadderStrategy: React.FC = () => {
   const rungs = [
     {
       id: 1,
-      badgeVi: 'Nấc 1 • Cột Mốc Tâm Lý $115K',
-      badgeEn: 'Rung 1 • Psychological Milestone $115K',
+      badgeVi: `Nấc 1 • Ngưỡng Thoái Vốn $${Math.round(target1Price / 1000)}K`,
+      badgeEn: `Rung 1 • Scale-Out Target $${Math.round(target1Price / 1000)}K`,
       targetPrice: target1Price,
       distPct: r1DistPct,
-      sellPct: 'Bán 35% Vị Thế',
+      sellPct: isVi ? 'Bán 35% Vị Thế' : 'Sell 35% Holdings',
       sellBtc: r1Btc,
       sellSats: r1Sats,
       cashOutUsd: r1Usd,
       cashOutVnd: r1Vnd,
-      color: 'border-cyan-500/40 bg-cyan-500/5',
-      badgeColor: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30',
-      priceColor: 'text-cyan-300',
+      color: 'border-cyan-200 bg-cyan-50/50',
+      badgeColor: 'bg-cyan-100 text-cyan-800 border-cyan-200',
+      priceColor: 'text-cyan-800',
       taglineVi: 'BẢO TOÀN VỐN & THU HỒI DẦN',
       taglineEn: 'PRINCIPAL CAPITAL RECOVERY',
-      descVi: `Chốt 35% vị thế (${r1Sats.toLocaleString()} sats) tại cột mốc tâm lý $115k để thu hồi phần lớn vốn đầu tư ban đầu ($${r1Usd.toFixed(2)} • ~${formatVND(r1Vnd)}). Giảm thiểu rủi ro biến động và bảo toàn vốn an toàn.`,
-      descEn: `Sell 35% of holdings (${r1Sats.toLocaleString()} sats) at $115k to derisk and lock in principal recovery ($${r1Usd.toFixed(2)}).`,
+      descVi: `Chốt 35% vị thế (${r1Sats.toLocaleString()} sats) tại cột mốc $${Math.round(target1Price).toLocaleString()} để thu hồi phần lớn vốn đầu tư ban đầu ($${r1Usd.toFixed(2)} • ~${formatVND(r1Vnd)}). Giảm thiểu rủi ro biến động và bảo toàn vốn an toàn.`,
+      descEn: `Sell 35% of holdings (${r1Sats.toLocaleString()} sats) at $${Math.round(target1Price).toLocaleString()} to derisk and lock in principal recovery ($${r1Usd.toFixed(2)}).`,
       icon: ShieldCheck,
     },
     {
       id: 2,
-      badgeVi: 'Nấc 2 • Chốt Lời Giao Cắt Pi Cycle',
-      badgeEn: 'Rung 2 • Pi Cycle Crossover Exit',
+      badgeVi: `Nấc 2 • Chốt Lời Chu Kỳ $${Math.round(target2Price / 1000)}K`,
+      badgeEn: `Rung 2 • Cycle Target $${Math.round(target2Price / 1000)}K`,
       targetPrice: target2Price,
       distPct: r2DistPct,
-      sellPct: 'Bán 35% Vị Thế',
+      sellPct: isVi ? 'Bán 35% Vị Thế' : 'Sell 35% Holdings',
       sellBtc: r2Btc,
       sellSats: r2Sats,
       cashOutUsd: r2Usd,
       cashOutVnd: r2Vnd,
-      color: 'border-emerald-500/40 bg-emerald-500/5',
-      badgeColor: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
-      priceColor: 'text-emerald-400',
+      color: 'border-emerald-200 bg-emerald-50/50',
+      badgeColor: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+      priceColor: 'text-emerald-700',
       taglineVi: 'HIỆN THỰC HÓA LỢI NHUẬN RÒNG',
       taglineEn: 'NET PROFIT REALIZATION',
-      descVi: `Chốt tiếp 35% vị thế (${r2Sats.toLocaleString()} sats) khi kích hoạt sự kiện giao cắt động Pi Cycle Top (111DMA cắt lên trên 2× 350DMA, hiện ước tính ~$${target2Price.toLocaleString()}), thu về $${r2Usd.toFixed(2)} (~${formatVND(r2Vnd)}).`,
-      descEn: `Sell 35% (${r2Sats.toLocaleString()} sats) when the 111DMA crosses above 2x 350DMA (~$${target2Price.toLocaleString()}), yielding $${r2Usd.toFixed(2)}.`,
+      descVi: `Chốt tiếp 35% vị thế (${r2Sats.toLocaleString()} sats) khi kích hoạt mục tiêu chu kỳ MVRV 3.20 (~$${Math.round(target2Price).toLocaleString()}), thu về $${r2Usd.toFixed(2)} (~${formatVND(r2Vnd)}).`,
+      descEn: `Sell 35% (${r2Sats.toLocaleString()} sats) at MVRV 3.20 target (~$${Math.round(target2Price).toLocaleString()}), yielding $${r2Usd.toFixed(2)}.`,
       icon: TrendingUp,
     },
     {
       id: 3,
-      badgeVi: 'Nấc 3 • Trần Bong Bóng Power Law',
-      badgeEn: 'Rung 3 • Power Law Bubble Exit',
+      badgeVi: `Nấc 3 • Trần Bong Bóng $${Math.round(target3Price / 1000)}K`,
+      badgeEn: `Rung 3 • Bubble Ceiling $${Math.round(target3Price / 1000)}K`,
       targetPrice: target3Price,
       distPct: r3DistPct,
-      sellPct: 'Bán 15% Vị Thế',
+      sellPct: isVi ? 'Bán 15% Vị Thế' : 'Sell 15% Holdings',
       sellBtc: r3Btc,
       sellSats: r3Sats,
       cashOutUsd: r3Usd,
       cashOutVnd: r3Vnd,
-      color: 'border-purple-500/40 bg-purple-500/5',
-      badgeColor: 'bg-purple-500/20 text-purple-300 border-purple-500/30',
-      priceColor: 'text-purple-300',
+      color: 'border-purple-200 bg-purple-50/50',
+      badgeColor: 'bg-purple-100 text-purple-800 border-purple-200',
+      priceColor: 'text-purple-700',
       taglineVi: 'TỐI ƯU HÓA ĐỈNH HƯNG PHẤN',
       taglineEn: 'EUPHORIA MAXIMUM EXIT',
-      descVi: `Chốt tiếp 15% số BTC (${r3Sats.toLocaleString()} sats) tại trần bong bóng mô hình Power Law ($${target3Price.toLocaleString()}, đồng bộ với mức trần Tab 1 khi MVRV > 3.8 và thị trường hưng phấn cực đại), thu về $${r3Usd.toFixed(2)} (~${formatVND(r3Vnd)}).`,
-      descEn: `Sell 15% (${r3Sats.toLocaleString()} sats) at the Power Law Bubble Ceiling ($${target3Price.toLocaleString()}) when MVRV > 3.8, yielding $${r3Usd.toFixed(2)}.`,
+      descVi: `Chốt tiếp 15% số BTC (${r3Sats.toLocaleString()} sats) tại trần bong bóng mô hình Power Law ($${Math.round(target3Price).toLocaleString()}, khi MVRV > 3.70 và thị trường hưng phấn cực đại), thu về $${r3Usd.toFixed(2)} (~${formatVND(r3Vnd)}).`,
+      descEn: `Sell 15% (${r3Sats.toLocaleString()} sats) at the Power Law Bubble Ceiling ($${Math.round(target3Price).toLocaleString()}) when MVRV > 3.70, yielding $${r3Usd.toFixed(2)}.`,
       icon: Sparkles,
     },
     {
@@ -164,18 +165,18 @@ export const ExitLadderStrategy: React.FC = () => {
       badgeEn: 'Rung 4 • Cold Storage Generational Bag',
       targetPrice: 0,
       distPct: 0,
-      sellPct: 'Giữ 15% Dài Hạn',
+      sellPct: isVi ? 'Giữ 15% Dài Hạn' : 'Keep 15% Forever',
       sellBtc: r4Btc,
       sellSats: r4Sats,
       cashOutUsd: 0,
       cashOutVnd: 0,
-      color: 'border-amber-500/40 bg-amber-500/5',
-      badgeColor: 'bg-amber-500/20 text-amber-300 border-amber-500/30',
-      priceColor: 'text-amber-400',
+      color: 'border-amber-200 bg-amber-50/50',
+      badgeColor: 'bg-amber-100 text-amber-800 border-amber-200',
+      priceColor: 'text-amber-800',
       taglineVi: 'LƯU TRỮ VÍ LẠNH (HODL XUYÊN CHU KỲ)',
       taglineEn: 'COLD STORAGE CYCLE HODL',
-      descVi: `Giữ nguyên 15% số BTC (${r4Sats.toLocaleString()} sats) lưu trữ trong ví lạnh cá nhân (Cold Storage) như tài sản bảo chứng xuyên chu kỳ, duy trì hiện diện nếu mạng lưới tiếp tục mở rộng quy mô toàn cầu (phần BTC còn lại vẫn chịu rủi ro biến động giá theo thị trường).`,
-      descEn: `Keep 15% (${r4Sats.toLocaleString()} sats) in cold custody as a permanent institutional store-of-value (remaining BTC position still bears market price volatility risk).`,
+      descVi: `Giữ nguyên 15% số BTC (${r4Sats.toLocaleString()} sats) lưu trữ trong ví lạnh cá nhân (Cold Storage) như tài sản bảo chứng xuyên chu kỳ, duy trì hiện diện nếu mạng lưới tiếp tục mở rộng quy mô toàn cầu.`,
+      descEn: `Keep 15% (${r4Sats.toLocaleString()} sats) in cold custody as a permanent institutional store-of-value.`,
       icon: Crown,
     },
   ];
