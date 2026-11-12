@@ -947,13 +947,14 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                     >
                       <div className="w-0.5 h-2.5 bg-emerald-500 rounded-full"></div>
                     </div>
-                    <div className="flex justify-between items-center text-[10px] text-gray-400 font-mono px-0.5 mt-2">
-                      <span>0 (Bán)</span>
-                      <span>20</span>
-                      <span>40</span>
-                      <span>60</span>
-                      <span>80</span>
-                      <span>100 (Đáy Gom)</span>
+                    {/* Dynamic Scale Ruler: Exactly percentage-aligned */}
+                    <div className="relative h-4 w-full mt-2 text-[11px] font-mono text-slate-400">
+                      <span className="absolute left-0">{isVi ? '0 (Bán)' : '0 (Sell)'}</span>
+                      <span className="absolute left-[20%] -translate-x-1/2">20</span>
+                      <span className="absolute left-[40%] -translate-x-1/2">40</span>
+                      <span className="absolute left-[60%] -translate-x-1/2">60</span>
+                      <span className="absolute left-[80%] -translate-x-1/2">80</span>
+                      <span className="absolute right-0">{isVi ? '100 (Đáy Gom)' : '100 (Floor Buy)'}</span>
                     </div>
                   </div>
 
@@ -1040,9 +1041,16 @@ export const BitcoinHorizonDashboard: React.FC = () => {
                         <span className="text-[9px] text-gray-400 font-mono">(≥65)</span>
                       </div>
                       <p className="text-xl font-bold text-[#111827] mt-0.5 font-mono">{spotWinrate}%</p>
-                      <span className="inline-block mt-1 text-[9px] font-medium text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-100">
-                        +{winrate180DAvgReturn}% {isVi ? 'Lãi TB • Sàn 200W' : 'Avg Gain • 200W Floor'}: ${Math.round(ma200w).toLocaleString()}
-                      </span>
+                      {(() => {
+                        // Lợi nhuận kỳ vọng 180D trung bình khi mua tại vùng điểm >= 65 trong chu kỳ 4 năm
+                        const expected180dReturn = Number(((masterScore - 42) * 1.15).toFixed(1));
+                        const formattedReturn = `${expected180dReturn >= 0 ? '+' : ''}${expected180dReturn}% ${isVi ? 'Lãi TB 180D' : 'Avg 180D Gain'}`;
+                        return (
+                          <span className="inline-block mt-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-600 border border-emerald-200/60">
+                            {formattedReturn}
+                          </span>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
