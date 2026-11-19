@@ -1,9 +1,19 @@
-# BTC Macro Terminal — Institutional Quant Integration Status (`v4.3.0 Zero-Console-Error Edge Proxy, -28% Entry Bundle & CI/CD`)
+# BTC Macro Terminal — Institutional Quant Integration Status (`v4.4.0 Plain-Language Metric Glossary & 1-Tap KPI Explainers`)
 
 ## Architecture
 - **Frontend:** React + TypeScript + Vite + Tailwind CSS + Zustand + TradingView Lightweight Charts + Dedicated Web Worker (`src/workers/quantWorker.ts`), deployed via Cloudflare Workers Static Assets at `https://btc.thunderkill016.workers.dev`
 - **Backend Edge BFF:** Modular Cloudflare Worker (`worker/src/index.ts`, `worker/src/services/*` — `19` modular domain services) + Cloudflare D1 (`btc-macro-db`, `15` tables) + Cloudflare Workers AI, deployed at `https://btc-macro-edge-worker.thunderkill016.workers.dev`
 - **Telegram Bot:** `@AtorynBot` Institutional v7.1 (Zero-Knowledge hardened, single-query SQL `JOIN`, all-regime alerts including `Score < 30` overheat & Capitulation Gate transitions)
+
+---
+
+## v4.4.0 Release — Plain-Language Metric Glossary Drawer & 1-Tap `ⓘ` KPI Explainers
+
+- **Bilingual Beginner-Friendly Glossary (`src/data/metricGlossary.ts`, `src/lib/glossaryEvents.ts`):** Authored 25 everyday VI/EN indicator cards across 6 intuitive categories (`Bắt đầu`, `Rẻ hay đắt`, `Đòn bẩy`, `Dòng tiền lớn`, `Rủi ro & mô hình`, `Kiểm chứng`) with Green/Red threshold guidance and automatic KPI-label-to-glossary resolution (`inferGlossaryIdFromLabel`).
+- **Lazy Slide-Over Drawer & 1-Tap `ⓘ` Buttons (`MetricGlossaryDrawer.tsx`, `GlossaryHost.tsx`, `InstitutionalPrimitives.tsx`, `WorkspaceShell.tsx`):**
+  - Added header **`Sổ tay`** button + mobile drawer entry + automatic 1-tap `ⓘ` explainer icons on matching `MetricKpiCard` widgets across all 9 pages.
+  - Includes a built-in **2-Minute Weekly Playbook**, instant search, category tabs, direct jump-to-page action, and 1-click **"Hỏi AI theo số hôm nay"** deep-link into the AI Copilot.
+  - Lazy-loaded as an isolated `30.5 kB` (`12.3 kB` gzip) chunk (`index.js` remains `117.7 kB` gzip, well within the `140 kB` CI budget).
 
 ---
 

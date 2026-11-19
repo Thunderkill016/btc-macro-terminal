@@ -403,3 +403,44 @@ describe('Phase 16 (v4.3): Global Zero-Console-Error Geo-Block Immunity & CI Inv
     }
   });
 });
+
+describe('Phase 17 (v4.4): Plain-Language Metric Glossary & Label Auto-Resolver', () => {
+  it('validates complete bilingual glossary entries and resolves real KPI labels accurately', async () => {
+    const [{ METRIC_GLOSSARY, getGlossaryEntry }, { inferGlossaryIdFromLabel }] = await Promise.all([
+      import('../data/metricGlossary'),
+      import('../lib/glossaryEvents'),
+    ]);
+
+    expect(METRIC_GLOSSARY.length).toBeGreaterThanOrEqual(24);
+    const seenIds = new Set<string>();
+    for (const entry of METRIC_GLOSSARY) {
+      expect(seenIds.has(entry.id)).toBe(false);
+      seenIds.add(entry.id);
+      expect(entry.nameVi.trim().length).toBeGreaterThan(2);
+      expect(entry.nameEn.trim().length).toBeGreaterThan(2);
+      expect(entry.plainVi.trim().length).toBeGreaterThan(10);
+      expect(entry.plainEn.trim().length).toBeGreaterThan(10);
+      expect(entry.goodVi.trim().length).toBeGreaterThan(5);
+      expect(entry.riskVi.trim().length).toBeGreaterThan(5);
+    }
+
+    const labelChecks: Array<[string, string]> = [
+      ['Điểm Định Giá Tích Sản (Contrarian)', 'contrarian_score'],
+      ['ATR 14 (Wilder)', 'atr14'],
+      ['Funding Rate (8h)', 'funding_rate'],
+      ['MVRV Z-Score', 'mvrv'],
+      ['True Market Mean / AVIV', 'aviv'],
+      ['Kiểm Toán Walk-Forward 30D (BSS)', 'bss'],
+      ['Xác Minh Độc Lập Trên Trình Duyệt (WebCrypto)', 'merkle_ots'],
+      ['Fed Net Liquidity (WALCL−TGA−RRP)', 'fed_netliq'],
+      ['US HY OAS (Credit)', 'hy_oas'],
+      ['CBOE VIX (VIXCLS)', 'vix'],
+    ];
+
+    for (const [label, expectedId] of labelChecks) {
+      const resolved = inferGlossaryIdFromLabel(label);
+      expect(resolved).toBe(expectedId);
+      expect(getGlossaryEntry(resolved!)).toBeDefined();
+    }
+  });
+});

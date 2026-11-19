@@ -1,5 +1,6 @@
 import React from 'react';
 import { ChevronDown, Info } from 'lucide-react';
+import { inferGlossaryIdFromLabel, openMetricGlossary } from '../../lib/glossaryEvents';
 
 export type SignalTone = 'positive' | 'negative' | 'warning' | 'info' | 'neutral';
 
@@ -78,6 +79,7 @@ export const MetricKpiCard: React.FC<{
   technicalDetails?: React.ReactNode;
   defaultOpenTechnical?: boolean;
   technicalLabel?: string;
+  glossaryId?: string;
 }> = ({
   label,
   value,
@@ -88,12 +90,27 @@ export const MetricKpiCard: React.FC<{
   technicalDetails,
   defaultOpenTechnical = false,
   technicalLabel = 'Chi tiết kỹ thuật',
-}) => (
+  glossaryId,
+}) => {
+  const resolvedGlossaryId = glossaryId ?? inferGlossaryIdFromLabel(label);
+  return (
   <div className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-[var(--shadow-card)] p-4 flex flex-col justify-between gap-2.5">
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1.5 min-h-[2.25rem]">
-        <span className="text-xs font-semibold text-[var(--text-muted)] leading-snug flex-1 min-w-[120px]">
-          {label}
+        <span className="text-xs font-semibold text-[var(--text-muted)] leading-snug flex-1 min-w-[120px] inline-flex items-center gap-1">
+          <span>{label}</span>
+          {resolvedGlossaryId && (
+            <button
+              type="button"
+              onClick={() => openMetricGlossary(resolvedGlossaryId)}
+              aria-label={`Giải thích chỉ số ${label}`}
+              title={`Xem giải thích đơn giản cho "${label}"`}
+              data-testid={`kpi-help-${resolvedGlossaryId}`}
+              className="inline-flex items-center justify-center w-4 h-4 rounded-full text-[var(--text-muted)] hover:text-[#2563EB] hover:bg-[#2563EB]/10 transition-colors cursor-pointer shrink-0"
+            >
+              <Info className="w-3 h-3" aria-hidden="true" />
+            </button>
+          )}
         </span>
         {badgeText && (
           <div className="shrink-0">
@@ -139,7 +156,8 @@ export const MetricKpiCard: React.FC<{
       </details>
     )}
   </div>
-);
+  );
+};
 
 export const PlainGuideBanner: React.FC<{
   title: string;

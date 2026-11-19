@@ -4,6 +4,7 @@ import { CryptoWebSocketManager } from './infrastructure/websocket/binanceWebSoc
 import { WorkspaceShell } from './app/layout/WorkspaceShell';
 import { OverviewPage } from './features/overview/OverviewPage';
 import { CommandPalette } from './components/CommandPalette';
+import { GlossaryHost } from './components/modals/GlossaryHost';
 import { useRouteSync } from './lib/router';
 import { schedulePrioritizedTask } from './lib/modernScheduler';
 
@@ -108,6 +109,7 @@ export const App: React.FC = () => {
           import('./features/portfolio/PortfolioCustodyPage'),
           import('./features/settings/SettingsSystemPage'),
           import('./components/layout/AiCommandDrawer'),
+          import('./components/modals/MetricGlossaryDrawer'),
         ]);
       },
       { priority: 'background', signal: controller.signal }
@@ -218,6 +220,7 @@ export const App: React.FC = () => {
       <WorkspaceShell>{renderActiveRoute()}</WorkspaceShell>
 
       <CommandPalette />
+      <GlossaryHost />
 
       <Suspense fallback={null}>
         <ShareCardModal />

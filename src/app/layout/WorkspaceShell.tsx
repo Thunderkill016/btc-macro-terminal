@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Bell,
+  BookOpen,
   Briefcase,
   CandlestickChart,
   ChevronLeft,
@@ -29,6 +30,7 @@ import type { NavGroupId } from '../../lib/routePaths';
 import { ActiveTab } from '../../types';
 import { BearTrapBanner } from '../../components/common/BearTrapBanner';
 import { BudgetConfigDialog } from '../../components/layout/BudgetConfigDialog';
+import { openMetricGlossary } from '../../lib/glossaryEvents';
 
 const ROUTE_ICONS: Record<ActiveTab, React.ComponentType<{ className?: string }>> = {
   valuation: LayoutDashboard,
@@ -376,6 +378,18 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
               type="button"
               onClick={() => {
                 closeMobileDrawer();
+                openMetricGlossary();
+              }}
+              data-testid="mobile-open-glossary-btn"
+              className="w-full py-2 px-3 rounded-lg bg-[#2563EB]/10 border border-[#2563EB]/25 text-xs font-semibold text-[#2563EB] dark:text-blue-300 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{isVi ? 'Sổ tay đọc chỉ số' : 'Metric Glossary Guide'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                closeMobileDrawer();
                 setTelegramModalOpen(true);
               }}
               className="w-full py-2 px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-card)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
@@ -514,6 +528,18 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                 ) : (
                   <Moon className="w-4 h-4 text-[#172B45]" />
                 )}
+              </button>
+
+              {/* Plain-Language Metric Glossary Button */}
+              <button
+                type="button"
+                onClick={() => openMetricGlossary()}
+                data-testid="open-metric-glossary-btn"
+                title={isVi ? 'Mở sổ tay giải thích tất cả chỉ số định lượng' : 'Open plain-language metric glossary'}
+                className="h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[#2563EB]/45 text-xs font-semibold text-[var(--text-secondary)] hover:text-[#2563EB] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <BookOpen className="w-3.5 h-3.5 shrink-0 text-[#2563EB]" aria-hidden="true" />
+                <span className="hidden lg:inline">{isVi ? 'Sổ tay' : 'Guide'}</span>
               </button>
 
               {/* Primary Ask AI Button */}
