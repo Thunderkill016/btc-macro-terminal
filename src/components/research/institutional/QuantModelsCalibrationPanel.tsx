@@ -1,0 +1,385 @@
+import React, { useEffect, useId, useMemo, useState } from 'react';
+import { Cpu, Sliders, Activity, BarChart2, RotateCcw } from 'lucide-react';
+import { useTerminalStore } from '../../../store/useTerminalStore';
+import { HISTORICAL_DAILY_CANDLES } from '../../../data/historicalMultiCycleCandles';
+import {
+  computeConfigurableCompositeScore,
+  evaluateQuantModelRegistry,
+} from '../../../domain/quant/institutionalResearchEngine';
+import { runLatestQuantWorkerTask } from '../../../lib/quantWorkerClient';
+import {
+  fetchHybridOnchain,
+  fetchInstitutionalDerivatives,
+} from '../../../infrastructure/api/institutionalQuantClient';
+
+const DEFAULT_WEIGHTS = {
+  trend: 0.25,
+  momentum: 0.2,
+  onchain: 0.2,
+  derivatives: 0.2,
+  volatility: 0.15,
+};
+
+type QuantModelFamilyResult = ReturnType<typeof evaluateQuantModelRegistry>[number];
+
+export const QuantModelsCalibrationPanel: React.FC = () => {
+  const locale = useTerminalStore((s) => s.locale);
+  const storeCandles = useTerminalStore((s) => s.candles);
+  const isVi = locale === 'vi';
+  const idBase = useId();
+
+  const candles = useMemo(
+    () => (storeCandles && storeCandles.length >= 120 ? storeCandles : HISTORICAL_DAILY_CANDLES),
+    [storeCandles]
+  );
+
+  const [weights, setWeights] = useState(DEFAULT_WEIGHTS);
+  const [externalZ, setExternalZ] = useState<{ onchainZ: number | null; derivativesZ: number | null }>({
+    onchainZ: null,
+    derivativesZ: null,
+  });
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([fetchHybridOnchain('live'), fetchInstitutionalDerivatives('live')]).then(
+      ([oc, deriv]) => {
+        if (!active) return;
+        setExternalZ({
+          onchainZ: oc?.onchain_pillar_z ?? null,
+          derivativesZ: deriv?.summary?.derivatives_pillar_z ?? null,
+        });
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const [models, setModels] = useState<QuantModelFamilyResult[]>([]);
+  const [modelsComputing, setModelsComputing] = useState<boolean>(true);
+
+  useEffect(() => {
+    let active = true;
+    setModelsComputing(true);
+    void runLatestQuantWorkerTask<QuantModelFamilyResult[]>('model_registry', {
+      type: 'EVALUATE_MODEL_REGISTRY',
+      payload: { candles },
+    })
+      .then(({ superseded, result }) => {
+        if (!active || superseded || !result) return;
+        setModels(result);
+        setModelsComputing(false);
+      })
+      .catch(() => {
+        if (active) setModelsComputing(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [candles]);
+
+  const composite = useMemo(
+    () => computeConfigurableCompositeScore(candles, weights, externalZ),
+    [candles, weights, externalZ]
+  );
+
+  const primaryClassifier = models[0] ?? null;
+  const hmmModel = models.find((m) => m.key === 'hmm_3state') ?? null;
+
+  const pillarLabels: Record<
+    'trend' | 'momentum' | 'onchain' | 'derivatives' | 'volatility',
+    { vi: string; en: string }
+  > = {
+    trend: { vi: 'Xu hướng (EMA Spread)', en: 'Trend (EMA Spread)' },
+    momentum: { vi: 'Động lượng (RSI-14)', en: 'Momentum (RSI-14)' },
+    onchain: { vi: 'On-Chain (CoinMetrics MVRV Z)', en: 'On-Chain (CoinMetrics MVRV Z)' },
+    derivatives: { vi: 'Phái sinh (Funding/Basis Z)', en: 'Derivatives (Funding/Basis Z)' },
+    volatility: { vi: 'Biến động (30D HV Z)', en: 'Volatility (30D HV Z)' },
+  };
+
+  return (
+    <div className="space-y-5" data-testid="institutional-quant-models">
+      {/* 5-Model Registry & Walk-Forward Comparison */}
+      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-card p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-violet-500/12 border border-violet-500/25 text-violet-600 dark:text-violet-300 flex items-center justify-center shrink-0">
+              <Cpu className="w-4 h-4" aria-hidden="true" />
+            </div>
+            <div>
+              <h2 id={`${idBase}-models-heading`} className="text-sm sm:text-base font-bold text-[var(--text-primary)]">
+                {isVi ? 'Sổ Đăng Ký 5 Mô Hình Định Lượng (Walk-Forward OOS)' : '5-Model Institutional Quant Registry (Purged Walk-Forward)'}
+              </h2>
+              <p className="text-xs text-[var(--text-muted)]">
+                {isVi
+                  ? 'Kiểm định ngoài mẫu (Purged Walk-Forward) không rò rỉ dữ liệu tương lai, kèm độ hiệu chuẩn xác suất Brier & ROC-AUC.'
+                  : 'Strictly causal purged walk-forward out-of-sample evaluation with Brier Score, Log Loss & ROC-AUC calibration.'}
+              </p>
+            </div>
+          </div>
+          <span className="text-[11px] font-mono font-bold px-2.5 py-1 rounded-full bg-violet-500/12 text-violet-700 dark:text-violet-300 border border-violet-500/25 shrink-0">
+            {modelsComputing ? 'Web Worker Computing...' : `${models.length} Active Families · Worker`}
+          </span>
+        </div>
+
+        <div
+          tabIndex={0}
+          role="region"
+          aria-labelledby={`${idBase}-models-heading`}
+          className="quant-table-wrapper"
+        >
+          <table className="text-xs">
+            <thead>
+              <tr className="border-b border-[var(--border-card)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                <th scope="col" className="px-3 py-2.5 text-left font-bold">{isVi ? 'Mô Hình' : 'Model'}</th>
+                <th scope="col" className="px-3 py-2.5 text-left font-bold">{isVi ? 'Họ / Phiên bản' : 'Family'}</th>
+                <th scope="col" className="px-3 py-2.5 text-right font-bold">P(Up) / Vol</th>
+                <th scope="col" className="px-3 py-2.5 text-right font-bold">{isVi ? 'Dự Báo / Trạng Thái' : 'Forecast / State'}</th>
+                <th scope="col" className="px-3 py-2.5 text-right font-bold">OOS Acc</th>
+                <th scope="col" className="px-3 py-2.5 text-right font-bold">ROC-AUC</th>
+                <th scope="col" className="px-3 py-2.5 text-right font-bold">Brier</th>
+                <th scope="col" className="px-3 py-2.5 text-left font-bold">{isVi ? 'Giao Thức Kiểm Định' : 'Validation'}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border-card)]">
+              {models.map((m) => (
+                <tr key={m.key} className="hover:bg-[var(--bg-elevated)]/60">
+                  <th scope="row" className="px-3 py-2.5 text-left font-bold text-[var(--text-primary)] whitespace-nowrap">
+                    {isVi ? m.nameVi : m.nameEn}
+                  </th>
+                  <td className="px-3 py-2.5 text-[var(--text-secondary)] whitespace-nowrap">
+                    {m.family} <span className="font-mono text-[10px] text-[var(--text-muted)]">{m.version}</span>
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-mono font-bold tabular-nums text-[var(--text-primary)]">
+                    {m.predictedVolAnnPct !== null
+                      ? `${m.predictedVolAnnPct.toFixed(1)}% σ`
+                      : m.probabilityUp !== null
+                      ? `${(m.probabilityUp * 100).toFixed(1)}%`
+                      : '—'}
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                    {m.regimeLabel ? (
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                          m.regimeLabel === 'bullish'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : m.regimeLabel === 'bearish'
+                            ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        {m.regimeLabel}
+                      </span>
+                    ) : m.expectedReturnPct !== null ? (
+                      <span className={m.expectedReturnPct >= 0 ? 'text-emerald-600 dark:text-emerald-400 font-bold' : 'text-rose-600 dark:text-rose-400 font-bold'}>
+                        {m.expectedReturnPct >= 0 ? '+' : ''}
+                        {m.expectedReturnPct.toFixed(2)}%
+                      </span>
+                    ) : m.extra?.horizon_7d_vol_pct !== undefined ? (
+                      <span className="text-[var(--text-secondary)]">7D: {m.extra.horizon_7d_vol_pct}%</span>
+                    ) : (
+                      '—'
+                    )}
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                    {m.accuracyPct !== null ? `${m.accuracyPct.toFixed(1)}%` : '—'}
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                    {m.rocAuc !== null ? m.rocAuc.toFixed(3) : '—'}
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                    {m.brierScore !== null ? m.brierScore.toFixed(4) : '—'}
+                  </td>
+                  <td className="px-3 py-2.5 text-[11px] text-[var(--text-muted)] whitespace-nowrap">
+                    {m.validationProtocol}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Calibration Reliability Diagram + Feature Importance + HMM Posterior */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-card p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Activity className="w-4 h-4 text-indigo-500" aria-hidden="true" />
+              <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                {isVi ? 'Biểu Đồ Hiệu Chuẩn Xác Suất (Reliability Diagram)' : 'Probability Calibration & Reliability Diagram'}
+              </h3>
+            </div>
+            <span className="text-[11px] font-mono text-[var(--text-muted)]">
+              LogLoss {primaryClassifier?.logLoss?.toFixed(3) ?? '—'} • N={primaryClassifier?.oosSamples ?? 0}
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            {(primaryClassifier?.reliabilityBins || []).map((bin) => (
+              <div key={bin.binRange} className="grid grid-cols-12 items-center gap-2 text-xs">
+                <span className="col-span-3 font-mono text-[11px] text-[var(--text-muted)]">{bin.binRange}</span>
+                <div className="col-span-6 h-3 rounded-full bg-[var(--bg-elevated)] overflow-hidden relative">
+                  <div
+                    className="h-full bg-indigo-500/70 rounded-full"
+                    style={{ width: `${Math.min(100, bin.observedFreq)}%` }}
+                  />
+                  <div
+                    title={`Predicted ${bin.meanPredicted}%`}
+                    className="absolute top-0 bottom-0 w-0.5 bg-amber-500"
+                    style={{ left: `${Math.min(100, bin.meanPredicted)}%` }}
+                  />
+                </div>
+                <span className="col-span-3 text-right font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
+                  Obs {bin.observedFreq}% (n={bin.count})
+                </span>
+              </div>
+            ))}
+          </div>
+
+          {hmmModel?.regimeProbabilities && (
+            <div className="pt-3 border-t border-[var(--border-card)] space-y-2">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                {isVi ? 'Xác Suất Hậu Nghiệm 3 Trạng Thái (Gaussian HMM 14D)' : '3-State Gaussian HMM Posterior (14D Drift & Vol)'}
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-xs font-mono">
+                <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/25 p-2 text-center">
+                  <div className="text-[10px] text-emerald-700 dark:text-emerald-300 font-bold">BULLISH</div>
+                  <div className="font-bold text-sm text-[var(--text-primary)]">
+                    {(hmmModel.regimeProbabilities.bullish * 100).toFixed(1)}%
+                  </div>
+                </div>
+                <div className="rounded-lg bg-amber-500/10 border border-amber-500/25 p-2 text-center">
+                  <div className="text-[10px] text-amber-700 dark:text-amber-300 font-bold">SIDEWAYS</div>
+                  <div className="font-bold text-sm text-[var(--text-primary)]">
+                    {(hmmModel.regimeProbabilities.sideways * 100).toFixed(1)}%
+                  </div>
+                </div>
+                <div className="rounded-lg bg-rose-500/10 border border-rose-500/25 p-2 text-center">
+                  <div className="text-[10px] text-rose-700 dark:text-rose-300 font-bold">BEARISH</div>
+                  <div className="font-bold text-sm text-[var(--text-primary)]">
+                    {(hmmModel.regimeProbabilities.bearish * 100).toFixed(1)}%
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+
+        <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-card p-4 sm:p-5 space-y-3">
+          <div className="flex items-center gap-2">
+            <BarChart2 className="w-4 h-4 text-emerald-500" aria-hidden="true" />
+            <h3 className="text-sm font-bold text-[var(--text-primary)]">
+              {isVi ? 'Tầm Quan Trọng Nhân Tố Chuẩn Hóa (Feature Importance)' : 'Standardized Feature Importance (L2 Logistic)'}
+            </h3>
+          </div>
+          <div className="space-y-2.5">
+            {(primaryClassifier?.featureImportance || []).map((fi) => (
+              <div key={fi.feature} className="space-y-1">
+                <div className="flex items-center justify-between text-xs font-mono">
+                  <span className="text-[var(--text-primary)] font-semibold">{fi.feature}</span>
+                  <span className="text-[var(--text-muted)] tabular-nums">{fi.importancePct.toFixed(1)}%</span>
+                </div>
+                <div className="h-2 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-emerald-500"
+                    style={{ width: `${Math.min(100, fi.importancePct * 2.2)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      {/* Configurable Composite Quant Score Q(t) = SUM(w_i * Z_i(t)) */}
+      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-card p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-sky-500/12 border border-sky-500/25 text-sky-600 dark:text-sky-300 flex items-center justify-center shrink-0">
+              <Sliders className="w-4 h-4" aria-hidden="true" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-bold text-[var(--text-primary)]">
+                {isVi
+                  ? 'Điểm Xu Hướng Ngắn Hạn Q(t) = Σ wᵢ·Zᵢ(t) (Short-Term Momentum Regime)'
+                  : 'Short-Term Momentum Regime Q(t) = Σ wᵢ·Zᵢ(t)'}
+              </h3>
+              <p className="text-xs text-[var(--text-muted)]">
+                {isVi
+                  ? 'Đo động lượng/pha ngắn hạn (nghịch chiều với Điểm Định Giá Tích Sản Contrarian khi thị trường chiết khấu sâu). Tự tái chuẩn hóa trọng số, tuyệt đối không điền 0.'
+                  : 'Measures short-term momentum regime (inversely correlated with Contrarian Valuation during deep pullbacks). Dynamically re-normalizes live weights without zero-imputation.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="px-3 py-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] text-right">
+              <div className="text-[10px] font-bold uppercase text-[var(--text-muted)]">Composite Q(t)</div>
+              <div className="text-base font-mono font-extrabold text-[var(--brand-accent)] tabular-nums">
+                {composite.score0To100 !== null ? `${composite.score0To100.toFixed(1)}/100` : 'N/A'}
+                <span className="text-xs font-normal text-[var(--text-muted)] ml-1.5">
+                  ({composite.scoreZ !== null ? `${composite.scoreZ >= 0 ? '+' : ''}${composite.scoreZ.toFixed(2)}σ` : '—'})
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setWeights(DEFAULT_WEIGHTS)}
+              className="min-h-[36px] px-2.5 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] text-xs font-bold text-[var(--text-secondary)] inline-flex items-center gap-1 cursor-pointer"
+              title={isVi ? 'Khôi phục trọng số mặc định' : 'Reset default weights'}
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Reset</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
+          {composite.pillars.map((p) => (
+            <div
+              key={p.key}
+              className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-3 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-1">
+                <label
+                  htmlFor={`${idBase}-w-${p.key}`}
+                  className="text-[11px] font-bold text-[var(--text-primary)] truncate"
+                >
+                  {isVi ? pillarLabels[p.key].vi : pillarLabels[p.key].en}
+                </label>
+                <span
+                  className={`text-[9.5px] font-mono font-bold px-1.5 py-0.5 rounded uppercase ${
+                    p.available
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {p.available ? 'LIVE' : 'UNAVAILABLE'}
+                </span>
+              </div>
+              <input
+                id={`${idBase}-w-${p.key}`}
+                type="range"
+                min={0}
+                max={0.6}
+                step={0.05}
+                value={weights[p.key]}
+                onChange={(e) =>
+                  setWeights((prev) => ({ ...prev, [p.key]: Number(e.target.value) }))
+                }
+                className="w-full cursor-pointer"
+              />
+              <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-[var(--text-muted)]">
+                <span>
+                  Z: <strong className="text-[var(--text-primary)]">{p.zScore !== null ? `${p.zScore >= 0 ? '+' : ''}${p.zScore.toFixed(2)}` : '—'}</strong>
+                </span>
+                <span>Eff {(p.effectiveWeight * 100).toFixed(0)}%</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+};

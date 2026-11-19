@@ -1,6 +1,31 @@
+# Cloudflare Workers Static Assets & Security Headers
+# Hardened per Baseline modern-web-guidance security recommendations
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), geolocation=(), microphone=(), focus-without-user-activation=()
+  Cross-Origin-Opener-Policy: same-origin-allow-popups
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://btc-macro-edge-worker.thunderkill016.workers.dev https://api.binance.com https://data-api.binance.vision https://fapi.binance.com https://api.bybit.com https://www.okx.com https://www.deribit.com https://mempool.space https://api.alternative.me https://community-api.coinmetrics.io https://api.exchange.coinbase.com https://open.er-api.com https://cointelegraph.com https://bitcoinmagazine.com wss://stream.binance.com:9443 wss://fstream.binance.com wss://mempool.space; worker-src 'self' blob:; manifest-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; upgrade-insecure-requests
+
+/
+  Cache-Control: no-cache
+
+/index.html
+  Cache-Control: no-cache
+
+/sw.js
+  Cache-Control: no-cache, no-store, must-revalidate
+  Service-Worker-Allowed: /
+
+/manifest.webmanifest
+  Content-Type: application/manifest+json; charset=utf-8
+  Cache-Control: no-cache
+
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
 /api/*
-  Content-Type: application/json; charset=utf-8
   Access-Control-Allow-Origin: *
-  Access-Control-Allow-Methods: GET, OPTIONS
-  Access-Control-Allow-Headers: Content-Type
-  Cache-Control: public, max-age=300
+  Cache-Control: public, s-maxage=30, stale-while-revalidate=60

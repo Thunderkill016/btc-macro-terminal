@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { formatUSD, formatVND } from '../../lib/formatters';
-import { validatePassphraseStrength } from '../../lib/cryptoVault';
+import { validatePassphraseStrength } from '../../infrastructure/security/webCryptoVault';
 import {
   X,
   Key,
@@ -205,32 +205,32 @@ export const BinanceApiModal: React.FC = () => {
       }}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn text-xs"
     >
-      <div className="bg-white border border-[#EEF0F5] rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl relative space-y-4">
+      <div className="bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-card)] rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl relative space-y-4">
         {/* Close Button */}
         <button
           type="button"
           aria-label={isVi ? 'Đóng cửa sổ' : 'Close modal'}
           onClick={() => setIsOpen(false)}
-          className="absolute top-5 right-5 text-gray-400 hover:text-[#111827] p-2 rounded-xl hover:bg-gray-100 transition-colors focus-visible:ring-2 focus-visible:ring-[#7C3AED] focus-visible:outline-none"
+          className="absolute top-5 right-5 text-[var(--text-muted)] hover:text-[var(--text-primary)] p-2 rounded-xl hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
         >
           <X className="w-5 h-5" />
         </button>
 
         {/* Modal Header */}
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-purple-50 border border-purple-200 text-[#7C3AED] flex items-center justify-center font-bold shadow-xs">
+          <div className="w-10 h-10 rounded-2xl bg-purple-500/12 border border-purple-500/25 text-[#7C3AED] dark:text-[#C4B5FD] flex items-center justify-center font-bold shadow-xs">
             <Key className="w-5 h-5" />
           </div>
           <div>
-            <h3 id="binance-modal-title" className="text-base font-extrabold text-[#111827] tracking-wide flex items-center gap-2">
+            <h3 id="binance-modal-title" className="text-base font-extrabold text-[var(--text-primary)] tracking-wide flex items-center gap-2">
               {isVi ? 'Đồng Bộ Ví Binance' : 'Binance Wallet Sync'}
               {isConnected && (
-                <span className="text-[10px] bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-full border border-emerald-200 font-bold uppercase tracking-wider">
+                <span className="text-[10px] bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 rounded-full border border-emerald-500/25 font-bold uppercase tracking-wider">
                   Cloud Live
                 </span>
               )}
             </h3>
-            <span className="text-xs text-gray-500 font-medium">
+            <span className="text-xs text-[var(--text-muted)] font-medium">
               {isVi ? 'Kết nối an toàn chỉ đọc (Read-Only) qua Cloudflare' : 'Secure read-only connection via Cloudflare'}
             </span>
           </div>

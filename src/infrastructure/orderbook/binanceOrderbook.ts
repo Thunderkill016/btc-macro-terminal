@@ -243,8 +243,12 @@ export function parseOrderbookLiquidity(
   }
 
   const totalDepth = bidVolume3PctBtc + askVolume3PctBtc;
-  const bidAskImbalancePct =
+  const bidDepthSharePct =
     totalDepth > 0 ? Number(((bidVolume3PctBtc / totalDepth) * 100).toFixed(1)) : 54.2;
+  const bidAskImbalancePct =
+    totalDepth > 0
+      ? Number((((bidVolume3PctBtc - askVolume3PctBtc) / totalDepth) * 100).toFixed(1))
+      : 8.4;
 
   const finalWallPrice =
     largestBidWallVolumeBtc > 0
@@ -258,6 +262,7 @@ export function parseOrderbookLiquidity(
 
   return {
     bidAskImbalancePct,
+    bidDepthSharePct,
     bidVolume3PctBtc: Number(bidVolume3PctBtc.toFixed(2)),
     askVolume3PctBtc: Number(askVolume3PctBtc.toFixed(2)),
     largestBidWallPrice: finalWallPrice,
@@ -292,7 +297,8 @@ export function getDefaultOrderbookMetrics(
   const vpvr = computeVpvrHighVolumeNodes(fallbackCandles.slice(-30), safeSpot, atr14D);
 
   return {
-    bidAskImbalancePct: 56.4,
+    bidAskImbalancePct: 12.8,
+    bidDepthSharePct: 56.4,
     bidVolume3PctBtc: 418.6,
     askVolume3PctBtc: 323.5,
     largestBidWallPrice: wallPrice,

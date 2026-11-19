@@ -160,8 +160,8 @@ export function computeGarch11Volatility(
   const omega = unconditionalVar * (1 - alpha - beta);
 
   let currentVar = unconditionalVar;
-  for (let i = 1; i < returns.length; i++) {
-    currentVar = omega + alpha * returns[i - 1] * returns[i - 1] + beta * currentVar;
+  for (let i = 0; i < returns.length; i++) {
+    currentVar = omega + alpha * returns[i] * returns[i] + beta * currentVar;
   }
 
   const dailyVol = Math.sqrt(Math.max(1e-6, currentVar));
@@ -193,17 +193,28 @@ export function computePinballLoss(y: number, q: number, tau: number): number {
 }
 
 /**
- * Evaluates Continuous Ranked Probability Score (CRPS) across K discrete quantiles.
+ * Evaluates Continuous Ranked Probability Score (CRPS) across K discrete quantiles
+ * using trapezoidal probability-interval weighting for non-uniform quantile grids.
  */
 export function computeCrpsFromQuantiles(
   actualPrice: number,
   quantiles: { tau: number; value: number }[]
 ): number {
-  let lossSum = 0;
-  for (const q of quantiles) {
-    lossSum += computePinballLoss(actualPrice, q.value, q.tau);
+  if (quantiles.length === 0) return 0;
+  const sorted = [...quantiles].sort((a, b) => a.tau - b.tau);
+  if (sorted.length === 1) {
+    return 2 * computePinballLoss(actualPrice, sorted[0].value, sorted[0].tau);
   }
-  return (2 / quantiles.length) * lossSum;
+  let weightedLossSum = 0;
+  let totalWeight = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    const prevTau = i === 0 ? 0 : sorted[i - 1].tau;
+    const nextTau = i === sorted.length - 1 ? 1 : sorted[i + 1].tau;
+    const w = 0.5 * (nextTau - prevTau);
+    weightedLossSum += w * computePinballLoss(actualPrice, sorted[i].value, sorted[i].tau);
+    totalWeight += w;
+  }
+  return totalWeight > 0 ? (2 / totalWeight) * weightedLossSum : 0;
 }
 
 /**
@@ -272,9 +283,16 @@ export function runMonteCarloDistribution(
   let return20PctCount = 0;
   let positiveReturnCount = 0;
 
-  // Compute analytical expected shock to guarantee zero-mean centered perturbations:
+  // Compute analytical expected shock & split-normal variance to guarantee zero-mean, unit-variance perturbations:
   // E[rawShock] = (skewUp - skewDown)/2 * sqrt(2/pi)
+  // Var[rawShock] = 0.5 * (skewDown^2 + skewUp^2) - E[rawShock]^2
   const expectedShock = ((skewUpMultiplier - skewDownMultiplier) / 2) * Math.sqrt(2 / Math.PI);
+  const rawShockVar = Math.max(
+    1e-6,
+    0.5 * (skewDownMultiplier * skewDownMultiplier + skewUpMultiplier * skewUpMultiplier) -
+      expectedShock * expectedShock
+  );
+  const invShockStd = 1 / Math.sqrt(rawShockVar);
 
   for (let p = 0; p < pathsCount; p++) {
     let price = currentPrice;
@@ -283,17 +301,18 @@ export function runMonteCarloDistribution(
 
     for (let day = 0; day < horizonDays; day++) {
       const z = rng.nextNormal();
-      // Apply asymmetric skew with zero-mean centering to prevent uncalibrated drift drag
+      // Apply asymmetric skew with exact zero-mean centering and unit-variance normalization
       const rawShock = z < 0 ? z * skewDownMultiplier : z * skewUpMultiplier;
-      const centeredShock = (rawShock - expectedShock) * Math.sqrt(3 / 5);
+      const centeredShock = (rawShock - expectedShock) * invShockStd;
 
-      const logReturn = dailyDrift + sigmaDaily * centeredShock;
+      const logReturn = dailyDrift - 0.5 * sigmaDaily * sigmaDaily + sigmaDaily * centeredShock;
       price = price * Math.exp(logReturn);
 
       if (price < minPathPrice) minPathPrice = price;
-      if (price < floor200w) pathClosedBelow200w = true;
     }
 
+    // Consistent terminal-close definition matching modernForecastModels & forecastModelSSOT
+    if (price < floor200w) pathClosedBelow200w = true;
     finalPrices[p] = price;
     if (pathClosedBelow200w) below200wCount++;
     if ((currentPrice - minPathPrice) / currentPrice >= 0.15) drawdown15PctCount++;
@@ -477,14 +496,32 @@ export function calibrateConfluenceScoreToWinProbability(
 ): CalibratedWinProbability {
   const baseRateP = 0.615; // 61.5% of all historical 90-day rolling windows in Bitcoin since 2015 had positive return
 
-  // Linear interpolation along empirical isotonic curve
+  // Enforce strict isotonic monotonicity via Pool-Adjacent-Violators Algorithm (PAVA)
+  // and perform continuous piecewise-linear interpolation across PAVA knots (no boundary step jumps)
+  const pavaKnots = poolAdjacentViolators(
+    EMPIRICAL_CONFLUENCE_CALIBRATION_CURVE.map((b) => ({
+      score: 0.5 * (b.minScore + b.maxScore),
+      y: b.calibratedP,
+    }))
+  );
+
   let calibratedP = baseRateP;
-  for (const bucket of EMPIRICAL_CONFLUENCE_CALIBRATION_CURVE) {
-    if (confluenceScore >= bucket.minScore && confluenceScore <= bucket.maxScore) {
-      const span = bucket.maxScore - bucket.minScore;
-      const progress = span > 0 ? (confluenceScore - bucket.minScore) / span : 0.5;
-      calibratedP = bucket.calibratedP + (progress - 0.5) * 0.04;
-      break;
+  if (pavaKnots.length > 0) {
+    if (confluenceScore <= pavaKnots[0].score) {
+      calibratedP = pavaKnots[0].prob;
+    } else if (confluenceScore >= pavaKnots[pavaKnots.length - 1].score) {
+      calibratedP = pavaKnots[pavaKnots.length - 1].prob;
+    } else {
+      for (let i = 0; i < pavaKnots.length - 1; i++) {
+        const left = pavaKnots[i];
+        const right = pavaKnots[i + 1];
+        if (confluenceScore >= left.score && confluenceScore <= right.score) {
+          const span = Math.max(1e-6, right.score - left.score);
+          const w = (confluenceScore - left.score) / span;
+          calibratedP = left.prob + w * (right.prob - left.prob);
+          break;
+        }
+      }
     }
   }
   calibratedP = parseFloat(Math.max(0.20, Math.min(0.85, calibratedP)).toFixed(3));

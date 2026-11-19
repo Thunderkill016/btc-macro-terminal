@@ -1,0 +1,730 @@
+
+import {
+  fetchLiveDeribitOptionsSurface,
+  fetchLiveFredMacroSeries,
+  fetchLiveVietnamP2PQuote,
+  fetchLiveWalkForwardBrierAudit,
+  syncAndVerifyForecastLedger,
+} from '../forecastQuantEdge';
+import {
+  fetchFreeOnchainAndLiquidationBrief,
+  handleDataHealthEndpoint,
+  handleHybridOnchainEndpoint,
+  handleInstitutionalDerivativesEndpoint,
+  upsertD1TelemetrySnapshot,
+} from '../institutionalQuantApi';
+import {
+  claimD1AlertCooldown,
+  readD1EdgeCache,
+  upsertD1PitFeatureSnapshot,
+  writeD1EdgeCache,
+} from '../core/edgeCache';
+import { DEFAULT_CORS_HEADERS, runInBatches } from '../core/security';
+import type { AlertSubscriberRow, Env, Locale } from '../core/types';
+import { fetchLiveUsSpotEtfFlows } from '../services/etfFlowsService';
+import { getOrRefreshCointimeUtxo } from '../services/cointimeUtxoService';
+import { anchorAndPersistOtsMerkleRoot, readOtsAnchor } from '../services/otsAnchorService';
+import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from '../services/marketSnapshot';
+import { getUserProfile } from '../telegram/userRepo';
+import {
+  getFeesKeyboard,
+  getInlineDashboardKeyboard,
+  isValidTelegramSubscriberChatId,
+  renderLiveBearTrapAlert,
+  sendTelegramMessage,
+} from '../telegram/botService';
+
+const BEAR_TRAP_COOLDOWN_MS = 12 * 3600 * 1000;
+const FEE_SNIPER_D1_COOLDOWN_MS = 24 * 3600 * 1000;
+
+export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<void> {
+  const live = await getLiveMarketSnapshot();
+  const [cointime, cachedMacro, cachedEtf] = await Promise.all([
+    env.ENVIRONMENT !== 'test'
+      ? getOrRefreshCointimeUtxo({ db: env.DB, spotPriceUsd: live.price }).catch(() => null)
+      : Promise.resolve(null),
+    readD1EdgeCache<{ fred?: { usM2YoYPct?: number; dxy30dChangePct?: number } }>(
+      env.DB,
+      'macro_live_v6'
+    ).catch(() => null),
+    readD1EdgeCache<{ rolling7dNetFlowMillionsUSD?: number }>(
+      env.DB,
+      'etf_flows_live_v2'
+    ).catch(() => null),
+  ]);
+  const ctOverrides = {
+    trueMarketMeanUsd: cointime?.trueMarketMeanUtxoUsd,
+    sthRealizedPriceUsd: cointime?.sthRealizedPriceUtxoUsd,
+    realizedPriceUtxoUsd: cointime?.realizedPriceUtxoUsd,
+    m2MomentumYoYPct: cachedMacro?.data?.fred?.usM2YoYPct ?? null,
+    dxyChangePct: cachedMacro?.data?.fred?.dxy30dChangePct ?? null,
+    etfNetFlow7dUsdM: cachedEtf?.data?.rolling7dNetFlowMillionsUSD ?? null,
+  };
+  const baseQuant = buildEdgeQuantSnapshot(live, false, ctOverrides);
+
+  // Check Bear-Trap Flash conditions (requires GENUINE negative funding flush < 0, matching client SSOT)
+  const isLeverageFlushed = live.fundingRate < 0;
+  const isPriceDumped = live.pctChange1h <= -2.5 || live.priceChange24h <= -4.0;
+  const isBearTrap = isPriceDumped && isLeverageFlushed && baseQuant.ahr999 < 1.2;
+
+  const activeSnap = isBearTrap ? buildEdgeQuantSnapshot(live, true, ctOverrides) : baseQuant;
+  const { daysSince, fairValue, sma200d, geom200d, sma200w, rsi14, ahr999, mayer, conf, institutional } =
+    activeSnap;
+
+  // If real Bear-Trap triggered, enforce persistent 12h D1 cooldown (eliminates 144/day spam & duplicate DB rows)
+  if (isBearTrap && env.TELEGRAM_BOT_TOKEN) {
+    try {
+      const canFireBearTrap = await claimD1AlertCooldown(
+        env.DB,
+        'BEAR_TRAP:global',
+        BEAR_TRAP_COOLDOWN_MS,
+        live.price
+      );
+      if (canFireBearTrap) {
+        await env.DB.prepare(
+          `INSERT INTO macro_shock_events (timestamp, category, headline, btc_price_at_event, pct_change_1h, is_bear_trap)
+           VALUES (?, 'ONCHAIN', 'Negative-Funding Liquidity Flush & Leverage Shakeout', ?, ?, 1)`
+        )
+          .bind(Date.now(), live.price, live.pctChange1h)
+          .run();
+
+        const subscribers = await env.DB.prepare(
+          'SELECT * FROM alert_subscribers LIMIT 250'
+        ).all<AlertSubscriberRow>();
+        const validSubs = (subscribers.results || []).filter((s) =>
+          isValidTelegramSubscriberChatId(s.telegram_chat_id)
+        );
+        ctx.waitUntil(
+          runInBatches(
+            validSubs.map((sub) => async () => {
+              const userProf = await getUserProfile(env, sub.telegram_chat_id);
+              const { text, markup } = renderLiveBearTrapAlert(live, activeSnap, userProf.lang || 'vi');
+              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, sub.telegram_chat_id, text, markup);
+            }),
+            3
+          )
+        );
+      }
+    } catch (e) {
+      console.error('Failed bear trap broadcast', e);
+    }
+  }
+
+  // Low Mempool Fee Alert (<= 10 sat/vB) with persistent 24-hour per-user D1 cooldown
+  if (live.mempool.halfHourFee <= 10 && env.TELEGRAM_BOT_TOKEN) {
+    try {
+      const eligible = await env.DB.prepare(
+        'SELECT telegram_chat_id FROM alert_subscribers WHERE max_mempool_fee >= ? LIMIT 250'
+      )
+        .bind(live.mempool.halfHourFee)
+        .all<AlertSubscriberRow>();
+
+      const toNotify: AlertSubscriberRow[] = [];
+      for (const sub of eligible.results || []) {
+        if (!isValidTelegramSubscriberChatId(sub.telegram_chat_id)) continue;
+        const canSend = await claimD1AlertCooldown(
+          env.DB,
+          `FEE_SNIPER:${sub.telegram_chat_id}`,
+          FEE_SNIPER_D1_COOLDOWN_MS,
+          live.mempool.halfHourFee
+        );
+        if (canSend) toNotify.push(sub);
+      }
+
+      if (toNotify.length > 0) {
+        ctx.waitUntil(
+          runInBatches(
+            toNotify.map((sub) => async () => {
+              const userProf = await getUserProfile(env, sub.telegram_chat_id);
+              const isVi = (userProf.lang || 'vi') === 'vi';
+              const feeAlertHtml = isVi
+                ? `🟢 <b>CANH PHÍ RÚT VÍ LẠNH: PHÍ MẠNG CHẠM ĐÁY</b>\n\n` +
+                  `• Phí 30 Phút: <code>${live.mempool.halfHourFee} sat/vB</code>\n` +
+                  `• Phí Nhanh Nhất: <code>${live.mempool.fastestFee} sat/vB</code>\n\n` +
+                  `💡 <i>Thời điểm vàng để gộp các UTXO lẻ và rút Spot khỏi sàn về ví lạnh an toàn với chi phí tối thiểu!</i>`
+                : `🟢 <b>COLD-WALLET UTXO SNIPER: CYCLE LOW FEES</b>\n\n` +
+                  `• 30-Min Fee: <code>${live.mempool.halfHourFee} sat/vB</code>\n` +
+                  `• Fastest Fee: <code>${live.mempool.fastestFee} sat/vB</code>\n\n` +
+                  `💡 <i>Network congestion is at cycle lows. Ideal time to consolidate dust UTXOs and withdraw to cold storage!</i>`;
+
+              await sendTelegramMessage(
+                env.TELEGRAM_BOT_TOKEN,
+                sub.telegram_chat_id,
+                feeAlertHtml,
+                getFeesKeyboard(userProf.lang || 'vi')
+              );
+            }),
+            3
+          )
+        );
+      }
+    } catch (e) {
+      console.error('Fee sniper alert error', e);
+    }
+  }
+
+  // Cache state for frontend
+  const terminalStatePayload = {
+    updatedAt: Date.now(),
+    live: {
+      price: live.price,
+      priceVnd: Math.round(live.price * live.p2pUsdtVnd),
+      p2pUsdtVnd: live.p2pUsdtVnd,
+      officialUsdVnd: live.officialUsdVnd,
+      p2pPremiumPercent: live.p2pPremiumPercent,
+      priceChange24h: live.priceChange24h,
+      pctChange1h: live.pctChange1h,
+      high24h: live.high24h,
+      low24h: live.low24h,
+      volume24h: live.volume24h,
+      fundingRate: live.fundingRate,
+      mempool: live.mempool,
+      fearGreed: live.fearGreed,
+    },
+    quant: {
+      daysSinceGenesis: Math.floor(daysSince),
+      powerLawFairValue: fairValue,
+      sma200d,
+      geom200d,
+      sma200w,
+      rsi14,
+      ahr999,
+      legacyAhr999: activeSnap.legacyAhr999,
+      mayerMultiple: mayer,
+      confluenceScore: conf.score,
+      confluenceScoreExact: conf.scoreExact,
+      capitulationUnlocked: conf.capitulationUnlocked,
+      zone: conf.zoneEn,
+      zoneVi: conf.zoneVi,
+      recommendedMultiplier: conf.multiplier,
+      isBearTrapActive: isBearTrap,
+      modAhr999: activeSnap.modAhr999,
+      realizedPrice: activeSnap.realizedPrice,
+      trueMarketMean: activeSnap.trueMarketMean,
+      sth155dVwap: activeSnap.sth155dVwap,
+      mvrv: activeSnap.mvrv,
+      avivRatio: activeSnap.avivRatio,
+      realizedVolPct: activeSnap.realizedVolPct,
+      institutional,
+    },
+  };
+
+  // Pre-warm L1 + Global D1 SWR Cache across all 6 core endpoints so end-users always receive <150ms hits
+  const cache = typeof caches !== 'undefined' ? (caches as unknown as { default?: Cache }).default : undefined;
+  if (live.dailyCloses.length >= 30 && live.weeklyCloses.length >= 30) {
+    await writeD1EdgeCache(env.DB, 'terminal_state_v4', terminalStatePayload);
+    if (cache) {
+      const cacheKey = new Request('https://btc-macro-terminal.internal/swr/terminal_state_v4');
+      ctx.waitUntil(
+        cache.put(
+          cacheKey,
+          new Response(JSON.stringify(terminalStatePayload), {
+            headers: {
+              ...DEFAULT_CORS_HEADERS,
+              'Cache-Control': 'public, max-age=120',
+            },
+          })
+        )
+      );
+    }
+  }
+
+  // Self-healing Forecast Ledger Guard (runs directly with await BEFORE background ctx.waitUntil pre-warms
+  // so FRED/Deribit/ETF network latency can NEVER abort or delay today's SHA-256 ledger seal).
+  try {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const latestLedgerRow = await env.DB.prepare(
+      'SELECT date_utc, timestamp_utc FROM forecast_ledger ORDER BY idx DESC LIMIT 1'
+    )
+      .first<{ date_utc: string; timestamp_utc: string }>()
+      .catch(() => null);
+    const latestSealedDate =
+      latestLedgerRow?.date_utc || latestLedgerRow?.timestamp_utc?.slice(0, 10) || '';
+    if (latestSealedDate !== todayIso && live.price > 1000) {
+      const cachedMacro = await readD1EdgeCache<{ deribitOptions?: { dvolIndex?: number } }>(
+        env.DB,
+        'macro_live_v6'
+      ).catch(() => null);
+      const ledgerDvol =
+        cachedMacro?.data?.deribitOptions?.dvolIndex ?? activeSnap.realizedVolPct ?? 44.5;
+      const calibratedProb90D = Number(
+        Math.max(0.25, Math.min(0.84, 0.35 + (conf.score / 100) * 0.45)).toFixed(3)
+      );
+      await syncAndVerifyForecastLedger(
+        env.DB,
+        live.price,
+        ledgerDvol,
+        conf.score,
+        calibratedProb90D,
+        undefined,
+        sma200w
+      );
+    }
+  } catch (e) {
+    console.error('Self-healing forecast_ledger seal check failed:', e);
+  }
+
+  // Stagger heavy institutional pre-warms across 2 alternating 10-minute slots
+  // so every cron invocation stays well within Cloudflare Workers' subrequest & wall-clock budgets
+  const cronSlot = Math.floor(new Date().getUTCMinutes() / 10) % 2;
+
+  ctx.waitUntil(
+    (async () => {
+      if (cronSlot === 0) {
+        try {
+          const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY);
+          const [deribitOptions, p2pQuote, fxJson] = await Promise.all([
+            fetchLiveDeribitOptionsSurface(live.price),
+            fetchLiveVietnamP2PQuote(25603),
+            fetch('https://open.er-api.com/v6/latest/USD')
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null),
+          ]);
+          const fxVnd = Number((fxJson as any)?.rates?.VND);
+          const officialUsdVnd = Number.isFinite(fxVnd) && fxVnd > 20000 ? Math.round(fxVnd) : 25450;
+          const p2pUsdtVnd = p2pQuote?.rate || Math.round(officialUsdVnd * 1.007);
+          const p2pSpreadPercent = Number(
+            (((p2pUsdtVnd - officialUsdVnd) / Math.max(1, officialUsdVnd)) * 100).toFixed(2)
+          );
+          if (fred.source !== 'fallback_model') {
+            const nowUtc = new Date().toISOString();
+            await writeD1EdgeCache(env.DB, 'macro_live_v6', {
+              fred,
+              deribitOptions,
+              vietnamFx: {
+                p2pUsdtVnd,
+                officialUsdVnd,
+                p2pSpreadPercent,
+                source: p2pQuote ? p2pQuote.source : 'fallback_model',
+              },
+              cachedAtUtc: nowUtc,
+            });
+            await upsertD1PitFeatureSnapshot(env.DB, {
+              featureDate: nowUtc.slice(0, 10),
+              availableAtUtc: nowUtc,
+              domain: 'MACRO',
+              provenance: 'LIVE',
+              payload: {
+                usM2Billions: fred.usM2Billions,
+                usM2YoYPct: fred.usM2YoYPct,
+                usM2Date: fred.usM2Date,
+                fedWalclTrillions: fred.fedWalclTrillions,
+                fedTgaBillions: fred.fedTgaBillions ?? null,
+                fedRrpBillions: fred.fedRrpBillions ?? null,
+                fedNetLiquidityTrillions: fred.fedNetLiquidityTrillions ?? null,
+                fedNetLiquidity4wRocPct: fred.fedNetLiquidity4wRocPct ?? null,
+                us10yYieldPct: fred.us10yYieldPct,
+                dxyBroadIndex: fred.dxyBroadIndex,
+                dxy30dChangePct: fred.dxy30dChangePct,
+              },
+            });
+          }
+        } catch (e) {
+          console.error('Pre-warm macro_live_v6 failed:', e);
+        }
+
+        try {
+          const etfFlows = await fetchLiveUsSpotEtfFlows(live.price);
+          if (
+            etfFlows.source !== 'unavailable' &&
+            (Math.abs(etfFlows.dayNetInflowMillionsUSD ?? 0) > 0.001 ||
+              (etfFlows.recent20Sessions?.length ?? 0) >= 5)
+          ) {
+            const nowUtc = new Date().toISOString();
+            await writeD1EdgeCache(env.DB, 'etf_flows_live_v2', etfFlows);
+            await upsertD1PitFeatureSnapshot(env.DB, {
+              featureDate: etfFlows.latestDateIso || nowUtc.slice(0, 10),
+              availableAtUtc: nowUtc,
+              domain: 'ETF',
+              provenance: 'LIVE',
+              payload: {
+                source: etfFlows.source,
+                dayNetInflowMillionsUSD: etfFlows.dayNetInflowMillionsUSD,
+                flow7dMillionsUSD: etfFlows.flow7dMillionsUSD,
+                flow30dMillionsUSD: etfFlows.flow30dMillionsUSD,
+                dayBtcAbsorbed: etfFlows.dayBtcAbsorbed,
+                absorptionMultiple: etfFlows.absorptionMultiple,
+              },
+            });
+          }
+        } catch (e) {
+          console.error('Pre-warm etf_flows_live_v2 failed:', e);
+        }
+
+        try {
+          const healthRes = await handleDataHealthEndpoint(env, live, DEFAULT_CORS_HEADERS);
+          const hJson = await healthRes.json();
+          await writeD1EdgeCache(env.DB, 'data_health_v2', hJson);
+
+          const wfCached = await readD1EdgeCache(env.DB, 'walk_forward_brier_v3');
+          if (!wfCached || Date.now() - wfCached.updatedAt > 6 * 3600_000) {
+            const wfAudit = await fetchLiveWalkForwardBrierAudit();
+            if (wfAudit.status === 'verified_causal_walk_forward') {
+              await writeD1EdgeCache(env.DB, 'walk_forward_brier_v3', wfAudit);
+            }
+          }
+        } catch (e) {
+          console.error('Pre-warm data_health / walk_forward failed:', e);
+        }
+      } else {
+        // Slot 1 (:10, :30, :50): On-Chain Hybrid + 13-Venue Derivatives Institutional
+        try {
+          const onchainRes = await handleHybridOnchainEndpoint(
+            env,
+            new URL('https://btc-macro-terminal.internal/api/v1/onchain/hybrid?mode=live'),
+            live,
+            DEFAULT_CORS_HEADERS
+          );
+          const ocJson = (await onchainRes.json()) as {
+            live_count?: number;
+            metrics?: Record<string, { value?: number | null }>;
+            cointime_utxo?: {
+              trueMarketMeanUtxoUsd?: number | null;
+              trueMarketMeanUtxoDate?: string | null;
+              sthRealizedPriceUtxoUsd?: number | null;
+              lthRealizedPriceUtxoUsd?: number | null;
+              realizedPriceUtxoUsd?: number | null;
+              avivRatio?: number | null;
+              sthSoprUtxo?: number | null;
+            } | null;
+          };
+          if ((ocJson?.live_count ?? 0) >= 4 && ocJson?.cointime_utxo?.trueMarketMeanUtxoUsd != null) {
+            const nowUtc = new Date().toISOString();
+            await writeD1EdgeCache(env.DB, 'onchain_hybrid_live_v5', ocJson);
+            await upsertD1PitFeatureSnapshot(env.DB, {
+              featureDate: ocJson.cointime_utxo.trueMarketMeanUtxoDate || nowUtc.slice(0, 10),
+              availableAtUtc: nowUtc,
+              domain: 'ONCHAIN',
+              provenance: 'LIVE',
+              payload: {
+                spotPriceUsd: live.price,
+                trueMarketMeanUtxoUsd: ocJson.cointime_utxo.trueMarketMeanUtxoUsd,
+                sthRealizedPriceUtxoUsd: ocJson.cointime_utxo.sthRealizedPriceUtxoUsd ?? null,
+                lthRealizedPriceUtxoUsd: ocJson.cointime_utxo.lthRealizedPriceUtxoUsd ?? null,
+                realizedPriceUtxoUsd: ocJson.cointime_utxo.realizedPriceUtxoUsd ?? null,
+                avivRatio: ocJson.cointime_utxo.avivRatio ?? null,
+                sthSoprUtxo: ocJson.cointime_utxo.sthSoprUtxo ?? null,
+                exchangeNetflowBtc: ocJson.metrics?.exchange_netflow_btc?.value ?? null,
+                offExchangeSupplyPct: ocJson.metrics?.off_exchange_supply_pct?.value ?? null,
+              },
+            });
+          }
+        } catch (e) {
+          console.error('Pre-warm onchain_hybrid_live_v5 failed:', e);
+        }
+
+        try {
+          const derivRes = await handleInstitutionalDerivativesEndpoint(
+            env,
+            new URL('https://btc-macro-terminal.internal/api/v1/derivatives/institutional?mode=live'),
+            live,
+            DEFAULT_CORS_HEADERS
+          );
+          const drvJson = (await derivRes.json()) as {
+            summary?: {
+              aggregated_oi_usd?: number | null;
+              avg_funding_8h_pct?: number;
+              futures_basis_bps?: number;
+            };
+            options_surface?: {
+              dvol_index?: number;
+              atm_iv_pct?: number;
+              put_call_oi_ratio?: number;
+              put_call_25d_skew_pct?: number;
+              max_pain_usd?: number;
+            };
+            liquidation_heatmap?: {
+              candle_hours?: number;
+              total_long_cluster_usd?: number;
+              total_short_cluster_usd?: number;
+              top_long_magnet?: { priceUsd?: number; distancePct?: number; estLiqUsd?: number } | null;
+              top_short_magnet?: { priceUsd?: number; distancePct?: number; estLiqUsd?: number } | null;
+            } | null;
+          };
+          if (
+            (drvJson?.summary?.aggregated_oi_usd ?? 0) > 10e9 &&
+            (drvJson?.liquidation_heatmap?.candle_hours ?? 0) >= 24
+          ) {
+            const nowUtc = new Date().toISOString();
+            await writeD1EdgeCache(env.DB, 'derivatives_inst_live_v4', drvJson);
+            await upsertD1PitFeatureSnapshot(env.DB, {
+              featureDate: nowUtc.slice(0, 10),
+              availableAtUtc: nowUtc,
+              domain: 'DERIVATIVES',
+              provenance: 'LIVE',
+              payload: {
+                spotPriceUsd: live.price,
+                aggregatedOiUsd: drvJson.summary?.aggregated_oi_usd ?? null,
+                avgFunding8hPct: drvJson.summary?.avg_funding_8h_pct ?? null,
+                futuresBasisBps: drvJson.summary?.futures_basis_bps ?? null,
+                dvolIndex: drvJson.options_surface?.dvol_index ?? null,
+                atmIvPct: drvJson.options_surface?.atm_iv_pct ?? null,
+                putCallOiRatio: drvJson.options_surface?.put_call_oi_ratio ?? null,
+                skew25d30dPct: drvJson.options_surface?.put_call_25d_skew_pct ?? null,
+                maxPainNearestUsd: drvJson.options_surface?.max_pain_usd ?? null,
+              },
+            });
+            const hm = drvJson.liquidation_heatmap;
+            if (hm) {
+              const longC = hm.total_long_cluster_usd ?? 0;
+              const shortC = hm.total_short_cluster_usd ?? 0;
+              const liqAsym = longC + shortC > 0 ? Number(((shortC - longC) / (longC + shortC)).toFixed(4)) : 0;
+              await upsertD1PitFeatureSnapshot(env.DB, {
+                featureDate: nowUtc.slice(0, 10),
+                availableAtUtc: nowUtc,
+                domain: 'LIQUIDATION',
+                provenance: 'LIVE',
+                payload: {
+                  spotPriceUsd: live.price,
+                  longMagnetPriceUsd: hm.top_long_magnet?.priceUsd ?? null,
+                  longMagnetDistancePct: hm.top_long_magnet?.distancePct ?? null,
+                  shortMagnetPriceUsd: hm.top_short_magnet?.priceUsd ?? null,
+                  totalLongClusterUsd: longC,
+                  totalShortClusterUsd: shortC,
+                  liqAsymmetry: liqAsym,
+                },
+              });
+            }
+          }
+        } catch (e) {
+          console.error('Pre-warm derivatives_inst_live_v4 failed:', e);
+        }
+      }
+    })()
+  );
+}
+
+export async function handleDaily0005Cron(env: Env): Promise<void> {
+  try {
+    const live = await getLiveMarketSnapshot();
+    const cointime =
+      env.ENVIRONMENT !== 'test'
+        ? await getOrRefreshCointimeUtxo({ db: env.DB, spotPriceUsd: live.price }).catch(() => null)
+        : null;
+    // Fetch FRED (<=4 sockets) then Deribit (2 sockets) sequentially to keep strict <=4 socket headroom,
+    // catching individually so an upstream blip can NEVER abort today's SHA-256 Forecast Ledger seal
+    const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY).catch(() => null);
+    const deribitOpt = await fetchLiveDeribitOptionsSurface(live.price).catch(() => null);
+    const cachedEtf = await readD1EdgeCache<{ rolling7dNetFlowMillionsUSD?: number }>(
+      env.DB,
+      'etf_flows_live_v2'
+    ).catch(() => null);
+
+    const { sma200d, geom200d, sma200w, rsi14, ahr999, mayer, conf, institutional, realizedVolPct } =
+      buildEdgeQuantSnapshot(live, false, {
+        trueMarketMeanUsd: cointime?.trueMarketMeanUtxoUsd,
+        sthRealizedPriceUsd: cointime?.sthRealizedPriceUtxoUsd,
+        realizedPriceUtxoUsd: cointime?.realizedPriceUtxoUsd,
+        m2MomentumYoYPct: fred?.usM2YoYPct ?? null,
+        dxyChangePct: fred?.dxy30dChangePct ?? null,
+        etfNetFlow7dUsdM: cachedEtf?.data?.rolling7dNetFlowMillionsUSD ?? null,
+      });
+
+    // Priority 1: Seal today's SHA-256 Forecast Ledger immediately (trusted server write path)
+    const ledgerDvol = deribitOpt?.dvolIndex ?? realizedVolPct ?? 44.5;
+    const calibratedProb90D = Number(
+      Math.max(0.25, Math.min(0.84, 0.35 + (conf.score / 100) * 0.45)).toFixed(3)
+    );
+    const ledgerSummary = await syncAndVerifyForecastLedger(
+      env.DB,
+      live.price,
+      ledgerDvol,
+      conf.score,
+      calibratedProb90D,
+      undefined,
+      sma200w
+    );
+
+    // Anchor SHA-256 Merkle Root to Bitcoin Mainnet via free OpenTimestamps calendar (every Sunday or first unanchored root)
+    try {
+      const isSundayUtc = new Date().getUTCDay() === 0;
+      const existingOts = await readOtsAnchor(env.DB);
+      if (
+        ledgerSummary.merkleRoot &&
+        ledgerSummary.merkleLeafCount > 0 &&
+        (isSundayUtc || !existingOts)
+      ) {
+        await anchorAndPersistOtsMerkleRoot(
+          env.DB,
+          ledgerSummary.merkleRoot,
+          ledgerSummary.merkleLeafCount,
+          new Date().toISOString().slice(0, 10)
+        );
+      }
+    } catch {
+      // Non-fatal if external OTS calendar pool is temporarily unreachable
+    }
+
+    const [freeBrief, etfFlows] = await Promise.all([
+      fetchFreeOnchainAndLiquidationBrief(live.price),
+      fetchLiveUsSpotEtfFlows(live.price),
+    ]);
+    if (
+      etfFlows.source !== 'unavailable' &&
+      (Math.abs(etfFlows.dayNetInflowMillionsUSD ?? 0) > 0.001 ||
+        (etfFlows.recent20Sessions?.length ?? 0) >= 5)
+    ) {
+      await writeD1EdgeCache(env.DB, 'etf_flows_live_v2', etfFlows);
+    }
+
+    const wfAudit = await fetchLiveWalkForwardBrierAudit().catch(() => null);
+    if (wfAudit && wfAudit.status === 'verified_causal_walk_forward') {
+      await writeD1EdgeCache(env.DB, 'walk_forward_brier_v3', wfAudit);
+    }
+
+    const todayDate = new Date().toISOString().split('T')[0];
+
+    await env.DB.prepare(
+      `INSERT INTO daily_metrics 
+       (date, close_price, sma200d, sma200w, geom200d, rsi14, ahr999, mayer_multiple, 
+        fear_greed, etf_netflow_usd, dxy, us10y, vnd_p2p_rate, confluence_score)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(date) DO UPDATE SET
+        close_price = excluded.close_price,
+        sma200d = excluded.sma200d,
+        sma200w = excluded.sma200w,
+        geom200d = excluded.geom200d,
+        rsi14 = excluded.rsi14,
+        ahr999 = excluded.ahr999,
+        mayer_multiple = excluded.mayer_multiple,
+        fear_greed = excluded.fear_greed,
+        etf_netflow_usd = excluded.etf_netflow_usd,
+        dxy = excluded.dxy,
+        us10y = excluded.us10y,
+        vnd_p2p_rate = excluded.vnd_p2p_rate,
+        confluence_score = excluded.confluence_score`
+    )
+      .bind(
+        todayDate,
+        live.price,
+        sma200d,
+        sma200w,
+        geom200d,
+        rsi14,
+        ahr999,
+        mayer,
+        live.fearGreed.value,
+        etfFlows.dayNetInflowMillionsUSD != null ? Math.round(etfFlows.dayNetInflowMillionsUSD * 1_000_000) : 0,
+        fred?.dxyBroadIndex ?? 103.9,
+        fred?.us10yYieldPct ?? 4.4,
+        live.p2pUsdtVnd,
+        conf.score
+      )
+      .run();
+
+    // Persist daily On-Chain & 24H Liquidation snapshot to D1 telemetry_snapshots
+    await upsertD1TelemetrySnapshot(env.DB, {
+      snapshot_date: todayDate,
+      spot_price_usd: live.price,
+      exchange_netflow_btc: freeBrief.exchangeNetflowBtc,
+      sopr: freeBrief.sopr,
+      off_exchange_supply_pct: freeBrief.offExchangeSupplyPct,
+      long_liq_24h_usd: freeBrief.longLiq24hUsd,
+      short_liq_24h_usd: freeBrief.shortLiq24hUsd,
+      total_liq_24h_usd: freeBrief.totalLiq24hUsd,
+      funding_8h_pct: Number((live.fundingRate * 100).toFixed(4)),
+    });
+
+    // Broadcast Daily Morning Briefing via @AtorynBot (single-query SQL JOIN — zero N+1 queries)
+    // Covers BOTH Accumulation (score >= minScore) AND Overheated Risk Warning (score < 30), plus Capitulation Gate flips!
+    if (env.TELEGRAM_BOT_TOKEN) {
+      try {
+        const joinedSubs = await env.DB.prepare(
+          `SELECT s.telegram_chat_id, s.min_confluence_score, s.max_mempool_fee, COALESCE(p.lang, 'vi') AS lang
+           FROM alert_subscribers s
+           LEFT JOIN user_profiles p ON p.telegram_chat_id = s.telegram_chat_id
+           LIMIT 500`
+        ).all<AlertSubscriberRow & { lang?: string }>();
+
+        // Detect UTXO Capitulation Gate transition (1.85x LOCKED <-> 2.50x UNLOCKED)
+        const prevGateCache = await readD1EdgeCache<{ unlocked: boolean }>(
+          env.DB,
+          'cap_gate_state_v1'
+        ).catch(() => null);
+        const gateChanged =
+          prevGateCache != null && prevGateCache.data.unlocked !== conf.capitulationUnlocked;
+        await writeD1EdgeCache(env.DB, 'cap_gate_state_v1', {
+          unlocked: conf.capitulationUnlocked,
+          spotUsd: live.price,
+          updatedAtUtc: new Date().toISOString(),
+        }).catch(() => {});
+        const allowGateAlert =
+          gateChanged &&
+          (await claimD1AlertCooldown(
+            env.DB,
+            'CAP_GATE:global',
+            24 * 3600_000,
+            conf.capitulationUnlocked ? 1 : 0
+          ));
+
+        const isOverheatedAlert = conf.score < 30;
+        const nfText =
+          freeBrief.exchangeNetflowBtc !== null
+            ? `${freeBrief.exchangeNetflowBtc >= 0 ? '+' : ''}${Math.round(freeBrief.exchangeNetflowBtc).toLocaleString()} BTC/d`
+            : 'N/A';
+        const soprText = freeBrief.sopr !== null ? freeBrief.sopr.toFixed(4) : 'N/A';
+        const offExText =
+          freeBrief.offExchangeSupplyPct !== null ? `${freeBrief.offExchangeSupplyPct.toFixed(2)}%` : 'N/A';
+        const liqWindowTag = freeBrief.windowHours ? ` ~${freeBrief.windowHours}h` : '';
+        const liqText =
+          freeBrief.totalLiq24hUsd > 0
+            ? `$${(freeBrief.totalLiq24hUsd / 1e6).toFixed(2)}M (L $${Math.round(freeBrief.longLiq24hUsd / 1e3)}K / S $${Math.round(freeBrief.shortLiq24hUsd / 1e3)}K)`
+            : 'N/A';
+
+        for (const sub of joinedSubs.results || []) {
+          if (!isValidTelegramSubscriberChatId(sub.telegram_chat_id)) continue;
+          const minScore = Number.isFinite(sub.min_confluence_score) ? sub.min_confluence_score : 75;
+          const shouldSendDaily = conf.score >= minScore || isOverheatedAlert || allowGateAlert;
+          if (!shouldSendDaily) continue;
+
+          const lang: Locale = sub.lang === 'en' ? 'en' : 'vi';
+          const isVi = lang === 'vi';
+          const headerLine = allowGateAlert
+            ? isVi
+              ? conf.capitulationUnlocked
+                ? `🔓 <b>MỞ KHÓA CỔNG CAPITULATION GATE (1.85x → 2.50x) • @AtorynBot</b>`
+                : `🔒 <b>KHÓA CỔNG CAPITULATION GATE (Trần 1.85x) • @AtorynBot</b>`
+              : conf.capitulationUnlocked
+                ? `🔓 <b>CAPITULATION GATE UNLOCKED (1.85x → 2.50x) • @AtorynBot</b>`
+                : `🔒 <b>CAPITULATION GATE LOCKED (1.85x Cap) • @AtorynBot</b>`
+            : isOverheatedAlert
+            ? isVi
+              ? `🔥 <b>CẢNH BÁO QUÁ NHIỆT CHU KỲ • HẠ TỶ TRỌNG / CHỐT LỜI</b>`
+              : `🔥 <b>CYCLE OVERHEAT WARNING • REDUCE / SCALE-OUT</b>`
+            : isVi
+            ? `🌅 <b>BẢN TIN ĐỊNH LƯỢNG SÁNG • @AtorynBot</b>`
+            : `🌅 <b>DAILY QUANT MORNING BRIEFING • @AtorynBot</b>`;
+
+          const briefingHtml = isVi
+            ? `${headerLine}\n` +
+              `━━━━━━━━━━━━━━━━━━\n` +
+              `• <b>Spot BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
+              `• <b>Điểm Hợp Lưu:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> → <b>DCA ${conf.multiplier.toFixed(2)}x</b> (${conf.zoneVi})\n` +
+              `• <b>Markov / Kelly:</b> ${institutional.regimeResult.labelVi} • Kelly <code>${institutional.kellyMultiplier.toFixed(2)}x</code>\n` +
+              `• <b>Exchange Netflow:</b> <code>${nfText}</code> • <b>SOPR:</b> <code>${soprText}</code>\n` +
+              `• <b>Tự Lưu Ký Ngoài Sàn:</b> <code>${offExText}</code> • <b>Puell:</b> <code>${freeBrief.puellMultiple ?? 1.0}×</code>\n` +
+              `• <b>Mẫu Thanh Lý OKX (${liqWindowTag.trim() || 'gần nhất'}):</b> <code>${liqText}</code>`
+            : `${headerLine}\n` +
+              `━━━━━━━━━━━━━━━━━━\n` +
+              `• <b>Spot BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
+              `• <b>Confluence Score:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> → <b>DCA ${conf.multiplier.toFixed(2)}x</b> (${conf.zoneEn})\n` +
+              `• <b>Markov / Kelly:</b> ${institutional.regimeResult.labelEn} • Kelly <code>${institutional.kellyMultiplier.toFixed(2)}x</code>\n` +
+              `• <b>Exchange Netflow:</b> <code>${nfText}</code> • <b>SOPR:</b> <code>${soprText}</code>\n` +
+              `• <b>Off-Exchange Supply:</b> <code>${offExText}</code> • <b>Puell:</b> <code>${freeBrief.puellMultiple ?? 1.0}×</code>\n` +
+              `• <b>OKX Liq Sample (${liqWindowTag.trim() || 'recent'}):</b> <code>${liqText}</code>`;
+
+          await sendTelegramMessage(
+            env.TELEGRAM_BOT_TOKEN,
+            sub.telegram_chat_id,
+            briefingHtml,
+            getInlineDashboardKeyboard(lang)
+          );
+        }
+      } catch (e) {
+        console.error('Daily Telegram briefing broadcast error', e);
+      }
+    }
+  } catch (err) {
+    console.error('Failed daily 00:05 UTC cron', err);
+  }
+}

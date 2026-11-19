@@ -3,12 +3,14 @@ import {
   QuantWorkerResponse,
   executeQuantWorkerTaskSync,
 } from '../workers/quantWorker';
+import { yieldToMain } from './modernScheduler';
 
 let workerInstance: Worker | null = null;
 const pendingCallbacks = new Map<
   string,
   { resolve: (val: any) => void; reject: (err: any) => void }
 >();
+const latestTaskSeqByChannel = new Map<string, number>();
 
 function getOrCreateQuantWorker(): Worker | null {
   if (typeof window === 'undefined' || typeof Worker === 'undefined') {
@@ -52,7 +54,8 @@ export async function runQuantWorkerTask<T = any>(
   const worker = getOrCreateQuantWorker();
 
   if (!worker) {
-    return Promise.resolve(executeQuantWorkerTaskSync(fullReq));
+    await yieldToMain();
+    return executeQuantWorkerTaskSync(fullReq);
   }
 
   return new Promise<T>((resolve) => {
@@ -61,7 +64,7 @@ export async function runQuantWorkerTask<T = any>(
         pendingCallbacks.delete(id);
         resolve(executeQuantWorkerTaskSync(fullReq));
       }
-    }, 2500);
+    }, 4500);
 
     pendingCallbacks.set(id, {
       resolve: (val) => {
@@ -82,4 +85,21 @@ export async function runQuantWorkerTask<T = any>(
       resolve(executeQuantWorkerTaskSync(fullReq));
     }
   });
+}
+
+/**
+ * Latest-only Web Worker runner: discards superseded results on the same channel
+ * so rapid spot ticks or parameter drags never apply stale computations.
+ */
+export async function runLatestQuantWorkerTask<T = any>(
+  channelKey: string,
+  req: Omit<QuantWorkerRequest, 'id'>
+): Promise<{ superseded: boolean; result: T | null }> {
+  const seq = (latestTaskSeqByChannel.get(channelKey) || 0) + 1;
+  latestTaskSeqByChannel.set(channelKey, seq);
+  const result = await runQuantWorkerTask<T>(req);
+  if (latestTaskSeqByChannel.get(channelKey) !== seq) {
+    return { superseded: true, result: null };
+  }
+  return { superseded: false, result };
 }

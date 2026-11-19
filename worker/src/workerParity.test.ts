@@ -1,0 +1,1111 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import schemaSql from '../schema.sql?raw';
+import workerRouterSrc from './index.ts?raw';
+import marketSnapshotSrc from './services/marketSnapshot.ts?raw';
+import userRepoSrc from './telegram/userRepo.ts?raw';
+import cronPipelinesSrc from './cron/pipelines.ts?raw';
+import {
+  calculatePowerLawAtDate,
+  getDaysSinceGenesis,
+  getMonotonic200WMA as getClient200WMA,
+} from '../../src/domain/quant/cycleModelMath';
+import { parseBitboEtfHtml } from './services/etfFlowsService';
+import { computeCointimeNowcast, extractLatestBgSeriesPoint } from './services/cointimeUtxoService';
+import { computeEstimatedLiquidationHeatmap } from './services/liquidationHeatmapService';
+import {
+  computeCausalWalkForwardBrierAudit,
+  parseDeribitOptionBooks,
+  syncAndVerifyForecastLedger,
+} from './forecastQuantEdge';
+import { runInBatches } from './core/security';
+import {
+  claimD1AlertCooldown,
+  readD1PitFeatureSnapshots,
+  recordD1DataQualityEvent,
+  upsertD1PitFeatureSnapshot,
+} from './core/edgeCache';
+import { selectUnifiedMetrics } from '../../src/lib/metricsSelector';
+import {
+  CANONICAL_200WMA_FALLBACK_FLOOR_USD,
+  CANONICAL_P2P_FX_BENCHMARKS,
+  computeMonotonic200WMAFromWeeklyCloses,
+  computeWilderRsi14,
+  detectDynamicCyclePeakMs,
+} from '../../src/domain/quant/sharedCoreMath';
+import { HISTORICAL_WEEKLY_CANDLES } from '../../src/data/historicalMultiCycleCandles';
+import workerDefault, {
+  calculatePowerLawFairValue as workerPowerLawFairValue,
+  getMonotonic200WMA as workerGetMonotonic200WMA,
+  Env,
+} from './index';
+
+const workerSrc = [workerRouterSrc, marketSnapshotSrc, userRepoSrc, cronPipelinesSrc].join('\n');
+
+describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('matches Client and Edge Worker Power Law Fair Value and 200W SMA Floor', () => {
+    const sampleDates = ['2016-07-09', '2020-05-11', '2024-04-20', '2026-11-08'];
+    for (const dateStr of sampleDates) {
+      const days = getDaysSinceGenesis(new Date(dateStr).getTime());
+      expect(workerPowerLawFairValue(days)).toBe(calculatePowerLawAtDate(dateStr).fairValue);
+    }
+
+    const weeklyCloses = HISTORICAL_WEEKLY_CANDLES.map((w) => w.close);
+    const latestWeekDate = HISTORICAL_WEEKLY_CANDLES[HISTORICAL_WEEKLY_CANDLES.length - 1].time;
+    const latestDays = getDaysSinceGenesis(new Date(latestWeekDate).getTime());
+
+    expect(workerGetMonotonic200WMA(latestDays, weeklyCloses)).toBe(getClient200WMA(latestDays));
+    expect(workerGetMonotonic200WMA(6520)).toBe(CANONICAL_200WMA_FALLBACK_FLOOR_USD);
+  });
+
+  it('verifies all 5 Cloudflare D1 schema tables align with Worker queries and shared imports', () => {
+    const requiredTables = [
+      'daily_metrics',
+      'macro_shock_events',
+      'alert_subscribers',
+      'user_profiles',
+      'spot_portfolio_transactions',
+    ];
+
+    for (const table of requiredTables) {
+      expect(schemaSql).toContain(`CREATE TABLE IF NOT EXISTS ${table}`);
+      expect(workerSrc).toContain(table);
+    }
+
+    expect(workerSrc).toContain("from '../../../src/domain/quant/sharedCoreMath'");
+    expect(workerSrc).not.toContain('fairValue * 0.55 * 1.055');
+    expect(workerSrc).not.toContain('const p2pUsdtVnd = 25850');
+    expect(workerSrc).toContain('vnd_p2p_rate = excluded.vnd_p2p_rate');
+
+    for (const col of [
+      'date',
+      'close_price',
+      'sma200d',
+      'sma200w',
+      'geom200d',
+      'rsi14',
+      'ahr999',
+      'mayer_multiple',
+      'fear_greed',
+      'etf_netflow_usd',
+      'dxy',
+      'us10y',
+      'vnd_p2p_rate',
+      'confluence_score',
+    ]) {
+      expect(schemaSql).toContain(col);
+    }
+  });
+
+  it('serves /api/health, /api/terminal-state, and /api/alerts/subscribe with parity-locked metrics and D1 bindings', async () => {
+    const sampleWeeklyKlines = Array.from({ length: 200 }, (_, i) => [0, 0, 0, 0, String(60000 + i * 100)]);
+    const sampleDailyKlines = Array.from({ length: 200 }, (_, i) => [0, 0, 0, 0, String(68000 + i * 40)]);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('ticker/24hr')) {
+        return new Response(
+          JSON.stringify({
+            lastPrice: '75925',
+            priceChangePercent: '1.85',
+            highPrice: '76800',
+            lowPrice: '74500',
+            volume: '32500',
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('interval=1w')) {
+        return new Response(JSON.stringify(sampleWeeklyKlines), { status: 200 });
+      }
+      if (url.includes('interval=1d')) {
+        return new Response(JSON.stringify(sampleDailyKlines), { status: 200 });
+      }
+      if (url.includes('open.er-api.com')) {
+        return new Response(JSON.stringify({ rates: { VND: 25603 } }), { status: 200 });
+      }
+      if (url.includes('fees/recommended')) {
+        return new Response(JSON.stringify({ fastestFee: 2, halfHourFee: 1.5, economyFee: 1 }), {
+          status: 200,
+        });
+      }
+      if (url.includes('alternative.me')) {
+        return new Response(
+          JSON.stringify({ data: [{ value: '28', value_classification: 'Fear' }] }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ lastFundingRate: '-0.0001' }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const bindSpy = vi.fn(() => ({
+      run: async () => ({ meta: { changes: 1 } }),
+      first: async () => null,
+      all: async () => ({ results: [] }),
+    }));
+    const mockDb = {
+      prepare: vi.fn((sql: string) => ({
+        bind: bindSpy,
+        all: async () => {
+          if (sql.includes('daily_metrics')) {
+            return { results: [{ date: '2026-11-12', close_price: 75000, sma200w: 69950 }] };
+          }
+          return { results: [] };
+        },
+        run: async () => ({ meta: { changes: 1 } }),
+        first: async () => null,
+      })),
+    };
+
+    const env = {
+      DB: mockDb as unknown as D1Database,
+      ENVIRONMENT: 'test',
+    } as Env;
+    const ctx = {
+      waitUntil: vi.fn(),
+      passThroughOnException: vi.fn(),
+    } as unknown as ExecutionContext;
+
+    const healthRes = await workerDefault.fetch(
+      new Request('https://btc-macro-edge-worker.example/api/health'),
+      env,
+      ctx
+    );
+    expect(healthRes.status).toBe(200);
+    const healthJson = (await healthRes.json()) as { status: string };
+    expect(healthJson.status).toBe('ok');
+
+    const stateRes = await workerDefault.fetch(
+      new Request('https://btc-macro-edge-worker.example/api/terminal-state'),
+      env,
+      ctx
+    );
+    expect(stateRes.status).toBe(200);
+    const stateJson = (await stateRes.json()) as {
+      live: { price: number; p2pUsdtVnd: number };
+      quant: {
+        powerLawFairValue: number;
+        sma200w: number;
+        rsi14: number;
+        institutional?: {
+          regimeResult: { regime: string; probabilityPct: number };
+          cone90d: { p10: number; p50: number; p90: number; equilibriumPrice: number };
+          kellyMultiplier: number;
+        };
+      };
+      historicalMetrics: Array<{ date: string }>;
+    };
+
+    const expectedTodayFv = calculatePowerLawAtDate(getDaysSinceGenesis()).fairValue;
+    const expected200w = computeMonotonic200WMAFromWeeklyCloses(
+      sampleWeeklyKlines.map((k) => Number(k[4]))
+    );
+    const expectedRsi14 = computeWilderRsi14(sampleDailyKlines.map((k) => Number(k[4])));
+    expect(stateJson.quant.powerLawFairValue).toBe(expectedTodayFv);
+    expect(stateJson.quant.sma200w).toBe(expected200w);
+    expect(stateJson.quant.rsi14).toBe(expectedRsi14);
+    expect(stateJson.quant.rsi14).toBeGreaterThanOrEqual(99);
+    expect(stateJson.quant.institutional?.regimeResult.regime).toBeDefined();
+    expect(stateJson.quant.institutional?.cone90d.p50).toBeGreaterThan(0);
+    expect(stateJson.quant.institutional?.kellyMultiplier).toBeGreaterThanOrEqual(0);
+    expect(stateJson.live.p2pUsdtVnd).toBe(CANONICAL_P2P_FX_BENCHMARKS.p2pUsdtVndRate);
+    expect(stateJson.historicalMetrics).toHaveLength(1);
+
+    const subRes = await workerDefault.fetch(
+      new Request('https://btc-macro-edge-worker.example/api/alerts/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chatId: '123456', minConfluenceScore: 0, maxMempoolFee: 5 }),
+      }),
+      env,
+      ctx
+    );
+    expect(subRes.status).toBe(200);
+    expect(bindSpy).toHaveBeenCalledWith('123456', 0, 5, null, expect.any(Number));
+  });
+
+  it('handles Telegram Institutional v7.0 slash commands, callbacks & direct natural-language AI chat', async () => {
+    const dispatchedPayloads: Array<{ url: string; body: any }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('api.telegram.org')) {
+        dispatchedPayloads.push({
+          url,
+          body: init?.body ? JSON.parse(String(init.body)) : null,
+        });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.includes('ticker/24hr')) {
+        return new Response(
+          JSON.stringify({
+            lastPrice: '68500',
+            priceChangePercent: '-1.20',
+            highPrice: '69800',
+            lowPrice: '67900',
+            volume: '41000',
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('interval=1w')) {
+        return new Response(
+          JSON.stringify(Array.from({ length: 200 }, () => [0, 0, 0, 0, '68000'])),
+          { status: 200 }
+        );
+      }
+      if (url.includes('interval=1d')) {
+        return new Response(
+          JSON.stringify(Array.from({ length: 200 }, () => [0, 0, 0, 0, '72000'])),
+          { status: 200 }
+        );
+      }
+      if (url.includes('open.er-api.com')) {
+        return new Response(JSON.stringify({ rates: { VND: 25603 } }), { status: 200 });
+      }
+      if (url.includes('fees/recommended')) {
+        return new Response(JSON.stringify({ fastestFee: 4, halfHourFee: 3, economyFee: 2 }), {
+          status: 200,
+        });
+      }
+      if (url.includes('alternative.me')) {
+        return new Response(
+          JSON.stringify({ data: [{ value: '32', value_classification: 'Fear' }] }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ lastFundingRate: '0.0001' }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const mockDb = {
+      prepare: vi.fn(() => ({
+        bind: vi.fn(() => ({
+          run: async () => ({ meta: { changes: 1 } }),
+          first: async () => ({ telegram_chat_id: '777', lang: 'vi', monthly_budget: 1000 }),
+          all: async () => ({ results: [] }),
+        })),
+        all: async () => ({ results: [] }),
+        run: async () => ({ meta: { changes: 1 } }),
+        first: async () => null,
+      })),
+    };
+
+    const env = {
+      DB: mockDb as unknown as D1Database,
+      TELEGRAM_BOT_TOKEN: 'test-bot-token',
+      ENVIRONMENT: 'test',
+    } as Env;
+    const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as unknown as ExecutionContext;
+
+    const sendMsgUpdate = (text: string) =>
+      workerDefault.fetch(
+        new Request('https://btc-macro-edge-worker.example/api/telegram-webhook', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: { chat: { id: 777 }, text } }),
+        }),
+        env,
+        ctx
+      );
+
+    const sendCbUpdate = (data: string) =>
+      workerDefault.fetch(
+        new Request('https://btc-macro-edge-worker.example/api/telegram-webhook', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            callback_query: {
+              id: 'cb-1',
+              data,
+              message: { message_id: 42, chat: { id: 777 } },
+            },
+          }),
+        }),
+        env,
+        ctx
+      );
+
+    expect((await sendMsgUpdate('/radar')).status).toBe(200);
+    expect((await sendMsgUpdate('/stress -30')).status).toBe(200);
+    expect((await sendMsgUpdate('/exit')).status).toBe(200);
+    expect((await sendMsgUpdate('/macro')).status).toBe(200);
+    expect((await sendMsgUpdate('/help')).status).toBe(200);
+    expect((await sendMsgUpdate('Phân tích vùng bắt đáy hiện tại giúp tôi')).status).toBe(200);
+    expect((await sendCbUpdate('cb:radar')).status).toBe(200);
+    expect((await sendCbUpdate('cb:stress')).status).toBe(200);
+    expect((await sendCbUpdate('cb:stress:-40')).status).toBe(200);
+    expect((await sendCbUpdate('cb:exit')).status).toBe(200);
+    expect((await sendCbUpdate('cb:macro')).status).toBe(200);
+
+    const sentTexts = dispatchedPayloads
+      .filter((p) => p.url.includes('sendMessage') || p.url.includes('editMessageText'))
+      .map((p) => String(p.body?.text || ''));
+
+    expect(sentTexts.some((t) => t.includes('RADAR MARKOV 4 TRẠNG THÁI'))).toBe(true);
+    expect(sentTexts.some((t) => t.includes('STRESS-TEST ĐUÔI RỦI RO (-30%)'))).toBe(true);
+    expect(sentTexts.some((t) => t.includes('STRESS-TEST ĐUÔI RỦI RO (-40%)'))).toBe(true);
+    expect(sentTexts.some((t) => t.includes('THANG CHỐT LỜI LAI'))).toBe(true);
+    expect(sentTexts.some((t) => t.includes('VĨ MÔ THANH KHOẢN FRED'))).toBe(true);
+    expect(sentTexts.some((t) => t.includes('Atoryn AI Copilot') && t.includes('Sàn 3 Lớp'))).toBe(true);
+    expect(sentTexts.some((t) => t.includes('ref=TERMINAL20'))).toBe(false);
+
+    // Inline dashboard keyboard exposes institutional 1-tap buttons including cb:macro
+    const radarPayload = dispatchedPayloads.find((p) =>
+      String(p.body?.text || '').includes('RADAR MARKOV')
+    );
+    const flatButtons = (radarPayload?.body?.reply_markup?.inline_keyboard || [])
+      .flat()
+      .map((b: any) => b.callback_data);
+    expect(flatButtons).toContain('cb:radar');
+    expect(flatButtons).toContain('cb:stress');
+    expect(flatButtons).toContain('cb:exit');
+    expect(flatButtons).toContain('cb:macro');
+  });
+
+  it('serves /api/v1/* institutional provenance, hybrid on-chain, derivatives & D1 report/experiment endpoints', async () => {
+    expect(schemaSql).toContain('CREATE TABLE IF NOT EXISTS research_experiments');
+    expect(schemaSql).toContain('CREATE TABLE IF NOT EXISTS research_reports');
+    expect(schemaSql).toContain('CREATE TABLE IF NOT EXISTS data_quality_events');
+
+    const storedReports: any[] = [];
+    const storedExperiments: any[] = [];
+
+    const mockDb = {
+      prepare: (sql: string) => ({
+        bind: (...args: any[]) => ({
+          run: async () => {
+            if (sql.includes('INSERT INTO research_reports')) {
+              storedReports.push({
+                id: args[0],
+                title: args[1],
+                category: args[2],
+                author: args[3],
+                summary: args[4],
+                payload_json: args[5],
+                created_at: args[6],
+              });
+            }
+            if (sql.includes('INSERT INTO research_experiments')) {
+              storedExperiments.push({
+                id: args[0],
+                title: args[1],
+                experiment_type: args[2],
+                asset: args[3],
+                parameters_json: args[4],
+                summary_json: args[5],
+                created_at: args[6],
+              });
+            }
+            return { success: true };
+          },
+          first: async () => null,
+          all: async () => ({ results: [] }),
+        }),
+        all: async () => {
+          if (sql.includes('FROM research_reports')) return { results: storedReports };
+          if (sql.includes('FROM research_experiments')) return { results: storedExperiments };
+          return { results: [] };
+        },
+        first: async () => null,
+      }),
+    } as unknown as D1Database;
+
+    const env: Env = { DB: mockDb };
+    const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext;
+
+    const cmSeries = [
+      ...Array.from({ length: 45 }, (_, i) => ({
+        time: new Date(Date.UTC(2026, 8, 1 + i)).toISOString(),
+        CapMrktCurUSD: String(1.3e12 + i * 5e9),
+        CapMVRVCur: String(1.45 + i * 0.004),
+        AdrActCnt: String(780000 + i * 1000),
+        PriceUSD: String(66000 + i * 100),
+      })),
+      // Simulate real CoinMetrics T-0 unsettled trailing row with null market/MVRV fields
+      {
+        time: new Date(Date.UTC(2026, 9, 20)).toISOString(),
+        CapMrktCurUSD: null,
+        CapMVRVCur: null,
+        AdrActCnt: '795000',
+        PriceUSD: '67500',
+      },
+    ];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.includes('coinbase.com')) {
+          return new Response(JSON.stringify({ price: '68020.50', time: new Date().toISOString() }), { status: 200 });
+        }
+        if (u.includes('coinmetrics.io')) {
+          return new Response(JSON.stringify({ data: cmSeries }), { status: 200 });
+        }
+        if (u.includes('okx.com/api/v5/market/ticker')) {
+          return new Response(JSON.stringify({ data: [{ last: '68000', open24h: '67200', high24h: '68500', low24h: '67000', vol24h: '12000' }] }), { status: 200 });
+        }
+        if (u.includes('okx.com/api/v5/public/open-interest')) {
+          return new Response(JSON.stringify({ data: [{ oiUsd: '2800000000', oiCcy: '41176' }] }), { status: 200 });
+        }
+        if (u.includes('okx.com/api/v5/public/funding-rate')) {
+          return new Response(JSON.stringify({ data: [{ fundingRate: '0.0001' }] }), { status: 200 });
+        }
+        if (u.includes('okx.com/api/v5/public/mark-price')) {
+          return new Response(JSON.stringify({ data: [{ markPx: '68015' }] }), { status: 200 });
+        }
+        if (u.includes('long-short-account-ratio')) {
+          return new Response(JSON.stringify({ data: [['1700000000', '1.28']] }), { status: 200 });
+        }
+        if (u.includes('deribit.com/api/v2/public/get_index_price')) {
+          return new Response(JSON.stringify({ result: { index_price: 68010 } }), { status: 200 });
+        }
+        if (u.includes('deribit.com/api/v2/public/get_book_summary_by_instrument')) {
+          return new Response(JSON.stringify({ result: [{ open_interest: 850000000, funding_8h: 0.00008, mark_price: 68012 }] }), { status: 200 });
+        }
+        if (u.includes('get_book_summary_by_currency')) {
+          return new Response(
+            JSON.stringify({
+              result: [
+                { instrument_name: 'BTC-25DEC26-70000-C', open_interest: 1200, volume: 300, mark_iv: 52.5 },
+                { instrument_name: 'BTC-25DEC26-65000-P', open_interest: 950, volume: 220, mark_iv: 55.0 },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        if (u.includes('ticker/24hr')) {
+          return new Response(JSON.stringify({ lastPrice: '68000', priceChangePercent: '1.2', highPrice: '68500', lowPrice: '67000', volume: '25000' }), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      })
+    );
+
+    const healthRes = await workerDefault.fetch(new Request('https://test/api/v1/system/data-health'), env, ctx);
+    expect(healthRes.status).toBe(200);
+    const healthJson = (await healthRes.json()) as any;
+    expect(healthJson.providers.find((p: any) => p.id === 'glassnode')?.status).toBe('unavailable');
+    expect(healthJson.cross_exchange_consistency.coinbase_spot_usd).toBeCloseTo(68020.5, 1);
+
+    const ocLiveRes = await workerDefault.fetch(new Request('https://test/api/v1/onchain/hybrid?mode=live'), env, ctx);
+    const ocLive = (await ocLiveRes.json()) as any;
+    expect(ocLive.metrics.find((m: any) => m.key === 'mvrv_zscore')?.value).not.toBeNull();
+    expect(ocLive.metrics.find((m: any) => m.key === 'sopr')?.value).toBeNull();
+    expect(ocLive.metrics.find((m: any) => m.key === 'sopr')?.freshness_status).toBe('unavailable');
+
+    const ocSimRes = await workerDefault.fetch(new Request('https://test/api/v1/onchain/hybrid?mode=simulated'), env, ctx);
+    const ocSim = (await ocSimRes.json()) as any;
+    expect(ocSim.metrics.find((m: any) => m.key === 'sopr')?.freshness_status).toBe('simulated');
+    expect(ocSim.metrics.find((m: any) => m.key === 'sopr')?.is_simulated).toBe(true);
+
+    const derivRes = await workerDefault.fetch(new Request('https://test/api/v1/derivatives/institutional?mode=live'), env, ctx);
+    const derivJson = (await derivRes.json()) as any;
+    expect(derivJson.summary.aggregated_oi_usd).toBeGreaterThan(0);
+    expect(derivJson.liquidations_24h.freshness_status).toBe('unavailable');
+    expect(derivJson.divergence_scanner.code).toBeTruthy();
+
+    const postRpt = await workerDefault.fetch(
+      new Request('https://test/api/v1/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Institutional Audit', category: 'RISK_AUDIT', summary: 'VaR check', payload: { var99: 8.2 } }),
+      }),
+      env,
+      ctx
+    );
+    expect(postRpt.status).toBe(201);
+    const getRpts = await workerDefault.fetch(new Request('https://test/api/v1/reports'), env, ctx);
+    expect(((await getRpts.json()) as any).reports).toHaveLength(1);
+
+    const postExp = await workerDefault.fetch(
+      new Request('https://test/api/v1/experiments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'OLS RSI Test', experiment_type: 'regression', parameters: { lookback: 365 }, summary: { pValue: 0.03 } }),
+      }),
+      env,
+      ctx
+    );
+    expect(postExp.status).toBe(201);
+    const getExps = await workerDefault.fetch(new Request('https://test/api/v1/experiments'), env, ctx);
+    expect(((await getExps.json()) as any).experiments).toHaveLength(1);
+
+    // Verify full 8/8 free On-Chain + OKX Public Liquidation feeds when upstream returns extended columns
+    const fullCmSeries = Array.from({ length: 45 }, (_, i) => ({
+      time: new Date(Date.UTC(2026, 8, 1 + i)).toISOString(),
+      CapMrktCurUSD: String(1.3e12 + i * 5e9),
+      CapMVRVCur: String(1.45 + i * 0.004),
+      AdrActCnt: String(780000 + i * 1000),
+      PriceUSD: String(66000 + i * 100),
+      FlowInExNtv: String(25000 + i * 50),
+      FlowOutExNtv: String(29000 + i * 60),
+      FlowInExUSD: String(1.6e9 + i * 1e7),
+      FlowOutExUSD: String(1.9e9 + i * 1e7),
+      SplyExNtv: String(2720000 - i * 400),
+      SplyCur: String(20100000 + i * 450),
+      IssTotNtv: '450',
+      IssTotUSD: String(3.0e7 + i * 1e5),
+      FeeTotNtv: '4.2',
+    }));
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.includes('coinmetrics.io')) {
+          return new Response(JSON.stringify({ data: fullCmSeries }), { status: 200 });
+        }
+        if (u.includes('bitcoin-data.com/v1/sopr/last')) {
+          return new Response(JSON.stringify({ d: '2026-10-15', sopr: '1.0085' }), { status: 200 });
+        }
+        if (u.includes('okx.com/api/v5/public/liquidation-orders')) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  details: [
+                    { posSide: 'long', bkPx: '68000', sz: '120', ts: '1795060000000' },
+                    { posSide: 'short', bkPx: '68100', sz: '200', ts: '1795063600000' },
+                  ],
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      })
+    );
+
+    const ocFullRes = await workerDefault.fetch(new Request('https://test/api/v1/onchain/hybrid?mode=live'), env, ctx);
+    const ocFull = (await ocFullRes.json()) as any;
+    expect(ocFull.live_count).toBe(8);
+    expect(ocFull.unavailable_count).toBe(0);
+    expect(ocFull.metrics.find((m: any) => m.key === 'sopr')?.value).toBeCloseTo(1.0085, 4);
+    expect(ocFull.metrics.find((m: any) => m.key === 'exchange_netflow_btc')?.value).toBeLessThan(0);
+    expect(ocFull.metrics.find((m: any) => m.key === 'hodl_waves_1y_plus_pct')?.value).toBeGreaterThan(80);
+    const puellVal = ocFull.metrics.find((m: any) => m.key === 'miner_reserve_btc')?.value;
+    expect(puellVal).toBeGreaterThan(0.2);
+    expect(puellVal).toBeLessThan(5.0);
+
+    const derivFullRes = await workerDefault.fetch(new Request('https://test/api/v1/derivatives/institutional?mode=live'), env, ctx);
+    const derivFull = (await derivFullRes.json()) as any;
+    expect(derivFull.liquidations_24h.freshness_status).toBe('live');
+    expect(derivFull.liquidations_24h.total_liq_24h_usd).toBeGreaterThan(0);
+    expect(derivFull.liquidations_24h.window_hours).toBeCloseTo(1.0, 1);
+    expect(derivFull.liquidations_24h.is_partial_window).toBe(true);
+    expect(ocFull.history[0].exchange_netflow_btc).toBeLessThan(0);
+
+    const telemRes = await workerDefault.fetch(new Request('https://test/api/v1/telemetry/history'), env, ctx);
+    expect(telemRes.status).toBe(200);
+    const telemJson = (await telemRes.json()) as any;
+    expect(Array.isArray(telemJson.snapshots)).toBe(true);
+
+    const candlesRes = await workerDefault.fetch(new Request('https://test/api/v1/candles/history?days=365'), env, ctx);
+    expect(candlesRes.status).toBe(200);
+    const candlesJson = (await candlesRes.json()) as any;
+    expect(candlesJson.candles.length).toBeGreaterThan(30);
+
+    // Verify D1 SWR edge_json_cache schema & Bitbo public ETF HTML parser
+    expect(schemaSql).toContain('CREATE TABLE IF NOT EXISTS edge_json_cache');
+    const sampleBitboHtml = `
+      <table>
+        <tr><th>Date</th><th>IBIT</th><th>FBTC</th><th>GBTC</th><th>Totals</th></tr>
+        <tr><td>Nov 17, 2026</td><td>-133.5</td><td>0.0</td><td>-17.9</td><td>-151.4</td></tr>
+        <tr><td>Nov 16, 2026</td><td>12.4</td><td>-5.0</td><td>-35.0</td><td>-27.6</td></tr>
+      </table>
+    `;
+    const parsedEtf = parseBitboEtfHtml(sampleBitboHtml, 63500);
+    expect(parsedEtf).toHaveLength(2);
+    expect(parsedEtf[0].dateIso).toBe('2026-11-17');
+    expect(parsedEtf[0].totalMillionsUSD).toBeCloseTo(-151.4, 1);
+    expect(parsedEtf[0].perFundMillionsUSD.IBIT).toBeCloseTo(-133.5, 1);
+  });
+
+  it('enforces worker security: origin-validated CORS, admin secret on cron/setup, and zero D1 plaintext Binance secret fallback', async () => {
+    const prepareSpy = vi.fn(() => ({
+      bind: vi.fn().mockReturnThis(),
+      all: async () => ({ results: [] }),
+      first: async () => ({
+        binance_api_key: 'LEAKED_KEY',
+        binance_api_secret: 'LEAKED_SECRET',
+      }),
+      run: async () => ({ meta: { changes: 0 } }),
+    }));
+    const env = {
+      DB: { prepare: prepareSpy } as unknown as D1Database,
+      ENVIRONMENT: 'production',
+      TELEGRAM_WEBHOOK_SECRET: 'super-secret-admin-token',
+      BINANCE_API_KEY: 'ENV_BINANCE_KEY',
+      BINANCE_API_SECRET: 'ENV_BINANCE_SECRET',
+    } as Env;
+    const ctx = {
+      waitUntil: vi.fn(),
+      passThroughOnException: vi.fn(),
+    } as unknown as ExecutionContext;
+
+    // 1. CORS allows trusted production & localhost origins, never wildcard '*'
+    const trustedRes = await workerDefault.fetch(
+      new Request('https://test/api/health', {
+        headers: { Origin: 'https://btc.thunderkill016.workers.dev' },
+      }),
+      env,
+      ctx
+    );
+    expect(trustedRes.headers.get('Access-Control-Allow-Origin')).toBe(
+      'https://btc.thunderkill016.workers.dev'
+    );
+
+    const localRes = await workerDefault.fetch(
+      new Request('https://test/api/health', {
+        headers: { Origin: 'http://localhost:5173' },
+      }),
+      env,
+      ctx
+    );
+    expect(localRes.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173');
+
+    const evilRes = await workerDefault.fetch(
+      new Request('https://test/api/health', {
+        headers: { Origin: 'https://evil-attacker.example' },
+      }),
+      env,
+      ctx
+    );
+    expect(evilRes.headers.get('Access-Control-Allow-Origin')).toBe(
+      'https://btc.thunderkill016.workers.dev'
+    );
+    expect(evilRes.headers.get('Access-Control-Allow-Origin')).not.toBe('*');
+
+    // 2. /api/trigger-cron and /api/setup-telegram-commands require X-Admin-Secret
+    const unauthCron = await workerDefault.fetch(
+      new Request('https://test/api/trigger-cron'),
+      env,
+      ctx
+    );
+    expect(unauthCron.status).toBe(401);
+
+    const unauthSetup = await workerDefault.fetch(
+      new Request('https://test/api/setup-telegram-commands'),
+      env,
+      ctx
+    );
+    expect(unauthSetup.status).toBe(401);
+
+    // 3. /api/binance/portfolio must NOT read D1 plaintext binance_api_secret or env secret without auth
+    const unauthBinance = await workerDefault.fetch(
+      new Request('https://test/api/binance/portfolio', { method: 'POST', body: '{}' }),
+      env,
+      ctx
+    );
+    expect(unauthBinance.status).toBe(401);
+    expect(prepareSpy).not.toHaveBeenCalled();
+    const unauthJson = (await unauthBinance.json()) as { connected: boolean; authError?: string };
+    expect(unauthJson.connected).toBe(false);
+    expect(unauthJson.authError).toContain('Zero-Knowledge');
+  });
+
+  it('verifies free institutional replacements: Cointime UTXO nowcast, sweep-decayed liquidation heatmap, and causal 30D walk-forward Brier audit', () => {
+    // 1. Cointime Economics UTXO Nowcast (Ark/Glassnode exact identity)
+    const ct = computeCointimeNowcast({
+      spotPriceUsd: 63500,
+      tmmUtxoT7Usd: 78896,
+      livelinessT1: 0.6212,
+      realizedCapT1Usd: 1_070_000_000_000,
+      circulatingSupplyT1Btc: 19_950_000,
+    });
+    expect(ct.trueMarketMeanNowcastUsd).toBeGreaterThan(70000);
+    expect(ct.trueMarketMeanNowcastUsd).toBeLessThan(85000);
+    expect(ct.avivRatio).toBeGreaterThan(0.7);
+    expect(ct.avivRatio).toBeLessThan(0.95);
+    expect(ct.impliedThermoCapBillions).toBeGreaterThanOrEqual(60);
+    expect(ct.impliedThermoCapBillions).toBeLessThanOrEqual(160);
+    const parsedBg = extractLatestBgSeriesPoint([
+      [1794787200000, 48536.45],
+      [1794873600000, 48532.32],
+      [1794960000000, null],
+    ], 5000);
+    expect(parsedBg?.date).toBe('2026-11-17');
+    expect(parsedBg?.value).toBeCloseTo(48532.32, 2);
+
+    // 2. Sweep-decayed Liquidation Heatmap (clears crossed levels, produces Long & Short magnets)
+    const mockCandles = Array.from({ length: 72 }, (_, i) => {
+      const base = 64000 + Math.sin(i / 6) * 800;
+      return {
+        ts: Date.now() - (72 - i) * 3600_000,
+        open: base - 100,
+        high: base + 350,
+        low: base - 350,
+        close: base + 100,
+        volumeBtc: 1200 + (i % 5) * 300,
+      };
+    });
+    const hm = computeEstimatedLiquidationHeatmap(mockCandles, 64000, 18_750_000_000, 'Test 1H');
+    expect(hm.is_estimated_model).toBe(true);
+    expect(hm.bins).toHaveLength(24);
+    expect(hm.total_long_cluster_usd).toBeGreaterThan(0);
+    expect(hm.total_short_cluster_usd).toBeGreaterThan(0);
+    expect(hm.top_long_magnet).not.toBeNull();
+    expect(hm.top_short_magnet).not.toBeNull();
+    expect(hm.top_long_magnet!.priceUsd).toBeLessThan(64000);
+    expect(hm.top_short_magnet!.priceUsd).toBeGreaterThan(64000);
+
+    // 3. Causal 30D Walk-Forward Brier & 80% CI Coverage Audit (zero-lookahead)
+    const mockDaily = Array.from({ length: 180 }, (_, i) => {
+      const d = new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10);
+      // Oscillating realistic BTC regime including drawdowns >= 15%
+      const close = 90000 * Math.exp(-0.0015 * i + 0.16 * Math.sin(i / 14));
+      return { date: d, close };
+    });
+    const wf = computeCausalWalkForwardBrierAudit(mockDaily, 'Test Daily Series');
+    expect(wf.status).toBe('verified_causal_walk_forward');
+    expect(wf.isCausalZeroLookahead).toBe(true);
+    expect(wf.evaluatedWindows).toBe(120);
+    expect(wf.modelBrierScore).toBeGreaterThanOrEqual(0);
+    expect(wf.modelBrierScore).toBeLessThanOrEqual(1);
+    expect(wf.empiricalCoverage80Pct).toBeGreaterThanOrEqual(0);
+    expect(wf.empiricalCoverage80Pct).toBeLessThanOrEqual(100);
+  });
+
+  it('verifies forecast_ledger SHA-256 chain integrity beyond 180 days (185 seeded rows -> day 186)', async () => {
+    const rows: any[] = [];
+    const mockLedgerDb = {
+      prepare: (sql: string) => ({
+        run: async () => ({}),
+        all: async () => {
+          if (sql.includes('ORDER BY idx DESC LIMIT 180')) {
+            return { results: [...rows].sort((a, b) => b.idx - a.idx).slice(0, 180) };
+          }
+          if (sql.includes('ORDER BY idx DESC LIMIT 30')) {
+            return { results: [...rows].sort((a, b) => b.idx - a.idx).slice(0, 30) };
+          }
+          return { results: [...rows] };
+        },
+        bind: (...args: any[]) => ({
+          run: async () => {
+            if (sql.includes('INSERT OR IGNORE INTO forecast_ledger')) {
+              const [
+                idx,
+                date_utc,
+                timestamp_utc,
+                model_ver_hash,
+                prev_entry_hash,
+                entry_hash,
+                spot_price,
+                dvol,
+                confluence_score,
+                calibrated_prob_90d,
+                brier_skill_score,
+                quantiles_30d_json,
+                quantiles_90d_json,
+                events_json,
+                created_at,
+              ] = args;
+              if (!rows.some((r) => r.date_utc === date_utc)) {
+                rows.push({
+                  idx,
+                  date_utc,
+                  timestamp_utc,
+                  model_ver_hash,
+                  prev_entry_hash,
+                  entry_hash,
+                  spot_price,
+                  dvol,
+                  confluence_score,
+                  calibrated_prob_90d,
+                  brier_skill_score,
+                  quantiles_30d_json,
+                  quantiles_90d_json,
+                  events_json,
+                  created_at,
+                });
+              }
+            }
+            return {};
+          },
+        }),
+      }),
+    };
+
+    // Seed 185 consecutive historical daily entries using fake timers so every hash is genuinely chained
+    vi.useFakeTimers();
+    try {
+      const startMs = Date.UTC(2026, 0, 1, 0, 5, 0);
+      for (let d = 0; d < 185; d++) {
+        vi.setSystemTime(new Date(startMs + d * 86400_000));
+        await syncAndVerifyForecastLedger(mockLedgerDb as any, 65000 + d * 20, 45.0, 72.0, 0.64, undefined, 68358);
+      }
+      expect(rows).toHaveLength(185);
+      const row185 = rows[184];
+      expect(row185.idx).toBe(185);
+
+      // Day 186: must chain cleanly onto row 185 (defusing the old ORDER BY idx ASC LIMIT 180 time-bomb)
+      vi.setSystemTime(new Date(startMs + 185 * 86400_000));
+      const res186 = await syncAndVerifyForecastLedger(
+        mockLedgerDb as any,
+        63636,
+        44.5,
+        78.0,
+        0.68,
+        undefined,
+        68358
+      );
+      expect(rows).toHaveLength(186);
+      expect(res186.chainVerified).toBe(true);
+      expect(res186.entries[0].index).toBe(186);
+      expect(res186.entries[0].prevEntryHash).toBe(row185.entry_hash);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 15000);
+
+  it('preserves verified Cointime UTXO TMM ($78,318) & STH ($75,457) across SSOT selectors without proxy fallback', () => {
+    const unified = selectUnifiedMetrics({
+      ticker: {
+        price: 63692,
+        priceVnd: 1672000000,
+        p2pUsdtVndRate: 26250,
+        officialUsdVndRate: 25704,
+        p2pPremiumPercent: 2.12,
+        change24h: -1.65,
+        high24h: 65000,
+        low24h: 63000,
+        volume24h: 28000,
+        priceDirection: 'down',
+        lastUpdated: Date.now(),
+      },
+      realCyclePoints: [],
+      liveCoinMetrics: {
+        realizedPrice: 53448,
+        mvrv: 1.19,
+        priceUsd: 63692,
+        trueMarketMeanPrice: 78318,
+        sthRealizedPrice: 75457,
+        time: '2026-11-18',
+      } as any,
+      confluenceResult: null,
+      realFutures: null,
+      derivatives: null,
+      macro: null,
+      quantMaster: {
+        trueMarketMean: 65846,
+        masterScore: 78,
+        dcaMultiplier: 1.79,
+      } as any,
+      deribitOptions: null,
+      modernForecastSuite: null,
+    });
+
+    expect(unified.trueMarketMeanPrice).toBe(78318);
+    expect(unified.institutionalInput.trueMarketMeanPrice).toBe(78318);
+    expect(unified.sthCostBasis).toBe(75457);
+    expect(unified.sthCostBasisIsEstimate).toBe(false);
+    expect(unified.realizedPrice).toBe(53448);
+    expect(unified.avivRatio).toBeCloseTo(63692 / 78318, 2);
+  });
+
+  it('v3.1 Hardening (P0-01, P0-02, P0-05, P0-07): blocks missing Telegram secret header, enforces read-only GET /api/forecast-ledger, persists D1 cooldowns, and bounds socket batches <= 4', async () => {
+    const executedSql: string[] = [];
+    const cooldownStore = new Map<string, number>();
+
+    const mockDb = {
+      prepare(sql: string) {
+        executedSql.push(sql);
+        const stmt = {
+          args: [] as any[],
+          bind(...a: any[]) {
+            stmt.args = a;
+            return stmt;
+          },
+          async all() {
+            return { results: [] };
+          },
+          async first() {
+            if (sql.includes('FROM alert_cooldowns')) {
+              const ts = cooldownStore.get(String(stmt.args[0]));
+              return ts !== undefined ? { last_sent_at: ts } : null;
+            }
+            return null;
+          },
+          async run() {
+            if (sql.includes('INSERT INTO alert_cooldowns')) {
+              cooldownStore.set(String(stmt.args[0]), Number(stmt.args[1]));
+            }
+            return { success: true };
+          },
+        };
+        return stmt;
+      },
+    } as unknown as D1Database;
+
+    const prodEnv = {
+      DB: mockDb,
+      ENVIRONMENT: 'production',
+      TELEGRAM_BOT_TOKEN: 'bot-token',
+      TELEGRAM_WEBHOOK_SECRET: 'strict-webhook-secret',
+    } as Env;
+    const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as unknown as ExecutionContext;
+
+    // 1. P0-01: Omitting X-Telegram-Bot-Api-Secret-Token MUST return 401 (no auth bypass!)
+    const missingHeaderRes = await workerDefault.fetch(
+      new Request('https://test/api/telegram-webhook', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: { chat: { id: 999 }, text: '/xoa_vi' } }),
+      }),
+      prodEnv,
+      ctx
+    );
+    expect(missingHeaderRes.status).toBe(401);
+
+    // 2. P0-02: GET /api/forecast-ledger?spot=999999 MUST be read-only (zero INSERT INTO forecast_ledger!)
+    const prevSqlCount = executedSql.length;
+    const ledgerGetRes = await workerDefault.fetch(
+      new Request('https://test/api/forecast-ledger?spot=999999&dvol=199&score=100'),
+      { ...prodEnv, ENVIRONMENT: 'test' } as Env,
+      ctx
+    );
+    expect(ledgerGetRes.status).toBe(200);
+    const ledgerSqls = executedSql.slice(prevSqlCount);
+    expect(ledgerSqls.some((q) => q.includes('INSERT OR IGNORE INTO forecast_ledger'))).toBe(false);
+
+    // 3. P0-05: Persistent D1 alert cooldown blocks repeat alert within window
+    const firstAllowed = await claimD1AlertCooldown(mockDb, 'BEAR_TRAP:global', 12 * 3600_000, 62000);
+    const repeatBlocked = await claimD1AlertCooldown(mockDb, 'BEAR_TRAP:global', 12 * 3600_000, 61900);
+    expect(firstAllowed).toBe(true);
+    expect(repeatBlocked).toBe(false);
+
+    // 4. P0-07: runInBatches strictly bounds concurrent sockets <= 4
+    let active = 0;
+    let peakActive = 0;
+    const tasks = Array.from({ length: 14 }, (_, idx) => async () => {
+      active++;
+      if (active > peakActive) peakActive = active;
+      await new Promise((r) => setTimeout(r, 5));
+      active--;
+      return idx;
+    });
+    const out = await runInBatches(tasks, 4);
+    expect(out).toHaveLength(14);
+    expect(peakActive).toBeLessThanOrEqual(4);
+  });
+
+  it('v3.2 PiT Feature Store, Deribit 30D CM 25D Skew, Nearest-Expiry Max Pain, Data Quality Events & Dynamic Cycle ATH', async () => {
+    // 1. Deribit 30D Constant-Maturity 25D Skew isolates 30D tenor from 1D & 365D noise
+    const refNowMs = Date.UTC(2026, 10, 19, 8, 0, 0); // 2026-11-19
+    const books = [
+      // 1-day expiry noise (20NOV26) — huge skew/OI far away must NOT pollute 30D CM skew or 30D major expiry Max Pain
+      { instrument_name: 'BTC-20NOV26-60000-P', open_interest: 50, volume: 10, mark_iv: 140, underlying_price: 65000 },
+      { instrument_name: 'BTC-20NOV26-70000-C', open_interest: 50, volume: 10, mark_iv: 40, underlying_price: 65000 },
+      // 30-day major expiry (18DEC26, 29 DTE) — genuine 25D Put IV=58%, 25D Call IV=52% => +6.0% skew; Max Pain = $65,000
+      { instrument_name: 'BTC-18DEC26-60000-P', open_interest: 800, volume: 100, mark_iv: 58, underlying_price: 65000 },
+      { instrument_name: 'BTC-18DEC26-65000-P', open_interest: 1200, volume: 150, mark_iv: 54, underlying_price: 65000 },
+      { instrument_name: 'BTC-18DEC26-65000-C', open_interest: 1200, volume: 150, mark_iv: 54, underlying_price: 65000 },
+      { instrument_name: 'BTC-18DEC26-70000-C', open_interest: 800, volume: 100, mark_iv: 52, underlying_price: 65000 },
+      // 1-year expiry (25DEC27, 401 DTE) — huge OI at $120k must NOT pull nearest-expiry Max Pain to $120k!
+      { instrument_name: 'BTC-25DEC27-120000-C', open_interest: 9000, volume: 20, mark_iv: 70, underlying_price: 65000 },
+    ];
+    const parsed = parseDeribitOptionBooks(books, 65000, 54, refNowMs);
+    expect(parsed.skewTenorLabel).toBe('30D_CM_25D');
+    expect(parsed.putCall25DeltaSkewPct).toBeCloseTo(6.0, 1);
+    expect(parsed.nearestExpiryLabel).toBe('18DEC26');
+    expect(parsed.maxPainStrikeUsd).toBe(65000);
+
+    // 2. Dynamic Cycle ATH detector rolls forward automatically into future cycles (defuses 2025-10-06 time-bomb)
+    const futureNowMs = Date.UTC(2029, 6, 1);
+    const futureBars = Array.from({ length: 60 }, (_, idx) => {
+      const ts = Date.UTC(2028, 10, 1) + idx * 86400_000;
+      return {
+        openTime: ts,
+        high: idx === 40 ? 245000 : 180000,
+        close: idx === 40 ? 240000 : 178000,
+      };
+    });
+    const detectedPeakMs = detectDynamicCyclePeakMs(futureBars, futureNowMs);
+    expect(detectedPeakMs).toBe(Date.UTC(2028, 10, 1) + 40 * 86400_000);
+
+    // 3. D1 PiT Feature Store upsert/read & deduplicated Data Quality Event logging
+    const pitRows = new Map<string, any>();
+    const dqEvents: any[] = [];
+    const cooldowns = new Map<string, number>();
+    const mockDb = {
+      prepare(sql: string) {
+        const stmt = {
+          args: [] as any[],
+          bind(...a: any[]) {
+            stmt.args = a;
+            return stmt;
+          },
+          async all() {
+            if (sql.includes('FROM pit_feature_snapshots')) {
+              return { results: Array.from(pitRows.values()) };
+            }
+            return { results: [] };
+          },
+          async first() {
+            if (sql.includes('FROM alert_cooldowns')) {
+              const ts = cooldowns.get(String(stmt.args[0]));
+              return ts !== undefined ? { last_sent_at: ts } : null;
+            }
+            return null;
+          },
+          async run() {
+            if (sql.includes('INSERT INTO pit_feature_snapshots')) {
+              const key = `${stmt.args[0]}:${stmt.args[2]}`;
+              pitRows.set(key, {
+                feature_date: stmt.args[0],
+                available_at_utc: stmt.args[1],
+                domain: stmt.args[2],
+                payload_json: stmt.args[3],
+                provenance: stmt.args[4],
+                created_at: stmt.args[5],
+              });
+            } else if (sql.includes('INSERT INTO alert_cooldowns')) {
+              cooldowns.set(String(stmt.args[0]), Number(stmt.args[1]));
+            } else if (sql.includes('INSERT INTO data_quality_events')) {
+              dqEvents.push({
+                source_name: stmt.args[0],
+                check_name: stmt.args[1],
+                severity: stmt.args[2],
+                message: stmt.args[3],
+                observed_at: stmt.args[4],
+              });
+            }
+            return { success: true };
+          },
+        };
+        return stmt;
+      },
+    } as unknown as D1Database;
+
+    await upsertD1PitFeatureSnapshot(mockDb, {
+      featureDate: '2026-11-19',
+      availableAtUtc: '2026-11-19T11:00:00Z',
+      domain: 'LIQUIDATION',
+      provenance: 'LIVE',
+      payload: { longMagnetPriceUsd: 61875, liqAsymmetry: 0.24 },
+    });
+    const stored = await readD1PitFeatureSnapshots(mockDb, 30);
+    expect(stored).toHaveLength(1);
+    expect(stored[0].domain).toBe('LIQUIDATION');
+    expect(stored[0].payload.longMagnetPriceUsd).toBe(61875);
+
+    // Deduplicated Data Quality Event logging (second identical event within 1h is suppressed)
+    await recordD1DataQualityEvent(mockDb, {
+      sourceName: 'cross_exchange_consistency',
+      checkName: 'spot_spread',
+      severity: 'ok',
+      message: 'Spread verified at 0.12%',
+    });
+    await recordD1DataQualityEvent(mockDb, {
+      sourceName: 'cross_exchange_consistency',
+      checkName: 'spot_spread',
+      severity: 'ok',
+      message: 'Spread verified at 0.12%',
+    });
+    expect(dqEvents).toHaveLength(1);
+  });
+});

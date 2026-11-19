@@ -1,0 +1,561 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  Bell,
+  Briefcase,
+  CandlestickChart,
+  ChevronLeft,
+  ChevronRight,
+  Cpu,
+  FlaskConical,
+  LayoutDashboard,
+  Menu,
+  Moon,
+  Orbit,
+  Settings,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  X,
+} from 'lucide-react';
+import { useTerminalStore } from '../../store/useTerminalStore';
+import {
+  getRouteDefinition,
+  navigateToTab,
+  TERMINAL_ROUTES,
+} from '../../lib/router';
+import type { NavGroupId } from '../../lib/routePaths';
+import { ActiveTab } from '../../types';
+import { BearTrapBanner } from '../../components/common/BearTrapBanner';
+import { BudgetConfigDialog } from '../../components/layout/BudgetConfigDialog';
+
+const ROUTE_ICONS: Record<ActiveTab, React.ComponentType<{ className?: string }>> = {
+  valuation: LayoutDashboard,
+  candles: CandlestickChart,
+  models: Orbit,
+  derivatives: ShieldAlert,
+  quant: Cpu,
+  research: FlaskConical,
+  verify: ShieldCheck,
+  portfolio: Briefcase,
+  settings: Settings,
+};
+
+const NAV_GROUPS: readonly { id: NavGroupId; labelVi: string; labelEn: string }[] = [
+  { id: 'market_action', labelVi: 'Thị Trường & Hành Động', labelEn: 'Market & Action' },
+  { id: 'quant_risk', labelVi: 'Định Lượng & Nghiên Cứu', labelEn: 'Quant & Research' },
+  { id: 'portfolio_system', labelVi: 'Tài Sản & Hệ Thống', labelEn: 'Portfolio & System' },
+];
+
+interface WorkspaceShellProps {
+  children: React.ReactNode;
+}
+
+export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
+  const activeTab = useTerminalStore((s) => s.activeTab);
+  const locale = useTerminalStore((s) => s.locale);
+  const setLocale = useTerminalStore((s) => s.setLocale);
+  const currency = useTerminalStore((s) => s.currency);
+  const setCurrency = useTerminalStore((s) => s.setCurrency);
+  const resolvedTheme = useTerminalStore((s) => s.resolvedTheme);
+  const toggleTheme = useTerminalStore((s) => s.toggleTheme);
+  const experienceMode = useTerminalStore((s) => s.experienceMode);
+  const setExperienceMode = useTerminalStore((s) => s.setExperienceMode);
+  const sidebarCollapsed = useTerminalStore((s) => s.sidebarCollapsed);
+  const setSidebarCollapsed = useTerminalStore((s) => s.setSidebarCollapsed);
+  const setCommandPaletteOpen = useTerminalStore((s) => s.setCommandPaletteOpen);
+  const setTelegramModalOpen = useTerminalStore((s) => s.setTelegramModalOpen);
+  const ticker = useTerminalStore((s) => s.ticker);
+  const quantMaster = useTerminalStore((s) => s.quantMaster);
+  const mempool = useTerminalStore((s) => s.mempool);
+
+  const isVi = locale === 'vi';
+  const isPro = experienceMode === 'pro';
+  const currentRoute = getRouteDefinition(activeTab);
+
+  // Native <dialog> mobile navigation drawer (modern-web-guidance: navigation-drawer)
+  const drawerRef = useRef<HTMLDialogElement | null>(null);
+  const drawerSheetRef = useRef<HTMLElement | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  const openMobileDrawer = () => {
+    const el = drawerRef.current;
+    if (!el) return;
+    if (!el.open) {
+      el.showModal();
+      setDrawerOpen(true);
+    }
+  };
+
+  const closeMobileDrawer = () => {
+    const el = drawerRef.current;
+    if (el?.open) {
+      el.close();
+    }
+    setDrawerOpen(false);
+  };
+
+  useEffect(() => {
+    const el = drawerRef.current;
+    if (!el) return;
+    const handleClose = () => setDrawerOpen(false);
+    el.addEventListener('close', handleClose);
+    return () => el.removeEventListener('close', handleClose);
+  }, []);
+
+  const handleNavClick = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    tab: ActiveTab,
+    closeDrawer = false
+  ) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    navigateToTab(tab);
+    if (closeDrawer) closeMobileDrawer();
+  };
+
+  const livePrice = ticker.price > 0 ? ticker.price : 68500;
+  const change24h = Number.isFinite(ticker.change24h) ? ticker.change24h : 0;
+  const isPriceUp = change24h >= 0;
+  const p2pRate = ticker.p2pUsdtVndRate || 25850;
+  const floor200w = quantMaster?.axes?.ma200w?.sma200w || 68033;
+  const mempoolFee = mempool?.halfHourFee || 2;
+
+  const formattedSpot =
+    currency === 'VND'
+      ? `${((livePrice * p2pRate) / 1e9).toFixed(2)} tỷ ₫`
+      : `$${Math.round(livePrice).toLocaleString('en-US')}`;
+
+  const renderNavGroups = (collapsed: boolean, isDrawer: boolean) => (
+    <nav
+      aria-label={isVi ? 'Điều hướng chính' : 'Primary navigation'}
+      className="flex-1 px-3 py-4 space-y-5"
+    >
+      {NAV_GROUPS.map((group) => {
+        const routes = TERMINAL_ROUTES.filter((r) => r.group === group.id);
+        return (
+          <div key={group.id} className="space-y-1">
+            {!collapsed && (
+              <div className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                {isVi ? group.labelVi : group.labelEn}
+              </div>
+            )}
+            <ul className="space-y-0.5">
+              {routes.map((route) => {
+                const Icon = ROUTE_ICONS[route.tab];
+                const isActive = activeTab === route.tab;
+                const label = isVi ? route.labelVi : route.labelEn;
+                return (
+                  <li key={route.tab}>
+                    <a
+                      href={route.path}
+                      onClick={(e) => handleNavClick(e, route.tab, isDrawer)}
+                      aria-current={isActive ? 'page' : undefined}
+                      title={collapsed ? label : undefined}
+                      className={`group flex items-center ${
+                        collapsed ? 'justify-center px-2' : 'gap-2.5 px-2.5'
+                      } py-2 rounded-lg text-xs font-semibold transition-colors ${
+                        isActive
+                          ? 'bg-[#2563EB]/10 text-[#2563EB] dark:bg-blue-500/15 dark:text-blue-300 font-bold'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                      }`}
+                    >
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          isActive
+                            ? 'text-[#2563EB] dark:text-blue-400'
+                            : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
+                        }`}
+                      />
+                      {!collapsed && <span className="truncate">{label}</span>}
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        );
+      })}
+    </nav>
+  );
+
+  return (
+    <div
+      className={`institutional-workspace ${sidebarCollapsed ? 'is-sidebar-collapsed' : ''}`}
+      data-testid="institutional-workspace"
+    >
+      {/* Skip link for keyboard accessibility */}
+      <a href="#main-content" className="skip-link visually-hidden">
+        {isVi ? 'Bỏ qua điều hướng đến nội dung chính' : 'Skip to main content'}
+      </a>
+
+      {/* ================================================================ */}
+      {/* DESKTOP FIXED LEFT SIDEBAR (240px expanded / 72px collapsed)      */}
+      {/* ================================================================ */}
+      <aside
+        data-testid="desktop-sidebar"
+        className="institutional-sidebar hidden lg:flex flex-col select-none"
+      >
+        {/* Brand Header (64px) */}
+        <div className="h-16 px-4 border-b border-[var(--border-card)] flex items-center justify-between gap-2 shrink-0">
+          <a
+            href="/"
+            onClick={(e) => handleNavClick(e, 'valuation')}
+            className="flex items-center gap-2.5 min-w-0"
+          >
+            <span className="w-8 h-8 rounded-lg bg-[#172B45] dark:bg-[#2563EB] text-white font-extrabold text-sm flex items-center justify-center shrink-0">
+              ₿
+            </span>
+            {!sidebarCollapsed && (
+              <span className="min-w-0 leading-tight">
+                <span className="block text-[13px] font-extrabold text-[var(--text-primary)] tracking-tight truncate">
+                  BTC QUANT
+                </span>
+                <span className="block text-[10px] font-semibold text-[var(--text-muted)] truncate">
+                  {isVi ? 'Phân Tích Định Lượng' : 'Institutional Research'}
+                </span>
+              </span>
+            )}
+          </a>
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+            aria-label={
+              sidebarCollapsed
+                ? isVi
+                  ? 'Mở rộng thanh bên'
+                  : 'Expand sidebar'
+                : isVi
+                ? 'Thu gọn thanh bên'
+                : 'Collapse sidebar'
+            }
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer shrink-0"
+          >
+            {sidebarCollapsed ? (
+              <ChevronRight className="w-4 h-4" />
+            ) : (
+              <ChevronLeft className="w-4 h-4" />
+            )}
+          </button>
+        </div>
+
+        {/* Navigation Links */}
+        {renderNavGroups(sidebarCollapsed, false)}
+
+        {/* Sidebar Footer Status */}
+        <div className="p-3 border-t border-[var(--border-card)] shrink-0">
+          {!sidebarCollapsed ? (
+            <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-3 space-y-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                  <span className="w-2 h-2 rounded-full bg-[#16865C]" aria-hidden="true" />
+                  BTC/USDT Live
+                </span>
+                <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                  {mempoolFee} sat/vB
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                <span>{isVi ? 'Hỗ trợ lịch sử 200W' : '200W MA Support'}</span>
+                <span className="font-mono font-bold text-[var(--text-primary)] tabular-nums">
+                  ${Math.round(floor200w).toLocaleString('en-US')}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTelegramModalOpen(true)}
+                className="w-full py-1.5 px-2.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-card)] hover:border-[#2563EB]/40 text-[11px] font-semibold text-[var(--text-primary)] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Bell className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
+                <span>{isVi ? 'Cảnh báo @AtorynBot' : '@AtorynBot Alerts'}</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setTelegramModalOpen(true)}
+              title={isVi ? 'Cảnh báo Telegram @AtorynBot' : 'Telegram @AtorynBot Alerts'}
+              className="w-full p-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[#2563EB]/40 flex items-center justify-center text-[#2563EB] cursor-pointer"
+            >
+              <Bell className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      </aside>
+
+      {/* ================================================================ */}
+      {/* MOBILE MODAL <dialog> NAVIGATION DRAWER (< 1024px)               */}
+      {/* ================================================================ */}
+      <dialog
+        ref={drawerRef}
+        id="mobile-navigation-drawer"
+        className="mobile-nav-drawer lg:hidden"
+        aria-label={isVi ? 'Menu điều hướng' : 'Navigation menu'}
+        onClick={(e) => {
+          if (drawerSheetRef.current && !drawerSheetRef.current.contains(e.target as Node)) {
+            closeMobileDrawer();
+          }
+        }}
+      >
+        <aside ref={drawerSheetRef} className="mobile-nav-drawer-sheet flex flex-col">
+          <div className="h-16 px-4 border-b border-[var(--border-card)] flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <span className="w-8 h-8 rounded-lg bg-[#172B45] dark:bg-[#2563EB] text-white font-extrabold text-sm flex items-center justify-center">
+                ₿
+              </span>
+              <div>
+                <div className="text-[13px] font-extrabold text-[var(--text-primary)]">
+                  BTC QUANT
+                </div>
+                <div className="text-[10px] font-semibold text-[var(--text-muted)]">
+                  {isVi ? 'Phân Tích Định Lượng' : 'Institutional Research'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              autoFocus
+              onClick={closeMobileDrawer}
+              aria-label={isVi ? 'Đóng menu' : 'Close menu'}
+              className="p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          {renderNavGroups(false, true)}
+
+          {/* Mobile Drawer Controls: Spot Price + USD/VND + VI/EN + Theme + Alerts */}
+          <div className="p-3 border-t border-[var(--border-card)] space-y-2.5 shrink-0">
+            <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)]">
+              <span className="text-[11px] font-semibold text-[var(--text-muted)]">BTC/USDT</span>
+              <span className="text-xs font-mono font-extrabold text-[var(--text-primary)] tabular-nums">
+                {formattedSpot}{' '}
+                <span className={isPriceUp ? 'text-[#16865C]' : 'text-[#DC5757]'}>
+                  ({isPriceUp ? '+' : ''}
+                  {change24h.toFixed(2)}%)
+                </span>
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                data-testid="mobile-currency-toggle"
+                onClick={() => setCurrency(currency === 'USD' ? 'VND' : 'USD')}
+                className="h-9 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] text-xs font-mono font-bold text-[var(--text-primary)] cursor-pointer"
+              >
+                {currency}
+              </button>
+              <button
+                type="button"
+                data-testid="mobile-locale-toggle"
+                onClick={() => setLocale(isVi ? 'en' : 'vi')}
+                className="h-9 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] text-xs font-bold text-[var(--text-primary)] cursor-pointer"
+              >
+                {isVi ? 'VI / EN' : 'EN / VI'}
+              </button>
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className="h-9 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] text-xs font-bold text-[var(--text-primary)] inline-flex items-center justify-center gap-1 cursor-pointer"
+              >
+                {resolvedTheme === 'dark' ? (
+                  <>
+                    <Sun className="w-3.5 h-3.5 text-amber-400" />
+                    <span>{isVi ? 'Sáng' : 'Light'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Moon className="w-3.5 h-3.5" />
+                    <span>{isVi ? 'Tối' : 'Dark'}</span>
+                  </>
+                )}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                closeMobileDrawer();
+                setTelegramModalOpen(true);
+              }}
+              className="w-full py-2 px-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-card)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Bell className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
+              <span>{isVi ? 'Cảnh báo @AtorynBot' : '@AtorynBot Alerts'}</span>
+            </button>
+          </div>
+        </aside>
+      </dialog>
+
+      {/* ================================================================ */}
+      {/* RIGHT MAIN COLUMN (64px Sticky Header + Main Workspace Canvas)    */}
+      {/* ================================================================ */}
+      <div className="min-w-0 flex flex-col">
+        <header className="terminal-persistent-header sticky top-0 z-30 h-16 bg-[var(--bg-surface)]/95 backdrop-blur-sm border-b border-[var(--border-card)]">
+          <div className="h-full max-w-[1440px] mx-auto px-4 sm:px-6 flex items-center justify-between gap-3">
+            {/* Left: Mobile Menu Button + Page Heading */}
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={openMobileDrawer}
+                aria-label={isVi ? 'Mở menu điều hướng' : 'Open navigation menu'}
+                aria-expanded={drawerOpen}
+                aria-controls="mobile-navigation-drawer"
+                className="lg:hidden p-2 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] text-[var(--text-primary)] cursor-pointer shrink-0"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+              <div className="min-w-0">
+                <div className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] tracking-tight truncate">
+                  {isVi ? currentRoute.labelVi : currentRoute.labelEn}
+                </div>
+                <div className="hidden md:block text-[11px] text-[var(--text-muted)] truncate">
+                  {isVi ? currentRoute.descriptionVi : currentRoute.descriptionEn}
+                </div>
+              </div>
+            </div>
+
+            {/* Right: Live Spot + Mode Toggle + Compact Controls + Ask AI */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {/* Live BTC Price Indicator */}
+              <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)]">
+                <Activity
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isPriceUp ? 'text-[#16865C]' : 'text-[#DC5757]'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="text-xs font-extrabold font-mono text-[var(--text-primary)] tabular-nums whitespace-nowrap">
+                  {formattedSpot}
+                </span>
+                <span
+                  className={`text-[11px] font-mono font-bold tabular-nums whitespace-nowrap ${
+                    isPriceUp
+                      ? 'text-[#16865C] dark:text-emerald-400'
+                      : 'text-[#DC5757] dark:text-rose-400'
+                  }`}
+                >
+                  {isPriceUp ? '+' : ''}
+                  {change24h.toFixed(2)}%
+                </span>
+              </div>
+
+              {/* Global Simple vs Pro Mode Pill */}
+              <div
+                role="group"
+                aria-label={isVi ? 'Chế độ hiển thị nội dung' : 'Content complexity mode'}
+                data-testid="experience-mode-toggle"
+                className="inline-flex items-center rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-0.5"
+              >
+                <button
+                  type="button"
+                  data-testid="mode-simple-btn"
+                  aria-pressed={!isPro}
+                  onClick={() => setExperienceMode('simple')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    !isPro
+                      ? 'bg-[#16865C] text-white'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {isVi ? 'Dễ hiểu' : 'Simple'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="mode-pro-btn"
+                  aria-pressed={isPro}
+                  onClick={() => setExperienceMode('pro')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    isPro
+                      ? 'bg-[#2563EB] text-white'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {isVi ? 'Chuyên sâu' : 'Pro'}
+                </button>
+              </div>
+
+              {/* Currency & Language */}
+              <button
+                type="button"
+                onClick={() => setCurrency(currency === 'USD' ? 'VND' : 'USD')}
+                aria-label={isVi ? `Đổi tiền tệ (${currency})` : `Toggle currency (${currency})`}
+                className="hidden md:inline-flex h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[var(--border-accent-hover)] text-[11px] font-mono font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] items-center justify-center transition-colors cursor-pointer"
+              >
+                {currency}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLocale(isVi ? 'en' : 'vi')}
+                aria-label={isVi ? 'Switch to English' : 'Chuyển sang Tiếng Việt'}
+                className="hidden md:inline-flex h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[var(--border-accent-hover)] text-[11px] font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] items-center justify-center transition-colors cursor-pointer"
+              >
+                {isVi ? 'VI' : 'EN'}
+              </button>
+
+              {/* Light / Dark Toggle */}
+              <button
+                type="button"
+                onClick={toggleTheme}
+                data-testid="theme-toggle-btn"
+                aria-label={
+                  resolvedTheme === 'dark'
+                    ? isVi
+                      ? 'Chuyển sang giao diện Sáng'
+                      : 'Switch to light theme'
+                    : isVi
+                    ? 'Chuyển sang giao diện Tối'
+                    : 'Switch to dark theme'
+                }
+                className="h-8 w-8 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[var(--border-accent-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                {resolvedTheme === 'dark' ? (
+                  <Sun className="w-4 h-4 text-amber-400" />
+                ) : (
+                  <Moon className="w-4 h-4 text-[#172B45]" />
+                )}
+              </button>
+
+              {/* Primary Ask AI Button */}
+              <button
+                type="button"
+                onClick={() => setCommandPaletteOpen(true)}
+                data-testid="open-ai-copilot-btn"
+                className="h-8 px-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{isVi ? 'Hỏi AI' : 'Ask AI'}</span>
+                <kbd className="hidden xl:inline-block px-1 py-0.5 rounded bg-white/15 text-[9.5px] font-mono">
+                  ⌘K
+                </kbd>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Main Workspace Canvas */}
+        <main
+          id="main-content"
+          className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-6 focus:outline-none"
+        >
+          <BearTrapBanner />
+          {children}
+
+          <footer className="pt-6 border-t border-[var(--border-card)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+            <div>
+              <strong className="text-[var(--text-secondary)]">BTC Quant Analytics</strong> ·{' '}
+              {isVi
+                ? 'Công cụ nghiên cứu & định lượng dữ liệu thị trường Bitcoin. Không phải lời khuyên đầu tư tài chính.'
+                : 'Quantitative Bitcoin research and analytics platform. For educational and research use only — not financial advice.'}
+            </div>
+            <div className="font-mono text-[10.5px]">
+              SSOT Quant Engine · Cloudflare Edge + D1 · @AtorynBot
+            </div>
+          </footer>
+        </main>
+      </div>
+
+      <BudgetConfigDialog />
+    </div>
+  );
+};

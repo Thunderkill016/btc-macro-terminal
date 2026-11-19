@@ -1,0 +1,203 @@
+/**
+ * ==============================================================================
+ * PHASE C — Shared Allocation Kernel (`LIVE ENGINE == BACKTEST ENGINE`) (v3.0)
+ * ==============================================================================
+ * Pure, deterministic, UI-agnostic allocation kernel decoupling:
+ *  - Axis A (Valuation Sizing M_val in [0, 2.5]): HOW MUCH capital to allocate
+ *    via min(M_pillar, M_Kelly, M_gate) with hard Capitulation Gate (1.85x cap
+ *    when MVRV > 1.05 and RSI_14W > 35; 2.50x unlocked otherwise).
+ *  - Axis B (Microstructure Execution Pacing H(t) in [0, 1]): HOW TO SPLIT the
+ *    period budget across 3 deterministic execution tiers:
+ *      Tier 1: MARKET_SPOT         (immediate fill at Spot)
+ *      Tier 2: LIMIT_LIQUIDATION   (14-day limit at Long Liquidation Magnet / -4%)
+ *      Tier 3: LIMIT_ONCHAIN_FLOOR (14-day limit at Deep On-Chain Floor)
+ */
+
+export interface PointInTimeMarketFrame {
+  dateUtc: string;
+  spotPrice: number;
+  realizedPrice: number;
+  trueMarketMeanPrice: number | null;
+  sthRealizedPrice: number | null;
+  sma200w: number;
+  mvrvRatio: number;
+  rsi14w: number;
+  pillarMultiplier: number;       // 0.0 to 2.5
+  kellyMultiplier: number;        // Vol-targeted Half-Kelly
+  hmmBearishProb: number | null;  // 0 to 1
+  etfAbsorb7dRatio: number | null;
+  longMagnetPrice: number | null;
+  skew25dPct: number | null;
+}
+
+export interface AllocationOrderTranche {
+  tier: 'MARKET_SPOT' | 'LIMIT_LIQUIDATION' | 'LIMIT_ONCHAIN_FLOOR';
+  weight: number;
+  amountUsd: number;
+  limitPriceUsd: number;
+  expiryDays: number | null; // null for MARKET_SPOT, 14 for limit orders
+  rationaleKey: string;
+}
+
+export interface SharedAllocationDecision {
+  valuationMultiplier: number;
+  isGateLocked: boolean;
+  maxGateCap: number;
+  totalBudgetUsd: number;
+  headwindIndex: number;
+  activeHeadwindSignals: string[];
+  tranches: [AllocationOrderTranche, AllocationOrderTranche, AllocationOrderTranche];
+  formulaBreakdown: string;
+}
+
+function clip(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+function sigmoid(x: number): number {
+  const clamped = clip(x, -20, 20);
+  return 1 / (1 + Math.exp(-clamped));
+}
+
+/**
+ * Pure deterministic allocation kernel shared 1:1 between Live Overview UI
+ * and the Historical Backtester (`DYNAMIC_CONFLUENCE_DCA`).
+ */
+export function computeSharedAllocation(
+  frame: PointInTimeMarketFrame,
+  baseBudgetUsd: number
+): SharedAllocationDecision {
+  const spot = Math.max(100, frame.spotPrice);
+  const realized = Math.max(100, frame.realizedPrice);
+  const sma200w = Math.max(100, frame.sma200w);
+  const budget = Math.max(0, baseBudgetUsd);
+
+  // ---------------------------------------------------------------------------
+  // AXIS A: Valuation Sizing M_val(t) = min(M_pillar(t), M_Kelly(t), M_gate(t))
+  // ---------------------------------------------------------------------------
+  const isGateLocked = frame.mvrvRatio > 1.05 && frame.rsi14w > 35;
+  const maxGateCap = isGateLocked ? 1.85 : 2.50;
+
+  const mPillar = clip(Number.isFinite(frame.pillarMultiplier) ? frame.pillarMultiplier : 1.0, 0, 2.5);
+  const mKelly = clip(Number.isFinite(frame.kellyMultiplier) ? frame.kellyMultiplier : mPillar, 0, 2.5);
+  const valuationMultiplier = Number(Math.min(mPillar, mKelly, maxGateCap).toFixed(2));
+  const totalBudgetUsd = Number((budget * valuationMultiplier).toFixed(2));
+
+  // ---------------------------------------------------------------------------
+  // AXIS B: Microstructure Execution Pacing — Short-Term Headwind Index H(t)
+  // ---------------------------------------------------------------------------
+  let weightedSignalSum = 0;
+  let activeAlphaSum = 0;
+  const activeHeadwindSignals: string[] = [];
+
+  // s_1(t): Causal HMM Bearish Posterior Probability (alpha_1 = 0.35)
+  if (frame.hmmBearishProb !== null && Number.isFinite(frame.hmmBearishProb)) {
+    const s1 = clip(frame.hmmBearishProb, 0, 1);
+    weightedSignalSum += 0.35 * s1;
+    activeAlphaSum += 0.35;
+    activeHeadwindSignals.push(`HMM_BEARISH:${(s1 * 100).toFixed(1)}%`);
+  }
+
+  // s_2(t): 7D US Spot ETF Net Outflow Pressure (alpha_2 = 0.25)
+  if (frame.etfAbsorb7dRatio !== null && Number.isFinite(frame.etfAbsorb7dRatio)) {
+    const s2 = clip(-frame.etfAbsorb7dRatio / 3.0, 0, 1);
+    weightedSignalSum += 0.25 * s2;
+    activeAlphaSum += 0.25;
+    activeHeadwindSignals.push(`ETF_OUTFLOW:${(s2 * 100).toFixed(1)}%`);
+  }
+
+  // s_3(t): Proximity to Long Liquidation Magnet 1.5% - 6.0% below Spot (alpha_3 = 0.20)
+  const hasValidLongMagnet =
+    frame.longMagnetPrice !== null &&
+    Number.isFinite(frame.longMagnetPrice) &&
+    frame.longMagnetPrice > 0 &&
+    (spot - frame.longMagnetPrice) / spot >= 0.015 &&
+    (spot - frame.longMagnetPrice) / spot <= 0.060;
+
+  if (frame.longMagnetPrice !== null && Number.isFinite(frame.longMagnetPrice) && frame.longMagnetPrice > 0) {
+    const s3 = hasValidLongMagnet ? 1.0 : 0.0;
+    weightedSignalSum += 0.20 * s3;
+    activeAlphaSum += 0.20;
+    activeHeadwindSignals.push(
+      hasValidLongMagnet
+        ? `LIQ_MAGNET_NEAR:$${Math.round(frame.longMagnetPrice)}`
+        : `LIQ_MAGNET_FAR:$${Math.round(frame.longMagnetPrice)}`
+    );
+  }
+
+  // s_4(t): Deribit 25-Delta Options Downside Skew Stress (alpha_4 = 0.20)
+  if (frame.skew25dPct !== null && Number.isFinite(frame.skew25dPct)) {
+    const s4 = sigmoid((frame.skew25dPct - 2.0) / 3.0);
+    weightedSignalSum += 0.20 * s4;
+    activeAlphaSum += 0.20;
+    activeHeadwindSignals.push(`SKEW_25D:${frame.skew25dPct.toFixed(1)}%`);
+  }
+
+  const headwindIndex =
+    activeAlphaSum > 1e-6 ? Number(clip(weightedSignalSum / activeAlphaSum, 0, 1).toFixed(4)) : 0;
+
+  // ---------------------------------------------------------------------------
+  // 3. Deterministic 3-Tier Order Split
+  // ---------------------------------------------------------------------------
+  const wMkt = Number(clip(0.70 - 0.45 * headwindIndex, 0.25, 0.70).toFixed(4));
+  const wLiq = Number(clip(0.20 + 0.25 * headwindIndex, 0.20, 0.45).toFixed(4));
+  const wFloor = Number(Math.max(0, 1 - wMkt - wLiq).toFixed(4));
+
+  const mktUsd = Number((totalBudgetUsd * wMkt).toFixed(2));
+  const liqUsd = Number((totalBudgetUsd * wLiq).toFixed(2));
+  const floorUsd = Number(Math.max(0, totalBudgetUsd - mktUsd - liqUsd).toFixed(2));
+
+  // Tier 2: Capture exact Long Liquidation Magnet when 1.5%-6.0% below Spot;
+  // otherwise place a genuine -4% tactical pullback bid (never clamp to 200W MA -35% in bull markets).
+  const tier2Trigger = hasValidLongMagnet
+    ? Math.round(frame.longMagnetPrice!)
+    : Math.round(spot * 0.96);
+
+  const rawTier3Trigger = Math.round(Math.max(realized * 1.03, Math.min(sma200w * 0.98, spot * 0.88), spot * 0.86));
+  const tier3Trigger = Math.min(Math.round(tier2Trigger * 0.97), rawTier3Trigger);
+
+  const tranches: [AllocationOrderTranche, AllocationOrderTranche, AllocationOrderTranche] = [
+    {
+      tier: 'MARKET_SPOT',
+      weight: wMkt,
+      amountUsd: mktUsd,
+      limitPriceUsd: Math.round(spot),
+      expiryDays: null,
+      rationaleKey:
+        headwindIndex >= 0.55
+          ? 'HIGH_HEADWIND_DEFENSIVE_SPOT'
+          : 'CORE_IMMEDIATE_ACCUMULATION',
+    },
+    {
+      tier: 'LIMIT_LIQUIDATION',
+      weight: wLiq,
+      amountUsd: liqUsd,
+      limitPriceUsd: Math.max(100, tier2Trigger),
+      expiryDays: 14,
+      rationaleKey: hasValidLongMagnet
+        ? 'LONG_LIQUIDATION_MAGNET_CAPTURE'
+        : 'TACTICAL_4PCT_PULLBACK_LIMIT',
+    },
+    {
+      tier: 'LIMIT_ONCHAIN_FLOOR',
+      weight: wFloor,
+      amountUsd: floorUsd,
+      limitPriceUsd: Math.max(100, tier3Trigger),
+      expiryDays: 14,
+      rationaleKey: 'DEEP_ONCHAIN_REALIZED_FLOOR_BID',
+    },
+  ];
+
+  const formulaBreakdown = `M_val = min(Pillar ${mPillar.toFixed(2)}x, Half-Kelly ${mKelly.toFixed(2)}x, GateCap ${maxGateCap.toFixed(2)}x) = ${valuationMultiplier.toFixed(2)}x | H(t) = ${(headwindIndex * 100).toFixed(1)}% -> Split ${(wMkt * 100).toFixed(0)}% / ${(wLiq * 100).toFixed(0)}% / ${(wFloor * 100).toFixed(0)}%`;
+
+  return {
+    valuationMultiplier,
+    isGateLocked,
+    maxGateCap,
+    totalBudgetUsd,
+    headwindIndex,
+    activeHeadwindSignals,
+    tranches,
+    formulaBreakdown,
+  };
+}

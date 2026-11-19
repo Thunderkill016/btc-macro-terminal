@@ -66,28 +66,28 @@ export const ForecastLedgerModal: React.FC<Props> = ({ isOpen, onClose }) => {
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl bg-white border border-[#EEF0F5] shadow-2xl overflow-hidden"
+        className="relative w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-card)] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[#EEF0F5] bg-white">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-card)] bg-[var(--bg-surface)]">
           <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-purple-50 border border-purple-200 text-[#7C3AED]">
+            <div className="p-2 rounded-xl bg-purple-500/12 border border-purple-500/25 text-[#7C3AED] dark:text-[#C4B5FD]">
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-sm sm:text-base font-extrabold text-[#111827]">
+                <h2 className="text-sm sm:text-base font-extrabold text-[var(--text-primary)]">
                   {isVi ? 'SỔ DỰ BÁO NGÀY & KIỂM CHỨNG TOÁN HỌC' : 'DAILY FORECAST LEDGER & VERIFIED AUDIT'}
                 </h2>
-                <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-mono font-bold">
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-[10px] font-mono font-bold">
                   {chainStatus.isValid ? (isVi ? 'CHUỖI HASH HỢP LỆ' : 'HASH CHAIN VALID') : 'INVALID'}
                 </span>
               </div>
-              <p className="text-[11px] text-gray-500">
+              <p className="text-[11px] text-[var(--text-muted)]">
                 {isVi
-                  ? 'Minh bạch 100% không rò rỉ dữ liệu • Neo khối Bitcoin qua OpenTimestamps • Chuỗi hash 16 ngày liên tục'
-                  : 'Zero lookahead leakage • OpenTimestamps Bitcoin anchored • Continuous 16-day cryptographic hash chain'}
+                  ? 'Minh bạch 100% không rò rỉ dữ liệu • Chuỗi hash liên tục (Xem bản D1 SHA-256 live tại Vĩ Mô)'
+                  : 'Zero lookahead leakage • Continuous cryptographic hash chain (Live D1 SHA-256 ledger in Macro)'}
               </p>
             </div>
           </div>
@@ -95,7 +95,7 @@ export const ForecastLedgerModal: React.FC<Props> = ({ isOpen, onClose }) => {
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-gray-400 hover:text-[#111827] hover:bg-gray-100 transition-colors"
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -174,7 +174,7 @@ export const ForecastLedgerModal: React.FC<Props> = ({ isOpen, onClose }) => {
                       <th className="py-2.5 px-3">Hội Tụ</th>
                       <th className="py-2.5 px-3">30D P50</th>
                       <th className="py-2.5 px-3">Hash Bản Ghi</th>
-                      <th className="py-2.5 px-3">Trạng Thái OTS</th>
+                      <th className="py-2.5 px-3">{isVi ? 'Chứng Thực Chuỗi' : 'Chain Provenance'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
@@ -200,15 +200,23 @@ export const ForecastLedgerModal: React.FC<Props> = ({ isOpen, onClose }) => {
                           </button>
                         </td>
                         <td className="py-2.5 px-3">
-                          {row.otsProof.status === 'BITCOIN_ANCHORED' ? (
+                          {row.otsProof.status === 'BITCOIN_ANCHORED' && row.otsProof.blockHeight ? (
                             <span className="inline-flex items-center gap-1 text-[10px] text-emerald-700 font-sans font-semibold">
                               <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                               <span>Block {row.otsProof.blockHeight}</span>
                             </span>
+                          ) : row.otsProof.status === 'LOCAL_HASH_CHAIN' || row.otsProof.status === 'D1_VERIFIED' ? (
+                            <span
+                              className="inline-flex items-center gap-1 text-[10px] text-indigo-700 font-sans font-semibold"
+                              title={row.otsProof.anchorSource}
+                            >
+                              <CheckCircle2 className="w-3 h-3 text-indigo-600" />
+                              <span>{isVi ? 'Chuỗi Hash D1' : 'D1 Hash Chain'}</span>
+                            </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 text-[10px] text-amber-700 font-sans font-semibold">
                               <Clock className="w-3 h-3 text-amber-600" />
-                              <span>Đang xếp hàng xác nhận</span>
+                              <span>{isVi ? 'Đang chờ xác nhận' : 'Pending'}</span>
                             </span>
                           )}
                         </td>

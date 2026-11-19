@@ -19,15 +19,30 @@ import {
   PortfolioTransaction,
   RadarSubTab,
   TechnicalData,
+  TickerData,
+  BinanceRawKline,
+  CoinMetricsItem,
+  FearAndGreedItem,
+  MempoolFees,
+  LiveFredMacroSnapshot,
+  LiveDeribitOptionsSnapshot,
+  ModernForecastSuiteResult,
 } from '../types';
+import {
+  fetchEdgeForecastLedger,
+  fetchEdgeMacroAndOptions,
+} from '../infrastructure/api/edgeQuantClient';
+import { computeAhr999 } from '../domain/quant/cycleModelMath';
+import { calculateAhr999Index } from '../domain/quant/sharedCoreMath';
+import type { VerifiedForecastLedgerEntry } from '../domain/quant/modernForecastModels';
 import {
   getDefaultOrderbookMetrics,
   fetchLiveBinanceOrderbook,
-} from '../lib/orderbookService';
+} from '../infrastructure/orderbook/binanceOrderbook';
 import {
   getDefaultDerivativesMicrostructure,
   fetchDerivativesMicrostructure,
-} from '../lib/derivativesService';
+} from '../infrastructure/api/derivativesRest';
 import {
   RealCyclePoint,
   RealFuturesData,
@@ -42,7 +57,7 @@ import {
   fetchRealLiveNews,
   fetchLiveCoinMetrics,
   INITIAL_REAL_NEWS,
-} from '../lib/realDataService';
+} from '../infrastructure/api/realDataService';
 import {
   SEED_MACRO_DATA,
   VIETNAM_FINANCIAL_BENCHMARKS,
@@ -54,8 +69,28 @@ import {
   calculateTechnicalMetrics,
   computeConfluenceScore,
   getScenarioPresetState,
+  deriveLatestRealizedPrice,
+  calculateMasterCycleConfluence,
+  calculateNetDailySpotOrderFlow,
+  calculateDcaFairValueLine,
+  generateScaleOutPlan,
+  scanRecentIndicatorSignals,
+  MasterCycleScoreResult,
+  NetSpotOrderFlowItem,
+  ScaleOutTranche,
+  IndicatorCrossSignal,
 } from '../domain/quant/quantEngine';
-import { runBacktest } from '../domain/quant/backtester';
+import {
+  runBacktest,
+  calculateHistoricalSpotWinrate180D,
+  SpotWinrateResult,
+} from '../domain/quant/backtester';
+import { fetchAllQuantitativeData } from '../services/api';
+import {
+  fetchInstitutionalDerivatives,
+  fetchLiveCointimeUtxo,
+  fetchLiveEtfFlows,
+} from '../infrastructure/api/institutionalQuantClient';
 import {
   saveEncryptedBinanceVault,
   getEncryptedBinanceVaultMeta,
@@ -64,177 +99,42 @@ import {
 } from '../infrastructure/security/webCryptoVault';
 import { syncBinancePortfolioClientSide } from '../lib/binanceClientSync';
 import { useTickerStore } from './useTickerStore';
+import type { CurrencyCode, ExperienceMode, ResolvedTheme, ThemePreference } from '../types';
+import { getPathForTab, getTabForPath, normalizePathname, updateDocumentRouteMetadata } from '../lib/routePaths';
+import { runQuantWorkerTask } from '../lib/quantWorkerClient';
+import { yieldToMain } from '../lib/modernScheduler';
 
-const STORAGE_PORTFOLIO_KEY = 'btc_terminal_portfolio_ledger_v1';
-const STORAGE_LOCALE_KEY = 'btc_terminal_locale_v3';
-const STORAGE_BINANCE_KEYS = 'btc_terminal_binance_keys_v1';
+import {
+  CURRENCY_STORAGE_KEY,
+  EXPERIENCE_MODE_STORAGE_KEY,
+  SIDEBAR_STORAGE_KEY,
+  STORAGE_LOCALE_KEY,
+  THEME_STORAGE_KEY,
+  computePortfolioSummary,
+  loadInitialBinanceKeys,
+  loadInitialLocale,
+  loadInitialPortfolio,
+  loadInitialWatchOnlyWallets,
+  readStoredCurrency,
+  readStoredExperienceMode,
+  readStoredSidebarCollapsed,
+  readStoredThemePreference,
+  readSystemResolvedTheme,
+  resolveThemePreference,
+  syncThemeToDom,
+} from './slices/storePersistence';
+import type { QuantTerminalState } from './slices/storeTypes';
+import { createPortfolioAndBinanceActions } from './slices/portfolioBinanceSlice';
+import { createRealtimeQuantActions } from './slices/realtimeQuantSlice';
 
-function loadInitialBinanceKeys(): { apiKey: string; apiSecret: string } {
-  try {
-    const raw = localStorage.getItem(STORAGE_BINANCE_KEYS);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
-          apiSecret: '', // In-memory session only
-        };
-      }
-    }
-  } catch {}
-  return { apiKey: '', apiSecret: '' };
-}
-
-function loadInitialLocale(): Locale {
-  try {
-    const saved = localStorage.getItem(STORAGE_LOCALE_KEY);
-    if (saved === 'en' || saved === 'vi') return saved;
-  } catch {}
-  return 'vi';
-}
-
-function loadInitialPortfolio(): PortfolioTransaction[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_PORTFOLIO_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch {}
-  return [];
-}
-
-export const computePortfolioSummary = (
-  txs: PortfolioTransaction[],
-  price: number
-): PortfolioSummary => {
-  return computePortfolioSummaryWAC(txs, price);
+export {
+  computePortfolioSummary,
+  readStoredThemePreference,
+  readSystemResolvedTheme,
+  resolveThemePreference,
+  syncThemeToDom,
 };
-
-export interface QuantTerminalState {
-  // Navigation
-  activeTab: ActiveTab;
-  setActiveTab: (tab: ActiveTab) => void;
-
-  // Real Data Streams
-  realCyclePoints: RealCyclePoint[];
-  realFutures: RealFuturesData | null;
-  realMining: RealMempoolMiningData | null;
-  realPrices: RealFxCryptoPrices | null;
-  realNews: RealNewsItem[];
-  isLoadingRealData: boolean;
-  fetchRealData: () => Promise<void>;
-
-  // Localization
-  locale: Locale;
-  setLocale: (locale: Locale) => void;
-
-  // Scenario Simulator
-  activeScenario: MarketScenarioPreset;
-  setActiveScenario: (scenario: MarketScenarioPreset) => void;
-
-  // Candles & Pillars
-  candles: CandlestickData[];
-  derivatives: DerivativesData;
-  mempool: MempoolData;
-  macro: MacroData;
-
-  // Computed Quant State
-  confluenceResult: ConfluenceAccumulationResult;
-
-  // Local Portfolio
-  transactions: PortfolioTransaction[];
-  portfolioSummary: PortfolioSummary;
-
-  // Binance Read-Only Live Portfolio
-  binancePortfolio: BinancePortfolioSummary | null;
-  binanceApiConfig: { apiKey: string; apiSecret: string };
-  binanceModalOpen: boolean;
-  isBinanceSyncing: boolean;
-  liveCoinMetrics: RealCoinMetricsData | null;
-
-  // DCA Advisor Settings
-  dcaBudget: number;
-  dcaCurrency: 'USD' | 'VND';
-  dcaFrequency: ExecutionFrequency;
-  dryPowderRatio: number;
-
-  // Backtester
-  backtestParams: BacktestParams;
-  backtestResult: BacktestResult;
-
-  // Modals & UI Controls
-  telegramModalOpen: boolean;
-  selfCustodyModalOpen: boolean;
-  shareCardModalOpen: boolean;
-  institutionalModalOpen: boolean;
-  forecastLedgerModalOpen: boolean;
-  commandPaletteOpen: boolean;
-  activeRadarSubTab: RadarSubTab;
-  orderbookDepth: OrderbookLiquidityMetrics;
-  selectedPlaybookTab: 'lookintobitcoin' | 'glassnode' | 'coinglass' | 'swan';
-  selectedPillarKey: 'onChain' | 'technical' | 'derivatives' | 'macro' | 'sentiment';
-
-  // Actions
-  setCommandPaletteOpen: (open: boolean) => void;
-  setActiveRadarSubTab: (tab: RadarSubTab) => void;
-  fetchOrderbookLiquidity: () => Promise<void>;
-  updateFundingRate: (markPrice: number, fundingRate: number) => void;
-  addLiquidation: (order: LiquidationOrder) => void;
-  updateMempool: (mempoolUpdate: Partial<MempoolData>) => void;
-  updateMacro: (macroUpdate: Partial<MacroData>) => void;
-
-  // Portfolio actions
-  addTransaction: (tx: Omit<PortfolioTransaction, 'id'>) => void;
-  deleteTransaction: (id: string) => void;
-  editTransaction: (id: string, updated: Partial<PortfolioTransaction>) => void;
-  exportPortfolioJson: () => string;
-  exportPortfolioCsv: () => string;
-  importPortfolioJson: (jsonStr: string) => boolean;
-  manualDryPowderUsd: number;
-  setManualDryPowderUsd: (amount: number) => void;
-  addTransactionModalOpen: boolean;
-  setAddTransactionModalOpen: (open: boolean) => void;
-  editingTransaction: PortfolioTransaction | null;
-  setEditingTransaction: (tx: PortfolioTransaction | null) => void;
-
-  // Binance Portfolio actions
-  setBinanceModalOpen: (open: boolean) => void;
-  setBinanceApiConfig: (config: { apiKey: string; apiSecret: string }) => void;
-  vaultMeta: { hasVault: boolean; apiKey: string; createdAt: number | null };
-  isVaultLocked: boolean;
-  saveVaultWithPin: (apiKey: string, apiSecret: string, pin: string) => Promise<void>;
-  unlockVaultWithPin: (pin: string) => Promise<{ success: boolean; error?: string }>;
-  deleteVault: () => void;
-  fetchBinancePortfolio: (overrideKeys?: {
-    apiKey?: string;
-    apiSecret?: string;
-    saveToServer?: boolean;
-    useWorkerDefault?: boolean;
-  }) => Promise<{ success: boolean; portfolio?: BinancePortfolioSummary; error?: string }>;
-
-  // DCA & Backtest actions
-  setDcaBudget: (budget: number) => void;
-  setDcaCurrency: (currency: 'USD' | 'VND') => void;
-  setDcaFrequency: (freq: ExecutionFrequency) => void;
-  setBacktestParams: (params: Partial<BacktestParams>) => void;
-  triggerBacktest: () => void;
-
-  // Modal actions
-  setTelegramModalOpen: (open: boolean) => void;
-  setSelfCustodyModalOpen: (open: boolean) => void;
-  setShareCardModalOpen: (open: boolean) => void;
-  setInstitutionalModalOpen: (
-    open: boolean,
-    tab?: 'lookintobitcoin' | 'glassnode' | 'coinglass' | 'swan'
-  ) => void;
-  setForecastLedgerModalOpen: (open: boolean) => void;
-  setSelectedPillarKey: (
-    key: 'onChain' | 'technical' | 'derivatives' | 'macro' | 'sentiment'
-  ) => void;
-  recalculateQuantState: (customPrice?: number) => void;
-  recalculatePortfolioSummary: (spotPrice?: number) => void;
-}
+export type { QuantTerminalState };
 
 /**
  * Low-Frequency Quant & State Store.
@@ -322,7 +222,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
 
   const initialBacktestParams: BacktestParams = {
     startDate: '2023-01-01',
-    endDate: '2026-11-08',
+    endDate: new Date().toISOString().slice(0, 10),
     monthlyBudgetUsd: 500,
     strategy: 'DYNAMIC_CONFLUENCE_DCA',
     exchangeFeeRate: 0.001,
@@ -335,13 +235,33 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
 
   const initialBacktestResult = runBacktest(initialBacktestParams, initialCandles);
 
+  const initialThemePreference = readStoredThemePreference();
+  const initialResolvedTheme = resolveThemePreference(initialThemePreference);
+  syncThemeToDom(initialThemePreference, initialResolvedTheme);
+
+  const initialTab: ActiveTab =
+    typeof window !== 'undefined' ? getTabForPath(window.location.pathname) : 'valuation';
+
   return {
-    activeTab: 'valuation',
+    activeTab: initialTab,
+    themePreference: initialThemePreference,
+    resolvedTheme: initialResolvedTheme,
+    currency: readStoredCurrency(),
+    experienceMode: readStoredExperienceMode(),
+    sidebarCollapsed: readStoredSidebarCollapsed(),
+    budgetModalOpen: false,
     realCyclePoints: [],
     realFutures: null,
     realMining: null,
     realPrices: null,
     realNews: INITIAL_REAL_NEWS,
+    fredMacro: null,
+    deribitOptions: null,
+    institutionalDerivatives: null,
+    setInstitutionalDerivatives: (data) => set({ institutionalDerivatives: data }),
+    modernForecastSuite: null,
+    edgeForecastLedger: null,
+    edgeLedgerVerified: false,
     isLoadingRealData: false,
     locale: initialLocale,
     activeScenario: 'LIVE',
@@ -352,6 +272,8 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     confluenceResult: initialConfluence,
     transactions: initialTransactions,
     portfolioSummary: initialPortfolioSummary,
+    watchOnlyWallets: loadInitialWatchOnlyWallets(),
+    isWatchWalletsRefreshing: false,
     binancePortfolio: null,
     binanceApiConfig: loadInitialBinanceKeys(),
     vaultMeta: getEncryptedBinanceVaultMeta(),
@@ -379,12 +301,47 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     institutionalModalOpen: false,
     forecastLedgerModalOpen: false,
     commandPaletteOpen: false,
+    aiPendingPrompt: null,
+    chartControlsRequest: null,
     activeRadarSubTab: 'peak',
     orderbookDepth: getDefaultOrderbookMetrics(initialCurrentPrice),
     selectedPlaybookTab: 'lookintobitcoin',
     selectedPillarKey: 'onChain',
 
+    // Quantitative SSOT Engine defaults
+    userBaseBudget: 500,
+    quantMaster: null,
+    quantKlines: [],
+    quantWeeklyKlines: [],
+    quantCoinMetrics: [],
+    quantFearGreed: [],
+    quantMempoolFees: {
+      fastestFee: 8,
+      halfHourFee: 6,
+      economyFee: 4,
+      minimumFee: 2,
+    },
+    quantSpotOrderFlow: [],
+    quantDcaFairValueSeries: [],
+    quantScaleOutPlan: [],
+    quantRecentSignals: [],
+    quant180DWinrate: null,
+    isQuantPipelineInitialized: false,
+
     setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
+    openAiWithPrompt: (prompt) =>
+      set({
+        aiPendingPrompt: prompt,
+        commandPaletteOpen: true,
+      }),
+    clearAiPendingPrompt: () => set({ aiPendingPrompt: null }),
+    requestChartView: (req) =>
+      set({
+        chartControlsRequest: {
+          ...req,
+          requestedAt: Date.now(),
+        },
+      }),
     setActiveRadarSubTab: (tab) => set({ activeRadarSubTab: tab }),
 
     fetchOrderbookLiquidity: async () => {
@@ -404,7 +361,86 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
       set({ locale: newLocale });
     },
 
-    setActiveTab: (tab) => set({ activeTab: tab }),
+    setThemePreference: (pref: ThemePreference) => {
+      const resolved = resolveThemePreference(pref);
+      if (typeof window !== 'undefined') {
+        try {
+          if (pref === 'system') {
+            window.localStorage.removeItem(THEME_STORAGE_KEY);
+          } else {
+            window.localStorage.setItem(THEME_STORAGE_KEY, pref);
+          }
+        } catch {}
+      }
+      syncThemeToDom(pref, resolved);
+      set({ themePreference: pref, resolvedTheme: resolved });
+    },
+
+    toggleTheme: () => {
+      const currentResolved = get().resolvedTheme;
+      const targetResolved: ResolvedTheme = currentResolved === 'dark' ? 'light' : 'dark';
+      const systemTheme = readSystemResolvedTheme();
+      const nextPref: ThemePreference = targetResolved === systemTheme ? 'system' : targetResolved;
+
+      if (typeof window !== 'undefined') {
+        try {
+          if (nextPref === 'system') {
+            window.localStorage.removeItem(THEME_STORAGE_KEY);
+          } else {
+            window.localStorage.setItem(THEME_STORAGE_KEY, nextPref);
+          }
+        } catch {}
+      }
+
+      syncThemeToDom(nextPref, targetResolved);
+      set({ themePreference: nextPref, resolvedTheme: targetResolved });
+    },
+
+    setExperienceMode: (mode: ExperienceMode) => {
+      try {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(EXPERIENCE_MODE_STORAGE_KEY, mode);
+        }
+      } catch {}
+      set({ experienceMode: mode });
+    },
+
+    toggleExperienceMode: () => {
+      const next: ExperienceMode = get().experienceMode === 'simple' ? 'pro' : 'simple';
+      get().setExperienceMode(next);
+    },
+
+    setCurrency: (currency: CurrencyCode) => {
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(CURRENCY_STORAGE_KEY, currency);
+        } catch {}
+      }
+      set({ currency });
+    },
+
+    setSidebarCollapsed: (collapsed: boolean) => {
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(collapsed));
+        } catch {}
+      }
+      set({ sidebarCollapsed: collapsed });
+    },
+
+    setBudgetModalOpen: (open: boolean) => set({ budgetModalOpen: open }),
+
+    setActiveTab: (tab, skipHistory = false) => {
+      const state = get();
+      if (!skipHistory && typeof window !== 'undefined') {
+        const targetPath = getPathForTab(tab);
+        if (normalizePathname(window.location.pathname) !== targetPath) {
+          window.history.pushState({ tab }, '', targetPath);
+        }
+        updateDocumentRouteMetadata(tab, state.locale);
+      }
+      set({ activeTab: tab });
+    },
 
     fetchRealData: async () => {
       set({ isLoadingRealData: true });
@@ -418,6 +454,10 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           liveNews,
           coinMetricsResult,
           microResult,
+          edgeMacroResult,
+          liveEtfResult,
+          cointimeUtxoResult,
+          instDerivResult,
         ] = await Promise.allSettled([
           fetchRealBinanceCandles(),
           fetchRealFuturesData(),
@@ -429,15 +469,59 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
             get().derivatives.takerBuyRatio7D || 49.83,
             get().derivatives.fundingRate || 0.000085
           ),
+          fetchEdgeMacroAndOptions(
+            useTickerStore.getState().ticker.price ||
+              get().candles[get().candles.length - 1]?.close ||
+              75925
+          ),
+          fetchLiveEtfFlows(),
+          fetchLiveCointimeUtxo(),
+          fetchInstitutionalDerivatives('live'),
         ]);
 
         const state = get();
         let updatedCandles = state.candles;
         let updatedCyclePoints = state.realCyclePoints;
         let latestMetrics = null;
+        const cointimeUtxo =
+          cointimeUtxoResult.status === 'fulfilled' &&
+          cointimeUtxoResult.value &&
+          cointimeUtxoResult.value.trueMarketMeanUtxoUsd != null
+            ? cointimeUtxoResult.value
+            : null;
+        const verifiedTmm =
+          cointimeUtxo?.trueMarketMeanUtxoUsd && cointimeUtxo.trueMarketMeanUtxoUsd > 10000
+            ? cointimeUtxo.trueMarketMeanUtxoUsd
+            : (state.liveCoinMetrics as any)?.trueMarketMeanPrice;
+        const verifiedSth =
+          cointimeUtxo?.sthRealizedPriceUtxoUsd && cointimeUtxo.sthRealizedPriceUtxoUsd > 10000
+            ? cointimeUtxo.sthRealizedPriceUtxoUsd
+            : (state.liveCoinMetrics as any)?.sthRealizedPrice;
+        const verifiedRp =
+          cointimeUtxo?.realizedPriceUtxoUsd && cointimeUtxo.realizedPriceUtxoUsd > 10000
+            ? cointimeUtxo.realizedPriceUtxoUsd
+            : undefined;
+
         let liveCoinMetricsData = state.liveCoinMetrics;
         if (coinMetricsResult.status === 'fulfilled' && coinMetricsResult.value) {
-          liveCoinMetricsData = coinMetricsResult.value;
+          liveCoinMetricsData = {
+            ...coinMetricsResult.value,
+            ...(verifiedRp ? { realizedPrice: verifiedRp } : {}),
+            ...(verifiedTmm ? { trueMarketMeanPrice: verifiedTmm } : {}),
+            ...(verifiedSth ? { sthRealizedPrice: verifiedSth } : {}),
+          } as any;
+        } else if (verifiedTmm || verifiedSth || verifiedRp) {
+          liveCoinMetricsData = {
+            ...(state.liveCoinMetrics || {
+              realizedPrice: verifiedRp || 53448,
+              mvrv: 1.19,
+              priceUsd: useTickerStore.getState().ticker.price || 63636,
+              time: new Date().toISOString(),
+            }),
+            ...(verifiedRp ? { realizedPrice: verifiedRp } : {}),
+            ...(verifiedTmm ? { trueMarketMeanPrice: verifiedTmm } : {}),
+            ...(verifiedSth ? { sthRealizedPrice: verifiedSth } : {}),
+          } as any;
         }
 
         if (candlesData.status === 'fulfilled') {
@@ -484,14 +568,23 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           fxPrices.status === 'fulfilled' ? fxPrices.value : state.realPrices;
         const news =
           liveNews.status === 'fulfilled' ? liveNews.value : state.realNews;
+        const edgeMacro =
+          edgeMacroResult.status === 'fulfilled' && edgeMacroResult.value
+            ? edgeMacroResult.value
+            : null;
+        const nextFredMacro = edgeMacro?.fred ?? state.fredMacro;
+        const nextDeribitOptions = edgeMacro?.deribitOptions ?? state.deribitOptions;
 
         const currentPrice =
           prices?.btcUsd ||
           (updatedCandles.length > 0 ? updatedCandles[updatedCandles.length - 1].close : 75925);
-        const usdtVndRate = prices?.usdtVnd || 25559;
-        const officialVndRate = prices?.officialUsdVnd || 25603;
+        const edgeFx = edgeMacro?.vietnamFx;
+        const usdtVndRate = edgeFx?.p2pUsdtVnd || prices?.usdtVnd || 25603;
+        const officialVndRate = edgeFx?.officialUsdVnd || prices?.officialUsdVnd || 25450;
         const spreadPct =
-          prices?.p2pSpreadPercent !== undefined
+          edgeFx?.p2pSpreadPercent !== undefined
+            ? edgeFx.p2pSpreadPercent
+            : prices?.p2pSpreadPercent !== undefined
             ? prices.p2pSpreadPercent
             : parseFloat(
                 (((usdtVndRate - officialVndRate) / officialVndRate) * 100).toFixed(2)
@@ -534,9 +627,10 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           cvdZScore: latestMetrics?.cvdZScore || 0.15,
           isWhaleAbsorption: latestMetrics?.isWhaleAbsorption || false,
           dvolIndex:
-            microResult.status === 'fulfilled' && microResult.value.dvolIndex
+            nextDeribitOptions?.dvolIndex ||
+            (microResult.status === 'fulfilled' && microResult.value.dvolIndex
               ? microResult.value.dvolIndex
-              : 39.4,
+              : 39.4),
           microstructure:
             microResult.status === 'fulfilled'
               ? {
@@ -576,9 +670,8 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
         const realFloor200w = latestMetrics?.sma200w || 68033;
 
         const realMayer = parseFloat((currentPrice / sma200d).toFixed(3));
-        const realAhr999 = parseFloat(
-          ((currentPrice / fairValue) * (currentPrice / geom200d)).toFixed(3)
-        );
+        // SSOT: Use canonical Mod-AHR999 (Santostasi Power Law) matching sharedCoreMath, metricsSelector & Worker
+        const realAhr999 = calculateAhr999Index(currentPrice, geom200d, fairValue);
         const realRsi = latestMetrics?.rsi14 || 36.8;
 
         const realRealizedPrice =
@@ -586,9 +679,8 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           Math.round(realFloor200w * 0.82) ||
           55568;
         const realMvrvRatio = parseFloat((currentPrice / realRealizedPrice).toFixed(3));
-        const realMvrvZScore = parseFloat(
-          (1.0 + (realMvrvRatio - 1.0) * 2.33).toFixed(2)
-        );
+        // Standard MVRV Z-Score is 0.0 at MVRV = 1.0 (never offset by +1.0)
+        const realMvrvZScore = parseFloat(((realMvrvRatio - 1.0) * 2.33).toFixed(2));
 
         const onChain: OnChainData = {
           daysSinceGenesis: Math.floor(
@@ -600,6 +692,10 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           mvrvZScore: realMvrvZScore,
           mvrvRatio: realMvrvRatio,
           realizedPrice: realRealizedPrice,
+          ...(verifiedTmm ? { trueMarketMeanPrice: verifiedTmm } : {}),
+          ...(verifiedSth
+            ? { sthRealizedPrice: verifiedSth, shortTermHolderCostBasis: verifiedSth }
+            : {}),
           puellMultiple: latestMetrics?.puellMultiple || 0.98,
           exchangeReserveNetflow7d: 0,
         };
@@ -621,9 +717,30 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           goldenCross: sma50d > sma200d,
         };
 
+        const liveEtfFlows =
+          liveEtfResult.status === 'fulfilled' &&
+          liveEtfResult.value &&
+          liveEtfResult.value.source !== 'unavailable'
+            ? liveEtfResult.value
+            : null;
+
+        // Alternative.me returns descending order: [0] is TODAY, [length - 1] is 30 days ago
+        const latestFg = state.quantFearGreed[0];
         const macro: MacroData = {
           ...state.macro,
-          fearGreedIndex: state.macro.fearGreedIndex,
+          fearGreedIndex: latestFg?.value ?? state.macro.fearGreedIndex,
+          fearGreedLabel:
+            (latestFg?.value_classification as MacroData['fearGreedLabel']) ??
+            state.macro.fearGreedLabel,
+          us10y: nextFredMacro?.us10yYieldPct ?? state.macro.us10y,
+          // Keep ICE DXY on its 100-base scale (do not overwrite with FRED DTWEXBGS ~122 Broad USD index)
+          dxy: state.macro.dxy,
+          dxyChange30d: nextFredMacro?.dxy30dChangePct ?? state.macro.dxyChange30d,
+          globalM2YoY: nextFredMacro?.usM2YoYPct ?? state.macro.globalM2YoY,
+          etfNetInflow7dUsd:
+            liveEtfFlows?.flow7dMillionsUSD != null
+              ? liveEtfFlows.flow7dMillionsUSD
+              : state.macro.etfNetInflow7dUsd,
           btcGoldRatio: prices?.btcGoldRatio || 18.3,
           btcGoldSma200D: prices?.btcGoldSma200D || 17.09,
           btcGoldMayer: prices?.btcGoldMayer || 1.07,
@@ -649,8 +766,60 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           weeklyBaseDca
         );
 
-        const updatedBacktest = runBacktest(state.backtestParams, updatedCandles);
+        await yieldToMain();
+        const [updatedBacktest, modernForecastSuite] = await Promise.all([
+          runQuantWorkerTask<BacktestResult>({
+            type: 'RUN_BACKTEST',
+            payload: {
+              params: state.backtestParams,
+              candles: updatedCandles,
+            },
+          }),
+          runQuantWorkerTask<ModernForecastSuiteResult>({
+            type: 'RUN_MODERN_FORECAST_SUITE',
+            payload: {
+              candles: updatedCandles,
+              spotPrice: currentPrice,
+              dvolPct: updatedDerivatives.dvolIndex || 40.5,
+              floor200wUsd: realFloor200w,
+              powerLawFairUsd: fairValue,
+              currentMvrvRatio: realMvrvRatio,
+            },
+          }),
+        ]);
         const finalSummary = computePortfolioSummary(state.transactions, currentPrice);
+
+        const nextQuantMaster =
+          state.quantKlines.length > 0 && (verifiedTmm || verifiedRp)
+            ? calculateMasterCycleConfluence(
+                currentPrice,
+                state.quantKlines,
+                state.quantWeeklyKlines,
+                state.quantCoinMetrics,
+                state.quantFearGreed,
+                Date.now(),
+                {
+                  ...(verifiedTmm
+                    ? {
+                        trueMarketMean: verifiedTmm,
+                        avivRatio: Number((currentPrice / Math.max(1, verifiedTmm)).toFixed(2)),
+                      }
+                    : {}),
+                  realizedPrice: realRealizedPrice,
+                }
+              )
+            : state.quantMaster && verifiedTmm
+            ? {
+                ...state.quantMaster,
+                trueMarketMean: verifiedTmm,
+                avivRatio: Number((currentPrice / Math.max(1, verifiedTmm)).toFixed(2)),
+              }
+            : state.quantMaster;
+
+        const nextInstDeriv =
+          instDerivResult.status === 'fulfilled' && instDerivResult.value
+            ? instDerivResult.value
+            : state.institutionalDerivatives;
 
         set({
           candles: updatedCandles,
@@ -659,15 +828,33 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           realMining: mining,
           realPrices: prices,
           realNews: news,
+          fredMacro: nextFredMacro,
+          deribitOptions: nextDeribitOptions,
+          institutionalDerivatives: nextInstDeriv,
+          modernForecastSuite,
+          macro,
           portfolioSummary: finalSummary,
           derivatives: updatedDerivatives,
           mempool: updatedMempool,
           confluenceResult: confluence,
           backtestResult: updatedBacktest,
           liveCoinMetrics: liveCoinMetricsData,
+          ...(nextQuantMaster ? { quantMaster: nextQuantMaster } : {}),
           isLoadingRealData: false,
         });
         get().fetchOrderbookLiquidity();
+        void fetchEdgeForecastLedger({
+          spotPrice: currentPrice,
+          dvol: updatedDerivatives.dvolIndex || 40.5,
+          confluenceScore: confluence.totalScoreExact,
+        }).then((ledgerRes) => {
+          if (ledgerRes?.entries?.length) {
+            set({
+              edgeForecastLedger: ledgerRes.entries,
+              edgeLedgerVerified: ledgerRes.chainVerified,
+            });
+          }
+        });
       } catch (err) {
         console.error('Failed to load real data', err);
         set({ isLoadingRealData: false });
@@ -724,6 +911,44 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
 
       const summary = computePortfolioSummary(state.transactions, presetData.price);
 
+      // Keep quantMaster & scale-out plan synchronized when user switches Scenario Presets
+      let updatedMaster = state.quantMaster;
+      let updatedScaleOut = state.quantScaleOutPlan;
+      if (state.quantKlines.length > 0) {
+        const realizedPrice =
+          state.liveCoinMetrics?.realizedPrice && state.liveCoinMetrics.realizedPrice > 10000
+            ? state.liveCoinMetrics.realizedPrice
+            : deriveLatestRealizedPrice(state.quantCoinMetrics, 53950);
+        const liveUtxoTmm = (state.liveCoinMetrics as any)?.trueMarketMeanPrice;
+        const scenarioFg = [{
+          value: presetData.fearGreed,
+          value_classification: presetData.fearGreedLabel,
+          timestamp: Math.floor(Date.now() / 1000),
+          timeStr: new Date().toISOString().slice(0, 10),
+        }];
+        updatedMaster = calculateMasterCycleConfluence(
+          presetData.price,
+          state.quantKlines,
+          state.quantWeeklyKlines,
+          state.quantCoinMetrics,
+          scenarioFg,
+          Date.now(),
+          typeof liveUtxoTmm === 'number' && liveUtxoTmm > 10000
+            ? {
+                trueMarketMean: liveUtxoTmm,
+                realizedPrice,
+                avivRatio: Number((presetData.price / liveUtxoTmm).toFixed(2)),
+              }
+            : { realizedPrice }
+        );
+        updatedScaleOut = generateScaleOutPlan(
+          presetData.price,
+          realizedPrice,
+          summary.totalBtc,
+          updatedMaster.trueMarketMean
+        );
+      }
+
       set({
         activeScenario: scenario,
         derivatives: updatedDerivatives,
@@ -731,6 +956,8 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
         mempool: updatedMempool,
         confluenceResult: confluence,
         portfolioSummary: summary,
+        quantMaster: updatedMaster,
+        quantScaleOutPlan: updatedScaleOut,
       });
     },
 
@@ -738,6 +965,8 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
       const state = get();
       if (state.activeScenario !== 'LIVE') return;
       if (isNaN(fundingRate)) return;
+      const prevFr = state.derivatives.fundingRate;
+      const frDelta = Math.abs(fundingRate - prevFr);
       const fundingRateAnnualized = parseFloat((fundingRate * 3 * 365 * 100).toFixed(2));
       const fundingRatePercent = parseFloat((fundingRate * 100).toFixed(4));
       const updatedDerivatives: DerivativesData = {
@@ -756,7 +985,10 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           }
         : null;
       set({ derivatives: updatedDerivatives, realFutures: updatedRealFutures });
-      get().recalculateQuantState();
+      // Throttle heavy 80k-path Monte Carlo recalculation on 1Hz markPrice ticks unless funding rate shifts >= 0.5 bps
+      if (frDelta >= 0.00005) {
+        get().recalculateQuantState();
+      }
     },
 
     addLiquidation: (order) => {
@@ -806,289 +1038,36 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
       get().recalculateQuantState();
     },
 
-    addTransaction: (tx) => {
-      const id = `tx-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-      const newTx: PortfolioTransaction = { ...tx, id };
-      const updatedList = [newTx, ...get().transactions];
-      try {
-        localStorage.setItem(STORAGE_PORTFOLIO_KEY, JSON.stringify(updatedList));
-      } catch {}
-      const spot = useTickerStore.getState().ticker.price;
-      const updatedSummary = computePortfolioSummary(updatedList, spot);
-      set({
-        transactions: updatedList,
-        portfolioSummary: updatedSummary,
-        addTransactionModalOpen: false,
-      });
-    },
-
-    deleteTransaction: (id) => {
-      const updatedList = get().transactions.filter((t) => t.id !== id);
-      try {
-        localStorage.setItem(STORAGE_PORTFOLIO_KEY, JSON.stringify(updatedList));
-      } catch {}
-      const spot = useTickerStore.getState().ticker.price;
-      const updatedSummary = computePortfolioSummary(updatedList, spot);
-      set({ transactions: updatedList, portfolioSummary: updatedSummary });
-    },
-
-    editTransaction: (id, updated) => {
-      const updatedList = get().transactions.map((t) =>
-        t.id === id ? { ...t, ...updated } : t
-      );
-      try {
-        localStorage.setItem(STORAGE_PORTFOLIO_KEY, JSON.stringify(updatedList));
-      } catch {}
-      const spot = useTickerStore.getState().ticker.price;
-      const updatedSummary = computePortfolioSummary(updatedList, spot);
-      set({
-        transactions: updatedList,
-        portfolioSummary: updatedSummary,
-        editingTransaction: null,
-        addTransactionModalOpen: false,
-      });
-    },
-
-    setManualDryPowderUsd: (amount) => set({ manualDryPowderUsd: amount }),
-    setAddTransactionModalOpen: (open) =>
-      set({
-        addTransactionModalOpen: open,
-        editingTransaction: open ? get().editingTransaction : null,
-      }),
-    setEditingTransaction: (tx) =>
-      set({ editingTransaction: tx, addTransactionModalOpen: !!tx }),
-
-    exportPortfolioJson: () => {
-      return JSON.stringify(get().transactions, null, 2);
-    },
-
-    exportPortfolioCsv: () => {
-      const txs = get().transactions;
-      const header =
-        'ID,Date,Type,AmountBTC,PriceUSD,TotalInvestedUSD,FeeUSD,StorageLocation,Notes\r\n';
-      const rows = txs
-        .map(
-          (t) =>
-            `"${t.id}","${t.date}","${t.type}",${t.amountBtc},${t.priceUsd},${(
-              t.amountBtc * t.priceUsd
-            ).toFixed(2)},${t.feeUsd},"${t.storageLocation || 'binance_spot'}","${(
-              t.notes || ''
-            ).replace(/"/g, '""')}"`
-        )
-        .join('\r\n');
-      return header + rows;
-    },
-
-    importPortfolioJson: (jsonStr) => {
-      try {
-        const parsed = JSON.parse(jsonStr);
-        if (Array.isArray(parsed)) {
-          localStorage.setItem(STORAGE_PORTFOLIO_KEY, JSON.stringify(parsed));
-          const spot = useTickerStore.getState().ticker.price;
-          const summary = computePortfolioSummary(parsed, spot);
-          set({ transactions: parsed, portfolioSummary: summary });
-          return true;
-        }
-      } catch {
-        return false;
-      }
-      return false;
-    },
-
-    setBinanceModalOpen: (open) => set({ binanceModalOpen: open }),
-
-    setBinanceApiConfig: (config) => {
-      try {
-        const safeConfig = { apiKey: config.apiKey, apiSecret: '' };
-        localStorage.setItem(STORAGE_BINANCE_KEYS, JSON.stringify(safeConfig));
-      } catch {}
-      set({ binanceApiConfig: config });
-      get().fetchBinancePortfolio();
-    },
-
-    saveVaultWithPin: async (apiKey: string, apiSecret: string, pin: string) => {
-      await saveEncryptedBinanceVault(apiKey, apiSecret, pin);
-      const meta = getEncryptedBinanceVaultMeta();
-      set({
-        vaultMeta: meta,
-        isVaultLocked: false,
-        binanceApiConfig: { apiKey, apiSecret },
-      });
-      await get().fetchBinancePortfolio({ apiKey, apiSecret });
-    },
-
-    unlockVaultWithPin: async (pin: string) => {
-      try {
-        const decrypted = await unlockBinanceVault(pin);
-        set({ binanceApiConfig: decrypted, isVaultLocked: false });
-        const res = await get().fetchBinancePortfolio(decrypted);
-        return { success: res.success, error: res.error };
-      } catch (err: any) {
-        return {
-          success: false,
-          error:
-            err?.message || 'Passphrase không chính xác hoặc giải mã thất bại',
-        };
-      }
-    },
-
-    deleteVault: () => {
-      deleteBinanceVault();
-      set({
-        vaultMeta: { hasVault: false, apiKey: '', createdAt: null },
-        isVaultLocked: false,
-        binancePortfolio: null,
-        binanceApiConfig: { apiKey: '', apiSecret: '' },
-      });
-    },
-
-    fetchBinancePortfolio: async (overrideKeys?: {
-      apiKey?: string;
-      apiSecret?: string;
-      saveToServer?: boolean;
-      useWorkerDefault?: boolean;
-    }) => {
-      set({ isBinanceSyncing: true });
-      try {
-        const useWorkerDefault = overrideKeys?.useWorkerDefault === true;
-        const keys = useWorkerDefault
-          ? { apiKey: '', apiSecret: '' }
-          : overrideKeys || get().binanceApiConfig;
-
-        if (!useWorkerDefault && keys?.apiKey?.trim() && keys?.apiSecret?.trim()) {
-          const currentPrice = useTickerStore.getState().ticker.price || 75900;
-          const p2pRate = useTickerStore.getState().ticker.p2pUsdtVndRate || 25650;
-          const portfolio = await syncBinancePortfolioClientSide(
-            keys.apiKey.trim(),
-            keys.apiSecret.trim(),
-            currentPrice,
-            p2pRate
-          );
-          set({ binancePortfolio: portfolio, isBinanceSyncing: false });
-          return {
-            success: portfolio.connected,
-            portfolio,
-            error: portfolio.authError,
-          };
-        }
-
-        const endpoint =
-          'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/binance/portfolio';
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            useWorkerDefault: true,
-          }),
-        });
-        if (res.ok) {
-          const data: BinancePortfolioSummary = await res.json();
-          set({ binancePortfolio: data, isBinanceSyncing: false });
-          return { success: data.connected, portfolio: data, error: data.authError };
-        } else {
-          set({ isBinanceSyncing: false });
-          return { success: false, error: 'Server returned error ' + res.status };
-        }
-      } catch (err: any) {
-        set({ isBinanceSyncing: false });
-        return { success: false, error: err?.message || 'Network error' };
-      }
-    },
-
-    setDcaBudget: (budget) => {
-      set((state) => ({
-        dcaBudget: budget,
-        backtestParams: { ...state.backtestParams, monthlyBudgetUsd: budget },
-      }));
-      get().recalculateQuantState();
-      get().triggerBacktest();
-    },
-    setDcaCurrency: (currency) => set({ dcaCurrency: currency }),
-    setDcaFrequency: (freq) => set({ dcaFrequency: freq }),
-
-    setBacktestParams: (params) => {
-      set((state) => {
-        const updated = { ...state.backtestParams, ...params };
-        const result = runBacktest(updated, state.candles);
-        return { backtestParams: updated, backtestResult: result };
-      });
-    },
-
-    triggerBacktest: () => {
-      const state = get();
-      const result = runBacktest(state.backtestParams, state.candles);
-      set({ backtestResult: result });
-    },
-
-    setTelegramModalOpen: (open) => set({ telegramModalOpen: open }),
-    setSelfCustodyModalOpen: (open) => set({ selfCustodyModalOpen: open }),
-    setShareCardModalOpen: (open) => set({ shareCardModalOpen: open }),
-    setInstitutionalModalOpen: (open, tab) =>
-      set((s) => ({
-        institutionalModalOpen: open,
-        selectedPlaybookTab: tab || s.selectedPlaybookTab,
-      })),
-    setForecastLedgerModalOpen: (open) => set({ forecastLedgerModalOpen: open }),
-    setSelectedPillarKey: (key) => set({ selectedPillarKey: key }),
-
-    recalculatePortfolioSummary: (spotPrice?: number) => {
-      const price = spotPrice ?? useTickerStore.getState().ticker.price;
-      const summary = computePortfolioSummary(get().transactions, price);
-      set({ portfolioSummary: summary });
-    },
-
-    recalculateQuantState: (customPrice?: number) => {
-      const state = get();
-      const currentPrice = customPrice ?? useTickerStore.getState().ticker.price;
-      const latestPoint =
-        state.realCyclePoints.length > 0
-          ? state.realCyclePoints[state.realCyclePoints.length - 1]
-          : null;
-      const sma200d = latestPoint?.sma200d || 73209;
-      const fairValue = latestPoint?.powerLawFairValue || 88478;
-      const geom200d = latestPoint?.geom200d || 72733;
-      const realFloor200w = latestPoint?.sma200w || 68033;
-      const realizedPrice = state.liveCoinMetrics?.realizedPrice || 53950;
-      const mvrvRatio = parseFloat((currentPrice / realizedPrice).toFixed(3));
-      const mvrvZScore = parseFloat((1.0 + (mvrvRatio - 1.0) * 2.33).toFixed(2));
-      const realMayer = parseFloat((currentPrice / sma200d).toFixed(3));
-      const realAhr999 = parseFloat(
-        ((currentPrice / fairValue) * (currentPrice / geom200d)).toFixed(3)
-      );
-
-      const baseOnChain = calculateOnChainMetrics(currentPrice);
-      const onChain: OnChainData = {
-        ...baseOnChain,
-        powerLawExpValuation: fairValue,
-        ahr999: realAhr999,
-        mayerMultiple: realMayer,
-        mvrvZScore,
-        mvrvRatio,
-        realizedPrice,
-        puellMultiple: latestPoint?.puellMultiple || 0.98,
-      };
-      const baseTechnical = calculateTechnicalMetrics(state.candles, currentPrice);
-      const technical: TechnicalData = {
-        ...baseTechnical,
-        sma200d,
-        distanceTo200WMA: parseFloat(
-          (((currentPrice - realFloor200w) / realFloor200w) * 100).toFixed(1)
-        ),
-      };
-      const weeklyBaseDca = (state.dcaBudget * 0.7) / 4.33;
-      const confluence = computeConfluenceScore(
-        onChain,
-        state.macro,
-        technical,
-        state.derivatives,
-        [],
-        useTickerStore.getState().ticker.change24h,
-        0,
-        state.candles,
-        state.realCyclePoints,
-        weeklyBaseDca
-      );
-      set({ confluenceResult: confluence });
-    },
+    ...createPortfolioAndBinanceActions(set, get),
+    ...createRealtimeQuantActions(set, get),
   };
 });
+
+// Sync OS color-scheme changes ONLY while themePreference is 'system' (never erase explicit pins)
+// and keep theme preference synchronized across tabs via storage events.
+if (typeof window !== 'undefined') {
+  try {
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (mq && typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', (event) => {
+        const state = useQuantTerminalStore.getState();
+        if (state.themePreference === 'system') {
+          const nextResolved: ResolvedTheme = event.matches ? 'dark' : 'light';
+          syncThemeToDom('system', nextResolved);
+          useQuantTerminalStore.setState({ resolvedTheme: nextResolved });
+        }
+      });
+    }
+
+    window.addEventListener('storage', (event) => {
+      if (event.key === THEME_STORAGE_KEY) {
+        const nextPref = readStoredThemePreference();
+        const nextResolved = resolveThemePreference(nextPref);
+        syncThemeToDom(nextPref, nextResolved);
+        useQuantTerminalStore.setState({ themePreference: nextPref, resolvedTheme: nextResolved });
+      } else if (event.key === CURRENCY_STORAGE_KEY) {
+        useQuantTerminalStore.setState({ currency: readStoredCurrency() });
+      }
+    });
+  } catch {}
+}

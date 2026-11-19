@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import {
   GLOBAL_M2_SERIES,
@@ -22,35 +22,119 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
   const locale = useTerminalStore((s) => s.locale);
   const fetchRealData = useTerminalStore((s) => s.fetchRealData);
   const isLoadingRealData = useTerminalStore((s) => s.isLoadingRealData);
+  const fredMacro = useTerminalStore((s) => s.fredMacro);
+  const candles = useTerminalStore((s) => s.candles);
+  const livePrice = useTerminalStore((s) => s.ticker.price);
   const isVi = locale === 'vi';
+  const headingId = useId();
+  const gradientId = useId();
 
-  const [selectedPointIndex, setSelectedPointIndex] = useState<number>(GLOBAL_M2_SERIES.length - 1);
-  const activePoint = GLOBAL_M2_SERIES[selectedPointIndex];
+  const isFredLive =
+    fredMacro?.source === 'fred_live_api' ||
+    fredMacro?.source === 'fed_board_live_ddp' ||
+    fredMacro?.source === 'fred_live_csv';
 
-  // SVG Chart bounds
+  const fredLiveM2Series = useMemo(() => {
+    const hist = fredMacro?.m2History24M || [];
+    if (!isFredLive || hist.length < 13) return [];
+    // Compute genuine 12-month YoY growth from live FRED M2SL monthly history and align monthly BTC close
+    const btcByMonth = new Map<string, number>();
+    for (const c of candles || []) {
+      if (c?.time && Number.isFinite(c.close) && c.close > 0) {
+        btcByMonth.set(c.time.slice(0, 7), Math.round(c.close));
+      }
+    }
+    const pts: Array<{
+      date: string;
+      m2TrillionsUSD: number;
+      m2YoYGrowth: number;
+      btcPrice: number;
+      leadSignal: string;
+    }> = [];
+    let lastKnownBtc = livePrice > 0 ? Math.round(livePrice) : 68500;
+    for (let i = 12; i < hist.length; i++) {
+      const curr = hist[i];
+      const prev12 = hist[i - 12];
+      if (!curr || !prev12 || prev12.value <= 0) continue;
+      const ym = curr.date.slice(0, 7);
+      const yoy = Number((((curr.value - prev12.value) / prev12.value) * 100).toFixed(2));
+      const matchedBtc = btcByMonth.get(ym) ?? lastKnownBtc;
+      lastKnownBtc = matchedBtc;
+      pts.push({
+        date: ym,
+        m2TrillionsUSD: Number((curr.value / 1000).toFixed(2)),
+        m2YoYGrowth: yoy,
+        btcPrice: i === hist.length - 1 && livePrice > 0 ? Math.round(livePrice) : matchedBtc,
+        leadSignal:
+          yoy >= 3
+            ? isVi
+              ? 'US M2 FRED mở rộng tích cực'
+              : 'FRED US M2 expanding positively'
+            : yoy >= 0
+            ? isVi
+              ? 'US M2 tăng chậm / trung tính'
+              : 'FRED US M2 modest expansion'
+            : isVi
+            ? 'US M2 thu hẹp thanh khoản'
+            : 'FRED US M2 contracting',
+      });
+    }
+    return pts;
+  }, [fredMacro?.m2History24M, isFredLive, candles, livePrice, isVi]);
+
+  const [chartSeriesMode, setChartSeriesMode] = useState<'fred_us_live' | 'g4_benchmark'>(
+    'fred_us_live'
+  );
+  const usingLiveFredChart = chartSeriesMode === 'fred_us_live' && fredLiveM2Series.length >= 6;
+
+  const seriesWithLive = useMemo(() => {
+    if (usingLiveFredChart) {
+      return fredLiveM2Series;
+    }
+    const cloned = [...GLOBAL_M2_SERIES];
+    if (cloned.length > 0) {
+      const last = cloned[cloned.length - 1];
+      cloned[cloned.length - 1] = {
+        ...last,
+        btcPrice: livePrice > 0 ? Math.round(livePrice) : last.btcPrice,
+        m2YoYGrowth:
+          fredMacro && fredMacro.source !== 'fallback_model' && Number.isFinite(fredMacro.usM2YoYPct)
+            ? Number(fredMacro.usM2YoYPct.toFixed(1))
+            : last.m2YoYGrowth,
+      };
+    }
+    return cloned;
+  }, [usingLiveFredChart, fredLiveM2Series, livePrice, fredMacro]);
+
+  const [selectedPointIndex, setSelectedPointIndex] = useState<number>(
+    GLOBAL_M2_SERIES.length - 1
+  );
+  const clampedIdx = Math.min(selectedPointIndex, Math.max(0, seriesWithLive.length - 1));
+  const activePoint = seriesWithLive[clampedIdx] || seriesWithLive[seriesWithLive.length - 1];
+
   const svgWidth = 720;
   const svgHeight = 260;
-  const paddingX = 42;
+  const paddingX = 44;
   const paddingTop = 24;
   const paddingBottom = 34;
 
   const chartW = svgWidth - paddingX * 2;
   const chartH = svgHeight - paddingTop - paddingBottom;
 
-  // Max and min for M2 YoY
   const minYoY = -6;
   const maxYoY = 22;
-
-  // Max and min for BTC Price (log-scale feel)
   const minPrice = 5000;
-  const maxPrice = 95000;
+  const peakObservedPrice = Math.max(
+    95000,
+    ...seriesWithLive.map((d) => d.btcPrice || 0)
+  );
+  const maxPrice = Math.ceil((peakObservedPrice * 1.06) / 5000) * 5000;
 
-  const pointsCount = GLOBAL_M2_SERIES.length;
+  const pointsCount = seriesWithLive.length;
   const getX = (idx: number) => paddingX + (idx / Math.max(1, pointsCount - 1)) * chartW;
   const getYoYY = (yoy: number) =>
     paddingTop + chartH - ((yoy - minYoY) / (maxYoY - minYoY)) * chartH;
   const getPriceY = (price: number) => {
-    // Log scale interpolation for price
     const logMin = Math.log10(minPrice);
     const logMax = Math.log10(maxPrice);
     const logVal = Math.log10(price);
@@ -58,213 +142,335 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
     return paddingTop + chartH - ratio * chartH;
   };
 
-  // Build SVG Paths
-  const yoyPoints = GLOBAL_M2_SERIES.map((pt, i) => `${getX(i)},${getYoYY(pt.m2YoYGrowth)}`).join(' ');
-  const pricePoints = GLOBAL_M2_SERIES.map((pt, i) => `${getX(i)},${getPriceY(pt.btcPrice)}`).join(' ');
+  const yoyPoints = seriesWithLive.map((pt, i) => `${getX(i)},${getYoYY(pt.m2YoYGrowth)}`).join(
+    ' '
+  );
+  const pricePoints = seriesWithLive.map((pt, i) => `${getX(i)},${getPriceY(pt.btcPrice)}`).join(
+    ' '
+  );
   const zeroYoYY = getYoYY(0);
 
   return (
     <section
-      aria-label={isVi ? 'Thanh Khoản M2 Toàn Cầu' : 'Global M2 Liquidity Tracker'}
-      className="rounded-2xl bg-white border border-[#EEF0F5] shadow-card p-5 sm:p-6 text-[#111827] font-sans relative overflow-hidden"
+      aria-labelledby={headingId}
+      className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-card p-5 sm:p-6 text-[var(--text-primary)] font-sans relative overflow-hidden"
     >
       {/* Header bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-5 border-b border-[#EEF0F5]">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-purple-50 border border-purple-200 flex items-center justify-center text-[#7C3AED] shrink-0 shadow-xs">
-            <Globe className="w-5 h-5" />
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-5 border-b border-[var(--border-card)]">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-purple-500/12 border border-purple-500/25 flex items-center justify-center text-[#7C3AED] dark:text-[#C4B5FD] shrink-0">
+            <Globe className="w-5 h-5" aria-hidden="true" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-base sm:text-lg font-bold tracking-tight text-[#111827] flex items-center gap-2">
-                <span>{isVi ? 'Thanh Khoản M2 Toàn Cầu & Chu Kỳ BTC' : 'Global M2 Liquidity & BTC Cycle'}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2
+                id={headingId}
+                className="text-base sm:text-lg font-bold tracking-tight text-[var(--text-primary)]"
+              >
+                {isVi
+                  ? 'Thanh khoản M2 toàn cầu & chu kỳ BTC'
+                  : 'Global M2 Liquidity & BTC Cycle'}
               </h2>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-purple-50 text-[#7C3AED] border border-purple-200">
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-purple-500/12 text-[#7C3AED] dark:text-[#C4B5FD] border border-purple-500/25">
                 MacroMicro & FRED Benchmark
               </span>
             </div>
-            <p className="text-xs text-gray-500 font-normal mt-0.5">
+            <p className="text-xs text-[var(--text-muted)] mt-0.5">
               {isVi
-                ? 'Tổng cung tiền M2 (Fed, ECB, PBoC, BoJ) tương quan với chu kỳ Bitcoin (~60-90 ngày độ trễ quan sát, ràng buộc bởi DXY & US10Y)'
-                : 'Aggregated M2 Money Supply of 4 major CBs correlated with Bitcoin (~60–90 day lead, constrained by DXY & Real Yields)'}
+                ? 'Tổng cung tiền M2 (Fed, ECB, PBoC, BoJ) tương quan với chu kỳ Bitcoin (~60–90 ngày độ trễ quan sát).'
+                : 'Aggregated M2 Money Supply of top 4 central banks correlated with Bitcoin (~60–90 day historical lead).'}
             </p>
           </div>
         </div>
 
-        {/* Live Status Pill & Refresh */}
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-          <div className="px-2.5 py-1 rounded-xl bg-amber-50 border border-amber-200 flex items-center gap-1.5 text-[11px] text-amber-800 font-mono">
-            <span>📊</span>
-            <span>{isVi ? 'Dữ Liệu Mẫu / Khảo Sát' : 'Sample Survey Data'}</span>
-            <span className="text-gray-500">(Mốc cuối: {M2_PROVENANCE_TAG.lastUpdated})</span>
+          <div className={`px-2.5 py-1 rounded-xl border flex items-center gap-1.5 text-[11px] font-mono ${
+            isFredLive
+              ? 'bg-emerald-500/12 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+              : 'bg-amber-500/12 border-amber-500/25 text-amber-800 dark:text-amber-300'
+          }`}>
+            <span>{isFredLive ? 'FRED Live:' : (isVi ? 'Khảo sát:' : 'Survey:')}</span>
+            <span>{isFredLive && fredMacro ? fredMacro.usM2Date : M2_PROVENANCE_TAG.lastUpdated}</span>
           </div>
           <button
             type="button"
             onClick={() => fetchRealData()}
             disabled={isLoadingRealData}
-            className="px-3 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-200 text-[#7C3AED] text-xs font-semibold flex items-center gap-1.5 transition-all focus-visible:ring-2 focus-visible:ring-purple-400 focus-visible:outline-none disabled:opacity-50"
-            title={isVi ? 'Cập nhật lại dữ liệu vĩ mô và on-chain' : 'Refresh macro & on-chain data'}
+            className="px-3 py-1.5 rounded-xl bg-purple-500/12 hover:bg-purple-500/20 border border-purple-500/25 text-[#7C3AED] dark:text-[#C4B5FD] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingRealData ? 'animate-spin' : ''}`} />
-            <span>{isVi ? 'Cập Nhật Dữ Liệu M2' : 'Refresh M2'}</span>
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${isLoadingRealData ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            <span>{isVi ? 'Cập nhật M2' : 'Refresh M2'}</span>
           </button>
-          <div className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span className="text-xs font-semibold text-emerald-700">
-              {isVi ? 'Mở Rộng (+1.2% YoY • 108.6T)' : 'Expansion (+1.2% YoY • 108.6T)'}
+          <div className="px-3 py-1.5 rounded-xl bg-emerald-500/12 border border-emerald-500/25 flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+            <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+              {isFredLive && fredMacro
+                ? isVi
+                  ? `US M2 ${(fredMacro.usM2YoYPct >= 0 ? '+' : '')}${fredMacro.usM2YoYPct.toFixed(1)}% YoY • $${(fredMacro.usM2Billions / 1000).toFixed(2)}T`
+                  : `US M2 ${(fredMacro.usM2YoYPct >= 0 ? '+' : '')}${fredMacro.usM2YoYPct.toFixed(1)}% YoY • $${(fredMacro.usM2Billions / 1000).toFixed(2)}T`
+                : isVi
+                  ? 'Mở rộng (+1.2% YoY • 108.6T)'
+                  : 'Expansion (+1.2% YoY • 108.6T)'}
             </span>
           </div>
         </div>
       </div>
 
       {/* Data Provenance Transparency Notice */}
-      <div className="mt-3.5 p-3 rounded-xl bg-amber-50/80 border border-amber-200 flex items-center gap-2.5 text-xs text-amber-900 font-sans">
-        <span className="text-base shrink-0">⚠️</span>
+      <div className={`mt-3.5 p-3 rounded-xl border flex items-start gap-2.5 text-xs text-[var(--text-secondary)] ${
+        isFredLive
+          ? 'bg-emerald-500/10 border-emerald-500/25'
+          : 'bg-amber-500/10 border-amber-500/25'
+      }`}>
+        <Info className={`w-4 h-4 shrink-0 mt-0.5 ${isFredLive ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`} aria-hidden="true" />
         <div className="leading-relaxed">
-          <span className="font-semibold text-amber-800 font-mono">[📊 Dữ Liệu Mẫu / Khảo Sát FRED Benchmark]: </span>
+          <span className={`font-semibold font-mono ${isFredLive ? 'text-emerald-800 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'}`}>
+            {isFredLive && fredMacro
+              ? `[${
+                  fredMacro.source === 'fred_live_api'
+                    ? 'FRED Official API Live'
+                    : fredMacro.source === 'fed_board_live_ddp'
+                    ? 'Federal Reserve Board Official Live (H.6/H.4.1/H.15/H.10)'
+                    : 'FRED Official CSV Live'
+                } • US M2SL ${fredMacro.usM2Date} / WALCL ${fredMacro.fedWalclDate}]: `
+              : `[FRED Benchmark Survey • ${M2_PROVENANCE_TAG.lastUpdated}]: `}
+          </span>
           <span>
-            {isVi
-              ? `Chuỗi M2 toàn cầu hiển thị 25 mốc khảo sát benchmark từ 2020 đến mốc chốt gần nhất ${M2_PROVENANCE_TAG.lastUpdated} ($108.6T USD). Mối quan hệ dẫn dắt chịu ảnh hưởng bởi sức mạnh chỉ số DXY (hiện 104.2) và lợi suất thực US10Y (hiện 1.85%), không phải một quy luật cơ học tuyệt đối.`
-              : `Global M2 series displays 25 benchmark survey points from 2020 through latest point ${M2_PROVENANCE_TAG.lastUpdated} ($108.6T USD). Lead-lag dynamics are constrained by the DXY index (104.2) and US10Y real yields (1.85%), not a deterministic rule.`}
+            {isFredLive && fredMacro
+              ? isVi
+                ? `M2 Hoa Kỳ thực tế $${(fredMacro.usM2Billions / 1000).toFixed(2)}T (${fredMacro.usM2YoYPct >= 0 ? '+' : ''}${fredMacro.usM2YoYPct.toFixed(2)}% YoY, 3M Ann ${fredMacro.usM23mAnnPct >= 0 ? '+' : ''}${fredMacro.usM23mAnnPct.toFixed(1)}%), Bảng CĐKT Fed WALCL $${fredMacro.fedWalclTrillions.toFixed(2)}T (${fredMacro.fedWalcl4wDeltaBillions >= 0 ? '+' : ''}${fredMacro.fedWalcl4wDeltaBillions.toFixed(1)}B/4w), US10Y ${fredMacro.us10yYieldPct.toFixed(2)}%, Broad USD (DTWEXBGS) ${fredMacro.dxyBroadIndex.toFixed(1)} (chỉ số USD giỏ rộng của Fed, khác ICE DXY ~103.9). Biểu đồ bên dưới giữ 25 mốc G4 benchmark.`
+                : `Live US M2SL $${(fredMacro.usM2Billions / 1000).toFixed(2)}T (${fredMacro.usM2YoYPct >= 0 ? '+' : ''}${fredMacro.usM2YoYPct.toFixed(2)}% YoY, 3M Ann ${fredMacro.usM23mAnnPct >= 0 ? '+' : ''}${fredMacro.usM23mAnnPct.toFixed(1)}%), Fed WALCL $${fredMacro.fedWalclTrillions.toFixed(2)}T (${fredMacro.fedWalcl4wDeltaBillions >= 0 ? '+' : ''}${fredMacro.fedWalcl4wDeltaBillions.toFixed(1)}B/4w), US10Y ${fredMacro.us10yYieldPct.toFixed(2)}%, Broad USD (DTWEXBGS) ${fredMacro.dxyBroadIndex.toFixed(1)} (Fed trade-weighted index, distinct from ICE DXY ~103.9). Chart displays 25-pt G4 M2 benchmark history.`
+              : isVi
+                ? 'Chuỗi M2 toàn cầu hiển thị 25 mốc khảo sát benchmark ($108.6T USD). Chưa nhận được xung FRED CSV trực tiếp; đang dùng chuỗi tham chiếu.'
+                : 'Global M2 displays 25 benchmark survey points ($108.6T USD). Live FRED CSV impulse pending; showing benchmark survey telemetry.'}
           </span>
         </div>
       </div>
 
-      {/* 4 High-Level Key Stat Cards */}
+      {/* Live St. Louis Fed (FRED) Telemetry Strip */}
+      {fredMacro && (
+        <div
+          data-testid="fred-live-macro-strip"
+          className="mt-3.5 grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs font-mono"
+        >
+          <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex items-center justify-between gap-2">
+            <span className="text-[11px] font-sans text-[var(--text-muted)]">Fed US M2 (M2SL)</span>
+            <strong className="text-[var(--text-primary)] tabular-nums">
+              ${(fredMacro.usM2Billions / 1000).toFixed(2)}T ({fredMacro.usM2YoYPct >= 0 ? '+' : ''}{fredMacro.usM2YoYPct.toFixed(1)}%)
+            </strong>
+          </div>
+          <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex items-center justify-between gap-2">
+            <span className="text-[11px] font-sans text-[var(--text-muted)]">
+              {fredMacro.fedNetLiquidityTrillions != null ? 'Fed Net Liq (WALCL−TGA−RRP)' : 'Fed WALCL (4W Δ)'}
+            </span>
+            <strong className="text-[var(--text-primary)] tabular-nums">
+              {fredMacro.fedNetLiquidityTrillions != null
+                ? `$${fredMacro.fedNetLiquidityTrillions.toFixed(2)}T (${(fredMacro.fedNetLiquidity4wRocPct ?? 0) >= 0 ? '+' : ''}${(fredMacro.fedNetLiquidity4wRocPct ?? 0).toFixed(1)}% 4W)`
+                : `$${fredMacro.fedWalclTrillions.toFixed(2)}T (${fredMacro.fedWalcl4wDeltaBillions >= 0 ? '+' : ''}${fredMacro.fedWalcl4wDeltaBillions.toFixed(0)}B)`}
+            </strong>
+          </div>
+          <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex items-center justify-between gap-2">
+            <span className="text-[11px] font-sans text-[var(--text-muted)]">US10Y (DGS10)</span>
+            <strong className="text-amber-700 dark:text-amber-300 tabular-nums">
+              {fredMacro.us10yYieldPct.toFixed(2)}%
+            </strong>
+          </div>
+          <div
+            title={isVi ? 'Trade-Weighted Broad USD Index của St. Louis Fed (DTWEXBGS), không phải ICE DXY (~103.9)' : 'St. Louis Fed Trade-Weighted Broad USD Index (DTWEXBGS), distinct from ICE DXY (~103.9)'}
+            className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex items-center justify-between gap-2"
+          >
+            <span className="text-[11px] font-sans text-[var(--text-muted)]">Broad USD (DTWEXBGS)</span>
+            <strong className="text-[#7C3AED] dark:text-[#C4B5FD] tabular-nums">
+              {fredMacro.dxyBroadIndex.toFixed(1)} ({fredMacro.dxy30dChangePct >= 0 ? '+' : ''}{fredMacro.dxy30dChangePct.toFixed(1)}%)
+            </strong>
+          </div>
+        </div>
+      )}
+
+      {/* 4 High-Level Stat Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 my-5">
-        {/* Total M2 */}
-        <div className="p-3.5 rounded-xl bg-[#F4F6F9] hover:bg-white border border-[#EEF0F5] hover:border-purple-300 shadow-xs transition-all">
-          <span className="text-[11px] font-medium text-gray-600 flex items-center gap-1.5">
-            <Layers className="w-3.5 h-3.5 text-[#7C3AED]" />
-            {isVi ? 'Tổng M2 Toàn Cầu' : 'Total Global M2'}
+        <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] space-y-1">
+          <span className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5">
+            <Layers className="w-3.5 h-3.5 text-[#7C3AED] dark:text-[#C4B5FD]" aria-hidden="true" />
+            {isVi ? 'Tổng M2 G4 (Snapshot 11/2026)' : 'G4 Global M2 (Snapshot)'}
           </span>
-          <div className="mt-1 flex items-baseline gap-1.5">
-            <span className="text-xl sm:text-2xl font-bold font-mono tracking-tight text-[#111827] tabular-nums">
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-xl sm:text-2xl font-bold font-mono tracking-tight text-[var(--text-primary)] tabular-nums">
               ${CURRENT_GLOBAL_M2_STATS.totalM2Trillions}T
             </span>
-            <span className="text-xs text-gray-500 font-mono">USD</span>
+            <span className="text-xs text-[var(--text-muted)] font-mono">USD</span>
           </div>
-          <span className="text-[10px] text-[#7C3AED] font-mono font-medium block mt-0.5">
-            ATH Lịch Sử (Fed + PBoC + ECB + BoJ)
+          <span className="text-[10px] text-[#7C3AED] dark:text-[#C4B5FD] font-mono font-medium block">
+            Fed + PBoC + ECB + BoJ
           </span>
         </div>
 
-        {/* YoY Growth */}
-        <div className="p-3.5 rounded-xl bg-[#F4F6F9] hover:bg-white border border-[#EEF0F5] hover:border-emerald-300 shadow-xs transition-all">
-          <span className="text-[11px] font-medium text-gray-600 flex items-center gap-1.5">
-            <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
-            {isVi ? 'Tốc Độ Tăng M2 YoY' : 'M2 YoY Growth'}
+        <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] space-y-1">
+          <span className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5">
+            <TrendingUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            {isVi
+              ? isFredLive
+                ? 'US M2 YoY (FRED Live)'
+                : 'Tốc độ tăng M2 YoY'
+              : isFredLive
+              ? 'US M2 YoY (FRED Live)'
+              : 'M2 YoY Growth'}
           </span>
-          <div className="mt-1 flex items-baseline gap-1.5">
-            <span className="text-xl sm:text-2xl font-bold font-mono tracking-tight text-emerald-700 tabular-nums">
-              +{CURRENT_GLOBAL_M2_STATS.yoyGrowthPct}%
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-xl sm:text-2xl font-bold font-mono tracking-tight text-emerald-700 dark:text-emerald-300 tabular-nums">
+              {(isFredLive && fredMacro ? fredMacro.usM2YoYPct : CURRENT_GLOBAL_M2_STATS.yoyGrowthPct) >= 0 ? '+' : ''}
+              {(isFredLive && fredMacro ? fredMacro.usM2YoYPct : CURRENT_GLOBAL_M2_STATS.yoyGrowthPct).toFixed(1)}%
             </span>
-            <ArrowUpRight className="w-4 h-4 text-emerald-600" />
+            <ArrowUpRight className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
           </div>
-          <span className="text-[10px] text-emerald-800 font-mono font-medium block mt-0.5">
-            {isVi ? 'Bơm thanh khoản dương liên tục' : 'Net positive expansionary wave'}
+          <span className="text-[10px] text-amber-700 dark:text-amber-300 font-mono font-medium block">
+            {isFredLive && fredMacro
+              ? isVi
+                ? `M2SL $${(fredMacro.usM2Billions / 1000).toFixed(2)}T · Cập nhật ${fredMacro.usM2Date}`
+                : `M2SL $${(fredMacro.usM2Billions / 1000).toFixed(2)}T · As of ${fredMacro.usM2Date}`
+              : isVi
+              ? 'Tăng chậm · Bị kiềm tỏa bởi US10Y'
+              : 'Modest · Constrained by US10Y'}
           </span>
         </div>
 
-        {/* Lead Lag Horizon */}
-        <div className="p-3.5 rounded-xl bg-[#F4F6F9] hover:bg-white border border-[#EEF0F5] hover:border-amber-300 shadow-xs transition-all">
-          <span className="text-[11px] font-medium text-gray-600 flex items-center gap-1.5">
-            <Activity className="w-3.5 h-3.5 text-amber-600" />
-            {isVi ? 'Độ Trễ Dẫn Dắt (Lead)' : 'Historical Lead Horizon'}
+        <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] space-y-1">
+          <span className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5">
+            <Activity className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            {isVi ? 'Độ trễ dẫn dắt' : 'Lead Horizon'}
           </span>
-          <div className="mt-1 flex items-baseline gap-1.5">
-            <span className="text-xl sm:text-2xl font-bold font-mono tracking-tight text-amber-800 tabular-nums">
-              ~70-90
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-xl sm:text-2xl font-bold font-mono tracking-tight text-amber-700 dark:text-amber-300 tabular-nums">
+              ~60-90
             </span>
-            <span className="text-xs text-gray-500 font-mono">{isVi ? 'Ngày' : 'Days'}</span>
+            <span className="text-xs text-[var(--text-muted)] font-mono">
+              {isVi ? 'Ngày' : 'Days'}
+            </span>
           </div>
-          <span className="text-[10px] text-amber-800 font-mono font-medium block mt-0.5">
-            {isVi ? 'Tương quan 0.88 với đà tăng BTC' : '0.88 cycle correlation with BTC'}
+          <span className="text-[10px] text-amber-700 dark:text-amber-300 font-mono font-medium block">
+            {isVi ? `Tương quan ${CURRENT_GLOBAL_M2_STATS.leadLagCorrelation} chu kỳ` : `${CURRENT_GLOBAL_M2_STATS.leadLagCorrelation} cycle correlation`}
           </span>
         </div>
 
-        {/* Macro Regime Status */}
-        <div className="p-3.5 rounded-xl bg-[#F4F6F9] hover:bg-white border border-[#EEF0F5] hover:border-purple-300 shadow-xs transition-all">
-          <span className="text-[11px] font-medium text-gray-600 flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-[#7C3AED]" />
-            {isVi ? 'Trạng Thái Vĩ Mô' : 'Macro Regime'}
+        <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] space-y-1">
+          <span className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            {isVi ? 'Trạng thái vĩ mô' : 'Macro Regime'}
           </span>
-          <div className="mt-1 flex items-baseline gap-1.5">
-            <span className="text-base sm:text-lg font-bold font-mono tracking-tight text-purple-700">
-              {isVi ? 'ĐỒNG PHA NỚI LỎNG' : 'GLOBAL EASING'}
-            </span>
+          <div className="text-base sm:text-lg font-bold font-mono tracking-tight text-amber-700 dark:text-amber-300">
+            {isVi ? 'TRUNG TÍNH THẬN TRỌNG' : 'NEUTRAL / CAUTIOUS'}
           </div>
-          <span className="text-[10px] text-purple-800 font-mono font-medium block mt-0.5">
-            {isVi ? 'Giai đoạn siêu thanh khoản' : 'Macro tailwind cycle'}
+          <span className="text-[10px] text-[var(--text-muted)] font-mono font-medium block">
+            {isVi ? `ICE DXY ~${CURRENT_GLOBAL_M2_STATS.macroConstraints.dxyIndex} · US10Y ${fredMacro ? fredMacro.us10yYieldPct.toFixed(2) : CURRENT_GLOBAL_M2_STATS.macroConstraints.us10yRealYield}%` : `ICE DXY ~${CURRENT_GLOBAL_M2_STATS.macroConstraints.dxyIndex} · US10Y ${fredMacro ? fredMacro.us10yYieldPct.toFixed(2) : CURRENT_GLOBAL_M2_STATS.macroConstraints.us10yRealYield}%`}
           </span>
         </div>
       </div>
 
-      {/* Dual Axis Interactive Visual Chart */}
-      <div className="rounded-xl bg-white border border-[#EEF0F5] shadow-xs p-4 sm:p-5 relative">
+      {/* Interactive Dual-Axis SVG Chart */}
+      <div className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 sm:p-5 relative">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
-          <div className="flex items-center gap-3">
-            <span className="text-xs font-semibold uppercase tracking-wider text-[#111827] flex items-center gap-1.5">
-              <Activity className="w-3.5 h-3.5 text-[#7C3AED]" />
-              {isVi ? 'Tương Quan M2 YoY (%) vs Giá BTC ($)' : 'M2 YoY (%) vs BTC Price Correlation'}
-            </span>
-          </div>
-          {/* Legend */}
-          <div className="flex items-center gap-4 text-xs font-mono">
+          <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)] flex items-center gap-1.5">
+            <Activity className="w-3.5 h-3.5 text-[#7C3AED] dark:text-[#C4B5FD]" aria-hidden="true" />
+            {usingLiveFredChart
+              ? isVi
+                ? `US M2SL Live (FRED ${seriesWithLive.length}M) vs Giá BTC ($)`
+                : `Live FRED US M2SL (${seriesWithLive.length}M YoY%) vs BTC ($)`
+              : isVi
+              ? 'Tương quan M2 G4 Benchmark (%) vs Giá BTC ($)'
+              : 'G4 M2 Benchmark YoY (%) vs BTC Price'}
+          </span>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+            {fredLiveM2Series.length >= 6 && (
+              <div className="inline-flex rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-0.5 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChartSeriesMode('fred_us_live');
+                    setSelectedPointIndex(fredLiveM2Series.length - 1);
+                  }}
+                  className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                    usingLiveFredChart
+                      ? 'bg-[#7C3AED] text-white'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  US M2 FRED Live
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChartSeriesMode('g4_benchmark');
+                    setSelectedPointIndex(GLOBAL_M2_SERIES.length - 1);
+                  }}
+                  className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                    !usingLiveFredChart
+                      ? 'bg-[#7C3AED] text-white'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  G4 Benchmark
+                </button>
+              </div>
+            )}
             <div className="flex items-center gap-1.5">
-              <span className="w-3 h-1 bg-[#7C3AED] rounded-full" />
-              <span className="text-gray-700 text-[11px]">{isVi ? 'M2 YoY (%)' : 'M2 YoY (%)'}</span>
+              <span className="w-3 h-1 bg-[#7C3AED] rounded-full" aria-hidden="true" />
+              <span className="text-[var(--text-secondary)] text-[11px]">M2 YoY (%)</span>
             </div>
             <div className="flex items-center gap-1.5">
-              <span className="w-3 h-1 bg-amber-500 rounded-full" />
-              <span className="text-gray-700 text-[11px]">{isVi ? 'Giá BTC ($)' : 'BTC Price ($)'}</span>
+              <span className="w-3 h-1 bg-amber-500 rounded-full" aria-hidden="true" />
+              <span className="text-[var(--text-secondary)] text-[11px]">BTC Price ($)</span>
             </div>
             <div className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500/20 border border-emerald-500/40" />
-              <span className="text-gray-500 text-[10px]">{isVi ? 'Vùng Bơm Tiền (>0%)' : 'Expansion (>0%)'}</span>
+              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500/20 border border-emerald-500/40" aria-hidden="true" />
+              <span className="text-[var(--text-muted)] text-[10px]">
+                {isVi ? 'Bơm tiền (>0%)' : 'Expansion (>0%)'}
+              </span>
             </div>
           </div>
         </div>
 
-        {/* SVG Visualization */}
-        <div className="w-full overflow-x-auto no-scrollbar">
+        <p className="sm:hidden text-[10px] font-mono text-[var(--text-muted)] text-right mb-1.5">
+          ↔ {isVi ? 'Vuốt ngang để xem toàn chuỗi' : 'Swipe horizontally for full series'}
+        </p>
+
+        <div className="w-full overflow-x-auto pb-1">
           <svg
             viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-            className="w-full h-auto min-w-[620px] select-none"
-            aria-label="Biểu đồ tương quan M2 và Bitcoin"
+            className="w-full h-auto min-w-[560px] select-none"
+            aria-label={isVi ? 'Biểu đồ tương quan M2 và Bitcoin' : 'Global M2 vs Bitcoin chart'}
             role="img"
           >
-            {/* Background Expansion Zone (YoY > 0) */}
             <rect
               x={paddingX}
               y={paddingTop}
               width={chartW}
               height={zeroYoYY - paddingTop}
-              fill="rgba(16, 185, 129, 0.05)"
+              fill="rgba(16, 185, 129, 0.06)"
             />
-            {/* Contraction Zone (YoY < 0) */}
             <rect
               x={paddingX}
               y={zeroYoYY}
               width={chartW}
               height={paddingTop + chartH - zeroYoYY}
-              fill="rgba(244, 63, 94, 0.05)"
+              fill="rgba(244, 63, 94, 0.06)"
             />
 
-            {/* Zero Line for YoY */}
             <line
               x1={paddingX}
               y1={zeroYoYY}
               x2={paddingX + chartW}
               y2={zeroYoYY}
-              stroke="#EEF0F5"
+              stroke="var(--border-subtle)"
               strokeDasharray="4 4"
               strokeWidth="1.5"
             />
             <text
               x={paddingX - 6}
               y={zeroYoYY + 3}
-              fill="#64748B"
+              fill="var(--text-muted)"
               fontSize="9"
               textAnchor="end"
               fontFamily="monospace"
@@ -272,7 +478,6 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
               0%
             </text>
 
-            {/* Left Y Axis Labels (YoY %) */}
             <text x={paddingX - 6} y={getYoYY(20) + 3} fill="#7C3AED" fontSize="9" textAnchor="end" fontFamily="monospace">
               +20%
             </text>
@@ -283,7 +488,11 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
               -5%
             </text>
 
-            {/* Right Y Axis Labels (BTC Price) */}
+            {maxPrice >= 115000 && (
+              <text x={paddingX + chartW + 6} y={getPriceY(120000) + 3} fill="#D97706" fontSize="9" textAnchor="start" fontFamily="monospace">
+                $120k
+              </text>
+            )}
             <text x={paddingX + chartW + 6} y={getPriceY(80000) + 3} fill="#D97706" fontSize="9" textAnchor="start" fontFamily="monospace">
               $80k
             </text>
@@ -294,20 +503,19 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
               $10k
             </text>
 
-            {/* Area under M2 YoY curve */}
-            <polygon
-              points={`${paddingX},${zeroYoYY} ${yoyPoints} ${paddingX + chartW},${zeroYoYY}`}
-              fill="url(#m2AreaGradient)"
-              opacity="0.3"
-            />
             <defs>
-              <linearGradient id="m2AreaGradient" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#7C3AED" stopOpacity="0.4" />
+              <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#7C3AED" stopOpacity="0.38" />
                 <stop offset="100%" stopColor="#7C3AED" stopOpacity="0.0" />
               </linearGradient>
             </defs>
 
-            {/* M2 YoY Line */}
+            <polygon
+              points={`${paddingX},${zeroYoYY} ${yoyPoints} ${paddingX + chartW},${zeroYoYY}`}
+              fill={`url(#${gradientId})`}
+              opacity="0.35"
+            />
+
             <polyline
               fill="none"
               stroke="#7C3AED"
@@ -317,7 +525,6 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
               points={yoyPoints}
             />
 
-            {/* BTC Price Line */}
             <polyline
               fill="none"
               stroke="#D97706"
@@ -328,14 +535,25 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
               points={pricePoints}
             />
 
-            {/* Interactive Data Points */}
-            {GLOBAL_M2_SERIES.map((pt, i) => {
+            {seriesWithLive.map((pt, i) => {
               const cx = getX(i);
               const cyYoY = getYoYY(pt.m2YoYGrowth);
               const isSelected = i === selectedPointIndex;
               return (
-                <g key={pt.date} className="cursor-pointer" onClick={() => setSelectedPointIndex(i)}>
-                  {/* Invisible touch target */}
+                <g
+                  key={pt.date}
+                  tabIndex={0}
+                  role="button"
+                  aria-label={`${pt.date}: M2 YoY ${pt.m2YoYGrowth}%, BTC $${pt.btcPrice.toLocaleString()}`}
+                  className="cursor-pointer focus:outline-none"
+                  onClick={() => setSelectedPointIndex(i)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedPointIndex(i);
+                    }
+                  }}
+                >
                   <rect
                     x={cx - 14}
                     y={paddingTop}
@@ -343,7 +561,6 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
                     height={chartH}
                     fill="transparent"
                   />
-                  {/* Indicator Line on select */}
                   {isSelected && (
                     <line
                       x1={cx}
@@ -355,22 +572,19 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
                       strokeDasharray="2 2"
                     />
                   )}
-                  {/* Point */}
                   <circle
                     cx={cx}
                     cy={cyYoY}
                     r={isSelected ? 5.5 : 3}
-                    fill={isSelected ? '#FFFFFF' : '#7C3AED'}
-                    stroke={isSelected ? '#7C3AED' : '#FFFFFF'}
+                    fill={isSelected ? 'var(--bg-surface)' : '#7C3AED'}
+                    stroke={isSelected ? '#7C3AED' : 'var(--bg-surface)'}
                     strokeWidth="2"
-                    className="transition-all duration-150"
                   />
-                  {/* X Axis Date Label */}
                   {(i % 3 === 0 || i === pointsCount - 1) && (
                     <text
                       x={cx}
                       y={svgHeight - 12}
-                      fill="#64748B"
+                      fill="var(--text-muted)"
                       fontSize="9"
                       textAnchor="middle"
                       fontFamily="monospace"
@@ -385,87 +599,107 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
         </div>
 
         {/* Selected Data Point Detail Strip */}
-        <div className="mt-3 pt-3 border-t border-[#EEF0F5] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#F4F6F9] p-3 rounded-xl border border-[#EEF0F5]">
-          <div className="flex items-center gap-3">
-            <div className="px-2.5 py-1 rounded-lg bg-purple-50 border border-purple-200 text-[#7C3AED] font-mono text-xs font-semibold flex items-center gap-1.5">
-              <Calendar className="w-3.5 h-3.5" />
+        <div className="mt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[var(--bg-surface)] p-3 rounded-xl border border-[var(--border-card)]">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="px-2.5 py-1 rounded-lg bg-purple-500/12 border border-purple-500/25 text-[#7C3AED] dark:text-[#C4B5FD] font-mono text-xs font-semibold flex items-center gap-1.5">
+              <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
               {activePoint.date}
             </div>
-            <div className="flex items-center gap-4 text-xs font-mono">
-              <span className="text-gray-700">
-                M2: <strong className="text-[#111827]">${activePoint.m2TrillionsUSD}T</strong>
+            <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums">
+              <span className="text-[var(--text-secondary)]">
+                M2: <strong className="text-[var(--text-primary)]">${activePoint.m2TrillionsUSD}T</strong>
               </span>
-              <span className="text-gray-700">
+              <span className="text-[var(--text-secondary)]">
                 YoY:{' '}
-                <strong className={activePoint.m2YoYGrowth >= 0 ? 'text-emerald-700' : 'text-rose-600'}>
-                  {activePoint.m2YoYGrowth > 0 ? `+${activePoint.m2YoYGrowth}%` : `${activePoint.m2YoYGrowth}%`}
+                <strong
+                  className={
+                    activePoint.m2YoYGrowth >= 0
+                      ? 'text-emerald-700 dark:text-emerald-300'
+                      : 'text-rose-700 dark:text-rose-300'
+                  }
+                >
+                  {activePoint.m2YoYGrowth > 0
+                    ? `+${activePoint.m2YoYGrowth}%`
+                    : `${activePoint.m2YoYGrowth}%`}
                 </strong>
               </span>
-              <span className="text-gray-700">
+              <span className="text-[var(--text-secondary)]">
                 BTC:{' '}
-                <strong className="text-amber-800">${activePoint.btcPrice.toLocaleString()}</strong>
+                <strong className="text-amber-700 dark:text-amber-300">
+                  ${activePoint.btcPrice.toLocaleString()}
+                </strong>
               </span>
             </div>
           </div>
-          <div className="text-xs text-gray-500 italic flex items-center gap-1.5">
-            <Info className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+          <div className="text-xs text-[var(--text-muted)] italic flex items-center gap-1.5">
+            <Info className="w-3.5 h-3.5 text-[#7C3AED] dark:text-[#C4B5FD] shrink-0" aria-hidden="true" />
             <span>{activePoint.leadSignal}</span>
           </div>
         </div>
       </div>
 
-      {/* Major Central Bank Breakdown Grid */}
+      {/* Central Bank Breakdown Grid */}
       <div className="mt-5">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-[#111827] mb-3 flex items-center gap-2">
-          <Building2 className="w-4 h-4 text-[#7C3AED]" />
+        <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)] mb-3 flex items-center gap-2">
+          <Building2 className="w-4 h-4 text-[#7C3AED] dark:text-[#C4B5FD]" aria-hidden="true" />
           <span>
             {isVi
-              ? 'Phân Rã Cung Tiền M2 Toàn Cầu ($108.6T = Top 4 $92.7T + Thế Giới $15.9T)'
-              : 'Global M2 Breakdown ($108.6T = Top 4 $92.7T + Rest of World $15.9T)'}
+              ? 'Phân rã cung tiền M2 toàn cầu ($108.6T)'
+              : 'Global M2 Breakdown ($108.6T Total)'}
           </span>
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-2.5">
           {CURRENT_GLOBAL_M2_STATS.centralBankBreakdown.map((cb) => {
-            const pct = ((cb.m2EqUSDTrillions / CURRENT_GLOBAL_M2_STATS.totalM2Trillions) * 100).toFixed(1);
+            const pct = (
+              (cb.m2EqUSDTrillions / CURRENT_GLOBAL_M2_STATS.totalM2Trillions) *
+              100
+            ).toFixed(1);
             return (
               <div
                 key={cb.bank}
-                className="p-3 rounded-xl bg-[#F4F6F9] border border-[#EEF0F5] hover:border-purple-300 transition-colors shadow-xs"
+                className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-purple-500/35 transition-colors"
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#111827]">{cb.bank}</span>
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-xs font-bold text-[var(--text-primary)]">{cb.bank}</span>
                   <span
-                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
                       cb.trend === 'UP'
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : 'bg-gray-100 text-gray-700 border border-gray-200'
+                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-card)]'
                     }`}
                   >
-                    {cb.trend === 'UP' ? '↗ Nới Lỏng' : '→ Ổn Định'}
+                    {cb.trend === 'UP' ? '↗ Nới lỏng' : '→ Ổn định'}
                   </span>
                 </div>
-                <div className="mt-1.5 font-mono text-sm font-bold text-[#111827] flex items-baseline justify-between">
-                  <span>~${cb.m2EqUSDTrillions}T <span className="text-[10px] text-gray-500 font-normal">USD</span></span>
-                  <span className="text-[10px] text-gray-500 font-mono font-medium">{pct}%</span>
+                <div className="mt-1.5 font-mono text-sm font-bold text-[var(--text-primary)] flex items-baseline justify-between tabular-nums">
+                  <span>
+                    ~${cb.m2EqUSDTrillions}T{' '}
+                    <span className="text-[10px] text-[var(--text-muted)] font-normal">USD</span>
+                  </span>
+                  <span className="text-[10px] text-[var(--text-muted)] font-medium">{pct}%</span>
                 </div>
-                <p className="mt-1 text-[11px] text-gray-500 line-clamp-1">{cb.status}</p>
+                <p className="mt-1 text-[11px] text-[var(--text-muted)] line-clamp-1">
+                  {cb.status}
+                </p>
               </div>
             );
           })}
         </div>
       </div>
 
-      {/* Institutional Insight Quote Box */}
-      <div className="mt-5 p-4 rounded-2xl bg-purple-50/70 border border-purple-200/80 text-xs text-[#111827] leading-relaxed flex items-start gap-3 shadow-xs">
-        <Info className="w-5 h-5 text-[#7C3AED] shrink-0 mt-0.5" />
+      {/* Macro Insight Box */}
+      <div className="mt-5 p-4 rounded-2xl bg-purple-500/10 border border-purple-500/25 text-xs text-[var(--text-primary)] leading-relaxed flex items-start gap-3">
+        <Info className="w-5 h-5 text-[#7C3AED] dark:text-[#C4B5FD] shrink-0 mt-0.5" aria-hidden="true" />
         <div>
-          <strong className="text-[#7C3AED] font-semibold block mb-0.5">
-            {isVi ? 'Quy luật Vĩ mô: Bitcoin là chiếc "Miếng Bọt Biển" thanh khoản lớn nhất hành tinh' : 'Macro Law: Bitcoin as the Ultimate High-Beta Liquidity Sponge'}
-          </strong>
-          <p className="text-gray-700">
+          <strong className="text-[#7C3AED] dark:text-[#C4B5FD] font-semibold block mb-0.5">
             {isVi
-              ? 'Lịch sử 14 năm chứng minh giá Bitcoin không phản ứng với lạm phát giá tiêu dùng (CPI) mà phản ứng cực nhạy với tốc độ tăng trưởng cung tiền M2 của các ngân hàng trung ương. Khi M2 toàn cầu bứt phá ngưỡng 0% YoY và mở rộng mạnh, Bitcoin luôn bước vào các đợt tăng giá parabol sau độ trễ trung bình 60–90 ngày.'
-              : 'Over 14 years of market cycles, Bitcoin responds not to CPI inflation, but directly to global central bank balance sheet expansion. When aggregate Global M2 YoY turns firmly positive, Bitcoin consistently launches its macro expansion waves with a 60–90 day lead-lag horizon.'}
+              ? 'Quy luật vĩ mô: Bitcoin hấp thụ xung lực thanh khoản toàn cầu'
+              : 'Macro Law: Bitcoin as the High-Beta Global Liquidity Sponge'}
+          </strong>
+          <p className="text-[var(--text-secondary)]">
+            {isVi
+              ? 'Qua nhiều chu kỳ, giá Bitcoin phản ứng nhạy nhất với tốc độ tăng trưởng cung tiền M2 toàn cầu và điều kiện tài chính thực. Khi M2 YoY mở rộng mạnh, dòng vốn rủi ro thường theo sau với độ trễ trung bình 60–90 ngày.'
+              : 'Across historical cycles, Bitcoin pricing tracks global central bank liquidity impulses most closely. Sustained positive M2 YoY expansion typically precedes risk-asset repricing with a 60–90 day lag.'}
           </p>
         </div>
       </div>

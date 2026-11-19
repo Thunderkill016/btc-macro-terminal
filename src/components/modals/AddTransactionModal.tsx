@@ -1,6 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useId, useRef } from 'react';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { formatUSD, formatVND } from '../../lib/formatters';
+import { useUnifiedMetrics } from '../../lib/metricsSelector';
+import {
+  resolveSsotVndRate,
+  convertUsdToVndSsot,
+} from '../../domain/quant/portfolioMacroViewModel';
 import {
   X,
   Plus,
@@ -8,11 +13,8 @@ import {
   Calendar,
   DollarSign,
   Coins,
-  ShieldCheck,
   CheckCircle2,
   HardDrive,
-  Layers,
-  Sparkles,
 } from 'lucide-react';
 
 export const AddTransactionModal: React.FC = () => {
@@ -21,21 +23,39 @@ export const AddTransactionModal: React.FC = () => {
   const editingTx = useTerminalStore((s) => s.editingTransaction);
   const addTransaction = useTerminalStore((s) => s.addTransaction);
   const editTransaction = useTerminalStore((s) => s.editTransaction);
-  const livePrice = useTerminalStore((s) => s.ticker.price) || 75925;
-  const p2pRate = useTerminalStore((s) => s.ticker.p2pUsdtVndRate) || 25600;
   const locale = useTerminalStore((s) => s.locale);
+  const metrics = useUnifiedMetrics();
+
   const isVi = locale === 'vi';
+  const livePrice = metrics.livePrice;
+  const p2pRate = resolveSsotVndRate(metrics.p2pRate);
 
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [amountBtc, setAmountBtc] = useState('');
   const [amountUsd, setAmountUsd] = useState('');
   const [priceUsd, setPriceUsd] = useState(livePrice.toString());
-  const [storageLocation, setStorageLocation] = useState<'binance_spot' | 'binance_earn' | 'cold_wallet'>('binance_spot');
+  const [storageLocation, setStorageLocation] = useState<
+    'binance_spot' | 'binance_earn' | 'cold_wallet'
+  >('binance_spot');
   const [feeUsd, setFeeUsd] = useState('');
   const [notes, setNotes] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{
+    btc?: string;
+    price?: string;
+  }>({});
 
-  // Sync state if editing an existing transaction
+  const btcInputRef = useRef<HTMLInputElement | null>(null);
+  const priceInputRef = useRef<HTMLInputElement | null>(null);
+
+  const titleId = useId();
+  const dateId = useId();
+  const priceId = useId();
+  const btcId = useId();
+  const usdId = useId();
+  const feeId = useId();
+  const notesId = useId();
+  const errorSummaryId = useId();
+
   useEffect(() => {
     if (editingTx) {
       setDate(editingTx.date);
@@ -54,7 +74,7 @@ export const AddTransactionModal: React.FC = () => {
       setNotes('');
       setStorageLocation('binance_spot');
     }
-    setError(null);
+    setFieldErrors({});
   }, [editingTx, isOpen, livePrice]);
 
   useEffect(() => {
@@ -72,9 +92,27 @@ export const AddTransactionModal: React.FC = () => {
 
   if (!isOpen) return null;
 
-  // Bidirectional calculations:
+  const validateBtc = (val: string): string | undefined => {
+    const num = parseFloat(val);
+    if (!Number.isFinite(num) || num <= 0) {
+      return isVi ? 'Vui lòng nhập số lượng BTC lớn hơn 0.' : 'Enter a valid BTC amount (> 0).';
+    }
+    return undefined;
+  };
+
+  const validatePrice = (val: string): string | undefined => {
+    const num = parseFloat(val);
+    if (!Number.isFinite(num) || num <= 0) {
+      return isVi ? 'Vui lòng nhập giá khớp USD lớn hơn 0.' : 'Enter a valid USD price (> 0).';
+    }
+    return undefined;
+  };
+
   const handleBtcChange = (val: string) => {
     setAmountBtc(val);
+    if (fieldErrors.btc && !validateBtc(val)) {
+      setFieldErrors((prev) => ({ ...prev, btc: undefined }));
+    }
     const btc = parseFloat(val);
     const pr = parseFloat(priceUsd) || livePrice;
     if (!isNaN(btc) && btc > 0 && pr > 0) {
@@ -89,7 +127,11 @@ export const AddTransactionModal: React.FC = () => {
     const usd = parseFloat(val);
     const pr = parseFloat(priceUsd) || livePrice;
     if (!isNaN(usd) && usd > 0 && pr > 0) {
-      setAmountBtc((usd / pr).toFixed(6));
+      const nextBtc = (usd / pr).toFixed(6);
+      setAmountBtc(nextBtc);
+      if (fieldErrors.btc) {
+        setFieldErrors((prev) => ({ ...prev, btc: undefined }));
+      }
     } else {
       setAmountBtc('');
     }
@@ -97,6 +139,9 @@ export const AddTransactionModal: React.FC = () => {
 
   const handlePriceChange = (val: string) => {
     setPriceUsd(val);
+    if (fieldErrors.price && !validatePrice(val)) {
+      setFieldErrors((prev) => ({ ...prev, price: undefined }));
+    }
     const pr = parseFloat(val);
     const btc = parseFloat(amountBtc);
     if (!isNaN(pr) && pr > 0 && !isNaN(btc) && btc > 0) {
@@ -106,18 +151,23 @@ export const AddTransactionModal: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const btc = parseFloat(amountBtc);
-    const pr = parseFloat(priceUsd);
-    if (isNaN(btc) || btc <= 0) {
-      setError(isVi ? 'Vui lòng nhập số lượng BTC hợp lệ (> 0)' : 'Please enter valid BTC amount');
-      return;
-    }
-    if (isNaN(pr) || pr <= 0) {
-      setError(isVi ? 'Vui lòng nhập giá mua USD hợp lệ (> 0)' : 'Please enter valid price in USD');
+    const btcErr = validateBtc(amountBtc);
+    const priceErr = validatePrice(priceUsd);
+    if (btcErr || priceErr) {
+      setFieldErrors({ btc: btcErr, price: priceErr });
+      if (priceErr) {
+        priceInputRef.current?.focus();
+      } else if (btcErr) {
+        btcInputRef.current?.focus();
+      }
       return;
     }
 
-    const calculatedFee = feeUsd ? parseFloat(feeUsd) : Math.round(btc * pr * 0.001 * 100) / 100;
+    const btc = parseFloat(amountBtc);
+    const pr = parseFloat(priceUsd);
+    const calculatedFee = feeUsd
+      ? parseFloat(feeUsd)
+      : Math.round(btc * pr * 0.001 * 100) / 100;
 
     if (editingTx) {
       editTransaction(editingTx.id, {
@@ -146,231 +196,318 @@ export const AddTransactionModal: React.FC = () => {
   const btcNum = parseFloat(amountBtc) || 0;
   const priceNum = parseFloat(priceUsd) || 0;
   const totalUsd = btcNum * priceNum;
-  const totalVnd = Math.round(totalUsd * p2pRate);
+  const totalVnd = convertUsdToVndSsot(totalUsd, p2pRate);
+
+  const storageOptions: Array<{
+    id: 'binance_spot' | 'binance_earn' | 'cold_wallet';
+    title: string;
+    subtitleVi: string;
+    subtitleEn: string;
+  }> = [
+    {
+      id: 'binance_spot',
+      title: 'Binance Spot',
+      subtitleVi: 'Ví giao ngay sàn',
+      subtitleEn: 'Spot exchange',
+    },
+    {
+      id: 'binance_earn',
+      title: 'Binance Earn',
+      subtitleVi: 'Lãi linh hoạt',
+      subtitleEn: 'Simple Earn Flex',
+    },
+    {
+      id: 'cold_wallet',
+      title: isVi ? 'Ví lạnh (Cold)' : 'Cold Wallet',
+      subtitleVi: 'Ledger / Trezor / Coldcard',
+      subtitleEn: 'Hardware custody',
+    },
+  ];
+
+  const errorMessage = fieldErrors.price || fieldErrors.btc;
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-labelledby="add-tx-title"
+      aria-labelledby={titleId}
       onClick={(e) => {
         if (e.target === e.currentTarget) setIsOpen(false);
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn text-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-sm animate-fadeIn text-xs"
     >
-      <div className="bg-white border border-[#EEF0F5] rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl relative space-y-4">
-        {/* Close Button */}
+      <div className="bg-[var(--bg-surface)] border border-[var(--border-card)] rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl relative space-y-4">
         <button
           type="button"
-          aria-label={isVi ? 'Đóng cửa sổ' : 'Close modal'}
+          aria-label={isVi ? 'Đóng cửa sổ' : 'Close dialog'}
           onClick={() => setIsOpen(false)}
-          className="absolute top-5 right-5 text-gray-400 hover:text-[#111827] p-2 rounded-xl hover:bg-gray-100 transition-colors focus-visible:ring-2 focus-visible:ring-[#7C3AED] focus-visible:outline-none"
+          className="absolute top-5 right-5 text-[var(--text-muted)] hover:text-[var(--text-primary)] p-2 rounded-xl hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
         >
-          <X className="w-5 h-5" />
+          <X className="w-5 h-5" aria-hidden="true" />
         </button>
 
         {/* Header */}
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-purple-50 border border-purple-200 text-[#7C3AED] flex items-center justify-center font-bold shadow-xs">
-            {editingTx ? <Edit3 className="w-5 h-5" /> : <Plus className="w-5 h-5" />}
+        <div className="flex items-center gap-3 pr-8">
+          <div className="w-10 h-10 rounded-2xl bg-purple-500/12 border border-purple-500/25 text-[#7C3AED] dark:text-[#C4B5FD] flex items-center justify-center font-bold shrink-0">
+            {editingTx ? (
+              <Edit3 className="w-5 h-5" aria-hidden="true" />
+            ) : (
+              <Plus className="w-5 h-5" aria-hidden="true" />
+            )}
           </div>
           <div>
-            <h3 id="add-tx-title" className="text-base font-extrabold text-[#111827] tracking-wide flex items-center gap-2">
+            <h2
+              id={titleId}
+              className="text-base font-bold text-[var(--text-primary)] tracking-tight"
+            >
               {editingTx
-                ? isVi ? 'Chỉnh Sửa Lệnh Mua Spot' : 'Edit Spot Buy Order'
-                : isVi ? 'Nhập Lệnh Mua Bitcoin Thật' : 'Add Real Spot Buy Order'}
-            </h3>
-            <span className="text-xs text-gray-500 font-medium">
+                ? isVi
+                  ? 'Chỉnh sửa lệnh mua Spot'
+                  : 'Edit Spot Buy Order'
+                : isVi
+                ? 'Nhập lệnh mua Bitcoin thực tế'
+                : 'Add Spot Buy Order'}
+            </h2>
+            <p className="text-xs text-[var(--text-muted)] font-medium mt-0.5">
               {isVi
-                ? 'Ghi nhận vào sổ cái nội bộ 100% riêng tư (LocalStorage trình duyệt)'
-                : 'Recorded to 100% private local ledger (Browser LocalStorage)'}
-            </span>
+                ? 'Ghi nhận vào sổ cái nội bộ 100% riêng tư trên trình duyệt'
+                : 'Stored locally in your private browser ledger'}
+            </p>
           </div>
         </div>
 
-        {error && (
-          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">
-            {error}
+        {errorMessage && (
+          <div
+            id={errorSummaryId}
+            role="alert"
+            aria-live="polite"
+            className="p-3 rounded-xl bg-rose-500/12 border border-rose-500/25 text-rose-700 dark:text-rose-300 text-xs font-medium"
+          >
+            {errorMessage}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4 font-mono">
+        <form onSubmit={handleSubmit} noValidate aria-labelledby={titleId} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {/* Ngày Mua */}
-            <div className="space-y-1">
-              <label htmlFor="tx-date-input" className="text-[10px] text-gray-500 uppercase font-semibold flex items-center gap-1 cursor-pointer">
-                <Calendar className="w-3 h-3 text-[#7C3AED]" />
-                <span>{isVi ? 'Ngày Mua *' : 'Purchase Date *'}</span>
+            {/* Purchase Date */}
+            <div className="space-y-1.5">
+              <label
+                htmlFor={dateId}
+                className="text-[11px] text-[var(--text-secondary)] font-semibold flex items-center gap-1"
+              >
+                <Calendar className="w-3.5 h-3.5 text-[#7C3AED] dark:text-[#C4B5FD]" aria-hidden="true" />
+                <span>{isVi ? 'Ngày mua' : 'Purchase date'} *</span>
               </label>
               <input
-                id="tx-date-input"
+                id={dateId}
+                name="date"
                 type="date"
                 required
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="w-full bg-[#F4F6F9] border border-[#EEF0F5] rounded-xl p-2.5 text-[#111827] text-xs font-mono focus:bg-white focus:border-[#7C3AED] focus:ring-1 focus:ring-[#7C3AED] outline-none transition-colors"
+                className="w-full min-h-[44px] bg-[var(--bg-elevated)] border border-[var(--border-card)] rounded-xl px-3 py-2 text-[var(--text-primary)] text-sm font-mono focus:outline-none focus:border-[var(--brand-accent)]"
               />
             </div>
 
-            {/* Giá Khớp USD */}
-            <div className="space-y-1">
-              <label htmlFor="tx-price-input" className="text-[10px] text-gray-500 uppercase font-semibold flex items-center gap-1 cursor-pointer">
-                <DollarSign className="w-3 h-3 text-emerald-600" />
-                <span>{isVi ? 'Giá Khớp BTC ($) *' : 'Execution Price ($) *'}</span>
+            {/* Execution Price USD */}
+            <div className="space-y-1.5">
+              <label
+                htmlFor={priceId}
+                className="text-[11px] text-[var(--text-secondary)] font-semibold flex items-center gap-1"
+              >
+                <DollarSign className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                <span>{isVi ? 'Giá khớp BTC (USD)' : 'Execution price (USD)'} *</span>
               </label>
               <input
-                id="tx-price-input"
-                type="number"
-                step="0.01"
+                ref={priceInputRef}
+                id={priceId}
+                name="priceUsd"
+                type="text"
+                inputMode="decimal"
                 required
+                aria-invalid={Boolean(fieldErrors.price)}
+                aria-describedby={fieldErrors.price ? errorSummaryId : undefined}
                 placeholder="75925"
                 value={priceUsd}
                 onChange={(e) => handlePriceChange(e.target.value)}
-                className="w-full bg-[#F4F6F9] border border-[#EEF0F5] rounded-xl p-2.5 text-[#111827] text-xs font-mono font-bold focus:bg-white focus:border-[#7C3AED] focus:ring-1 focus:ring-[#7C3AED] outline-none transition-colors"
+                onBlur={() => {
+                  if (priceUsd.trim().length > 0) {
+                    setFieldErrors((prev) => ({ ...prev, price: validatePrice(priceUsd) }));
+                  }
+                }}
+                className="w-full min-h-[44px] bg-[var(--bg-elevated)] border border-[var(--border-card)] rounded-xl px-3 py-2 text-[var(--text-primary)] text-sm font-mono font-bold focus:outline-none focus:border-[var(--brand-accent)]"
               />
             </div>
 
-            {/* Số Lượng BTC */}
-            <div className="space-y-1">
-              <label htmlFor="tx-btc-input" className="text-[10px] text-gray-500 uppercase font-semibold flex items-center gap-1 cursor-pointer">
-                <Coins className="w-3 h-3 text-amber-600" />
-                <span>{isVi ? 'Số Lượng BTC *' : 'Amount BTC *'}</span>
+            {/* BTC Amount */}
+            <div className="space-y-1.5">
+              <label
+                htmlFor={btcId}
+                className="text-[11px] text-[var(--text-secondary)] font-semibold flex items-center gap-1"
+              >
+                <Coins className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                <span>{isVi ? 'Số lượng BTC' : 'BTC amount'} *</span>
               </label>
               <input
-                id="tx-btc-input"
-                type="number"
-                step="0.00000001"
+                ref={btcInputRef}
+                id={btcId}
+                name="amountBtc"
+                type="text"
+                inputMode="decimal"
                 required
+                aria-invalid={Boolean(fieldErrors.btc)}
+                aria-describedby={fieldErrors.btc ? errorSummaryId : undefined}
                 placeholder="0.025"
                 value={amountBtc}
                 onChange={(e) => handleBtcChange(e.target.value)}
-                className="w-full bg-[#F4F6F9] border border-[#EEF0F5] rounded-xl p-2.5 text-[#111827] text-xs font-mono font-bold focus:bg-white focus:border-[#7C3AED] focus:ring-1 focus:ring-[#7C3AED] outline-none transition-colors"
+                onBlur={() => {
+                  if (amountBtc.trim().length > 0) {
+                    setFieldErrors((prev) => ({ ...prev, btc: validateBtc(amountBtc) }));
+                  }
+                }}
+                className="w-full min-h-[44px] bg-[var(--bg-elevated)] border border-[var(--border-card)] rounded-xl px-3 py-2 text-[var(--text-primary)] text-sm font-mono font-bold focus:outline-none focus:border-[var(--brand-accent)]"
               />
             </div>
 
-            {/* Hoặc Số Tiền USD Đã Mua */}
-            <div className="space-y-1">
-              <label htmlFor="tx-usd-input" className="text-[10px] text-gray-500 uppercase font-semibold flex items-center gap-1 cursor-pointer">
-                <DollarSign className="w-3 h-3 text-gray-400" />
-                <span>{isVi ? 'Hoặc Tổng Tiền (USD)' : 'Or Total Paid (USD)'}</span>
+            {/* Or USD Paid */}
+            <div className="space-y-1.5">
+              <label
+                htmlFor={usdId}
+                className="text-[11px] text-[var(--text-secondary)] font-semibold flex items-center gap-1"
+              >
+                <DollarSign className="w-3.5 h-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                <span>{isVi ? 'Hoặc tổng tiền (USD)' : 'Or total paid (USD)'}</span>
               </label>
               <input
-                id="tx-usd-input"
-                type="number"
-                step="0.01"
+                id={usdId}
+                name="amountUsd"
+                type="text"
+                inputMode="decimal"
                 placeholder="1898.12"
                 value={amountUsd}
                 onChange={(e) => handleUsdChange(e.target.value)}
-                className="w-full bg-[#F4F6F9] border border-[#EEF0F5] rounded-xl p-2.5 text-[#111827] text-xs font-mono focus:bg-white focus:border-[#7C3AED] focus:ring-1 focus:ring-[#7C3AED] outline-none transition-colors"
+                className="w-full min-h-[44px] bg-[var(--bg-elevated)] border border-[var(--border-card)] rounded-xl px-3 py-2 text-[var(--text-primary)] text-sm font-mono focus:outline-none focus:border-[var(--brand-accent)]"
               />
             </div>
           </div>
 
-          {/* Nơi Lưu Trữ (Storage Location) */}
-          <div className="space-y-1.5">
-            <label className="text-[10px] text-gray-500 uppercase font-semibold flex items-center gap-1">
-              <HardDrive className="w-3 h-3 text-[#7C3AED]" />
-              <span>{isVi ? 'Nơi Lưu Trữ BTC *' : 'Storage Location *'}</span>
-            </label>
+          {/* Semantic Storage Location Fieldset */}
+          <fieldset className="space-y-1.5">
+            <legend className="text-[11px] text-[var(--text-secondary)] font-semibold flex items-center gap-1 mb-1">
+              <HardDrive className="w-3.5 h-3.5 text-[#7C3AED] dark:text-[#C4B5FD]" aria-hidden="true" />
+              <span>{isVi ? 'Nơi lưu trữ BTC' : 'Storage custody location'}</span>
+            </legend>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => setStorageLocation('binance_spot')}
-                className={`p-2.5 rounded-xl border text-left transition-all ${
-                  storageLocation === 'binance_spot'
-                    ? 'bg-purple-50 border-purple-300 text-[#7C3AED] shadow-xs'
-                    : 'bg-[#F4F6F9] border-[#EEF0F5] text-gray-600 hover:text-[#111827] hover:bg-gray-100'
-                }`}
-              >
-                <div className="font-bold text-[11px]">Binance Spot</div>
-                <div className="text-[9px] opacity-75 font-sans">{isVi ? 'Ví Giao Ngay Sàn' : 'Spot Exchange'}</div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setStorageLocation('binance_earn')}
-                className={`p-2.5 rounded-xl border text-left transition-all ${
-                  storageLocation === 'binance_earn'
-                    ? 'bg-cyan-50 border-cyan-300 text-cyan-700 shadow-xs'
-                    : 'bg-[#F4F6F9] border-[#EEF0F5] text-gray-600 hover:text-[#111827] hover:bg-gray-100'
-                }`}
-              >
-                <div className="font-bold text-[11px]">Binance Earn</div>
-                <div className="text-[9px] opacity-75 font-sans">{isVi ? 'Lãi Sats Linh Hoạt' : 'Simple Earn Flex'}</div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setStorageLocation('cold_wallet')}
-                className={`p-2.5 rounded-xl border text-left transition-all ${
-                  storageLocation === 'cold_wallet'
-                    ? 'bg-emerald-50 border-emerald-300 text-emerald-700 shadow-xs'
-                    : 'bg-[#F4F6F9] border-[#EEF0F5] text-gray-600 hover:text-[#111827] hover:bg-gray-100'
-                }`}
-              >
-                <div className="font-bold text-[11px]">Ví Lạnh (Cold)</div>
-                <div className="text-[9px] opacity-75 font-sans">{isVi ? 'Ledger / Trezor' : 'Hardware Wallet'}</div>
-              </button>
+              {storageOptions.map((opt) => {
+                const selected = storageLocation === opt.id;
+                return (
+                  <label
+                    key={opt.id}
+                    className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer flex items-start gap-2 min-h-[44px] ${
+                      selected
+                        ? 'bg-purple-500/12 border-[var(--brand-accent)] text-[#7C3AED] dark:text-[#C4B5FD]'
+                        : 'bg-[var(--bg-elevated)] border-[var(--border-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="storageLocation"
+                      value={opt.id}
+                      checked={selected}
+                      onChange={() => setStorageLocation(opt.id)}
+                      className="mt-0.5 accent-[#7C3AED]"
+                    />
+                    <span>
+                      <span className="font-bold text-[11px] block">{opt.title}</span>
+                      <span className="text-[10px] opacity-80 block">
+                        {isVi ? opt.subtitleVi : opt.subtitleEn}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
             </div>
-          </div>
+          </fieldset>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {/* Phí Giao Dịch */}
-            <div className="space-y-1">
-              <label className="text-[10px] text-gray-500 uppercase font-semibold">
-                {isVi ? 'Phí Giao Dịch ($)' : 'Fee ($)'}
+            {/* Fee USD */}
+            <div className="space-y-1.5">
+              <label
+                htmlFor={feeId}
+                className="text-[11px] text-[var(--text-secondary)] font-semibold block"
+              >
+                {isVi ? 'Phí giao dịch (USD)' : 'Trading fee (USD)'}
               </label>
               <input
-                type="number"
-                step="0.01"
+                id={feeId}
+                name="feeUsd"
+                type="text"
+                inputMode="decimal"
                 placeholder={totalUsd > 0 ? (totalUsd * 0.001).toFixed(2) : '0.1%'}
                 value={feeUsd}
                 onChange={(e) => setFeeUsd(e.target.value)}
-                className="w-full bg-[#F4F6F9] border border-[#EEF0F5] rounded-xl p-2.5 text-[#111827] text-xs font-mono focus:bg-white focus:border-[#7C3AED] focus:ring-1 focus:ring-[#7C3AED] outline-none transition-colors"
+                className="w-full min-h-[44px] bg-[var(--bg-elevated)] border border-[var(--border-card)] rounded-xl px-3 py-2 text-[var(--text-primary)] text-sm font-mono focus:outline-none focus:border-[var(--brand-accent)]"
               />
             </div>
 
-            {/* Ghi Chú */}
-            <div className="space-y-1">
-              <label className="text-[10px] text-gray-500 uppercase font-semibold">
-                {isVi ? 'Ghi Chú Chiến Lược' : 'Strategic Notes'}
+            {/* Strategic Notes */}
+            <div className="space-y-1.5">
+              <label
+                htmlFor={notesId}
+                className="text-[11px] text-[var(--text-secondary)] font-semibold block"
+              >
+                {isVi ? 'Ghi chú chiến lược' : 'Strategic notes'}
               </label>
               <input
+                id={notesId}
+                name="notes"
                 type="text"
-                placeholder={isVi ? 'DCA hàng tuần / Bắt đáy F&G 28' : 'Weekly DCA / Dip buy'}
+                placeholder={isVi ? 'DCA hàng tuần' : 'Weekly DCA'}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                className="w-full bg-[#F4F6F9] border border-[#EEF0F5] rounded-xl p-2.5 text-[#111827] text-xs font-mono focus:bg-white focus:border-[#7C3AED] focus:ring-1 focus:ring-[#7C3AED] outline-none transition-colors"
+                className="w-full min-h-[44px] bg-[var(--bg-elevated)] border border-[var(--border-card)] rounded-xl px-3 py-2 text-[var(--text-primary)] text-sm focus:outline-none focus:border-[var(--brand-accent)]"
               />
             </div>
           </div>
 
-          {/* Quick Summary Pill */}
           {totalUsd > 0 && (
-            <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#EEF0F5] flex items-center justify-between text-xs">
-              <span className="text-gray-500 font-sans">{isVi ? 'Quy đổi tổng vốn đầu tư:' : 'Capital Summary:'}</span>
-              <span className="font-bold text-[#111827] tabular-nums">
-                {formatUSD(totalUsd)} <span className="text-emerald-600 font-medium">(≈ {formatVND(totalVnd)})</span>
+            <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[var(--text-muted)]">
+                {isVi ? 'Quy đổi vốn SSOT:' : 'SSOT capital value:'}
+              </span>
+              <span className="font-bold text-[var(--text-primary)] font-mono tabular-nums">
+                {formatUSD(totalUsd)}{' '}
+                <span className="text-emerald-700 dark:text-emerald-300 font-medium">
+                  (≈ {formatVND(totalVnd)})
+                </span>
               </span>
             </div>
           )}
 
-          {/* Form Actions */}
           <div className="flex gap-2.5 pt-2">
             <button
               type="button"
               onClick={() => setIsOpen(false)}
-              className="py-3 px-4 rounded-xl bg-[#F4F6F9] hover:bg-gray-200 border border-[#EEF0F5] text-gray-700 font-bold text-xs transition-colors"
+              className="py-3 px-4 min-h-[44px] rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] text-[var(--text-secondary)] font-bold text-xs transition-colors cursor-pointer"
             >
               {isVi ? 'Hủy' : 'Cancel'}
             </button>
 
             <button
               type="submit"
-              className="flex-1 py-3 px-4 rounded-xl bg-[#7C3AED] hover:bg-purple-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-purple-500/20 transition-all active:scale-[0.98]"
+              data-testid="submit-transaction-btn"
+              className="flex-1 py-3 px-4 min-h-[44px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>{editingTx ? (isVi ? 'Lưu Thay Đổi' : 'Save Changes') : (isVi ? 'Lưu Lệnh Mua Vào Sổ Cái' : 'Record Order to Ledger')}</span>
+              <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+              <span>
+                {editingTx
+                  ? isVi
+                    ? 'Lưu thay đổi'
+                    : 'Save Changes'
+                  : isVi
+                  ? 'Lưu lệnh mua vào sổ cái'
+                  : 'Record Order to Ledger'}
+              </span>
             </button>
           </div>
         </form>

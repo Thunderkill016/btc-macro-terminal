@@ -116,8 +116,9 @@ export async function saveEncryptedBinanceVault(
   const key = await deriveKeyFromPassphrase(passphrase, salt, OWASP_PBKDF2_ITERATIONS);
 
   const encoder = new TextEncoder();
+  const aadBytes = encoder.encode(`v6_passphrase:${apiKey}:${OWASP_PBKDF2_ITERATIONS}`);
   const ciphertextBuffer = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv },
+    { name: 'AES-GCM', iv, additionalData: aadBytes },
     key,
     encoder.encode(apiSecret)
   );
@@ -188,16 +189,30 @@ export async function unlockBinanceVault(
     const salt = new Uint8Array(base64ToBuffer(payload.salt));
     const iv = new Uint8Array(base64ToBuffer(payload.iv));
     const ciphertext = base64ToBuffer(payload.ciphertext);
-    const iterations = payload.iterations || OWASP_PBKDF2_ITERATIONS;
+    const rawIterations = Number(payload.iterations) || OWASP_PBKDF2_ITERATIONS;
+    // Clamp untrusted localStorage iteration count to safe OWASP bounds (prevents downgrade or DoS)
+    const iterations = Math.max(300_000, Math.min(1_000_000, Math.floor(rawIterations)));
 
     const key = await deriveKeyFromPassphrase(passphrase, salt, iterations);
+    const encoder = new TextEncoder();
+    const aadBytes = encoder.encode(`v6_passphrase:${payload.apiKey}:${iterations}`);
 
     try {
-      const decryptedBuffer = await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: iv as any },
-        key,
-        ciphertext
-      );
+      let decryptedBuffer: ArrayBuffer;
+      try {
+        decryptedBuffer = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: iv as any, additionalData: aadBytes },
+          key,
+          ciphertext
+        );
+      } catch {
+        // Backward compatibility for pre-v3.1 vaults stored before AAD binding
+        decryptedBuffer = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: iv as any },
+          key,
+          ciphertext
+        );
+      }
       const decoder = new TextDecoder();
       const apiSecret = decoder.decode(decryptedBuffer);
       return {

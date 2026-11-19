@@ -70,23 +70,23 @@ export const InstitutionalPlaybookModal: React.FC = () => {
       />
 
       {/* Modal Box */}
-      <div className="relative w-full max-w-4xl rounded-3xl bg-white border border-[#EEF0F5] shadow-2xl overflow-hidden flex flex-col max-h-[90vh] z-10">
+      <div className="relative w-full max-w-4xl rounded-3xl bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-card)] shadow-2xl overflow-hidden flex flex-col max-h-[90vh] z-10">
         {/* Modal Header */}
-        <div className="relative p-6 pb-4 border-b border-[#EEF0F5] bg-white flex items-start justify-between gap-4 shrink-0">
+        <div className="relative p-6 pb-4 border-b border-[var(--border-card)] bg-[var(--bg-surface)] flex items-start justify-between gap-4 shrink-0">
           <div className="space-y-1.5">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-[#7C3AED] text-xs font-semibold tracking-wide">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-500/12 border border-purple-500/25 text-[#7C3AED] dark:text-[#C4B5FD] text-xs font-semibold tracking-wide">
               <Sparkles className="w-3.5 h-3.5" />
-              <span>{isVi ? 'TIÊU CHUẨN THỂ CHẾ QUỐC TẾ' : 'INSTITUTIONAL BENCHMARK'}</span>
+              <span>{isVi ? 'CẨM NANG CHU KỲ & ĐỊNH LƯỢNG' : 'CYCLE & QUANT PLAYBOOK'}</span>
             </div>
-            <h2 id="playbook-modal-title" className="text-xl sm:text-2xl font-black text-[#111827] tracking-tight">
+            <h2 id="playbook-modal-title" className="text-xl sm:text-2xl font-black text-[var(--text-primary)] tracking-tight">
               {isVi
-                ? 'Phương Pháp Luận & Nghiên Cứu Tín Hiệu Bitcoin'
-                : 'Bitcoin Signal Methodology & Institutional Research'}
+                ? 'Cẩm Nang Đọc Tín Hiệu & Nguyên Tắc Đầu Tư Bitcoin'
+                : 'Bitcoin Signal Guide & Cycle Investment Playbook'}
             </h2>
-            <p className="text-xs sm:text-sm text-gray-500">
+            <p className="text-xs sm:text-sm text-[var(--text-muted)]">
               {isVi
-                ? 'Học hỏi và kế thừa mô hình toán học từ 4 nền tảng hàng đầu thế giới'
-                : 'Quantitative models adapted from the 4 premier global Bitcoin intelligence platforms'}
+                ? `Cập nhật trực tiếp: Spot ${formatUSD(price, 0)} • 200W Floor ${formatUSD(floorSma200w, 0)} • MVRV ${currentMvrv.toFixed(2)}x • Điểm Chu Kỳ ${Math.round(score)}/100`
+                : `Live Anchor: Spot ${formatUSD(price, 0)} • 200W Floor ${formatUSD(floorSma200w, 0)} • MVRV ${currentMvrv.toFixed(2)}x • Cycle Score ${Math.round(score)}/100`}
             </p>
           </div>
 
@@ -94,14 +94,14 @@ export const InstitutionalPlaybookModal: React.FC = () => {
             type="button"
             aria-label={isVi ? 'Đóng cửa sổ' : 'Close modal'}
             onClick={() => setIsOpen(false)}
-            className="w-9 h-9 rounded-2xl bg-gray-100 hover:bg-gray-200 border border-[#EEF0F5] flex items-center justify-center text-gray-500 hover:text-[#111827] transition-all shrink-0 focus-visible:ring-2 focus-visible:ring-[#7C3AED] focus-visible:outline-none"
+            className="w-9 h-9 rounded-2xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-all shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Tab Navigation */}
-        <div className="px-6 pt-3 pb-2 border-b border-[#EEF0F5] flex items-center gap-2 overflow-x-auto shrink-0 bg-[#F8FAFC]">
+        <div className="px-6 pt-3 pb-2 border-b border-[var(--border-card)] flex items-center gap-2 overflow-x-auto shrink-0 bg-[var(--bg-elevated)]">
           <button
             onClick={() => setIsOpen(true, 'lookintobitcoin')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all whitespace-nowrap ${

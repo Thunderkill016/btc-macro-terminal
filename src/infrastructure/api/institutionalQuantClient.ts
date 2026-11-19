@@ -1,0 +1,442 @@
+import { EDGE_WORKER_BASE } from './edgeQuantClient';
+
+export type FreshnessStatus = 'live' | 'delayed' | 'unavailable' | 'simulated' | 'degraded';
+
+export interface ProviderHealthRow {
+  id: string;
+  name: string;
+  category: string;
+  status: FreshnessStatus;
+  configured: boolean;
+  update_frequency: string;
+  observed_at: string | null;
+  reference_price_usd: number | null;
+  requires_env?: string;
+  note: string;
+}
+
+export interface DataHealthResponse {
+  asset: string;
+  checked_at: string;
+  probe_latency_ms: number;
+  cross_exchange_consistency: {
+    primary_spot_usd: number | null;
+    coinbase_spot_usd: number | null;
+    okx_spot_usd: number | null;
+    deribit_index_usd: number | null;
+    spread_pct: number | null;
+    status: 'pass' | 'warn' | 'fail';
+  };
+  providers: ProviderHealthRow[];
+  recent_events: Array<{
+    id?: number;
+    source_name: string;
+    check_name: string;
+    severity: string;
+    message: string;
+    observed_at: number;
+  }>;
+}
+
+export interface HybridOnchainMetric {
+  key: string;
+  section: 'valuation' | 'profitability' | 'exchange_flow' | 'network' | 'miners' | 'supply';
+  label_vi: string;
+  label_en: string;
+  value: number | null;
+  unit: string;
+  change_30d_pct: number | null;
+  percentile_1y: number | null;
+  source: string;
+  update_frequency: string;
+  freshness_status: FreshnessStatus;
+  is_simulated: boolean;
+  observed_at: string | null;
+  ingested_at: string;
+  available_at: string;
+  requires_env?: string;
+  interpretation_vi: string;
+  interpretation_en: string;
+}
+
+export interface CointimeUtxoPayload {
+  source: 'bgeometrics_cointime_cdn' | 'bgeometrics_cointime_hybrid' | 'd1_cached_cointime' | 'unavailable';
+  fetchedAtUtc: string;
+  trueMarketMeanUtxoUsd: number | null;
+  trueMarketMeanUtxoDate: string | null;
+  trueMarketMeanNowcastUsd: number | null;
+  avivRatio: number | null;
+  sthRealizedPriceUtxoUsd: number | null;
+  sthRealizedPriceDate: string | null;
+  lthRealizedPriceUtxoUsd: number | null;
+  lthRealizedPriceDate: string | null;
+  realizedPriceUtxoUsd?: number | null;
+  realizedPriceDate?: string | null;
+  sthSopr?: number | null;
+  sthSoprDate?: string | null;
+  supplyInProfitPct?: number | null;
+  supplyInProfitDate?: string | null;
+  liveliness: number | null;
+  livelinessDate: string | null;
+  impliedThermoCapBillions: number | null;
+  tmmAgeDays?: number | null;
+  sthAgeDays?: number | null;
+  isT7DelayedAnchor: boolean;
+  methodologyVi: string;
+  methodologyEn: string;
+}
+
+export interface HybridOnchainResponse {
+  asset: string;
+  mode: 'live' | 'simulated';
+  spot_price_usd: number;
+  ingested_at: string;
+  live_count: number;
+  unavailable_count: number;
+  simulated_count: number;
+  onchain_pillar_z: number | null;
+  cointime_utxo?: CointimeUtxoPayload | null;
+  metrics: HybridOnchainMetric[];
+  history: Array<{
+    date: string;
+    mvrv_zscore: number;
+    nupl: number;
+    realized_cap_b: number;
+    active_addresses: number | null;
+    exchange_netflow_btc?: number | null;
+    off_exchange_supply_pct?: number | null;
+    sopr?: number | null;
+  }>;
+}
+
+export interface D1TelemetrySnapshotRow {
+  snapshot_date: string;
+  spot_price_usd: number | null;
+  exchange_netflow_btc: number | null;
+  sopr: number | null;
+  off_exchange_supply_pct: number | null;
+  miner_reserve_btc: number | null;
+  long_liq_24h_usd: number | null;
+  short_liq_24h_usd: number | null;
+  total_liq_24h_usd: number | null;
+  aggregated_oi_usd: number | null;
+  funding_8h_pct: number | null;
+  updated_at?: string;
+}
+
+export interface EdgeHistoricalCandlesResponse {
+  asset: string;
+  source: string;
+  days_requested: number;
+  count: number;
+  candles: Array<{
+    date: string;
+    time: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volumeUsd: number;
+  }>;
+}
+
+export interface LiquidationHeatmapBin {
+  priceLow: number;
+  priceHigh: number;
+  midPrice: number;
+  distancePct: number;
+  longLiqEstUsd: number;
+  shortLiqEstUsd: number;
+  totalLiqEstUsd: number;
+  intensity: number;
+  dominantSide: 'LONG_LIQ' | 'SHORT_LIQ';
+}
+
+export interface LiquidationMagnetSummary {
+  priceUsd: number;
+  priceRangeLabel: string;
+  estLiqUsd: number;
+  distancePct: number;
+}
+
+export interface EstimatedLiquidationHeatmap {
+  model: 'sweep_decayed_leverage_tiers_v1';
+  is_estimated_model: true;
+  candle_source: string;
+  candle_hours: number;
+  spot_price_usd: number;
+  tracked_oi_usd: number;
+  total_long_cluster_usd: number;
+  total_short_cluster_usd: number;
+  top_long_magnet: LiquidationMagnetSummary | null;
+  top_short_magnet: LiquidationMagnetSummary | null;
+  bins: LiquidationHeatmapBin[];
+  methodology_vi: string;
+  methodology_en: string;
+}
+
+export interface InstitutionalDerivativesResponse {
+  asset: string;
+  mode: 'live' | 'simulated';
+  ingested_at: string;
+  spot_price_usd: number;
+  price_change_24h_pct: number;
+  summary: {
+    aggregated_oi_usd: number | null;
+    tracked_venues_count?: number;
+    tracked_venues_names?: string[];
+    oi_coverage_note_vi?: string;
+    oi_coverage_note_en?: string;
+    avg_funding_8h_pct: number;
+    annualized_funding_pct: number;
+    futures_basis_bps: number;
+    long_short_ratio: number | null;
+    derivatives_pillar_z: number;
+  };
+  options_surface: {
+    source: string;
+    freshness_status: FreshnessStatus;
+    dvol_index: number;
+    atm_iv_pct: number;
+    put_call_oi_ratio: number;
+    put_call_25d_skew_pct: number;
+    max_pain_usd: number;
+    total_options_oi_btc: number;
+    total_contracts: number;
+  };
+  liquidations_24h: {
+    freshness_status: FreshnessStatus;
+    is_simulated: boolean;
+    source: string;
+    requires_env?: string;
+    long_liq_24h_usd: number | null;
+    short_liq_24h_usd: number | null;
+    total_liq_24h_usd: number | null;
+    window_hours?: number | null;
+    order_count?: number;
+    is_partial_window?: boolean;
+    window_label?: string;
+    note?: string;
+  };
+  divergence_scanner: {
+    code: string;
+    label_vi: string;
+    label_en: string;
+    detail_vi: string;
+    detail_en: string;
+  };
+  liquidation_heatmap?: EstimatedLiquidationHeatmap | null;
+  exchanges: Array<{
+    exchange: string;
+    status: string;
+    open_interest_usd: number | null;
+    funding_8h_pct: number | null;
+    annualized_funding_pct: number | null;
+    basis_bps: number | null;
+    long_short_ratio: number | null;
+  }>;
+}
+
+export interface SavedResearchReport {
+  id: string;
+  title: string;
+  category: string;
+  author: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  created_at: number;
+  storage?: string;
+}
+
+export interface SavedResearchExperiment {
+  id: string;
+  title: string;
+  experiment_type: string;
+  asset: string;
+  parameters: Record<string, unknown>;
+  summary: Record<string, unknown>;
+  created_at: number;
+  storage?: string;
+}
+
+const LOCAL_REPORTS_KEY = 'btc_terminal_institutional_reports_v1';
+const LOCAL_EXPERIMENTS_KEY = 'btc_terminal_institutional_experiments_v1';
+
+async function fetchJsonTimed<T>(url: string, init?: RequestInit, timeoutMs = 10000): Promise<T | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchInstitutionalDataHealth(): Promise<DataHealthResponse | null> {
+  return fetchJsonTimed<DataHealthResponse>(`${EDGE_WORKER_BASE}/api/v1/system/data-health`);
+}
+
+export async function fetchHybridOnchain(mode: 'live' | 'simulated' = 'live'): Promise<HybridOnchainResponse | null> {
+  return fetchJsonTimed<HybridOnchainResponse>(`${EDGE_WORKER_BASE}/api/v1/onchain/hybrid?mode=${mode}`);
+}
+
+export async function fetchLiveCointimeUtxo(): Promise<CointimeUtxoPayload | null> {
+  return fetchJsonTimed<CointimeUtxoPayload>(`${EDGE_WORKER_BASE}/api/v1/onchain/cointime`, undefined, 6000);
+}
+
+export async function fetchInstitutionalDerivatives(
+  mode: 'live' | 'simulated' = 'live'
+): Promise<InstitutionalDerivativesResponse | null> {
+  return fetchJsonTimed<InstitutionalDerivativesResponse>(
+    `${EDGE_WORKER_BASE}/api/v1/derivatives/institutional?mode=${mode}`
+  );
+}
+
+export interface LiveEtfFlowsResponse {
+  source: 'bitbo_etf_live' | 'bgeometrics_btc_live' | 'unavailable';
+  sourceLabel: string;
+  fetchedAtUtc: string;
+  latestDateIso: string | null;
+  latestDateLabel: string | null;
+  dayNetInflowMillionsUSD: number | null;
+  dayBtcAbsorbed: number | null;
+  absorptionMultiple: number | null;
+  flow7dMillionsUSD: number | null;
+  flow30dMillionsUSD: number | null;
+  perFundLatestMillionsUSD: Record<string, number>;
+  perFund7dMillionsUSD: Record<string, number>;
+  recent20Sessions: Array<{
+    dateIso: string;
+    dateLabel: string;
+    netFlowMillionsUSD: number;
+    btcAbsorbed: number;
+    minerDailySupply: number;
+    perFundMillionsUSD: Record<string, number>;
+  }>;
+}
+
+export async function fetchLiveEtfFlows(): Promise<LiveEtfFlowsResponse | null> {
+  return fetchJsonTimed<LiveEtfFlowsResponse>(`${EDGE_WORKER_BASE}/api/v1/etf/flows`);
+}
+
+export async function fetchTelemetryHistory(): Promise<D1TelemetrySnapshotRow[]> {
+  const res = await fetchJsonTimed<{ snapshots?: D1TelemetrySnapshotRow[] }>(
+    `${EDGE_WORKER_BASE}/api/v1/telemetry/history`
+  );
+  return res?.snapshots || [];
+}
+
+export async function fetchEdgeHistoricalCandles(days = 1095): Promise<EdgeHistoricalCandlesResponse | null> {
+  return fetchJsonTimed<EdgeHistoricalCandlesResponse>(
+    `${EDGE_WORKER_BASE}/api/v1/candles/history?days=${days}`
+  );
+}
+
+function readLocalList<T>(key: string): T[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalList<T>(key: string, items: T[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(items.slice(0, 30)));
+  } catch {}
+}
+
+export async function listInstitutionalReports(): Promise<SavedResearchReport[]> {
+  const res = await fetchJsonTimed<{ reports?: SavedResearchReport[] }>(`${EDGE_WORKER_BASE}/api/v1/reports`);
+  const local = readLocalList<SavedResearchReport>(LOCAL_REPORTS_KEY);
+  if (res?.reports && res.reports.length > 0) {
+    const ids = new Set(res.reports.map((r) => r.id));
+    const merged = [...res.reports, ...local.filter((r) => !ids.has(r.id))];
+    return merged.sort((a, b) => b.created_at - a.created_at).slice(0, 30);
+  }
+  return local;
+}
+
+export async function saveInstitutionalReport(input: {
+  title: string;
+  category: string;
+  author: string;
+  summary: string;
+  payload: Record<string, unknown>;
+}): Promise<SavedResearchReport> {
+  const remote = await fetchJsonTimed<SavedResearchReport>(
+    `${EDGE_WORKER_BASE}/api/v1/reports`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+    6000
+  );
+  const record: SavedResearchReport = remote?.id
+    ? remote
+    : {
+        id: `local-rpt-${Date.now()}`,
+        ...input,
+        created_at: Date.now(),
+        storage: 'local_browser',
+      };
+  const prev = readLocalList<SavedResearchReport>(LOCAL_REPORTS_KEY);
+  writeLocalList(LOCAL_REPORTS_KEY, [record, ...prev.filter((r) => r.id !== record.id)]);
+  return record;
+}
+
+export async function listInstitutionalExperiments(): Promise<SavedResearchExperiment[]> {
+  const res = await fetchJsonTimed<{ experiments?: SavedResearchExperiment[] }>(
+    `${EDGE_WORKER_BASE}/api/v1/experiments`
+  );
+  const local = readLocalList<SavedResearchExperiment>(LOCAL_EXPERIMENTS_KEY);
+  if (res?.experiments && res.experiments.length > 0) {
+    const ids = new Set(res.experiments.map((r) => r.id));
+    return [...res.experiments, ...local.filter((r) => !ids.has(r.id))]
+      .sort((a, b) => b.created_at - a.created_at)
+      .slice(0, 30);
+  }
+  return local;
+}
+
+export async function saveInstitutionalExperiment(input: {
+  title: string;
+  experiment_type: string;
+  asset?: string;
+  parameters: Record<string, unknown>;
+  summary: Record<string, unknown>;
+}): Promise<SavedResearchExperiment> {
+  const remote = await fetchJsonTimed<SavedResearchExperiment>(
+    `${EDGE_WORKER_BASE}/api/v1/experiments`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...input, asset: input.asset || 'BTC/USDT' }),
+    },
+    6000
+  );
+  const record: SavedResearchExperiment = remote?.id
+    ? remote
+    : {
+        id: `local-exp-${Date.now()}`,
+        title: input.title,
+        experiment_type: input.experiment_type,
+        asset: input.asset || 'BTC/USDT',
+        parameters: input.parameters,
+        summary: input.summary,
+        created_at: Date.now(),
+        storage: 'local_browser',
+      };
+  const prev = readLocalList<SavedResearchExperiment>(LOCAL_EXPERIMENTS_KEY);
+  writeLocalList(LOCAL_EXPERIMENTS_KEY, [record, ...prev.filter((r) => r.id !== record.id)]);
+  return record;
+}

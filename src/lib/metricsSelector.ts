@@ -4,11 +4,30 @@
 // Eliminates cross-block contradictions in MVRV, Power Law, Pi Cycle, STH, Hurst.
 // ==============================================================================
 
-import { RealCyclePoint, RealCoinMetricsData, RealFuturesData } from './realDataService';
-import { ConfluenceAccumulationResult, TickerData, DerivativesData, MacroData } from '../types';
+import { useMemo } from 'react';
+import { RealCyclePoint, RealCoinMetricsData, RealFuturesData } from '../infrastructure/api/realDataService';
+import {
+  ConfluenceAccumulationResult,
+  TickerData,
+  DerivativesData,
+  MacroData,
+  LiveDeribitOptionsSnapshot,
+  ModernForecastSuiteResult,
+} from '../types';
 import { useTerminalStore } from '../store/useTerminalStore';
-import { ForecastModelSSOT, buildForecastModelSSOT } from './forecastModelSSOT';
-import { MasterCycleScoreResult } from './quantEngine';
+import { ForecastModelSSOT, buildForecastModelSSOT } from '../domain/quant/forecastModelSSOT';
+import { MasterCycleScoreResult } from '../domain/quant/quantEngine';
+import {
+  buildDefaultInstitutionalInput,
+  computeUnifiedOiZScore,
+  detectMarkovRegime,
+  generateOrnsteinUhlenbeckCone,
+  InstitutionalMarketInput,
+  MarkovRegimeResult,
+  OrnsteinUhlenbeckConeResult,
+} from '../domain/quant/institutionalQuantEngine';
+import { computeAhr999 } from '../domain/quant/cycleModelMath';
+import { VIETNAM_FINANCIAL_BENCHMARKS } from '../data/historicalSeed';
 
 export interface UnifiedTerminalMetrics {
   // Live Market & Pricing
@@ -71,6 +90,10 @@ export interface UnifiedTerminalMetrics {
   forecastModel: ForecastModelSSOT;
   smartDcaAlphaPercent: number;      // Verified 3-year historical backtest alpha (+0.41%)
   trueMarketMeanPrice: number;       // $77,700 Glassnode Cointime Active Investor Cost Basis
+  avivRatio: number;
+  institutionalInput: InstitutionalMarketInput;
+  markovRegime: MarkovRegimeResult;
+  ouCone90d: OrnsteinUhlenbeckConeResult;
 }
 
 export interface MetricSelectorInputs {
@@ -82,7 +105,12 @@ export interface MetricSelectorInputs {
   derivatives?: Partial<DerivativesData>;
   macro?: Partial<MacroData>;
   quantMaster?: MasterCycleScoreResult | null;
+  deribitOptions?: LiveDeribitOptionsSnapshot | null;
+  modernForecastSuite?: ModernForecastSuiteResult | null;
 }
+
+import { SHARED_INSTITUTIONAL_FALLBACKS } from '../domain/quant/sharedCoreMath';
+export { SHARED_INSTITUTIONAL_FALLBACKS };
 
 export function selectUnifiedMetrics(inputs: MetricSelectorInputs): UnifiedTerminalMetrics {
   const {
@@ -94,10 +122,15 @@ export function selectUnifiedMetrics(inputs: MetricSelectorInputs): UnifiedTermi
     derivatives,
     macro,
     quantMaster,
+    deribitOptions,
+    modernForecastSuite,
   } = inputs;
 
   const livePrice = ticker.price && ticker.price > 0 ? ticker.price : 75925;
-  const p2pRate = ticker.p2pUsdtVndRate && ticker.p2pUsdtVndRate > 0 ? ticker.p2pUsdtVndRate : 25850;
+  const p2pRate =
+    ticker.p2pUsdtVndRate && ticker.p2pUsdtVndRate > 0
+      ? ticker.p2pUsdtVndRate
+      : VIETNAM_FINANCIAL_BENCHMARKS.p2pUsdtVndRate;
   const livePriceVnd = Math.round(livePrice * p2pRate);
 
   const latestPoint = realCyclePoints && realCyclePoints.length > 0
@@ -105,39 +138,61 @@ export function selectUnifiedMetrics(inputs: MetricSelectorInputs): UnifiedTermi
     : null;
 
   // Santostasi Power Law valuation (canonical anchor)
-  const powerLawFairValue = latestPoint?.powerLawFairValue ?? 88478;
+  const powerLawFairValue =
+    quantMaster?.powerLawFairValue ??
+    quantMaster?.axes?.ahr999?.expValuation ??
+    latestPoint?.powerLawFairValue ??
+    88478;
   const powerLawBubbleCeiling = Math.round(powerLawFairValue * 2.3); // Exactly $203,500
   const powerLawFloorSupport = Math.round(powerLawFairValue * 0.55);  // ~$48,663
-  const floorSma200w = latestPoint?.sma200w ?? 68033;
+  const floorSma200w =
+    quantMaster?.axes?.ma200w?.sma200w ?? latestPoint?.sma200w ?? 68033;
 
   // Technical Moving Averages & Pi Cycle
   const sma111d = latestPoint?.sma111d ?? 76159;
   const sma350d = latestPoint?.sma350d ?? 75722;
   const sma350d2x = Math.round(sma350d * 2); // $151,444
   const piCycleTop = latestPoint?.piCycleTop ?? sma350d2x;
-  const sma200d = latestPoint?.sma200d ?? 73209;
-  const geom200d = latestPoint?.geom200d ?? 72733;
-  const mayerMultiple = quantMaster?.axes.mayer.rawValue ?? parseFloat((livePrice / sma200d).toFixed(2));
-  const ahr999 = quantMaster?.axes.ahr999.rawValue ?? parseFloat(((livePrice / powerLawFairValue) * (livePrice / geom200d)).toFixed(3));
+  const sma200d = quantMaster?.axes?.mayer?.sma200d ?? latestPoint?.sma200d ?? 73209;
+  const geom200d = quantMaster?.axes?.ahr999?.dca200d ?? latestPoint?.geom200d ?? 72733;
+  const mayerMultiple = sma200d > 0
+    ? parseFloat((livePrice / sma200d).toFixed(2))
+    : (quantMaster?.axes?.mayer?.rawValue ?? 1.04);
+  const modAhrRaw = (livePrice / Math.max(1, geom200d)) * (livePrice / Math.max(1, powerLawFairValue));
+  const ahr999 = parseFloat(modAhrRaw.toFixed(2));
 
-  // On-Chain Cost Basis & MVRV (CoinMetrics SSOT / Live quantMaster)
+  // On-Chain Cost Basis & MVRV (CoinMetrics SSOT / Live price ratio)
   const realizedPrice = liveCoinMetrics?.realizedPrice && liveCoinMetrics.realizedPrice > 0
     ? liveCoinMetrics.realizedPrice
     : 53950;
-  const rawMvrv = quantMaster?.axes.mvrv.rawValue ?? liveCoinMetrics?.mvrv ?? (realizedPrice > 0 ? livePrice / realizedPrice : 1.39);
+  const rawMvrv = realizedPrice > 0
+    ? livePrice / realizedPrice
+    : (quantMaster?.axes?.mvrv?.rawValue ?? liveCoinMetrics?.mvrv ?? 1.39);
   const mvrv = parseFloat(rawMvrv.toFixed(2));
-  const mvrvZScore = quantMaster?.axes.mvrv.zScore ?? (confluenceResult?.radarZScores?.mvrv?.zScore ?? -1.36);
-  const mvrvPercentile = quantMaster?.axes.mvrv.percentile ?? (confluenceResult?.radarZScores?.mvrv?.percentile ?? 8.6);
+  const mvrvZScore = quantMaster?.axes?.mvrv?.zScore ?? (confluenceResult?.radarZScores?.mvrv?.zScore ?? -1.36);
+  const mvrvPercentile = quantMaster?.axes?.mvrv?.percentile ?? (confluenceResult?.radarZScores?.mvrv?.percentile ?? 8.6);
 
-  // Short-Term Holder (STH) Cost Basis: On-Chain UTXO Realized Price Benchmark ($75,700)
-  const sthCostBasis = latestPoint?.sthCostBasis ?? 75700;
-  const sthCostBasisIsEstimate = false;
+  // Short-Term Holder (STH) Cost Basis: prefers live BGeometrics UTXO STH when available, else 155D VWAP proxy
+  const liveUtxoSth = (liveCoinMetrics as any)?.sthRealizedPrice;
+  const sthCostBasis =
+    typeof liveUtxoSth === 'number' && liveUtxoSth > 10000
+      ? liveUtxoSth
+      : (latestPoint?.sthCostBasis ?? 75700);
+  const sthCostBasisIsEstimate = !(typeof liveUtxoSth === 'number' && liveUtxoSth > 10000);
   const sthDiscountPct = parseFloat((((livePrice - sthCostBasis) / sthCostBasis) * 100).toFixed(1));
-  const sthNoticeVi = `Giá vốn On-Chain Short-Term Holder (STH Realized Price: ~$${sthCostBasis.toLocaleString()}) chuẩn Glassnode / CryptoQuant. Chênh lệch giá hiện tại: ${sthDiscountPct >= 0 ? '+' : ''}${sthDiscountPct}%.`;
-  const sthNoticeEn = `On-chain Short-Term Holder (STH Realized Price: ~$${sthCostBasis.toLocaleString()}) Glassnode / CryptoQuant benchmark. Current delta: ${sthDiscountPct >= 0 ? '+' : ''}${sthDiscountPct}%.`;
+  const sthNoticeVi = sthCostBasisIsEstimate
+    ? `Giá vốn ước tính STH (155D VWAP Proxy: ~$${sthCostBasis.toLocaleString()}) tính trực tiếp từ nến Spot 155 ngày gần nhất. Chênh lệch giá hiện tại: ${sthDiscountPct >= 0 ? '+' : ''}${sthDiscountPct}%.`
+    : `Giá vốn STH UTXO thật ($${sthCostBasis.toLocaleString()}, BGeometrics UTXO). Chênh lệch giá hiện tại: ${sthDiscountPct >= 0 ? '+' : ''}${sthDiscountPct}%.`;
+  const sthNoticeEn = sthCostBasisIsEstimate
+    ? `Short-Term Holder Cost Basis Proxy (155D VWAP: ~$${sthCostBasis.toLocaleString()}) computed from trailing 155-day spot candles. Current delta: ${sthDiscountPct >= 0 ? '+' : ''}${sthDiscountPct}%.`
+    : `Verified UTXO Short-Term Holder Cost Basis ($${sthCostBasis.toLocaleString()}, BGeometrics UTXO). Current delta: ${sthDiscountPct >= 0 ? '+' : ''}${sthDiscountPct}%.`;
 
-  // Cointime Economics Active-Investor Cost Basis (Glassnode & ARK Invest Benchmark)
-  const trueMarketMeanPrice = 77700;
+  // Cointime Economics Active-Investor Cost Basis (SSOT: prefers live BGeometrics T-1 UTXO TMM ~$78.3k)
+  const liveUtxoTmm = (liveCoinMetrics as any)?.trueMarketMeanPrice;
+  const trueMarketMeanPrice =
+    (typeof liveUtxoTmm === 'number' && liveUtxoTmm > 10000 ? liveUtxoTmm : null) ??
+    quantMaster?.trueMarketMean ??
+    Math.round(0.72 * (realizedPrice * 1.185) + 0.28 * geom200d);
 
   // Confluence Scoring (Synchronized with quantMaster)
   const confluenceScore = quantMaster ? Math.round(quantMaster.masterScore) : (confluenceResult?.totalScore ?? 71);
@@ -189,6 +244,11 @@ export function selectUnifiedMetrics(inputs: MetricSelectorInputs): UnifiedTermi
   const takerBuyRatio7d = latestPoint?.takerBuyRatio7D ?? 49.83;
   const fearGreedIndex = macro?.fearGreedIndex ?? 28;
 
+  const liveHistVolPct =
+    modernForecastSuite?.calibration?.ewmaVolPct ??
+    modernForecastSuite?.calibration?.garmanKlassVolPct ??
+    48.0;
+
   // Single Source of Truth Calibrated Forecast Model Instance
   const forecastModel = buildForecastModelSSOT({
     currentPrice: livePrice,
@@ -197,14 +257,53 @@ export function selectUnifiedMetrics(inputs: MetricSelectorInputs): UnifiedTermi
     realizedPrice,
     limit1Price: confluenceResult?.kellyTactical?.limit1Price ?? Math.round(livePrice * 0.969),
     limit2Price: confluenceResult?.kellyTactical?.limit2Price ?? Math.round(livePrice * 0.946),
-    dvolIndex: derivatives?.dvolIndex ?? 39.4,
-    historicalAnnualizedVol: 38.0,
+    dvolIndex: deribitOptions?.dvolIndex ?? derivatives?.dvolIndex ?? 45.0,
+    historicalAnnualizedVol: liveHistVolPct,
     skewness: -0.24,
     excessKurtosis: 2.85,
     confluenceScore,
   });
 
   const smartDcaAlphaPercent = 0.41; // Ground truth 3-year verified backtest advantage
+
+  const resolvedTmmPrice =
+    (typeof liveUtxoTmm === 'number' && liveUtxoTmm > 10000 ? liveUtxoTmm : null) ??
+    quantMaster?.trueMarketMean ??
+    confluenceResult?.cointimeEconomics?.trueMarketMeanPrice ??
+    trueMarketMeanPrice;
+  const avivRatio = Number((livePrice / Math.max(1000, resolvedTmmPrice)).toFixed(2));
+  const annualizedVol =
+    (modernForecastSuite?.calibration?.ewmaVolPct ??
+      modernForecastSuite?.calibration?.garmanKlassVolPct ??
+      54) / 100;
+  const impliedVolDvol = (deribitOptions?.dvolIndex ?? derivatives?.dvolIndex ?? 57) / 100;
+  const deribitSkew25d = deribitOptions ? -deribitOptions.putCall25DeltaSkewPct : -1.8;
+  const fundingRateAprPct =
+    derivatives?.fundingRateAnnualized ?? realFutures?.fundingRateAnnualized ?? annualizedFunding;
+  const oiZScore = computeUnifiedOiZScore(
+    derivatives?.aggregatedOiUsd || realFutures?.aggregatedOiUsd,
+    derivatives?.openInterestUsd ?? realFutures?.openInterestUsd,
+    fundingRateAprPct
+  );
+  const institutionalInput = buildDefaultInstitutionalInput({
+    spotPrice: livePrice,
+    realizedPrice,
+    trueMarketMeanPrice: resolvedTmmPrice,
+    powerLawFairValue,
+    sthCostBasis,
+    mvrv,
+    avivRatio,
+    annualizedVol,
+    impliedVolDvol,
+    deribitSkew25d,
+    oiZScore,
+    fundingRateAprPct,
+    m2MomentumYoYPct: macro?.globalM2YoY ?? SHARED_INSTITUTIONAL_FALLBACKS.m2MomentumYoYPct,
+    etfNetFlow7dUsdM: macro?.etfNetInflow7dUsd ?? SHARED_INSTITUTIONAL_FALLBACKS.etfNetFlow7dUsdM,
+    horizonDays: 90,
+  });
+  const markovRegime = detectMarkovRegime(institutionalInput);
+  const ouCone90d = generateOrnsteinUhlenbeckCone(institutionalInput);
 
   return {
     livePrice,
@@ -249,21 +348,51 @@ export function selectUnifiedMetrics(inputs: MetricSelectorInputs): UnifiedTermi
     fearGreedIndex,
     forecastModel,
     smartDcaAlphaPercent,
-    trueMarketMeanPrice,
+    trueMarketMeanPrice: resolvedTmmPrice,
+    avivRatio,
+    institutionalInput,
+    markovRegime,
+    ouCone90d,
   };
 }
 
 export function useUnifiedMetrics(): UnifiedTerminalMetrics {
-  return useTerminalStore((s) =>
-    selectUnifiedMetrics({
-      ticker: s.ticker,
-      realCyclePoints: s.realCyclePoints,
-      liveCoinMetrics: s.liveCoinMetrics,
-      confluenceResult: s.confluenceResult,
-      realFutures: s.realFutures,
-      derivatives: s.derivatives,
-      macro: s.macro,
-      quantMaster: s.quantMaster,
-    })
+  const ticker = useTerminalStore((s) => s.ticker);
+  const realCyclePoints = useTerminalStore((s) => s.realCyclePoints);
+  const liveCoinMetrics = useTerminalStore((s) => s.liveCoinMetrics);
+  const confluenceResult = useTerminalStore((s) => s.confluenceResult);
+  const realFutures = useTerminalStore((s) => s.realFutures);
+  const derivatives = useTerminalStore((s) => s.derivatives);
+  const macro = useTerminalStore((s) => s.macro);
+  const quantMaster = useTerminalStore((s) => s.quantMaster);
+  const deribitOptions = useTerminalStore((s) => s.deribitOptions);
+  const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
+
+  return useMemo(
+    () =>
+      selectUnifiedMetrics({
+        ticker,
+        realCyclePoints,
+        liveCoinMetrics,
+        confluenceResult,
+        realFutures,
+        derivatives,
+        macro,
+        quantMaster,
+        deribitOptions,
+        modernForecastSuite,
+      }),
+    [
+      ticker,
+      realCyclePoints,
+      liveCoinMetrics,
+      confluenceResult,
+      realFutures,
+      derivatives,
+      macro,
+      quantMaster,
+      deribitOptions,
+      modernForecastSuite,
+    ]
   );
 }

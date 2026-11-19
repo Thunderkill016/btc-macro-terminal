@@ -95,11 +95,12 @@ describe('BƯỚC 2 (P1): KIỂM CHỨNG SẠCH & SỔ DỰ BÁO TOÁN HỌC', (
       expect(result.brokenIndex).toBe(3);
     });
 
-    it('verifies historical root entries have OpenTimestamps Bitcoin block confirmation', () => {
+    it('verifies historical entries report honest local hash-chain provenance without fabricated OTS proofs', () => {
       const firstEntry = CANONICAL_FORECAST_LEDGER[0];
-      expect(firstEntry.otsProof.status).toBe('BITCOIN_ANCHORED');
-      expect(firstEntry.otsProof.blockHeight).toBeGreaterThan(870000);
-      expect(firstEntry.otsProof.anchorSource).toContain('OpenTimestamps');
+      expect(firstEntry.otsProof.status).toBe('LOCAL_HASH_CHAIN');
+      expect(firstEntry.otsProof.blockHeight).toBeUndefined();
+      expect(firstEntry.otsProof.txHash).toBeUndefined();
+      expect(firstEntry.otsProof.anchorSource).toContain('Deterministic Reference Chain');
     });
 
     it('verifies public forecast ledger JSON payload conforms strictly to ForecastLedgerEntry schema', () => {

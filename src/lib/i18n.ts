@@ -432,7 +432,7 @@ export const translations = {
     historicalCagrLabel: 'Historical CAGR:',
     liquiditySpreadLabel: 'Physical OTC Spread:',
     benchmarkRateLabel: 'Benchmark Rate:',
-    realReturnLabel: 'Real Return (After 3.8% CPI):',
+    realReturnLabel: 'Cumulative Real (After 3.8%/yr CPI):',
     realReturnSubtext: 'Flat purchasing power preservation',
     btcFrictionNote: 'Net of 0.1% fee & 0.5% P2P spread',
     goldFrictionNote: 'Net of 1.5% physical buy-sell spread',

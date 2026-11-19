@@ -1,0 +1,301 @@
+import { fetchJsonSafe } from './edgeHttpHelpers';
+
+export interface LiveDeribitOptionsSnapshot {
+  dvolIndex: number;
+  totalContracts: number;
+  totalOpenInterestBtc: number;
+  totalOpenInterestUsd: number;
+  callOpenInterestBtc: number;
+  putOpenInterestBtc: number;
+  putCallOiRatio: number;
+  putCallVolRatio: number;
+  maxPainStrikeUsd: number;
+  nearestExpiryLabel?: string;
+  putCall25DeltaSkewPct: number;
+  skewTenorLabel?: string;
+  avgAtmIvPct: number;
+  source: 'deribit_public_v2' | 'fallback_model';
+  fetchedAtUtc: string;
+}
+
+
+interface DeribitBookItem {
+  instrument_name?: string;
+  open_interest?: number;
+  volume?: number;
+  mark_iv?: number;
+  underlying_price?: number;
+}
+
+const DERIBIT_MONTHS: Record<string, number> = {
+  JAN: 0,
+  FEB: 1,
+  MAR: 2,
+  APR: 3,
+  MAY: 4,
+  JUN: 5,
+  JUL: 6,
+  AUG: 7,
+  SEP: 8,
+  OCT: 9,
+  NOV: 10,
+  DEC: 11,
+};
+
+/**
+ * Parses Deribit expiry code (e.g., `27NOV26` or `5DEC26`) into UTC epoch ms (08:00 UTC settlement).
+ */
+export function parseDeribitExpiryMs(expiryCode: string): number | null {
+  const m = /^(\d{1,2})([A-Z]{3})(\d{2})$/i.exec((expiryCode || '').trim());
+  if (!m) return null;
+  const day = Number(m[1]);
+  const month = DERIBIT_MONTHS[m[2].toUpperCase()];
+  const year = 2000 + Number(m[3]);
+  if (!Number.isFinite(day) || month === undefined || !Number.isFinite(year)) return null;
+  return Date.UTC(year, month, day, 8, 0, 0);
+}
+
+/**
+ * Computes institutional BTC options metrics directly from Deribit public v2 option book:
+ * - Constant-Maturity 30D 25-Delta Skew (filtering 20..45 DTE contracts with Black-76 sqrt(T) delta moneyness)
+ * - Nearest-Major-Expiry Max Pain (never mixing 0DTE with 1-year maturities)
+ */
+export function parseDeribitOptionBooks(
+  books: DeribitBookItem[],
+  spotPriceFallback: number,
+  dvolIndex: number,
+  nowMs = Date.now()
+): Omit<LiveDeribitOptionsSnapshot, 'source' | 'fetchedAtUtc'> {
+  if (!Array.isArray(books) || books.length === 0) {
+    return {
+      dvolIndex,
+      totalContracts: 0,
+      totalOpenInterestBtc: 0,
+      totalOpenInterestUsd: 0,
+      callOpenInterestBtc: 0,
+      putOpenInterestBtc: 0,
+      putCallOiRatio: 0.62,
+      putCallVolRatio: 0.68,
+      maxPainStrikeUsd: Math.round(spotPriceFallback / 1000) * 1000,
+      nearestExpiryLabel: 'N/A',
+      putCall25DeltaSkewPct: 2.1,
+      skewTenorLabel: '30D_CM_25D',
+      avgAtmIvPct: dvolIndex,
+    };
+  }
+
+  let callOi = 0;
+  let putOi = 0;
+  let callVol = 0;
+  let putVol = 0;
+  let underlyingSum = 0;
+  let underlyingCount = 0;
+
+  const globalStrikeMap = new Map<number, { callOi: number; putOi: number }>();
+  const expiryGroups = new Map<
+    string,
+    {
+      dteDays: number;
+      totalOi: number;
+      strikes: Map<number, { callOi: number; putOi: number }>;
+    }
+  >();
+
+  interface ParsedContract {
+    expiryCode: string;
+    dteDays: number | null;
+    strike: number;
+    optionType: 'C' | 'P';
+    oi: number;
+    markIv: number;
+  }
+  const parsedContracts: ParsedContract[] = [];
+
+  for (const item of books) {
+    const name = item.instrument_name || '';
+    const parts = name.split('-');
+    if (parts.length < 4) continue;
+    const expiryCode = parts[1].toUpperCase();
+    const strike = Number(parts[2]);
+    const optionType = parts[3];
+    if (!Number.isFinite(strike) || (optionType !== 'C' && optionType !== 'P')) continue;
+
+    const oi = Number(item.open_interest) || 0;
+    const vol = Number(item.volume) || 0;
+    const markIv = Number(item.mark_iv) || 0;
+    const uPrice = Number(item.underlying_price) || 0;
+    const expMs = parseDeribitExpiryMs(expiryCode);
+    const dteDays = expMs !== null ? (expMs - nowMs) / 86400_000 : null;
+
+    if (uPrice > 1000) {
+      underlyingSum += uPrice;
+      underlyingCount++;
+    }
+
+    const bucket = globalStrikeMap.get(strike) || { callOi: 0, putOi: 0 };
+    if (optionType === 'C') {
+      callOi += oi;
+      callVol += vol;
+      bucket.callOi += oi;
+    } else {
+      putOi += oi;
+      putVol += vol;
+      bucket.putOi += oi;
+    }
+    globalStrikeMap.set(strike, bucket);
+
+    if (dteDays !== null && dteDays >= 0.25) {
+      let grp = expiryGroups.get(expiryCode);
+      if (!grp) {
+        grp = { dteDays, totalOi: 0, strikes: new Map() };
+        expiryGroups.set(expiryCode, grp);
+      }
+      grp.totalOi += oi;
+      const eb = grp.strikes.get(strike) || { callOi: 0, putOi: 0 };
+      if (optionType === 'C') eb.callOi += oi;
+      else eb.putOi += oi;
+      grp.strikes.set(strike, eb);
+    }
+
+    if (markIv > 5 && markIv < 250 && oi >= 1) {
+      parsedContracts.push({ expiryCode, dteDays, strike, optionType, oi, markIv });
+    }
+  }
+
+  const refSpot = underlyingCount > 0 ? underlyingSum / underlyingCount : spotPriceFallback;
+
+  // 1. Constant-Maturity 30D 25-Delta Skew & 30D ATM IV (prefer 20..45 DTE, fallback 10..75 DTE, then all)
+  const sigmaAnn = Math.max(0.25, Math.min(1.5, dvolIndex / 100));
+  const computeSkewForBand = (minDte: number, maxDte: number) => {
+    const putIvs: number[] = [];
+    const callIvs: number[] = [];
+    const atmIvs: number[] = [];
+    for (const c of parsedContracts) {
+      if (c.dteDays === null || c.dteDays < minDte || c.dteDays > maxDte) continue;
+      const tYears = Math.max(1 / 365, c.dteDays / 365);
+      // Black-76 log-moneyness Z = ln(K / F) / (sigma * sqrt(T)); 25-delta corresponds to |Z| ~ 0.6745
+      const zMoneyness = Math.log(c.strike / Math.max(1000, refSpot)) / (sigmaAnn * Math.sqrt(tYears));
+      if (Math.abs(zMoneyness) <= 0.22) {
+        atmIvs.push(c.markIv);
+      } else if (c.optionType === 'P' && zMoneyness >= -1.05 && zMoneyness <= -0.35) {
+        putIvs.push(c.markIv);
+      } else if (c.optionType === 'C' && zMoneyness >= 0.35 && zMoneyness <= 1.05) {
+        callIvs.push(c.markIv);
+      }
+    }
+    return { putIvs, callIvs, atmIvs };
+  };
+
+  let skewBand = computeSkewForBand(20, 45);
+  let skewTenorLabel = '30D_CM_25D';
+  if (skewBand.putIvs.length === 0 || skewBand.callIvs.length === 0) {
+    skewBand = computeSkewForBand(10, 75);
+    skewTenorLabel = '10_75D_CM_25D';
+  }
+  if (skewBand.putIvs.length === 0 || skewBand.callIvs.length === 0) {
+    // Fallback for synthetic/test option books without real future expiry timestamps
+    const putIvs: number[] = [];
+    const callIvs: number[] = [];
+    const atmIvs: number[] = [];
+    for (const c of parsedContracts) {
+      const m = c.strike / Math.max(1000, refSpot);
+      if (m >= 0.96 && m <= 1.04) atmIvs.push(c.markIv);
+      else if (c.optionType === 'P' && m >= 0.82 && m < 0.96) putIvs.push(c.markIv);
+      else if (c.optionType === 'C' && m > 1.04 && m <= 1.18) callIvs.push(c.markIv);
+    }
+    skewBand = { putIvs, callIvs, atmIvs };
+    skewTenorLabel = 'ALL_EXPIRY_FALLBACK';
+  }
+
+  // 2. Nearest-Major-Expiry Max Pain (choose nearest settlement >= 2 DTE with highest OI within 45 days; fallback to global)
+  const majorExpiries = Array.from(expiryGroups.entries())
+    .filter(([, g]) => g.dteDays >= 2 && g.dteDays <= 45 && g.totalOi > 0)
+    .sort((a, b) => b[1].totalOi - a[1].totalOi);
+  const nearestAnyExpiry = Array.from(expiryGroups.entries())
+    .filter(([, g]) => g.totalOi > 0)
+    .sort((a, b) => a[1].dteDays - b[1].dteDays);
+
+  const selectedExpiry = majorExpiries[0] ?? nearestAnyExpiry[0] ?? null;
+  const maxPainStrikeMap = selectedExpiry ? selectedExpiry[1].strikes : globalStrikeMap;
+  const nearestExpiryLabel = selectedExpiry ? selectedExpiry[0] : 'ALL_EXPIRIES';
+
+  const candidateStrikes = Array.from(maxPainStrikeMap.entries())
+    .sort((a, b) => b[1].callOi + b[1].putOi - (a[1].callOi + a[1].putOi))
+    .slice(0, 60)
+    .map(([strike]) => strike);
+
+  let maxPainStrikeUsd = Math.round(refSpot / 1000) * 1000;
+  let minPayout = Number.POSITIVE_INFINITY;
+
+  for (const candidate of candidateStrikes) {
+    let payout = 0;
+    for (const [k, { callOi: cOi, putOi: pOi }] of maxPainStrikeMap.entries()) {
+      if (candidate > k) payout += cOi * (candidate - k);
+      if (candidate < k) payout += pOi * (k - candidate);
+    }
+    if (payout < minPayout) {
+      minPayout = payout;
+      maxPainStrikeUsd = candidate;
+    }
+  }
+
+  const avg = (arr: number[], fb: number) =>
+    arr.length > 0 ? arr.reduce((s, v) => s + v, 0) / arr.length : fb;
+
+  const avgOtmPutIv = avg(skewBand.putIvs, dvolIndex + 2);
+  const avgOtmCallIv = avg(skewBand.callIvs, dvolIndex);
+  const totalOpenInterestBtc = Number((callOi + putOi).toFixed(1));
+
+  return {
+    dvolIndex: Number(dvolIndex.toFixed(2)),
+    totalContracts: books.length,
+    totalOpenInterestBtc,
+    totalOpenInterestUsd: Math.round(totalOpenInterestBtc * refSpot),
+    callOpenInterestBtc: Number(callOi.toFixed(1)),
+    putOpenInterestBtc: Number(putOi.toFixed(1)),
+    putCallOiRatio: callOi > 0 ? Number((putOi / callOi).toFixed(3)) : 0.62,
+    putCallVolRatio: callVol > 0 ? Number((putVol / callVol).toFixed(3)) : 0.68,
+    maxPainStrikeUsd,
+    nearestExpiryLabel,
+    putCall25DeltaSkewPct: Number((avgOtmPutIv - avgOtmCallIv).toFixed(2)),
+    skewTenorLabel,
+    avgAtmIvPct: Number(avg(skewBand.atmIvs, dvolIndex).toFixed(2)),
+  };
+}
+
+
+export async function fetchLiveDeribitOptionsSurface(
+  spotPriceFallback = 75900
+): Promise<LiveDeribitOptionsSnapshot> {
+  const endTs = Date.now();
+  const startTs = endTs - 24 * 60 * 60 * 1000;
+  const [booksRes, dvolRes] = await Promise.all([
+    fetchJsonSafe<{ result?: DeribitBookItem[] }>(
+      'https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option',
+      6000
+    ),
+    fetchJsonSafe<{ result?: { data?: number[][] } }>(
+      `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&start_timestamp=${startTs}&end_timestamp=${endTs}&resolution=3600`,
+      5000
+    ),
+  ]);
+
+  let dvolIndex = 40.5;
+  const dvolData = dvolRes?.result?.data;
+  if (Array.isArray(dvolData) && dvolData.length > 0) {
+    const close = Number(dvolData[dvolData.length - 1]?.[4]);
+    if (Number.isFinite(close) && close > 5 && close < 200) {
+      dvolIndex = close;
+    }
+  }
+
+  const books = booksRes?.result || [];
+  const parsed = parseDeribitOptionBooks(books, spotPriceFallback, dvolIndex);
+
+  return {
+    ...parsed,
+    source: books.length > 0 ? 'deribit_public_v2' : 'fallback_model',
+    fetchedAtUtc: new Date().toISOString(),
+  };
+}
+

@@ -1,23 +1,24 @@
 import { MacroData } from '../types';
+import { CANONICAL_P2P_FX_BENCHMARKS } from '../domain/quant/sharedCoreMath';
 export {
   BITCOIN_GENESIS_EPOCH,
   getDaysSinceGenesis,
   calculatePowerLawAtDate,
   getMonotonic200WMA,
-} from '../lib/cycleModelMath';
+} from '../domain/quant/cycleModelMath';
 
 /**
  * Realistic Macro & Liquidity seed data
  */
 export const SEED_MACRO_DATA: MacroData = {
-  dxy: 104.1,
-  dxyChange30d: -0.9,
-  us10y: 4.36,
-  us10yChange30d: -0.12,
-  globalM2YoY: 5.6, // Percentage expansion
-  etfNetInflow7dUsd: 1420.5, // +$1.42B net inflow
-  fearGreedIndex: 28, // Fear / Accumulation zone
-  fearGreedLabel: 'Fear',
+  dxy: 103.9,
+  dxyChange30d: 0.8,
+  us10y: 5.08,
+  us10yChange30d: 0.24,
+  globalM2YoY: 1.2, // Percentage expansion (synchronized with CURRENT_GLOBAL_M2_STATS)
+  etfNetInflow7dUsd: -1180.4, // -$1.18B 7D net outflow (-$2.35B 30D November 2026 Farside benchmark)
+  fearGreedIndex: 12, // Extreme Fear (Nov 17-19, 2026 benchmark)
+  fearGreedLabel: 'Extreme Fear',
   btcGoldRatio: 18.3,
   btcGoldSma200D: 17.09,
   btcGoldMayer: 1.07,
@@ -29,14 +30,14 @@ export const SEED_MACRO_DATA: MacroData = {
 };
 
 /**
- * Historical Vietnam Financial Benchmarks (SJC Gold & Bank Savings)
+ * Historical Vietnam Financial Benchmarks (SJC Gold & Bank Savings — November 2026)
  */
 export const VIETNAM_FINANCIAL_BENCHMARKS = {
-  sjcGoldPriceTrieuVndPerLuong: 89.5, // 89.5 triệu VND / lượng
+  sjcGoldPriceTrieuVndPerLuong: 137.5, // 137.5 triệu VND / lượng (Tháng 11/2026: Mua 134.5tr - Bán 137.5tr)
   sjcGoldAnnualCagr: 0.142, // ~14.2% historical annualized return
   sjcPhysicalSpreadRate: 0.015, // 1.5% buy-sell spread deduction
   vndBankSavingsAnnualRateDefault: 0.06, // 6.0% default APY
   vndInflationRateAnnual: 0.038, // 3.8% annual CPI inflation rate
-  p2pUsdtVndRate: 25603,
-  officialUsdVndRate: 25603,
+  p2pUsdtVndRate: CANONICAL_P2P_FX_BENCHMARKS.p2pUsdtVndRate,
+  officialUsdVndRate: CANONICAL_P2P_FX_BENCHMARKS.officialUsdVndRate,
 };

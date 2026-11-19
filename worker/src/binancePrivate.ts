@@ -70,25 +70,36 @@ export interface BinancePortfolioSummary {
   authError?: string;
 }
 
+import { runInBatchesSettled } from './core/security';
+
 let serverTimeOffsetMs = 0;
 let lastTimeSync = 0;
+let inFlightTimeSync: Promise<void> | null = null;
 
 /**
- * Synchronizes Binance server time offset to avoid timestamp outside recvWindow (-1021)
+ * Synchronizes Binance server time offset with in-flight deduplication so concurrent
+ * signed requests never burst /api/v3/time against Cloudflare's 6-socket limit.
  */
 export async function getSyncedTimestamp(): Promise<number> {
   const now = Date.now();
   if (now - lastTimeSync > 60000) {
-    try {
-      const res = await fetch('https://api-gcp.binance.com/api/v3/time');
-      const data = (await res.json()) as { serverTime: number };
-      if (data?.serverTime) {
-        serverTimeOffsetMs = data.serverTime - now;
-        lastTimeSync = now;
-      }
-    } catch {
-      // Retain last offset if error
+    if (!inFlightTimeSync) {
+      inFlightTimeSync = (async () => {
+        try {
+          const res = await fetch('https://api-gcp.binance.com/api/v3/time');
+          const data = (await res.json()) as { serverTime: number };
+          if (data?.serverTime) {
+            serverTimeOffsetMs = data.serverTime - Date.now();
+            lastTimeSync = Date.now();
+          }
+        } catch {
+          // Retain last offset if error
+        } finally {
+          inFlightTimeSync = null;
+        }
+      })();
     }
+    await inFlightTimeSync;
   }
   return Date.now() + serverTimeOffsetMs;
 }
@@ -365,7 +376,51 @@ export async function syncBinancePortfolio(
   try {
     const nonZeroAssets: Array<{ asset: string; total: number; wallet: string }> = [];
 
-    // 1. Parallel requests to Spot, Simple Earn & Funding
+    // 1. Bounded batches (<= 4 concurrent sockets) to Spot, Simple Earn & Funding
+    const settledResults = await runInBatchesSettled<any>(
+      [
+        () =>
+          binanceSignedRequest<{
+            balances: Array<{ asset: string; free: string; locked: string }>;
+          }>('/api/v3/account', { omitZeroBalances: 'true' }, creds),
+        () =>
+          binanceSignedRequest<
+            Array<{ coin: string; free: string; locked: string; freeze: string }>
+          >('/sapi/v1/capital/config/getall', {}, creds),
+        () =>
+          binanceSignedRequest<
+            Array<{ asset: string; free: string; locked: string; freeze: string }>
+          >('/sapi/v1/asset/getUserAsset', {}, creds, 'POST'),
+        () =>
+          binanceSignedRequest<{
+            rows: Array<{ asset: string; totalAmount: string; cumulativeBonusRewards: string }>;
+          }>('/sapi/v1/simple-earn/flexible/position', { asset: 'BTC' }, creds).catch(() => ({
+            rows: [],
+          })),
+        () =>
+          binanceSignedRequest<{
+            rows: Array<{ asset: string; totalAmount: string; cumulativeRewards: string }>;
+          }>('/sapi/v1/simple-earn/locked/position', { asset: 'BTC' }, creds).catch(() => ({
+            rows: [],
+          })),
+        () =>
+          binanceSignedRequest<{
+            rows: Array<{ asset: string; totalAmount: string }>;
+          }>('/sapi/v1/simple-earn/flexible/position', { asset: 'USDT' }, creds).catch(() => ({
+            rows: [],
+          })),
+        () =>
+          binanceSignedRequest<Array<{ asset: string; free: string; locked: string; freeze: string }>>(
+            '/sapi/v1/asset/get-funding-asset',
+            {},
+            creds,
+            'POST'
+          ),
+        () => binanceSignedRequest<any[]>('/api/v3/myTrades', { symbol: 'BTCUSDT', limit: 500 }, creds),
+        () => binanceSignedRequest<any[]>('/api/v3/openOrders', { symbol: 'BTCUSDT' }, creds),
+      ],
+      4
+    );
     const [
       accountData,
       capitalData,
@@ -376,40 +431,7 @@ export async function syncBinancePortfolio(
       fundingData,
       tradesBtcusdt,
       openOrders,
-    ] = await Promise.allSettled([
-      binanceSignedRequest<{
-        balances: Array<{ asset: string; free: string; locked: string }>;
-      }>('/api/v3/account', { omitZeroBalances: 'true' }, creds),
-      binanceSignedRequest<
-        Array<{ coin: string; free: string; locked: string; freeze: string }>
-      >('/sapi/v1/capital/config/getall', {}, creds),
-      binanceSignedRequest<
-        Array<{ asset: string; free: string; locked: string; freeze: string }>
-      >('/sapi/v1/asset/getUserAsset', {}, creds, 'POST'),
-      binanceSignedRequest<{
-        rows: Array<{ asset: string; totalAmount: string; cumulativeBonusRewards: string }>;
-      }>('/sapi/v1/simple-earn/flexible/position', { asset: 'BTC' }, creds).catch(() => ({
-        rows: [],
-      })),
-      binanceSignedRequest<{
-        rows: Array<{ asset: string; totalAmount: string; cumulativeRewards: string }>;
-      }>('/sapi/v1/simple-earn/locked/position', { asset: 'BTC' }, creds).catch(() => ({
-        rows: [],
-      })),
-      binanceSignedRequest<{
-        rows: Array<{ asset: string; totalAmount: string }>;
-      }>('/sapi/v1/simple-earn/flexible/position', { asset: 'USDT' }, creds).catch(() => ({
-        rows: [],
-      })),
-      binanceSignedRequest<Array<{ asset: string; free: string; locked: string; freeze: string }>>(
-        '/sapi/v1/asset/get-funding-asset',
-        {},
-        creds,
-        'POST'
-      ),
-      binanceSignedRequest<any[]>('/api/v3/myTrades', { symbol: 'BTCUSDT', limit: 500 }, creds),
-      binanceSignedRequest<any[]>('/api/v3/openOrders', { symbol: 'BTCUSDT' }, creds),
-    ]);
+    ] = settledResults;
 
     const debugInfo = {
       accountStatus: accountData.status,

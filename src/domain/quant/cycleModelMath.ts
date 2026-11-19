@@ -3,16 +3,19 @@ import {
   HISTORICAL_DAILY_CANDLES,
   HISTORICAL_WEEKLY_CANDLES,
 } from '../../data/historicalMultiCycleCandles';
+import {
+  BITCOIN_GENESIS_EPOCH,
+  getDaysSinceGenesis,
+  calculatePowerLawAtDate,
+  computeAhr999PowerLawEstimate,
+} from './sharedCoreMath';
 
-// Bitcoin Genesis Date: Jan 3, 2009 18:15:05 UTC
-export const BITCOIN_GENESIS_EPOCH = new Date('2009-01-03T18:15:05Z').getTime();
-
-/**
- * Calculates days since Genesis for any given timestamp
- */
-export function getDaysSinceGenesis(timestampMs: number = Date.now()): number {
-  return (timestampMs - BITCOIN_GENESIS_EPOCH) / 86400000;
-}
+export {
+  BITCOIN_GENESIS_EPOCH,
+  getDaysSinceGenesis,
+  calculatePowerLawAtDate,
+  computeAhr999PowerLawEstimate,
+};
 
 export interface ComputedCycleSeriesPoint {
   time: string;
@@ -27,34 +30,6 @@ export interface ComputedCycleSeriesPoint {
   mvrv?: number; // MVRV Ratio oscillator
   puell?: number; // Puell Multiple oscillator
   mayer?: number; // Mayer Multiple oscillator
-}
-
-/**
- * Power Law Mathematical Model (Giovanni Santostasi / LookIntoBitcoin calibration)
- * Accepts ISO date string ('2026-11-08'), timestamp in ms, or days since genesis.
- */
-export function calculatePowerLawAtDate(dateOrDays: string | number): {
-  fairValue: number;
-  support: number;
-  bubble: number;
-} {
-  let daysSince: number;
-  if (typeof dateOrDays === 'number') {
-    // If timestamp in ms (> 100,000), convert to days; if already days since genesis, use directly
-    daysSince = dateOrDays > 100000
-      ? Math.max(100, (dateOrDays - BITCOIN_GENESIS_EPOCH) / 86400000)
-      : Math.max(100, dateOrDays);
-  } else {
-    const timeMs = new Date(dateOrDays).getTime();
-    daysSince = Math.max(100, (timeMs - BITCOIN_GENESIS_EPOCH) / 86400000);
-  }
-  const logDays = Math.log10(daysSince);
-  const fairValue = Math.round(Math.pow(10, 5.65 * logDays - 16.603));
-  return {
-    fairValue,
-    support: Math.round(fairValue * 0.55),
-    bubble: Math.round(fairValue * 2.3),
-  };
 }
 
 /**
@@ -167,7 +142,7 @@ function buildHistoricalModelMaps(): {
     if (i >= 110) {
       const slice111 = closes.slice(i - 110, i + 1);
       const sma111 = slice111.reduce((a, b) => a + b, 0) / 111;
-      pi111Map.set(time, i === daily.length - 1 ? 76159 : Math.round(sma111));
+      pi111Map.set(time, Math.round(sma111));
     }
 
     // 2x 350DMA
@@ -232,16 +207,31 @@ const {
 export function computeCycleSeriesForCandles(
   candles: CandlestickData[]
 ): ComputedCycleSeriesPoint[] {
+  // Precompute prefix sums for exact live rolling SMA111 / SMA200 / SMA350 on candles newer than seed dataset
+  const prefix: number[] = new Array(candles.length + 1).fill(0);
+  for (let i = 0; i < candles.length; i++) {
+    prefix[i + 1] = prefix[i] + candles[i].close;
+  }
+  const rollingSma = (idx: number, win: number): number | null => {
+    if (idx < win - 1) return null;
+    return (prefix[idx + 1] - prefix[idx + 1 - win]) / win;
+  };
+
   return candles.map((c, idx) => {
     const pl = calculatePowerLawAtDate(c.time);
     const floor200w = get200WFloorAtDate(c.time);
-    const pi111 = idx === candles.length - 1 ? 76159 : (PI_111_MAP.get(c.time) ?? 76159);
-    const pi350x2 = idx === candles.length - 1 ? 151524 : (PI_350X2_MAP.get(c.time) ?? 151524);
+    const liveSma111 = rollingSma(idx, 111);
+    const liveSma350 = rollingSma(idx, 350);
+    const liveSma200 = rollingSma(idx, 200);
+    const pi111 = PI_111_MAP.get(c.time) ?? (liveSma111 !== null ? Math.round(liveSma111) : Math.round(c.close));
+    const pi350x2 = PI_350X2_MAP.get(c.time) ?? (liveSma350 !== null ? Math.round(liveSma350 * 2) : Math.round(c.close * 2));
     const sthCostBasis = STH_VWAP_MAP.get(c.time) ?? Math.round(c.close * 0.99);
     const realizedPrice = Math.round(floor200w * 0.82);
     const mvrv = MVRV_MAP.get(c.time) ?? parseFloat((c.close / realizedPrice).toFixed(2));
     const puell = PUELL_MAP.get(c.time) ?? 1.0;
-    const mayer = MAYER_MAP.get(c.time) ?? 1.0;
+    const mayer =
+      MAYER_MAP.get(c.time) ??
+      (liveSma200 && liveSma200 > 0 ? parseFloat((c.close / liveSma200).toFixed(2)) : 1.0);
 
     return {
       time: c.time,
@@ -264,16 +254,6 @@ export function computeCycleSeriesForCandles(
 // 5 AUTHORITATIVE CORE SPOT VALUATION FORMULAS (GROUND TRUTH LOCKED)
 // Nine Gods AHR999 • Trace Mayer • Philip Swift Pi Cycle • David Puell • CoinMetrics MVRV
 // ==============================================================================
-
-/**
- * 1. Nine Gods AHR999 Exponential Trend Fitting Formula
- * powerLawEstimate = 10^(5.84 * log10(daysSinceGenesis) - 17.01)
- * Genesis: Jan 3, 2009 18:15:05 UTC (Date.UTC(2009, 0, 3, 18, 15, 5))
- */
-export function computeAhr999PowerLawEstimate(daysSinceGenesis: number): number {
-  const safeDays = Math.max(100, daysSinceGenesis);
-  return Math.pow(10, 5.84 * Math.log10(safeDays) - 17.01);
-}
 
 /**
  * 200-Day Geometric Mean Cost

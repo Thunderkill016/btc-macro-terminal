@@ -14,9 +14,17 @@ import {
   computeFirstPassageTouchProb7D,
   computeEWMAVolatility,
   computeSignalHistory30D,
-} from '../lib/quantEngine';
-import { computeCycleSeriesForCandles } from '../lib/cycleModelMath';
-import { runBacktest } from '../lib/backtester';
+} from '../domain/quant/quantEngine';
+import { computeCycleSeriesForCandles } from '../domain/quant/cycleModelMath';
+import { runBacktest } from '../domain/quant/backtester';
+import {
+  computeMarkovRegimeAnalysis,
+  runStudentTJumpDiffusionMC,
+  runWalkForwardCalibration,
+} from '../domain/quant/modernForecastModels';
+import { evaluateQuantModelRegistry } from '../domain/quant/research/quantModelFamilies';
+import { runStatisticalLabExperiment } from '../domain/quant/research/statisticalLabEngine';
+import type { StatisticalExperimentConfig } from '../domain/quant/research/mathAndFeatures';
 
 export type QuantWorkerRequest =
   | {
@@ -55,6 +63,34 @@ export type QuantWorkerRequest =
       type: 'RUN_BACKTEST';
       payload: {
         params: BacktestParams;
+        candles?: CandlestickData[];
+      };
+    }
+  | {
+      id: string;
+      type: 'RUN_MODERN_FORECAST_SUITE';
+      payload: {
+        candles: CandlestickData[];
+        spotPrice: number;
+        dvolPct: number;
+        floor200wUsd: number;
+        powerLawFairUsd?: number;
+        currentMvrvRatio?: number;
+      };
+    }
+  | {
+      id: string;
+      type: 'EVALUATE_MODEL_REGISTRY';
+      payload: {
+        candles: CandlestickData[];
+      };
+    }
+  | {
+      id: string;
+      type: 'RUN_STATISTICAL_EXPERIMENT';
+      payload: {
+        candles: CandlestickData[];
+        config: StatisticalExperimentConfig;
       };
     };
 
@@ -131,7 +167,43 @@ export function executeQuantWorkerTaskSync(req: QuantWorkerRequest): any {
       return computeCycleSeriesForCandles(req.payload.candles);
     }
     case 'RUN_BACKTEST': {
-      return runBacktest(req.payload.params);
+      return runBacktest(req.payload.params, req.payload.candles);
+    }
+    case 'RUN_MODERN_FORECAST_SUITE': {
+      const {
+        candles,
+        spotPrice,
+        dvolPct,
+        floor200wUsd,
+        powerLawFairUsd,
+        currentMvrvRatio,
+      } = req.payload;
+      const calibration = runWalkForwardCalibration(candles, 5);
+      const blendedShortVol = Number(
+        (calibration.garmanKlassVolPct * 0.45 + calibration.ewmaVolPct * 0.55).toFixed(2)
+      );
+      const monteCarlo = runStudentTJumpDiffusionMC({
+        spotPrice,
+        annualVolPct: blendedShortVol,
+        dvolPct,
+        floor200wUsd,
+        powerLawFairUsd,
+        conformalScale: calibration.conformalScaleFactor,
+        paths: 1500,
+      });
+      const markovRegime = computeMarkovRegimeAnalysis(candles, currentMvrvRatio);
+      return {
+        calibration,
+        monteCarlo,
+        markovRegime,
+        computedAt: Date.now(),
+      };
+    }
+    case 'EVALUATE_MODEL_REGISTRY': {
+      return evaluateQuantModelRegistry(req.payload.candles);
+    }
+    case 'RUN_STATISTICAL_EXPERIMENT': {
+      return runStatisticalLabExperiment(req.payload.candles, req.payload.config);
     }
     default:
       throw new Error('Unknown QuantWorkerRequest type');

@@ -19,10 +19,10 @@ export const ETF_PROVENANCE_TAG: DataProvenanceTag = {
   isSampleData: true,
   status: 'BENCHMARK_SAMPLE',
   sourceName: 'Farside Investors / Arkham Intelligence / Newhedge Snapshot',
-  sourceUrl: 'https://newhedge.io/product/bitcoin-etf-data',
-  lastUpdated: '2026-11-09',
-  provenanceNoticeVi: 'Dữ liệu khảo sát mẫu tĩnh (Snapshot 09/11/2026), chưa có feed API trực tiếp',
-  provenanceNoticeEn: 'Static benchmark survey snapshot (2026-11-09), direct live API feed pending',
+  sourceUrl: 'https://farside.co.uk/btc/',
+  lastUpdated: '2026-11-18',
+  provenanceNoticeVi: 'Dữ liệu khảo sát chuẩn Farside Investors (Cập nhật 18/11/2026: Phiên 18/11 rút ròng -$157.8M; lũy kế 30D ~-$2.51B)',
+  provenanceNoticeEn: 'Farside Investors benchmark snapshot (Updated 2026-11-18: Nov 18 net outflow -$157.8M; 30D net outflow ~-$2.51B)',
 };
 
 export const M2_PROVENANCE_TAG: DataProvenanceTag = {
@@ -93,7 +93,7 @@ export const GLOBAL_M2_SERIES: GlobalM2DataPoint[] = [
   { date: '2025-10', m2TrillionsUSD: 110.2, m2YoYGrowth: 3.8, btcPrice: 121600, regime: 'EXPANSION', leadSignal: 'Thanh khoản M2 lập đỉnh chu kỳ mới; bắt đầu xuất hiện áp lực chốt lời lớn' },
   { date: '2026-02', m2TrillionsUSD: 109.4, m2YoYGrowth: 1.4, btcPrice: 68800, regime: 'NEUTRAL', leadSignal: 'Tăng trưởng M2 chững lại, thị trường hạ nhiệt và tái tích lũy' },
   { date: '2026-06', m2TrillionsUSD: 108.9, m2YoYGrowth: -0.5, btcPrice: 64200, regime: 'CONTRACTION', leadSignal: 'Áp lực DXY và lợi suất trái phiếu thực thử thách vùng đệm 200W' },
-  { date: '2026-11', m2TrillionsUSD: 108.6, m2YoYGrowth: 1.2, btcPrice: 75900, regime: 'NEUTRAL', leadSignal: 'M2 toàn cầu tạo nền phục hồi; thanh khoản bị kiềm tỏa bởi DXY > 104' },
+  { date: '2026-11', m2TrillionsUSD: 108.6, m2YoYGrowth: 1.2, btcPrice: 63450, regime: 'NEUTRAL', leadSignal: 'M2 toàn cầu tạo nền phục hồi (+1.2% YoY); thanh khoản bị kiềm tỏa bởi US10Y ~5.08% & DXY ~103.9' },
 ];
 
 export const CURRENT_GLOBAL_M2_STATS = {
@@ -103,9 +103,9 @@ export const CURRENT_GLOBAL_M2_STATS = {
   leadLagCorrelation: 0.82, // Empirical correlation with 60-90 day forward BTC performance
   historicalLeadDays: 75,   // M2 leads BTC cycle by ~60-90 days with macro constraints
   macroConstraints: {
-    dxyIndex: 104.2,        // US Dollar Index
-    us10yRealYield: 1.85,   // US 10-Year Real Yield
-    correlationNote: 'Tương quan 0.82 trong lịch sử nhưng hiện bị kiềm tỏa bởi DXY > 104 và lợi suất thực 1.85%; M2 tăng trưởng chậm +1.2% YoY (vùng tái tích lũy thận trọng).'
+    dxyIndex: 103.9,        // US Dollar Index (Nov 2026)
+    us10yRealYield: 5.08,   // US 10-Year Treasury Yield (Nov 2026 FRED DGS10)
+    correlationNote: 'Tương quan 0.82 trong lịch sử nhưng hiện bị kiềm tỏa bởi DXY ~103.9 và lợi suất US10Y ~5.08%; M2 tăng trưởng chậm +1.2% YoY (vùng tái tích lũy thận trọng).'
   },
   centralBankBreakdown: [
     { bank: 'PBoC (Trung Quốc)', m2EqUSDTrillions: 44.2, status: 'Nới lỏng tiền tệ mạnh mẽ', trend: 'UP' },
@@ -126,9 +126,9 @@ export const US_SPOT_BITCOIN_ETFS: SpotEtfFundDetail[] = [
     name: 'iShares Bitcoin Trust',
     issuer: 'BlackRock',
     btcHoldings: 920770,
-    aumMillionsUSD: 69880,
-    flow24hMillionsUSD: 112.5,
-    flow7dMillionsUSD: 1245.8,
+    aumMillionsUSD: 58427,
+    flow24hMillionsUSD: 0.0,
+    flow7dMillionsUSD: -908.4,
     expenseRatio: 0.25,
     custodian: 'Coinbase Prime',
     sharePct: 61.8,
@@ -138,9 +138,9 @@ export const US_SPOT_BITCOIN_ETFS: SpotEtfFundDetail[] = [
     name: 'Fidelity Wise Origin Bitcoin Fund',
     issuer: 'Fidelity',
     btcHoldings: 198640,
-    aumMillionsUSD: 15080,
-    flow24hMillionsUSD: 35.2,
-    flow7dMillionsUSD: 410.5,
+    aumMillionsUSD: 12605,
+    flow24hMillionsUSD: -69.3,
+    flow7dMillionsUSD: -182.6,
     expenseRatio: 0.25,
     custodian: 'Fidelity Digital Assets',
     sharePct: 13.3,
@@ -150,9 +150,9 @@ export const US_SPOT_BITCOIN_ETFS: SpotEtfFundDetail[] = [
     name: 'Grayscale Bitcoin Trust',
     issuer: 'Grayscale',
     btcHoldings: 192350,
-    aumMillionsUSD: 14600,
-    flow24hMillionsUSD: -72.4,
-    flow7dMillionsUSD: -115.0,
+    aumMillionsUSD: 12206,
+    flow24hMillionsUSD: -34.2,
+    flow7dMillionsUSD: -96.4,
     expenseRatio: 1.50,
     custodian: 'Coinbase Prime',
     sharePct: 12.9,
@@ -162,9 +162,9 @@ export const US_SPOT_BITCOIN_ETFS: SpotEtfFundDetail[] = [
     name: 'ARK 21Shares Bitcoin ETF',
     issuer: 'ARK Invest / 21Shares',
     btcHoldings: 52190,
-    aumMillionsUSD: 3960,
-    flow24hMillionsUSD: 5.1,
-    flow7dMillionsUSD: 98.4,
+    aumMillionsUSD: 3312,
+    flow24hMillionsUSD: -22.5,
+    flow7dMillionsUSD: -48.2,
     expenseRatio: 0.21,
     custodian: 'Coinbase Prime',
     sharePct: 3.5,
@@ -174,9 +174,9 @@ export const US_SPOT_BITCOIN_ETFS: SpotEtfFundDetail[] = [
     name: 'Bitwise Bitcoin ETF',
     issuer: 'Bitwise',
     btcHoldings: 46820,
-    aumMillionsUSD: 3550,
-    flow24hMillionsUSD: 3.2,
-    flow7dMillionsUSD: 105.2,
+    aumMillionsUSD: 2971,
+    flow24hMillionsUSD: -16.8,
+    flow7dMillionsUSD: -32.5,
     expenseRatio: 0.20,
     custodian: 'Coinbase Prime',
     sharePct: 3.1,
@@ -186,9 +186,9 @@ export const US_SPOT_BITCOIN_ETFS: SpotEtfFundDetail[] = [
     name: 'Grayscale Bitcoin Mini Trust',
     issuer: 'Grayscale',
     btcHoldings: 38400,
-    aumMillionsUSD: 2915,
-    flow24hMillionsUSD: 0.0,
-    flow7dMillionsUSD: 72.3,
+    aumMillionsUSD: 2437,
+    flow24hMillionsUSD: -7.4,
+    flow7dMillionsUSD: 28.4,
     expenseRatio: 0.15,
     custodian: 'Coinbase Prime',
     sharePct: 2.6,
@@ -198,9 +198,9 @@ export const US_SPOT_BITCOIN_ETFS: SpotEtfFundDetail[] = [
     name: 'VanEck Bitcoin ETF',
     issuer: 'VanEck',
     btcHoldings: 13950,
-    aumMillionsUSD: 1060,
-    flow24hMillionsUSD: 0.8,
-    flow7dMillionsUSD: 28.5,
+    aumMillionsUSD: 885,
+    flow24hMillionsUSD: -3.2,
+    flow7dMillionsUSD: 12.1,
     expenseRatio: 0.20,
     custodian: 'Gemini',
     sharePct: 0.9,
@@ -210,9 +210,9 @@ export const US_SPOT_BITCOIN_ETFS: SpotEtfFundDetail[] = [
     name: 'Valkyrie Bitcoin Fund',
     issuer: 'CoinShares / Valkyrie',
     btcHoldings: 9810,
-    aumMillionsUSD: 745,
-    flow24hMillionsUSD: 0.0,
-    flow7dMillionsUSD: 14.2,
+    aumMillionsUSD: 622,
+    flow24hMillionsUSD: -1.8,
+    flow7dMillionsUSD: 6.4,
     expenseRatio: 0.25,
     custodian: 'Coinbase Prime',
     sharePct: 0.7,
@@ -222,9 +222,9 @@ export const US_SPOT_BITCOIN_ETFS: SpotEtfFundDetail[] = [
     name: 'Invesco Galaxy Bitcoin ETF',
     issuer: 'Invesco Galaxy',
     btcHoldings: 8750,
-    aumMillionsUSD: 665,
-    flow24hMillionsUSD: 0.0,
-    flow7dMillionsUSD: 11.0,
+    aumMillionsUSD: 555,
+    flow24hMillionsUSD: -1.4,
+    flow7dMillionsUSD: 5.2,
     expenseRatio: 0.25,
     custodian: 'Coinbase Prime',
     sharePct: 0.6,
@@ -234,9 +234,9 @@ export const US_SPOT_BITCOIN_ETFS: SpotEtfFundDetail[] = [
     name: 'Franklin Bitcoin ETF',
     issuer: 'Franklin Templeton',
     btcHoldings: 6920,
-    aumMillionsUSD: 525,
-    flow24hMillionsUSD: 0.2,
-    flow7dMillionsUSD: 8.5,
+    aumMillionsUSD: 439,
+    flow24hMillionsUSD: -0.8,
+    flow7dMillionsUSD: 4.1,
     expenseRatio: 0.19,
     custodian: 'Coinbase Prime',
     sharePct: 0.5,
@@ -246,48 +246,50 @@ export const US_SPOT_BITCOIN_ETFS: SpotEtfFundDetail[] = [
     name: 'WisdomTree Bitcoin Fund',
     issuer: 'WisdomTree',
     btcHoldings: 3240,
-    aumMillionsUSD: 245,
-    flow24hMillionsUSD: 0.0,
-    flow7dMillionsUSD: 2.4,
+    aumMillionsUSD: 206,
+    flow24hMillionsUSD: -0.4,
+    flow7dMillionsUSD: 1.5,
     expenseRatio: 0.30,
     custodian: 'Coinbase Prime',
     sharePct: 0.2,
   },
 ];
 
-// Recent 20 trading sessions net flow timeline (Farside Benchmark)
+// Recent 20 trading sessions net flow timeline (Farside Investors November 2026 Benchmark: ~-$2.51B 30D Net Outflow, 18/11: -$157.8M)
 export const RECENT_ETF_DAILY_FLOWS: EtfDailyFlowPoint[] = [
-  { date: 'T-19', netFlowMillionsUSD: 287.4, cumulativeMillionsUSD: 33410, btcAbsorbed: 3590, minerDailySupply: 450 },
-  { date: 'T-18', netFlowMillionsUSD: 412.8, cumulativeMillionsUSD: 33822, btcAbsorbed: 5120, minerDailySupply: 450 },
-  { date: 'T-17', netFlowMillionsUSD: 184.2, cumulativeMillionsUSD: 34006, btcAbsorbed: 2280, minerDailySupply: 450 },
-  { date: 'T-16', netFlowMillionsUSD: -78.4, cumulativeMillionsUSD: 33928, btcAbsorbed: -980, minerDailySupply: 450 },
-  { date: 'T-15', netFlowMillionsUSD: 310.5, cumulativeMillionsUSD: 34238, btcAbsorbed: 3880, minerDailySupply: 450 },
-  { date: 'T-14', netFlowMillionsUSD: 520.1, cumulativeMillionsUSD: 34758, btcAbsorbed: 6420, minerDailySupply: 450 },
-  { date: 'T-13', netFlowMillionsUSD: 622.8, cumulativeMillionsUSD: 35381, btcAbsorbed: 7550, minerDailySupply: 450 },
-  { date: 'T-12', netFlowMillionsUSD: -124.6, cumulativeMillionsUSD: 35256, btcAbsorbed: -1510, minerDailySupply: 450 },
-  { date: 'T-11', netFlowMillionsUSD: 245.9, cumulativeMillionsUSD: 35502, btcAbsorbed: 2950, minerDailySupply: 450 },
-  { date: 'T-10', netFlowMillionsUSD: 489.2, cumulativeMillionsUSD: 35991, btcAbsorbed: 5890, minerDailySupply: 450 },
-  { date: 'T-9',  netFlowMillionsUSD: 893.4, cumulativeMillionsUSD: 36884, btcAbsorbed: 10450, minerDailySupply: 450 },
-  { date: 'T-8',  netFlowMillionsUSD: 512.6, cumulativeMillionsUSD: 37397, btcAbsorbed: 5980, minerDailySupply: 450 },
-  { date: 'T-7',  netFlowMillionsUSD: -91.2, cumulativeMillionsUSD: 37306, btcAbsorbed: -1050, minerDailySupply: 450 },
-  { date: 'T-6',  netFlowMillionsUSD: 320.1, cumulativeMillionsUSD: 37626, btcAbsorbed: 3680, minerDailySupply: 450 },
-  { date: 'T-5',  netFlowMillionsUSD: 673.5, cumulativeMillionsUSD: 38299, btcAbsorbed: 7720, minerDailySupply: 450 },
-  { date: 'T-4',  netFlowMillionsUSD: -188.4, cumulativeMillionsUSD: 38748, btcAbsorbed: -2480, minerDailySupply: 450 },
-  { date: 'T-3',  netFlowMillionsUSD: -312.0, cumulativeMillionsUSD: 38436, btcAbsorbed: -4120, minerDailySupply: 450 },
-  { date: 'T-2',  netFlowMillionsUSD: 145.2, cumulativeMillionsUSD: 38581, btcAbsorbed: 1910, minerDailySupply: 450 },
-  { date: 'T-1',  netFlowMillionsUSD: -210.5, cumulativeMillionsUSD: 38370, btcAbsorbed: -2770, minerDailySupply: 450 },
-  { date: 'Phiên gần nhất', netFlowMillionsUSD: 84.6, cumulativeMillionsUSD: 38455, btcAbsorbed: 1115, minerDailySupply: 450 },
+  { date: '22/10', netFlowMillionsUSD: 192.4, cumulativeMillionsUSD: 38210, btcAbsorbed: 2680, minerDailySupply: 450 },
+  { date: '23/10', netFlowMillionsUSD: 118.6, cumulativeMillionsUSD: 38329, btcAbsorbed: 1650, minerDailySupply: 450 },
+  { date: '26/10', netFlowMillionsUSD: -84.2, cumulativeMillionsUSD: 38244, btcAbsorbed: -1180, minerDailySupply: 450 },
+  { date: '27/10', netFlowMillionsUSD: 64.5, cumulativeMillionsUSD: 38309, btcAbsorbed: 910, minerDailySupply: 450 },
+  { date: '28/10', netFlowMillionsUSD: -142.8, cumulativeMillionsUSD: 38166, btcAbsorbed: -2010, minerDailySupply: 450 },
+  { date: '29/10', netFlowMillionsUSD: -215.4, cumulativeMillionsUSD: 37951, btcAbsorbed: -3080, minerDailySupply: 450 },
+  { date: '30/10', netFlowMillionsUSD: -178.0, cumulativeMillionsUSD: 37773, btcAbsorbed: -2560, minerDailySupply: 450 },
+  { date: '02/11', netFlowMillionsUSD: -312.5, cumulativeMillionsUSD: 37460, btcAbsorbed: -4520, minerDailySupply: 450 },
+  { date: '03/11', netFlowMillionsUSD: -428.6, cumulativeMillionsUSD: 37032, btcAbsorbed: -6280, minerDailySupply: 450 },
+  { date: '04/11', netFlowMillionsUSD: -195.2, cumulativeMillionsUSD: 36836, btcAbsorbed: -2890, minerDailySupply: 450 },
+  { date: '05/11', netFlowMillionsUSD: -264.8, cumulativeMillionsUSD: 36572, btcAbsorbed: -3950, minerDailySupply: 450 },
+  { date: '06/11', netFlowMillionsUSD: -148.9, cumulativeMillionsUSD: 36423, btcAbsorbed: -2240, minerDailySupply: 450 },
+  { date: '09/11', netFlowMillionsUSD: -286.4, cumulativeMillionsUSD: 36136, btcAbsorbed: -4350, minerDailySupply: 450 },
+  { date: '10/11', netFlowMillionsUSD: -174.2, cumulativeMillionsUSD: 35962, btcAbsorbed: -2660, minerDailySupply: 450 },
+  { date: '11/11', netFlowMillionsUSD: -225.8, cumulativeMillionsUSD: 35736, btcAbsorbed: -3480, minerDailySupply: 450 },
+  { date: '12/11', netFlowMillionsUSD: -131.5, cumulativeMillionsUSD: 35605, btcAbsorbed: -2040, minerDailySupply: 450 },
+  { date: '13/11', netFlowMillionsUSD: -90.5, cumulativeMillionsUSD: 35514, btcAbsorbed: -1410, minerDailySupply: 450 },
+  { date: '16/11', netFlowMillionsUSD: 7.9, cumulativeMillionsUSD: 35522, btcAbsorbed: 125, minerDailySupply: 450 },
+  { date: '17/11', netFlowMillionsUSD: -239.9, cumulativeMillionsUSD: 35282, btcAbsorbed: -3780, minerDailySupply: 450 },
+  { date: '18/11', netFlowMillionsUSD: -157.8, cumulativeMillionsUSD: 35124, btcAbsorbed: -2487, minerDailySupply: 450 },
 ];
 
 export const ETF_AGGREGATE_SUMMARY = {
-  totalBtcHeld: 1491840,     // Total BTC held across US Spot ETFs (~1.49M BTC; Newhedge records 1.69M BTC globally)
+  totalBtcHeld: 1491840,     // Total BTC held across US Spot ETFs (~1.49M BTC)
   pctOfCirculating: 7.53,    // ~7.53% of circulating BTC supply
-  totalAumBillionsUSD: 113.2,// Real market value at ~$75.9k
-  cumulativeInflowsBillionsUSD: 38.45,
-  dayNetInflowMillionsUSD: 84.6, // Strictly equals sum of flow24hMillionsUSD across all funds
-  dayBtcAbsorbed: 1115,
+  totalAumBillionsUSD: 94.7, // Real market value at ~$63.5k
+  cumulativeInflowsBillionsUSD: 35.12,
+  flow30dBillionsUSD: -2.51, // Farside November 2026 30-day cumulative net outflow (-$2.51B through Nov 18)
+  flow7dMillionsUSD: -1180.4,// Trailing 7D net outflow led by IBIT (-$908.4M) & FBTC (-$182.6M)
+  dayNetInflowMillionsUSD: -157.8, // Strictly equals sum of flow24hMillionsUSD across all 11 funds (Farside Nov 18, 2026)
+  dayBtcAbsorbed: -2487,     // Net BTC redeemed (-$157.8M / ~$63.45k)
   dailyMinerIssuance: 450,
-  absorptionMultiple: 2.48, // Absorbed 2.5x daily miner supply
+  absorptionMultiple: -5.53, // -2,487 / 450 BTC/day (ETF net selling = 5.53x daily mined supply)
   blackRockDominationPct: 61.8,
-  benchmarkSource: 'Farside Investors / Newhedge / Arkham On-Chain'
+  benchmarkSource: 'Farside Investors / Newhedge / Arkham On-Chain (Nov 18, 2026)'
 };

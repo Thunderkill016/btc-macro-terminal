@@ -72,3 +72,126 @@ CREATE TABLE IF NOT EXISTS spot_portfolio_transactions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_portfolio_chat_id ON spot_portfolio_transactions(telegram_chat_id, created_at DESC);
+
+-- 6. Immutable Cryptographic Forecast Ledger (SHA-256 Hash-Chained)
+CREATE TABLE IF NOT EXISTS forecast_ledger (
+  idx INTEGER PRIMARY KEY AUTOINCREMENT,
+  date_utc TEXT UNIQUE NOT NULL,
+  timestamp_utc TEXT NOT NULL,
+  model_ver_hash TEXT NOT NULL,
+  prev_entry_hash TEXT NOT NULL,
+  entry_hash TEXT NOT NULL,
+  spot_price REAL NOT NULL,
+  dvol REAL NOT NULL,
+  confluence_score REAL NOT NULL,
+  calibrated_prob_90d REAL NOT NULL,
+  brier_skill_score REAL NOT NULL,
+  quantiles_30d_json TEXT NOT NULL,
+  quantiles_90d_json TEXT NOT NULL,
+  events_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_forecast_ledger_date ON forecast_ledger(date_utc DESC);
+
+-- 7. Institutional Statistical Research Lab Experiments (Auditable Runs)
+CREATE TABLE IF NOT EXISTS research_experiments (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  experiment_type TEXT NOT NULL,
+  asset TEXT NOT NULL DEFAULT 'BTC/USDT',
+  parameters_json TEXT NOT NULL,
+  summary_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_research_experiments_created ON research_experiments(created_at DESC);
+
+-- 8. Institutional Research Reports Archive (CSV / Print-PDF Exportable)
+CREATE TABLE IF NOT EXISTS research_reports (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'QUANT_RESEARCH',
+  author TEXT NOT NULL DEFAULT 'Quant Research Desk',
+  summary TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_research_reports_created ON research_reports(created_at DESC);
+
+-- 9. Data Quality & Provider Provenance Audit Events
+CREATE TABLE IF NOT EXISTS data_quality_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_name TEXT NOT NULL,
+  check_name TEXT NOT NULL,
+  severity TEXT NOT NULL CHECK(severity IN ('ok', 'warn', 'error')),
+  message TEXT NOT NULL,
+  observed_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_dq_events_observed ON data_quality_events(observed_at DESC);
+
+-- 10. Pre-Warmed Edge JSON Cache (D1 Stale-While-Revalidate for <150ms API delivery)
+CREATE TABLE IF NOT EXISTS edge_json_cache (
+  cache_key TEXT PRIMARY KEY,
+  payload_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+-- 11. Persistent Alert Cooldowns & Deduplication (prevents Cron isolate-recycle spam)
+CREATE TABLE IF NOT EXISTS alert_cooldowns (
+  alert_key TEXT PRIMARY KEY,
+  last_sent_at INTEGER NOT NULL,
+  last_trigger_value REAL,
+  cooldown_ms INTEGER NOT NULL
+);
+
+-- 12. Daily Telemetry Snapshots (persisted by Cron; formally defined in schema.sql)
+CREATE TABLE IF NOT EXISTS telemetry_snapshots (
+  snapshot_date TEXT PRIMARY KEY,
+  spot_price_usd REAL,
+  exchange_netflow_btc REAL,
+  sopr REAL,
+  off_exchange_supply_pct REAL,
+  miner_reserve_btc REAL,
+  long_liq_24h_usd REAL,
+  short_liq_24h_usd REAL,
+  total_liq_24h_usd REAL,
+  aggregated_oi_usd REAL,
+  funding_8h_pct REAL,
+  updated_at TEXT
+);
+
+-- 13. Server-Authoritative Point-in-Time Exogenous Feature Store (v3.1+)
+CREATE TABLE IF NOT EXISTS pit_feature_snapshots (
+  feature_date TEXT NOT NULL,
+  available_at_utc TEXT NOT NULL,
+  domain TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  provenance TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (feature_date, domain)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pit_avail ON pit_feature_snapshots(domain, available_at_utc DESC);
+
+-- 14. Lightweight Fixed-Window Edge Rate Limits
+CREATE TABLE IF NOT EXISTS edge_rate_limits (
+  bucket_key TEXT PRIMARY KEY,
+  window_start_ms INTEGER NOT NULL,
+  hit_count INTEGER NOT NULL
+);
+
+-- 15. OpenTimestamps (.ots) Bitcoin Mainnet Merkle Root Anchors
+CREATE TABLE IF NOT EXISTS ots_anchors (
+  merkle_root TEXT PRIMARY KEY,
+  anchored_date_utc TEXT NOT NULL,
+  leaf_count INTEGER NOT NULL,
+  calendar_url TEXT NOT NULL,
+  ots_proof_b64 TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ots_anchors_created ON ots_anchors(created_at DESC);

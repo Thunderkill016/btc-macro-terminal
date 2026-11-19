@@ -1,18 +1,81 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useTerminalStore } from '../../store/useTerminalStore';
-import { formatSats, formatBtc } from '../../lib/formatters';
-import { t } from '../../lib/i18n';
-import { X, ArrowRightLeft, CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
+import { describeMempoolPlain } from '../../lib/plainQuantCopy';
+import { X, ShieldCheck, CheckCircle2, Lock, Sparkles } from 'lucide-react';
+
+const CHECKLIST_STORAGE_KEY = 'btc_terminal_cold_custody_checklist_v1';
+
+interface CustodyStep {
+  id: string;
+  titleVi: string;
+  titleEn: string;
+  descVi: string;
+  descEn: string;
+}
+
+const CUSTODY_STEPS: CustodyStep[] = [
+  {
+    id: 'seed_offline',
+    titleVi: '1. Ghi 12/24 từ khóa khôi phục hoàn toàn ngoại tuyến',
+    titleEn: '1. Record your 12/24 recovery words strictly offline',
+    descVi: 'Tuyệt đối không chụp ảnh, không lưu trên Google Drive, iCloud hay tin nhắn. Nên khắc thép hoặc cất giấy ở 2 nơi an toàn.',
+    descEn: 'Never photograph or store your seed phrase in cloud notes or chat apps. Keep physical paper or steel backups securely.',
+  },
+  {
+    id: 'hardware_verify',
+    titleVi: '2. Kiểm tra địa chỉ nhận trực tiếp trên màn hình ví cứng',
+    titleEn: '2. Verify the receive address on your hardware wallet screen',
+    descVi: 'Dùng ví cứng uy tín (Trezor, Ledger, BitBox, Coldcard) và luôn đối chiếu 4 ký tự đầu + cuối trên màn hình thiết bị trước khi bấm rút.',
+    descEn: 'Use a reputable hardware wallet and always confirm the first & last characters directly on the device display.',
+  },
+  {
+    id: 'test_transfer',
+    titleVi: '3. Luôn rút thử một khoản nhỏ trước khi chuyển số tiền lớn',
+    titleEn: '3. Send a small test withdrawal before moving large sums',
+    descVi: 'Chuyển thử ~$20–$50 để chắc chắn bạn nhận được đúng địa chỉ (Native SegWit bc1q...) rồi mới rút phần còn lại.',
+    descEn: 'Test with ~$20–$50 to confirm arrival on your Native SegWit (bc1q...) wallet before withdrawing the full balance.',
+  },
+  {
+    id: 'low_fee_window',
+    titleVi: '4. Chọn lúc phí mạng Bitcoin rẻ để rút về ví cá nhân',
+    titleEn: '4. Withdraw during low Bitcoin network fee windows',
+    descVi: 'Khi phí mạng dưới 10 sat/vB (thường vào cuối tuần), chi phí rút rất thấp và tránh làm vụn nhiều khoản nhỏ (UTXO).',
+    descEn: 'Moving funds when fees sit below 10 sat/vB saves money and keeps your UTXOs clean for future spending.',
+  },
+  {
+    id: 'withdrawal_threshold',
+    titleVi: '5. Gom đủ ít nhất 0.01 BTC (1 triệu sats) rồi mới rút 1 lần',
+    titleEn: '5. Batch withdrawals at 0.01 BTC (1M sats) or larger',
+    descVi: 'Rút nhiều lần số tiền quá nhỏ sẽ khiến bạn tốn phí rất cao khi bán lại trong tương lai.',
+    descEn: 'Withdrawing tiny amounts repeatedly creates fragmented UTXOs that cost significantly more to spend later.',
+  },
+  {
+    id: 'binance_readonly',
+    titleVi: '6. Nếu liên kết sàn với công cụ theo dõi, chỉ cấp quyền Đọc (Read-Only)',
+    titleEn: '6. Use strictly Read-Only permissions when syncing exchange trackers',
+    descVi: 'Không bao giờ bật quyền Giao dịch (Spot Trade) hay Rút tiền (Withdraw) trên API Key dùng để theo dõi danh mục.',
+    descEn: 'Never enable Spot Trading or Withdrawals on any API key used for portfolio tracking.',
+  },
+];
 
 export const SelfCustodySwapModal: React.FC = () => {
   const isOpen = useTerminalStore((s) => s.selfCustodyModalOpen);
   const setIsOpen = useTerminalStore((s) => s.setSelfCustodyModalOpen);
-  const livePrice = useTerminalStore((s) => s.ticker.price);
+  const livePrice = useTerminalStore((s) => s.ticker.price || 68000);
+  const mempool = useTerminalStore((s) => s.mempool);
+  const quantMempoolFees = useTerminalStore((s) => s.quantMempoolFees);
   const locale = useTerminalStore((s) => s.locale);
 
-  const [usdtAmount, setUsdtAmount] = useState('1000');
-  const [recipientBtcAddress, setRecipientBtcAddress] = useState('');
-  const [isSuccess, setIsSuccess] = useState(false);
+  const [checkedIds, setCheckedIds] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem(CHECKLIST_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
 
   useEffect(() => {
     if (!isOpen) return;
@@ -30,19 +93,19 @@ export const SelfCustodySwapModal: React.FC = () => {
   if (!isOpen) return null;
 
   const isVi = locale === 'vi';
-  const numericUsdt = parseFloat(usdtAmount) || 0;
-  const networkFeeBtc = 0.00008; // ~8,000 sats
-  const estimatedBtc =
-    livePrice > 0 ? Math.max(0, numericUsdt / livePrice - networkFeeBtc) : 0;
+  const feeSat = quantMempoolFees?.halfHourFee || mempool?.halfHourFee || 5;
+  const feePlain = describeMempoolPlain(feeSat, livePrice, isVi);
+  const completedCount = checkedIds.length;
+  const progressPct = Math.round((completedCount / CUSTODY_STEPS.length) * 100);
 
-  const handleSwap = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!recipientBtcAddress) return;
-    setIsSuccess(true);
-    setTimeout(() => {
-      setIsSuccess(false);
-      setIsOpen(false);
-    }, 2500);
+  const toggleStep = (id: string) => {
+    setCheckedIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      try {
+        window.localStorage.setItem(CHECKLIST_STORAGE_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
   };
 
   return (
@@ -55,124 +118,109 @@ export const SelfCustodySwapModal: React.FC = () => {
       }}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn"
     >
-      <div className="bg-white border border-[#EEF0F5] rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl relative font-sans text-xs space-y-4">
-        {/* Close Button */}
+      <div className="bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-card)] rounded-3xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-6 sm:p-7 shadow-2xl relative font-sans text-xs space-y-4">
         <button
           type="button"
           aria-label={isVi ? 'Đóng cửa sổ' : 'Close modal'}
           onClick={() => setIsOpen(false)}
-          className="absolute top-5 right-5 text-gray-400 hover:text-[#111827] p-2 rounded-xl hover:bg-gray-100 transition-colors focus-visible:ring-2 focus-visible:ring-[#7C3AED] focus-visible:outline-none"
+          className="absolute top-5 right-5 text-[var(--text-muted)] hover:text-[var(--text-primary)] p-2 rounded-xl hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
         >
-          <X className="w-5 h-5" />
+          <X className="w-5 h-5" aria-hidden="true" />
         </button>
 
         {/* Header */}
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-purple-50 border border-purple-200 text-[#7C3AED] flex items-center justify-center shadow-xs">
-            <ArrowRightLeft className="w-5 h-5" />
+        <div className="flex items-center gap-3 pr-8">
+          <div className="w-10 h-10 rounded-2xl bg-indigo-500/12 border border-indigo-500/25 text-indigo-600 dark:text-indigo-300 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-5 h-5" aria-hidden="true" />
           </div>
           <div>
-            <h3 id="self-custody-title" className="text-base font-bold text-[#111827] tracking-tight">
-              {t('modalSwapTitle', locale)}
+            <h3 id="self-custody-title" className="text-base font-bold text-[var(--text-primary)] tracking-tight">
+              {isVi ? 'Checklist An Toàn Ví Lạnh (Tự Lưu Ký)' : 'Cold Storage Self-Custody Safety Checklist'}
             </h3>
-            <span className="text-xs text-gray-500 font-medium">
-              {t('modalSwapSubtitle', locale)}
-            </span>
+            <p className="text-xs text-[var(--text-muted)]">
+              {isVi
+                ? '6 nguyên tắc thực tế giúp người mới bảo vệ Bitcoin an toàn tuyệt đối ngoài sàn.'
+                : '6 practical rules to protect your Bitcoin safely off exchanges.'}
+            </p>
           </div>
         </div>
 
-        {isSuccess ? (
-          <div className="py-8 text-center space-y-3 bg-emerald-50 border border-emerald-200 rounded-2xl p-5">
-            <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto animate-bounce" />
-            <h4 className="text-sm font-bold text-gray-900">
-              {isVi ? 'Lệnh Hoán Đổi Đã Được Chuyển Tiếp!' : 'Swap Order Dispatched!'}
-            </h4>
-            <p className="text-xs text-gray-600 leading-relaxed font-mono">
-              {isVi
-                ? `Đang chuyển tuyến ${formatBtc(estimatedBtc, 6)} BTC đến ${recipientBtcAddress.substring(0, 10)}... qua cầu thanh khoản phi lưu ký.`
-                : `Routing ${formatBtc(estimatedBtc, 6)} BTC to ${recipientBtcAddress.substring(0, 10)}... via decentralized liquidity bridge.`}
-            </p>
+        {/* Live Withdrawal Fee Status */}
+        <div
+          className={`rounded-2xl p-3.5 border flex items-start gap-3 ${
+            feePlain.isGoodTime
+              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-800 dark:text-emerald-200'
+              : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200'
+          }`}
+        >
+          <Sparkles className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="space-y-0.5">
+            <div className="font-bold text-xs">
+              {feePlain.status} ({feeSat} sat/vB)
+            </div>
+            <p className="text-[11px] opacity-90 leading-relaxed">{feePlain.detail}</p>
           </div>
-        ) : (
-          <form onSubmit={handleSwap} className="space-y-4 mt-2">
-            <div>
-              <label htmlFor="swap-usdt-amount" className="text-xs font-semibold text-gray-700 uppercase block mb-1.5">
-                {isVi ? 'SỐ TIỀN BẠN THANH TOÁN (USDT / USDC)' : 'YOU PAY (USDT / USDC)'}
-              </label>
-              <div className="relative">
+        </div>
+
+        {/* Progress Bar */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[11px] font-semibold">
+            <span className="text-[var(--text-secondary)]">
+              {isVi ? 'Mức độ an toàn đã hoàn thành' : 'Safety readiness progress'}
+            </span>
+            <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+              {completedCount}/{CUSTODY_STEPS.length} ({progressPct}%)
+            </span>
+          </div>
+          <div className="h-2 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+            <div
+              className="h-full bg-emerald-500 transition-all duration-300"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+        </div>
+
+        {/* Interactive Checklist */}
+        <div className="space-y-2">
+          {CUSTODY_STEPS.map((step) => {
+            const done = checkedIds.includes(step.id);
+            return (
+              <label
+                key={step.id}
+                className={`flex items-start gap-3 p-3 rounded-2xl border cursor-pointer transition-colors ${
+                  done
+                    ? 'bg-emerald-500/8 border-emerald-500/30'
+                    : 'bg-[var(--bg-elevated)] border-[var(--border-card)] hover:border-[var(--border-accent-hover)]'
+                }`}
+              >
                 <input
-                  id="swap-usdt-amount"
-                  type="number"
-                  min="50"
-                  step="50"
-                  required
-                  value={usdtAmount}
-                  onChange={(e) => setUsdtAmount(e.target.value)}
-                  className="w-full bg-[#F4F6F9] border border-[#EEF0F5] rounded-xl p-3 pr-28 text-[#111827] focus:outline-none focus:bg-white focus:border-[#7C3AED] text-sm font-bold tabular-nums"
+                  type="checkbox"
+                  checked={done}
+                  onChange={() => toggleStep(step.id)}
+                  className="mt-0.5 w-4 h-4 rounded accent-emerald-600 shrink-0"
                 />
-                <span className="absolute right-3.5 top-3.5 text-xs text-gray-400 font-bold font-mono">
-                  USDT
-                </span>
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-[#F8FAFC] border border-[#EEF0F5] space-y-2 text-xs font-mono">
-              <div className="flex justify-between items-center text-gray-600">
-                <span>{isVi ? 'Ước tính Sats nhận được:' : 'Estimated Sats received:'}</span>
-                <span className="text-[#7C3AED] font-bold tabular-nums">
-                  {formatSats(estimatedBtc)}
-                </span>
-              </div>
-              <div className="flex justify-between items-center text-gray-600">
-                <span>{isVi ? 'Quy đổi Bitcoin:' : 'Converted Bitcoin:'}</span>
-                <span className="text-[#111827] font-bold tabular-nums">
-                  {formatBtc(estimatedBtc, 8)} BTC
-                </span>
-              </div>
-              <div className="flex justify-between items-center text-gray-500 text-[11px] pt-1.5 border-t border-gray-100">
-                <span>{isVi ? 'Phí khai thác mạng Bitcoin:' : 'Network Mining Fee:'}</span>
-                <span className="tabular-nums">~0.00008 BTC (~$6.1)</span>
-              </div>
-            </div>
-
-            <div>
-              <label htmlFor="swap-recipient-address" className="text-xs font-semibold text-gray-700 uppercase block mb-1.5">
-                {isVi ? 'ĐỊA CHỈ NHẬN BITCOIN (NATIVE SEGWIT / TAPROOT)' : 'RECIPIENT BITCOIN ADDRESS (NATIVE SEGWIT / TAPROOT)'}
+                <div className="space-y-0.5">
+                  <div className={`font-bold text-xs ${done ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-primary)]'}`}>
+                    {isVi ? step.titleVi : step.titleEn}
+                  </div>
+                  <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                    {isVi ? step.descVi : step.descEn}
+                  </p>
+                </div>
+                {done && <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5 ml-auto" aria-hidden="true" />}
               </label>
-              <input
-                id="swap-recipient-address"
-                type="text"
-                placeholder="bc1q..."
-                required
-                value={recipientBtcAddress}
-                onChange={(e) => setRecipientBtcAddress(e.target.value)}
-                className="w-full bg-[#F4F6F9] border border-[#EEF0F5] rounded-xl p-3 text-[#111827] focus:outline-none focus:bg-white focus:border-[#7C3AED] text-xs font-mono"
-              />
-              <span className="text-[11px] text-gray-500 mt-1.5 block">
-                {isVi
-                  ? 'Tuyệt đối không dùng địa chỉ nạp sàn CEX. Hãy dùng ví lạnh Trezor, Ledger hoặc BitBox.'
-                  : 'Never enter an exchange deposit address. Use Trezor, Ledger, or BitBox.'}
-              </span>
-            </div>
+            );
+          })}
+        </div>
 
-            <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#EEF0F5] text-xs text-gray-600 flex items-center gap-2.5">
-              <Lock className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>
-                {isVi
-                  ? '100% Không lưu logs. Hoán đổi thực hiện trực tiếp ngang hàng phi tập trung.'
-                  : 'Zero logs kept. Swap processed via peer-to-peer liquidity protocol.'}
-              </span>
-            </div>
-
-            <button
-              type="submit"
-              className="w-full py-3.5 px-4 rounded-xl bg-[#7C3AED] hover:bg-purple-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-purple-500/20 transition-all active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-[#7C3AED] focus-visible:outline-none"
-            >
-              <ArrowRightLeft className="w-4 h-4" />
-              <span>{isVi ? 'Thực Hiện Đổi Trực Tiếp Về Ví Cứng' : 'Initiate Direct Self-Custody Swap'}</span>
-            </button>
-          </form>
-        )}
+        <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[11px] text-[var(--text-secondary)] flex items-center gap-2.5">
+          <Lock className="w-4 h-4 text-emerald-500 shrink-0" aria-hidden="true" />
+          <span>
+            {isVi
+              ? 'Công cụ này chỉ lưu tiến độ checklist trên máy bạn — KHÔNG BAO GIỜ yêu cầu nhập 12/24 từ khóa hay thực hiện rút tiền hộ.'
+              : 'Your checklist stays strictly on this device — this app NEVER asks for your seed phrase or executes withdrawals.'}
+          </span>
+        </div>
       </div>
     </div>
   );

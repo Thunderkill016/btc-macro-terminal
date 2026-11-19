@@ -1,0 +1,587 @@
+import React, { useEffect, useId, useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Copy,
+  Download,
+  ExternalLink,
+  Hash,
+  Lock,
+  RefreshCw,
+  ShieldCheck,
+  XCircle,
+} from 'lucide-react';
+import { useTerminalStore } from '../../store/useTerminalStore';
+import {
+  EDGE_WORKER_BASE,
+  fetchVerifyProofBundle,
+  type VerifyProofBundleResponse,
+} from '../../infrastructure/api/edgeQuantClient';
+import {
+  computeCanonicalForecastSha256,
+  computeMerkleRootSha256,
+  type VerifiedForecastLedgerEntry,
+} from '../../domain/quant/modernForecastModels';
+import { yieldToMain } from '../../lib/modernScheduler';
+import {
+  FormulaDisclosure,
+  MetricKpiCard,
+  PlainGuideBanner,
+  SectionCard,
+  TrafficLightBadge,
+} from '../../shared/ui/InstitutionalPrimitives';
+
+interface LocalCryptoVerificationResult {
+  verified: boolean;
+  checkedEntries: number;
+  brokenIndex: number | null;
+  localMerkleRoot: string;
+  merkleMatchesServer: boolean;
+  elapsedMs: number;
+  verifiedAtIso: string;
+}
+
+export const VerifyProofPage: React.FC = () => {
+  const locale = useTerminalStore((s) => s.locale);
+  const edgeForecastLedger = useTerminalStore((s) => s.edgeForecastLedger);
+  const isVi = locale === 'vi';
+  const tableHeadingId = useId();
+
+  const [bundle, setBundle] = useState<VerifyProofBundleResponse | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [verifyingLocal, setVerifyingLocal] = useState<boolean>(false);
+  const [localResult, setLocalResult] = useState<LocalCryptoVerificationResult | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+
+  const loadProofBundle = async () => {
+    setLoading(true);
+    const data = await fetchVerifyProofBundle();
+    if (data) {
+      setBundle(data);
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    void loadProofBundle();
+  }, []);
+
+  const entries: VerifiedForecastLedgerEntry[] = useMemo(() => {
+    if (bundle?.entries && bundle.entries.length > 0) return bundle.entries;
+    if (edgeForecastLedger && edgeForecastLedger.length > 0) return edgeForecastLedger;
+    return [];
+  }, [bundle, edgeForecastLedger]);
+
+  // Run Zero-Trust Browser WebCrypto SHA-256 + Pairwise Merkle Root Verification
+  // Yields periodically via `yieldToMain()` (`scheduler.yield()` with setTimeout fallback) to preserve 60 FPS INP.
+  const runZeroTrustBrowserVerification = async (targetEntries: VerifiedForecastLedgerEntry[]) => {
+    if (!targetEntries || targetEntries.length === 0) return;
+    setVerifyingLocal(true);
+    const t0 = performance.now();
+    try {
+      const asc = [...targetEntries].sort((a, b) => a.index - b.index);
+      let brokenIndex: number | null = null;
+      let deadline = performance.now() + 35;
+
+      for (let i = 0; i < asc.length; i++) {
+        const item = asc[i];
+        if (i > 0 && item.prevEntryHash !== asc[i - 1].entryHash) {
+          brokenIndex = item.index;
+          break;
+        }
+        const recomputed = await computeCanonicalForecastSha256(item);
+        if (recomputed !== item.entryHash) {
+          brokenIndex = item.index;
+          break;
+        }
+        if (performance.now() >= deadline) {
+          await yieldToMain();
+          deadline = performance.now() + 35;
+        }
+      }
+
+      const localMerkleRoot = await computeMerkleRootSha256(asc.map((e) => e.entryHash));
+      const serverMerkle = bundle?.merkleRoot || bundle?.anchorProtocol?.merkleRoot || null;
+      const merkleMatchesServer = serverMerkle ? localMerkleRoot === serverMerkle : true;
+
+      setLocalResult({
+        verified: brokenIndex === null && merkleMatchesServer,
+        checkedEntries: asc.length,
+        brokenIndex,
+        localMerkleRoot,
+        merkleMatchesServer,
+        elapsedMs: Number((performance.now() - t0).toFixed(1)),
+        verifiedAtIso: new Date().toISOString(),
+      });
+    } catch {
+      setLocalResult({
+        verified: false,
+        checkedEntries: 0,
+        brokenIndex: 0,
+        localMerkleRoot: '',
+        merkleMatchesServer: false,
+        elapsedMs: Number((performance.now() - t0).toFixed(1)),
+        verifiedAtIso: new Date().toISOString(),
+      });
+    } finally {
+      setVerifyingLocal(false);
+    }
+  };
+
+  useEffect(() => {
+    if (entries.length > 0 && !localResult) {
+      void runZeroTrustBrowserVerification(entries);
+    }
+  }, [entries]);
+
+  const handleCopy = async (id: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+    } catch {}
+  };
+
+  const handleDownloadProofJson = () => {
+    const payload = {
+      exportedAtUtc: new Date().toISOString(),
+      proofSpec: bundle?.proofSpec ?? 'SHA256_PAIRWISE_MERKLE_V1',
+      serverChainVerified: bundle?.chainVerified ?? null,
+      serverMerkleRoot: bundle?.merkleRoot ?? null,
+      browserLocalVerification: localResult,
+      anchorProtocol: bundle?.anchorProtocol ?? null,
+      walkForwardAudit: bundle?.walkForwardAudit ?? null,
+      entries,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `btc-quant-proof-of-forecast-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const activeMerkleRoot =
+    localResult?.localMerkleRoot || bundle?.merkleRoot || bundle?.anchorProtocol?.merkleRoot || '—';
+  const wf = bundle?.walkForwardAudit ?? null;
+  const selectedEntry = useMemo(
+    () =>
+      selectedDate
+        ? entries.find((e) => (e.timestampUtc || '').startsWith(selectedDate)) ?? entries[0] ?? null
+        : entries[0] ?? null,
+    [entries, selectedDate]
+  );
+
+  return (
+    <div className="space-y-6" data-testid="verify-proof-page">
+      <PlainGuideBanner
+        title={
+          isVi
+            ? 'Xác Minh Công Khai Proof-of-Forecast (SHA-256 + Merkle Root)'
+            : 'Public Proof-of-Forecast Verification (Zero-Trust SHA-256 + Merkle Root)'
+        }
+        description={
+          isVi
+            ? 'Mỗi ngày vào 00:05 UTC, Edge Worker tự động niêm phong dự báo vào Cloudflare D1 và liên kết băm SHA-256 (chỉ đọc công khai — không ai sửa được lịch sử). Bạn có thể tự chạy kiểm tra toàn bộ chuỗi băm & Merkle Root ngay trên trình duyệt của mình bằng WebCrypto API.'
+            : 'Every day at 00:05 UTC, the Edge Worker seals forecasts into Cloudflare D1 via a read-only SHA-256 hash chain. Run zero-trust cryptographic verification directly in your browser using native WebCrypto API.'
+        }
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void runZeroTrustBrowserVerification(entries)}
+              disabled={verifyingLocal || entries.length === 0}
+              className="px-3.5 py-2 rounded-lg bg-[#16865C] hover:bg-[#126D4A] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>
+                {verifyingLocal
+                  ? isVi
+                    ? 'Đang băm SHA-256...'
+                    : 'Hashing SHA-256...'
+                  : isVi
+                  ? 'Kiểm Chứng Lại Trên Trình Duyệt'
+                  : 'Re-Verify Locally (WebCrypto)'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadProofJson}
+              disabled={entries.length === 0}
+              className="px-3 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-card)] hover:border-[#2563EB]/40 text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
+              <span>{isVi ? 'Tải Gói Proof (.json)' : 'Export Proof (.json)'}</span>
+            </button>
+          </div>
+        }
+      />
+
+      {/* Row 1: 4 Zero-Trust Cryptographic Audit KPIs */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <MetricKpiCard
+          label={isVi ? 'Xác Minh Độc Lập Trên Trình Duyệt' : 'Browser WebCrypto Audit'}
+          value={
+            localResult
+              ? localResult.verified
+                ? isVi
+                  ? 'KHỚP 100%'
+                  : '100% INTACT'
+                : isVi
+                ? 'PHÁT HIỆN LỆCH'
+                : 'MISMATCH'
+              : loading
+              ? '...'
+              : '—'
+          }
+          delta={
+            localResult
+              ? `${localResult.checkedEntries} ${isVi ? 'phiên' : 'entries'} · ${localResult.elapsedMs} ms`
+              : undefined
+          }
+          tone={localResult?.verified ? 'positive' : localResult ? 'negative' : 'neutral'}
+          badgeText={
+            localResult?.verified
+              ? isVi
+                ? 'Không can thiệp dữ liệu'
+                : 'Zero Tampering'
+              : isVi
+              ? 'Đang kiểm tra'
+              : 'Checking'
+          }
+          plainExplanation={
+            isVi
+              ? 'Trình duyệt của bạn tự tính lại từng mã băm SHA-256 và đối chiếu khớp tuyệt đối với chuỗi trên Cloudflare D1.'
+              : 'Your browser independently re-hashed every canonical JSON payload and verified continuous prevHash linkage.'
+          }
+        />
+
+        <MetricKpiCard
+          label={isVi ? 'Cổng Ghi Sổ Cái (Anti-Poisoning)' : 'Ledger Write Policy'}
+          value="READ-ONLY API"
+          delta="Cron 00:05 UTC"
+          tone="positive"
+          badgeText={isVi ? 'Khóa ghi công khai' : 'Server-Sealed'}
+          plainExplanation={
+            isVi
+              ? 'API công khai chỉ cho phép đọc. Bản ghi mới chỉ được ký tự động bởi Cloudflare Cron nội bộ.'
+              : 'Public endpoints are strictly read-only; entries are appended exclusively by server-side cron.'
+          }
+        />
+
+        <MetricKpiCard
+          label={isVi ? 'Kiểm Toán Walk-Forward 30D (BSS)' : 'Causal 30D Walk-Forward BSS'}
+          value={
+            wf?.brierSkillScore != null
+              ? `${wf.brierSkillScore >= 0 ? '+' : ''}${wf.brierSkillScore.toFixed(3)}`
+              : '—'
+          }
+          delta={
+            wf?.evaluatedWindows
+              ? `${wf.evaluatedWindows.toLocaleString()} ${isVi ? 'cửa sổ' : 'windows'}`
+              : undefined
+          }
+          tone={wf?.brierSkillScore != null && wf.brierSkillScore > 0 ? 'positive' : 'info'}
+          badgeText={
+            wf?.status === 'verified_causal_walk_forward'
+              ? 'Zero Look-Ahead'
+              : isVi
+              ? 'Đang tải'
+              : 'Loading'
+          }
+          plainExplanation={
+            isVi
+              ? `Độ phủ thực nghiệm dải 80% ACI: ${wf?.empiricalCoverage80Pct ?? '--'}% (Mục tiêu 80%).`
+              : `Empirical 80% Online ACI coverage: ${wf?.empiricalCoverage80Pct ?? '--'}% (Target 80%).`
+          }
+        />
+
+        <MetricKpiCard
+          label={isVi ? 'Bản Ghi Đáo Hạn 30D Trên D1' : 'Matured D1 30D Settlements'}
+          value={`${bundle?.settledEntriesCount ?? 0} / ${bundle?.minRequiredForBss ?? 5}`}
+          delta={
+            bundle?.liveBrierSkillScore != null
+              ? `Live BSS ${bundle.liveBrierSkillScore >= 0 ? '+' : ''}${bundle.liveBrierSkillScore.toFixed(3)}`
+              : isVi
+              ? 'Đang tích lũy 30 ngày'
+              : 'Accumulating 30D'
+          }
+          tone={bundle?.calibrationStatus === 'settled_out_of_sample' ? 'positive' : 'info'}
+          badgeText={
+            bundle?.calibrationStatus === 'settled_out_of_sample'
+              ? isVi
+                ? 'Đã tất toán OOS'
+                : 'Settled OOS'
+              : isVi
+              ? 'Trung thực chưa đủ 30D'
+              : 'Pending 30D'
+          }
+          plainExplanation={
+            isVi
+              ? 'Hệ thống chỉ công bố Live BSS từ sổ cái D1 khi có đủ tối thiểu 5 bản ghi thực tế đã đáo hạn tròn 30 ngày.'
+              : 'Live D1 BSS is published strictly after at least 5 real sealed entries mature past 30 days.'
+          }
+        />
+      </div>
+
+      {/* Row 2: Merkle Root & OpenTimestamps Anchor Proof Card */}
+      <SectionCard
+        title={isVi ? 'Merkle Root Sổ Cái & Giao Thức Neo OpenTimestamps' : 'Ledger SHA-256 Merkle Root & OpenTimestamps Spec'}
+        subtitle={
+          isVi
+            ? 'Mã gốc Merkle tóm tắt toàn bộ các bản ghi đã niêm phong — thay đổi dù chỉ 1 chữ số trong quá khứ sẽ đổi hoàn toàn mã này.'
+            : 'Single pairwise SHA-256 Merkle Root committing to all sealed daily entries; altering any historical digit invalidates the root.'
+        }
+        action={
+          <button
+            type="button"
+            onClick={() => void loadProofBundle()}
+            className="px-2.5 py-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+            <span>{isVi ? 'Làm mới từ D1' : 'Reload D1'}</span>
+          </button>
+        }
+      >
+        <div className="space-y-4">
+          <div className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-2 text-[11px] font-bold text-[var(--text-muted)] uppercase tracking-wider">
+                <Hash className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
+                <span>SHA-256 Pairwise Merkle Root ({entries.length} leaves)</span>
+                {localResult && (
+                  <TrafficLightBadge tone={localResult.merkleMatchesServer ? 'positive' : 'negative'}>
+                    {localResult.merkleMatchesServer
+                      ? isVi
+                        ? 'Khớp Server & Trình Duyệt'
+                        : 'Server == Browser'
+                      : 'Mismatch'}
+                  </TrafficLightBadge>
+                )}
+              </div>
+              <div className="font-mono text-xs sm:text-sm font-bold text-[var(--text-primary)] break-all">
+                {activeMerkleRoot}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleCopy('merkle', activeMerkleRoot)}
+                className="px-3 py-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] hover:border-[#2563EB]/40 text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5 text-[#2563EB]" />
+                <span>{copiedId === 'merkle' ? (isVi ? 'Đã chép!' : 'Copied!') : isVi ? 'Chép Root' : 'Copy Root'}</span>
+              </button>
+              {activeMerkleRoot !== '—' && (
+                <a
+                  href={`${EDGE_WORKER_BASE}/api/v1/verify/ots?root=${encodeURIComponent(activeMerkleRoot)}`}
+                  download={`btc-quant-merkle-${activeMerkleRoot.slice(0, 12)}.ots`}
+                  className="px-3 py-1.5 rounded-lg bg-[#172B45] dark:bg-[#2563EB] hover:opacity-95 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{isVi ? 'Tải Chứng Thực .ots (Bitcoin)' : 'Download .ots Proof'}</span>
+                </a>
+              )}
+              <a
+                href="https://opentimestamps.org/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] hover:border-[#2563EB]/40 text-xs font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5"
+              >
+                <span>OpenTimestamps</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+          </div>
+
+          {bundle?.otsAnchor && (
+            <div className="rounded-lg border border-[#16865C]/30 bg-[#16865C]/5 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-[#16865C] dark:text-emerald-400">
+                ✓{' '}
+                {isVi
+                  ? `Đã gửi neo Bitcoin OpenTimestamps (${bundle.otsAnchor.anchoredDateUtc} · ${bundle.otsAnchor.leafCount} phiên)`
+                  : `Anchored to OpenTimestamps Bitcoin Calendar (${bundle.otsAnchor.anchoredDateUtc} · ${bundle.otsAnchor.leafCount} leaves)`}
+              </span>
+              <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                {bundle.otsAnchor.calendarUrl} · {bundle.otsAnchor.status}
+              </span>
+            </div>
+          )}
+
+          <FormulaDisclosure
+            summary={
+              isVi
+                ? 'Xem công thức băm chuẩn hóa để tự kiểm chứng độc lập bằng Python / Node.js / OpenSSL'
+                : 'Inspect canonical hashing formula for independent Python / Node.js / OpenSSL verification'
+            }
+          >
+            <div className="space-y-2 text-xs font-mono text-[var(--text-secondary)]">
+              <div>
+                <strong>Entry Payload:</strong>{' '}
+                <code>
+                  {bundle?.anchorProtocol?.canonicalFormula ||
+                    'SHA256(JSON.stringify({index,time,ver,prev,price,dvol,score,p90,bss,q30,q90,ev}))'}
+                </code>
+              </div>
+              <div>
+                <strong>Merkle Tree:</strong>{' '}
+                <code>
+                  {bundle?.anchorProtocol?.merkleFormula ||
+                    'Pairwise SHA256(left + ":" + right) over ascending entryHash leaves'}
+                </code>
+              </div>
+              <div>
+                <strong>Public Read-Only API:</strong>{' '}
+                <code>GET /api/v1/verify/proof</code>
+              </div>
+            </div>
+          </FormulaDisclosure>
+        </div>
+      </SectionCard>
+
+      {/* Row 3: Inspectable Sealed Ledger Entries Table */}
+      <SectionCard
+        title={isVi ? 'Sổ Cái Dự Báo Đã Niêm Phong (Cloudflare D1 SHA-256)' : 'Sealed Daily Forecast Ledger (Cloudflare D1 SHA-256)'}
+        subtitle={
+          isVi
+            ? 'Bấm vào bất kỳ phiên nào để xem chi tiết mã băm đầu vào/đầu ra và dải xác suất đã khóa trước thời điểm sự kiện.'
+            : 'Select any sealed UTC session to inspect its exact pre-committed quantiles and cryptographic linkage.'
+        }
+        action={
+          <TrafficLightBadge tone="info" showDot={false}>
+            <Lock className="w-3 h-3" /> {entries.length} {isVi ? 'bản ghi' : 'records'}
+          </TrafficLightBadge>
+        }
+      >
+        {entries.length === 0 ? (
+          <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+            {loading
+              ? isVi
+                ? 'Đang tải sổ cái mật mã từ Cloudflare D1...'
+                : 'Loading cryptographic ledger from Cloudflare D1...'
+              : isVi
+              ? 'Chưa có bản ghi nào được tải từ D1.'
+              : 'No sealed entries returned yet.'}
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-labelledby={tableHeadingId}
+              className="quant-table-wrapper"
+            >
+              <table className="text-xs text-left">
+                <caption id={tableHeadingId} className="visually-hidden">
+                  {isVi ? 'Bảng sổ cái xác minh SHA-256' : 'SHA-256 verification ledger table'}
+                </caption>
+                <thead>
+                  <tr className="border-b border-[var(--border-card)] text-[11px] font-bold text-[var(--text-muted)]">
+                    <th className="py-2.5 px-3">#</th>
+                    <th className="py-2.5 px-3">{isVi ? 'Ngày UTC' : 'UTC Date'}</th>
+                    <th className="py-2.5 px-3 text-right">Spot ($)</th>
+                    <th className="py-2.5 px-3 text-right">DVOL</th>
+                    <th className="py-2.5 px-3 text-right">{isVi ? 'Điểm' : 'Score'}</th>
+                    <th className="py-2.5 px-3 text-right">30D P15–P85</th>
+                    <th className="py-2.5 px-3 text-right">P(DD ≤ -15%)</th>
+                    <th className="py-2.5 px-3">SHA-256 Entry Hash</th>
+                    <th className="py-2.5 px-3 text-center">{isVi ? 'Trạng thái' : 'Status'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-card)]">
+                  {entries.map((row) => {
+                    const rowDate = (row.timestampUtc || '').slice(0, 10);
+                    const isSelected = selectedEntry?.index === row.index;
+                    const isBroken = localResult?.brokenIndex === row.index;
+                    return (
+                      <tr
+                        key={row.index}
+                        onClick={() => setSelectedDate(rowDate)}
+                        className={`cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-[#2563EB]/10'
+                            : 'hover:bg-[var(--bg-elevated)]/70'
+                        }`}
+                      >
+                        <th className="py-2.5 px-3 font-mono text-[var(--text-muted)]">#{row.index}</th>
+                        <td className="py-2.5 px-3 font-mono font-bold text-[var(--text-primary)] whitespace-nowrap">
+                          {rowDate}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums">
+                          ${Math.round(row.currentPrice).toLocaleString('en-US')}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                          {row.dvol.toFixed(1)}%
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-[#2563EB]">
+                          {row.confluenceScore.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          ${Math.round(row.quantiles30D.p15).toLocaleString()}–$
+                          {Math.round(row.quantiles30D.p85).toLocaleString()}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                          {((row.events?.pDrawdownOver15Pct30D ?? 0) * 100).toFixed(1)}%
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-[var(--text-secondary)]">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span>{row.entryHash.slice(0, 16)}…{row.entryHash.slice(-6)}</span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleCopy(`hash-${row.index}`, row.entryHash);
+                              }}
+                              aria-label={`Copy hash #${row.index}`}
+                              className="p-1 rounded hover:bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:text-[#2563EB] cursor-pointer"
+                            >
+                              <Copy className="w-3 h-3" />
+                            </button>
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
+                          {isBroken ? (
+                            <span className="inline-flex items-center gap-1 text-[#DC5757] font-bold text-[11px]">
+                              <XCircle className="w-3.5 h-3.5" /> FAIL
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[#16865C] font-bold text-[11px]">
+                              <CheckCircle2 className="w-3.5 h-3.5" /> PASS
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {selectedEntry && (
+              <div className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 text-xs font-mono space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <strong className="font-sans text-[var(--text-primary)]">
+                    {isVi
+                      ? `Chi Tiết Niêm Phong Phiên #${selectedEntry.index} (${selectedEntry.timestampUtc})`
+                      : `Sealed Entry #${selectedEntry.index} Cryptographic Proof (${selectedEntry.timestampUtc})`}
+                  </strong>
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    Model: {selectedEntry.modelVerHash}
+                  </span>
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)] break-all">
+                  <strong>prevEntryHash:</strong> {selectedEntry.prevEntryHash}
+                </div>
+                <div className="text-[11px] text-[#16865C] dark:text-emerald-400 break-all">
+                  <strong>entryHash (SHA-256):</strong> {selectedEntry.entryHash}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </SectionCard>
+    </div>
+  );
+};

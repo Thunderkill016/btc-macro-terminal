@@ -10,9 +10,10 @@
  */
 
 import { BinancePortfolioSummary, BinanceRecentTrade, BinanceOpenLimitOrder } from '../types';
-import { signQueryHmacSha256 } from './cryptoVault';
+import { signQueryHmacSha256 } from '../infrastructure/security/webCryptoVault';
+import { EDGE_WORKER_BASE } from './edgeConfig';
 
-const PROXY_ENDPOINT = 'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/binance/proxy';
+const PROXY_ENDPOINT = `${EDGE_WORKER_BASE}/api/binance/proxy`;
 
 async function clientSignedProxyFetch<T>(
   path: string,

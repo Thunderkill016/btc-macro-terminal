@@ -7,11 +7,13 @@
  * - Binance Futures Premium Index & Open Interest
  * - Mempool.space Network Fees, Difficulty & Hashrate
  * - Open Exchange Rates USD/VND
- * - CoinGecko Live BTC/USDT/PAXG Rates
+ * - Binance Spot 24h & Klines (BTCUSDT & PAXGUSDT)
  * - Real Cointelegraph News RSS via Edge Worker / Direct RSS
  */
 
 import { get200WFloorAtDate } from '../../domain/quant/cycleModelMath';
+import { CANONICAL_P2P_FX_BENCHMARKS } from '../../domain/quant/sharedCoreMath';
+import { EDGE_WORKER_BASE } from '../../lib/edgeConfig';
 import {
   HISTORICAL_DAILY_CANDLES,
   HISTORICAL_WEEKLY_CANDLES,
@@ -287,6 +289,10 @@ export async function fetchRealBinanceCandles(): Promise<{
   const firstBinanceTime = dailyCandles.length > 0 ? dailyCandles[0].time : '';
   const priorCandles = HISTORICAL_DAILY_CANDLES.filter((h) => h.time < firstBinanceTime);
   const fullCloses = [...priorCandles.map((c) => c.close), ...closes];
+  const fullVolumes = [
+    ...priorCandles.map((c) => Math.max(0, Number(c.volume) || 0)),
+    ...dailyCandles.map((c) => Math.max(0, Number(c.volume) || 0)),
+  ];
   const priorOffset = priorCandles.length;
 
   for (let i = 0; i < dailyCandles.length; i++) {
@@ -345,10 +351,22 @@ export async function fetchRealBinanceCandles(): Promise<{
       Math.max(10, Math.min(95, (rsiValues[i] || 50) * 0.75 + (mayerMultiple ? (mayerMultiple - 1) * 35 : 0) + 12))
     );
 
-    // Short-Term Holder (STH) Realized Price (proxied by 60D SMA / 90D cost basis)
-    const start60 = Math.max(0, i - 59);
-    const slice60 = closes.slice(start60, i + 1);
-    const sthCostBasis = Math.round(slice60.reduce((a, b) => a + b, 0) / slice60.length);
+    // 155-Day Short-Term Holder (STH) Rolling VWAP Cost Basis (Glassnode cohort standard, 1:1 with cycleModelMath)
+    const start155 = Math.max(0, fullIdx - 154);
+    let sumVolPrice155 = 0;
+    let sumVol155 = 0;
+    for (let k = start155; k <= fullIdx; k++) {
+      const vol = fullVolumes[k] || 0;
+      sumVolPrice155 += fullCloses[k] * vol;
+      sumVol155 += vol;
+    }
+    const sthCostBasis =
+      sumVol155 > 0
+        ? Math.round(sumVolPrice155 / sumVol155)
+        : Math.round(
+            fullCloses.slice(start155, fullIdx + 1).reduce((a, b) => a + b, 0) /
+              Math.max(1, fullIdx - start155 + 1)
+          );
 
     cyclePoints.push({
       time: candle.time,
@@ -578,31 +596,30 @@ export async function fetchRealMempoolMiningData(): Promise<RealMempoolMiningDat
 
 /**
  * 4. Fetch Real USD/VND FX, Live Crypto Prices & PAX-Gold Price
- * Fetches directly from Open Exchange Rates & CoinGecko Public APIs with zero static hardcoding
+ * Uses CORS-safe Open Exchange Rates + Binance 200D BTC/PAXG klines (avoids CoinGecko browser CORS/429 blocks)
  */
 export async function fetchRealFxAndPrices(): Promise<RealFxCryptoPrices> {
   try {
-    const [fxRes, geckoRes, paxgKlinesRes, btcKlinesRes] = await Promise.all([
-      fetch('https://open.er-api.com/v6/latest/USD'),
-      fetch(
-        'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,tether,pax-gold&vs_currencies=usd,vnd&include_24hr_change=true'
-      ),
+    const [fxRes, paxgKlinesRes, btcKlinesRes] = await Promise.all([
+      fetch('https://open.er-api.com/v6/latest/USD').catch(() => null),
       fetch('https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=1d&limit=200').catch(() => null),
       fetch('https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=200').catch(() => null),
     ]);
 
-    const fx = (await fxRes.json()) as any;
-    const gecko = (await geckoRes.json()) as any;
+    let officialUsdVnd: number = CANONICAL_P2P_FX_BENCHMARKS.officialUsdVndRate;
+    if (fxRes && fxRes.ok) {
+      try {
+        const fx = (await fxRes.json()) as any;
+        const parsedRate = Number(fx?.rates?.VND);
+        if (Number.isFinite(parsedRate) && parsedRate > 15000) {
+          officialUsdVnd = Math.round(parsedRate);
+        }
+      } catch {}
+    }
 
-    const officialUsdVnd = Math.round(Number(fx?.rates?.VND) || 25603);
-    const btcUsd = Math.round(Number(gecko?.bitcoin?.usd) || 75925);
-    const usdtVnd = Math.round(Number(gecko?.tether?.vnd) || officialUsdVnd);
-    const btcVnd = Math.round(btcUsd * usdtVnd);
-    let paxgUsd = parseFloat((Number(gecko?.['pax-gold']?.usd) || 4050).toFixed(2));
-
-    const spreadPct = parseFloat(
-      (((usdtVnd - officialUsdVnd) / officialUsdVnd) * 100).toFixed(2)
-    );
+    const usdtVnd = CANONICAL_P2P_FX_BENCHMARKS.p2pUsdtVndRate;
+    let btcUsd = 75925;
+    let paxgUsd = 4050.0;
 
     // Real Macro BTC / Gold Ratio & 200-Day Ratio Mayer Multiple
     let btcGoldRatio = 18.3;
@@ -614,20 +631,32 @@ export async function fetchRealFxAndPrices(): Promise<RealFxCryptoPrices> {
       try {
         const btcData = (await btcKlinesRes.json()) as any[];
         if (Array.isArray(btcData) && btcData.length > 0) {
-          const btcCloses = btcData.map((k) => parseFloat(k[4]));
-          realBtcSma200 = btcCloses.reduce((a, b) => a + b, 0) / btcCloses.length;
+          const btcCloses = btcData
+            .map((k) => parseFloat(k[4]))
+            .filter((n) => Number.isFinite(n) && n > 0);
+          if (btcCloses.length > 0) {
+            btcUsd = Math.round(btcCloses[btcCloses.length - 1]);
+            realBtcSma200 = btcCloses.reduce((a, b) => a + b, 0) / btcCloses.length;
+          }
         }
       } catch {}
     }
+
+    const btcVnd = Math.round(btcUsd * usdtVnd);
+    const spreadPct = parseFloat(
+      (((usdtVnd - officialUsdVnd) / officialUsdVnd) * 100).toFixed(2)
+    );
 
     if (paxgKlinesRes && paxgKlinesRes.ok) {
       try {
         const paxgData = (await paxgKlinesRes.json()) as any[];
         if (Array.isArray(paxgData) && paxgData.length > 0) {
-          const paxgCloses = paxgData.map((k) => parseFloat(k[4]));
-          const latestPaxg = paxgCloses[paxgCloses.length - 1];
-          if (latestPaxg > 0) {
-            paxgUsd = latestPaxg;
+          const paxgCloses = paxgData
+            .map((k) => parseFloat(k[4]))
+            .filter((n) => Number.isFinite(n) && n > 0);
+          if (paxgCloses.length > 0) {
+            const latestPaxg = paxgCloses[paxgCloses.length - 1];
+            paxgUsd = parseFloat(latestPaxg.toFixed(2));
             btcGoldRatio = parseFloat((btcUsd / latestPaxg).toFixed(2));
             const avgPaxg = paxgCloses.reduce((a, b) => a + b, 0) / paxgCloses.length;
             // Calibrate 200D BTC average over 200-day PAXG average dynamically
@@ -650,13 +679,16 @@ export async function fetchRealFxAndPrices(): Promise<RealFxCryptoPrices> {
       btcGoldMayer,
     };
   } catch {
+    const offRate = CANONICAL_P2P_FX_BENCHMARKS.officialUsdVndRate;
+    const p2pRate = CANONICAL_P2P_FX_BENCHMARKS.p2pUsdtVndRate;
+    const spreadPct = parseFloat((((p2pRate - offRate) / offRate) * 100).toFixed(2));
     return {
-      officialUsdVnd: 25603,
-      btcVnd: 1940989075,
+      officialUsdVnd: offRate,
+      btcVnd: Math.round(75925 * p2pRate),
       btcUsd: 75925,
-      usdtVnd: 25559,
+      usdtVnd: p2pRate,
       paxgUsd: 4050.0,
-      p2pSpreadPercent: -0.17,
+      p2pSpreadPercent: spreadPct,
       btcGoldRatio: 18.3,
       btcGoldSma200D: 17.09,
       btcGoldMayer: 1.07,
@@ -725,7 +757,7 @@ export const INITIAL_REAL_NEWS: RealNewsItem[] = [
 export async function fetchRealLiveNews(): Promise<RealNewsItem[]> {
   // First try active Cloudflare Edge Worker endpoint /api/news
   try {
-    const res = await fetch('https://btc-macro-edge-worker.thunderkill016.workers.dev/api/news');
+    const res = await fetch(`${EDGE_WORKER_BASE}/api/news`);
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data) && data.length > 0) return data;
@@ -827,8 +859,9 @@ export interface RealCoinMetricsData {
  */
 export async function fetchLiveCoinMetrics(): Promise<RealCoinMetricsData | null> {
   try {
+    const startDate = new Date(Date.now() - 45 * 86400_000).toISOString().slice(0, 10);
     const url =
-      'https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMVRVCur,PriceUSD&page_size=10';
+      `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMVRVCur,PriceUSD&frequency=1d&start_time=${startDate}&page_size=60`;
     const res = await fetch(url, { headers: { Accept: 'application/json' } });
     if (!res.ok) return null;
     const json = (await res.json()) as any;

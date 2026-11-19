@@ -1,0 +1,473 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, Cpu, ShieldCheck, Sparkles, TrendingUp } from 'lucide-react';
+import { useTerminalStore } from '../../store/useTerminalStore';
+import { selectUnifiedMetrics } from '../../lib/metricsSelector';
+import { calculateInstitutionalCommandDesk } from '../../domain/quant/quantEngine';
+import {
+  EdgeForecastLedgerResponse,
+  fetchEdgeForecastLedger,
+} from '../../infrastructure/api/edgeQuantClient';
+import { QuantModelsCalibrationPanel } from '../../components/research/institutional/QuantModelsCalibrationPanel';
+import {
+  MetricKpiCard,
+  PlainGuideBanner,
+  SectionCard,
+  TrafficLightBadge,
+} from '../../shared/ui/InstitutionalPrimitives';
+
+export const QuantModelsPage: React.FC = () => {
+  const locale = useTerminalStore((s) => s.locale);
+  const experienceMode = useTerminalStore((s) => s.experienceMode);
+  const ticker = useTerminalStore((s) => s.ticker);
+  const realCyclePoints = useTerminalStore((s) => s.realCyclePoints);
+  const liveCoinMetrics = useTerminalStore((s) => s.liveCoinMetrics);
+  const confluenceResult = useTerminalStore((s) => s.confluenceResult);
+  const realFutures = useTerminalStore((s) => s.realFutures);
+  const derivatives = useTerminalStore((s) => s.derivatives);
+  const macro = useTerminalStore((s) => s.macro);
+  const quantMaster = useTerminalStore((s) => s.quantMaster);
+  const deribitOptions = useTerminalStore((s) => s.deribitOptions);
+  const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
+  const openAiWithPrompt = useTerminalStore((s) => s.openAiWithPrompt);
+
+  const isVi = locale === 'vi';
+  const isPro = experienceMode === 'pro';
+
+  const unified = useMemo(
+    () =>
+      selectUnifiedMetrics({
+        ticker,
+        realCyclePoints,
+        liveCoinMetrics,
+        confluenceResult,
+        realFutures,
+        derivatives,
+        macro,
+        quantMaster,
+        deribitOptions,
+        modernForecastSuite,
+      }),
+    [
+      ticker,
+      realCyclePoints,
+      liveCoinMetrics,
+      confluenceResult,
+      realFutures,
+      derivatives,
+      macro,
+      quantMaster,
+      deribitOptions,
+      modernForecastSuite,
+    ]
+  );
+
+  const instDesk = useMemo(
+    () => calculateInstitutionalCommandDesk(unified.institutionalInput),
+    [unified.institutionalInput]
+  );
+
+  const livePrice = unified.livePrice;
+  const cone = instDesk.cone90d;
+  const p10Pct = livePrice > 0 ? ((cone.p10 - livePrice) / livePrice) * 100 : -15;
+  const p50Pct = livePrice > 0 ? ((cone.p50 - livePrice) / livePrice) * 100 : 10;
+  const p90Pct = livePrice > 0 ? ((cone.p90 - livePrice) / livePrice) * 100 : 35;
+
+  const [ledgerAudit, setLedgerAudit] = useState<EdgeForecastLedgerResponse | null>(null);
+  useEffect(() => {
+    let active = true;
+    const rawDvol = unified.institutionalInput.impliedVolDvol || 0.405;
+    const dvolPct = rawDvol <= 2.5 ? rawDvol * 100 : rawDvol;
+    void fetchEdgeForecastLedger({
+      spotPrice: livePrice > 1000 ? livePrice : 65000,
+      dvol: dvolPct,
+      confluenceScore: unified.confluenceScore || 68,
+    }).then((res) => {
+      if (active && res) setLedgerAudit(res);
+    });
+    return () => {
+      active = false;
+    };
+    // Intentionally fetch once on mount; D1 edge ledger & 6h walk-forward cache do not vary on 1s WS ticks
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div className="space-y-6" data-testid="quant-models-page">
+      <PlainGuideBanner
+        title={isVi ? 'Mô Hình Định Lượng Giúp Gì Cho Bạn?' : 'How Quantitative Models Help You'}
+        description={
+          isVi
+            ? 'Không ai đoán chắc 100% giá ngày mai, nhưng mô hình toán học tính được vùng xác suất giá 90 ngày tới và nhận diện thị trường đang ở pha Tích lũy hay Hưng phấn để bạn chia vốn thông minh.'
+            : 'Quantitative models replace guesswork with calibrated 90-day probability ranges, Markov regime classification, and multi-model consensus.'
+        }
+        action={
+          <button
+            type="button"
+            onClick={() =>
+              openAiWithPrompt(
+                isVi
+                  ? 'Giải thích dễ hiểu 3 kịch bản giá 90 ngày tới và trạng thái Markov hiện tại có ý nghĩa gì?'
+                  : 'Explain the 3 90-day forecast scenarios and current Markov regime in plain language.'
+              )
+            }
+            className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>{isVi ? 'Nhờ AI giải thích mô hình' : 'Ask AI to Explain'}</span>
+          </button>
+        }
+      />
+
+      {/* Block 1: 90-Day 3-Scenario Probabilistic Price Range */}
+      <SectionCard
+        title={
+          isVi
+            ? '3 Kịch Bản Khung Giá Bitcoin 90 Ngày Tới (Khoảng Tin Cậy 80%: P10–P90)'
+            : '90-Day Bitcoin Probabilistic Price Scenarios (80% Confidence Interval: P10–P90)'
+        }
+        subtitle={
+          isVi
+            ? `Mô hình hồi quy trung bình Ornstein-Uhlenbeck (biến động hiệu dụng ~${cone.effectiveVolPct.toFixed(0)}%/năm): do giá hiện tại chiết khấu dưới giá cân bằng μ* ($${Math.round(cone.equilibriumPrice).toLocaleString()}), trung vị P50 có lực hút hồi quy +${p50Pct.toFixed(1)}% trong 90 ngày.`
+            : `Mean-reverting Ornstein-Uhlenbeck dynamics (effective vol ~${cone.effectiveVolPct.toFixed(0)}%/yr): because spot sits below equilibrium μ* ($${Math.round(cone.equilibriumPrice).toLocaleString()}), median P50 drifts +${p50Pct.toFixed(1)}% over 90D.`
+        }
+        action={
+          <TrafficLightBadge tone="info" showDot={false}>
+            <TrendingUp className="w-3 h-3" />{' '}
+            {isVi
+              ? `Giá cân bằng μ*: $${Math.round(cone.equilibriumPrice).toLocaleString()}`
+              : `Equilibrium μ*: $${Math.round(cone.equilibriumPrice).toLocaleString()}`}
+          </TrafficLightBadge>
+        }
+      >
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <MetricKpiCard
+            label={isVi ? '1. Kịch Bản Thận Trọng (P10 — Rung Lắc)' : '1. Conservative Scenario (P10)'}
+            value={`$${Math.round(cone.p10).toLocaleString('en-US')}`}
+            delta={`${p10Pct >= 0 ? '+' : ''}${p10Pct.toFixed(1)}%`}
+            tone="warning"
+            badgeText={isVi ? 'Vùng gom thêm' : 'Dip Zone'}
+            plainExplanation={
+              isVi
+                ? 'Mức giá có thể chạm tới nếu thị trường gặp tin xấu hoặc rũ bỏ đòn bẩy. Đây là vùng dự phòng tiền mặt để mua giá tốt.'
+                : 'Downside boundary (10th percentile) during liquidity flushes — ideal zone for dry-powder limit bids.'
+            }
+            defaultOpenTechnical={isPro}
+            technicalDetails={
+              <div>25th Percentile (P25): ${Math.round(cone.p25).toLocaleString()}</div>
+            }
+          />
+
+          <MetricKpiCard
+            label={isVi ? '2. Kịch Bản Trung Tâm (P50 — Kỳ Vọng)' : '2. Base Case Median (P50)'}
+            value={`$${Math.round(cone.p50).toLocaleString('en-US')}`}
+            delta={`${p50Pct >= 0 ? '+' : ''}${p50Pct.toFixed(1)}%`}
+            tone="info"
+            badgeText={isVi ? 'Xác suất cao nhất' : 'Median Path'}
+            plainExplanation={
+              isVi
+                ? 'Quỹ đạo trung bình khi giá hội tụ dần về mốc định giá hợp lý dài hạn của chu kỳ.'
+                : 'Expected median trajectory as spot gravitates toward cycle fair-value equilibrium.'
+            }
+            defaultOpenTechnical={isPro}
+            technicalDetails={
+              <div>
+                Reversion Speed κ: {cone.kappa.toFixed(2)}/yr · Half-life:{' '}
+                {Math.round((Math.log(2) / Math.max(0.05, cone.kappa)) * 365)}D
+              </div>
+            }
+          />
+
+          <MetricKpiCard
+            label={isVi ? '3. Kịch Bản Lạc Quan (P90 — Bứt Phá)' : '3. Optimistic Scenario (P90)'}
+            value={`$${Math.round(cone.p90).toLocaleString('en-US')}`}
+            delta={`${p90Pct >= 0 ? '+' : ''}${p90Pct.toFixed(1)}%`}
+            tone="positive"
+            badgeText={isVi ? 'Vùng hưng phấn' : 'Upside Breakout'}
+            plainExplanation={
+              isVi
+                ? 'Vùng giá khi dòng tiền ETF và thanh khoản vĩ mô đẩy thị trường tăng tốc mạnh.'
+                : 'Upper 90th percentile expansion band driven by strong institutional inflows.'
+            }
+            defaultOpenTechnical={isPro}
+            technicalDetails={
+              <div>75th Percentile (P75): ${Math.round(cone.p75).toLocaleString()}</div>
+            }
+          />
+        </div>
+      </SectionCard>
+
+      {/* Block 2: 4-State Markov Regime & Optimal Kelly Allocation */}
+      <SectionCard
+        title={isVi ? 'Nhận Diện Pha Thị Trường (Markov 4 Trạng Thái & Hệ Số Kelly)' : '4-State Markov Market Regime & Fractional Kelly'}
+        subtitle={
+          isVi
+            ? 'Hệ thống phân loại thị trường vào 1 trong 4 pha để bạn biết lúc nào nên tăng tốc mua, lúc nào nên giữ tiền.'
+            : 'Classifies the market into 4 distinct quantitative regimes with volatility-targeted Kelly position sizing.'
+        }
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-4">
+            <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+              {isVi ? 'Pha thị trường hiện tại' : 'Current Active Regime'}
+            </div>
+            <div className="text-base font-extrabold text-[var(--text-primary)] mt-1">
+              {isVi ? instDesk.regimeResult.labelVi : instDesk.regimeResult.labelEn}
+            </div>
+            <div className="text-xs font-mono text-[#2563EB] font-bold mt-1">
+              {isVi ? 'Độ tin cậy:' : 'Posterior:'} {instDesk.regimeResult.probabilityPct}%
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-4">
+            <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+              {isVi ? 'Hệ số phân bổ vốn Kelly (Vol-Target)' : 'Vol-Targeted Kelly Multiplier'}
+            </div>
+            <div className="text-xl font-extrabold font-mono text-[#16865C] tabular-nums mt-1">
+              {instDesk.kellyMultiplier.toFixed(2)}×
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+              {isVi
+                ? `Payoff: ${instDesk.payoffRatio.toFixed(2)}× · DCA Bậc thang (Overview): ${unified.confluenceMultiplier.toFixed(2)}×`
+                : `Payoff: ${instDesk.payoffRatio.toFixed(2)}× · Piecewise DCA (Overview): ${unified.confluenceMultiplier.toFixed(2)}×`}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-4">
+            <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+              {isVi ? 'Rủi ro chuyển pha đột ngột' : 'Regime Transition Risk'}
+            </div>
+            <div className="text-xl font-extrabold font-mono text-[var(--text-primary)] tabular-nums mt-1">
+              {instDesk.regimeResult.transitionRiskPct}%
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+              {isVi ? 'Xác suất đổi trạng thái 30 ngày' : '30D regime shift probability'}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-4">
+            <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+              {!unified.sthCostBasisIsEstimate
+                ? isVi
+                  ? 'Tỷ số AVIV (Giá / True Market Mean UTXO)'
+                  : 'AVIV Ratio (Spot / Cointime UTXO TMM)'
+                : isVi
+                ? 'Tỷ số Giá / Giá vốn cung HĐ (Ước tính)'
+                : 'Active Supply Valuation Ratio (Est.)'}
+            </div>
+            <div className="text-xl font-extrabold font-mono text-[var(--text-primary)] tabular-nums mt-1">
+              {unified.institutionalInput.avivRatio.toFixed(2)}×
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+              {isVi
+                ? `${!unified.sthCostBasisIsEstimate ? 'TMM (UTXO)' : 'Cung HĐ'}: $${Math.round(unified.institutionalInput.trueMarketMeanPrice).toLocaleString()} · STH: $${Math.round(unified.sthCostBasis).toLocaleString()}`
+                : `${!unified.sthCostBasisIsEstimate ? 'TMM (UTXO)' : 'Active Cost'}: $${Math.round(unified.institutionalInput.trueMarketMeanPrice).toLocaleString()} · STH: $${Math.round(unified.sthCostBasis).toLocaleString()}`}
+            </div>
+          </div>
+        </div>
+      </SectionCard>
+
+      {/* Block 2.5: Dual-Track Probabilistic Calibration Audit (Live SHA-256 D1 + Causal 30D Walk-Forward) */}
+      {ledgerAudit && (() => {
+        const wf = ledgerAudit.walkForwardAudit;
+        const settledCount = ledgerAudit.settledEntriesCount ?? 0;
+        const minReq = ledgerAudit.minRequiredForBss ?? 5;
+        const latestEntry = ledgerAudit.entries[0];
+
+        return (
+          <SectionCard
+            title={
+              isVi
+                ? 'Kiểm Chứng Xác Suất Dự Báo 2 Tầng (Sổ SHA-256 Live D1 + Walk-Forward 30D Nhân Quả)'
+                : 'Dual-Track Forecast Verification (Live SHA-256 D1 Ledger + Causal 30D Walk-Forward Audit)'
+            }
+            subtitle={
+              isVi
+                ? 'Kết hợp Sổ Dự Báo SHA-256 thời gian thực (không bao giờ lùi ngày giả mạo) cùng Kiểm Định Walk-Forward 30D nhân quả trên dữ liệu đóng cửa BTC thật.'
+                : 'Pairs our immutable live SHA-256 forward ledger (never backdated) with a live strictly-causal 30-day rolling walk-forward Brier & 80% CI coverage audit.'
+            }
+            action={
+              <TrafficLightBadge tone={ledgerAudit.chainVerified ? 'positive' : 'warning'} showDot={false}>
+                <ShieldCheck className="w-3 h-3" />{' '}
+                {ledgerAudit.chainVerified
+                  ? isVi
+                    ? `SHA-256 Khớp 100% (${ledgerAudit.entries.length} phiên)`
+                    : `SHA-256 Verified (${ledgerAudit.entries.length} entries)`
+                  : isVi
+                  ? 'Đang xác minh chuỗi'
+                  : 'Verifying Chain'}
+              </TrafficLightBadge>
+            }
+          >
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Track A: Live SHA-256 D1 Forward Ledger */}
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-extrabold text-[var(--text-primary)]">
+                    {isVi
+                      ? 'Tầng 1: Sổ Dự Báo SHA-256 Live (Cloudflare D1)'
+                      : 'Track 1: Live SHA-256 Forward Ledger (Cloudflare D1)'}
+                  </div>
+                  <TrafficLightBadge
+                    tone={ledgerAudit.calibrationStatus === 'settled_out_of_sample' ? 'positive' : 'info'}
+                    showDot={false}
+                  >
+                    {ledgerAudit.calibrationStatus === 'settled_out_of_sample'
+                      ? isVi
+                        ? 'Đã Chốt BSS Live'
+                        : 'Live BSS Settled'
+                      : isVi
+                      ? `Chờ đáo hạn 30D (${settledCount}/${minReq})`
+                      : `Pending 30D (${settledCount}/${minReq})`}
+                  </TrafficLightBadge>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5">
+                    <div className="text-[10.5px] text-[var(--text-muted)]">
+                      {isVi ? 'Bản ghi đã khóa' : 'Locked Entries'}
+                    </div>
+                    <div className="text-lg font-extrabold font-mono text-[var(--text-primary)] tabular-nums mt-0.5">
+                      {ledgerAudit.entries.length}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5">
+                    <div className="text-[10.5px] text-[var(--text-muted)]">
+                      {isVi ? 'Đáo hạn ≥ 30D' : 'Settled ≥ 30D'}
+                    </div>
+                    <div className="text-lg font-extrabold font-mono text-[var(--text-primary)] tabular-nums mt-0.5">
+                      {settledCount} / {minReq}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5">
+                    <div className="text-[10.5px] text-[var(--text-muted)]">
+                      {isVi ? 'Live BSS (30D)' : 'Live BSS (30D)'}
+                    </div>
+                    <div className="text-lg font-extrabold font-mono text-[#2563EB] tabular-nums mt-0.5">
+                      {ledgerAudit.liveBrierSkillScore != null
+                        ? ledgerAudit.liveBrierSkillScore.toFixed(3)
+                        : 'Pending'}
+                    </div>
+                  </div>
+                </div>
+
+                <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
+                  {isVi
+                    ? `Mỗi ngày lúc 00:05 UTC Worker khóa một bản ghi dự báo 30D/90D bằng hàm băm SHA-256 nối chuỗi trên D1. Hệ thống kiên quyết KHÔNG làm giả điểm BSS trước khi bản ghi live đủ 30 ngày đáo hạn.${latestEntry ? ` Phiên mới nhất: ${latestEntry.timestampUtc.slice(0, 10)} (hash ${latestEntry.entryHash.slice(0, 12)}…).` : ''}`
+                    : `Daily at 00:05 UTC the Edge Worker seals a SHA-256 hash-chained forecast into D1. Live BSS stays explicitly pending until ≥ ${minReq} real entries mature 30 days.${latestEntry ? ` Latest: ${latestEntry.timestampUtc.slice(0, 10)} (${latestEntry.entryHash.slice(0, 12)}…).` : ''}`}
+                </p>
+              </div>
+
+              {/* Track B: Live Causal 30D Walk-Forward Brier Audit */}
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-extrabold text-[var(--text-primary)]">
+                    {isVi
+                      ? 'Tầng 2: Kiểm toán Rủi ro Đuôi 30D (Drawdown ≤ -15% & Phủ 80% ACI)'
+                      : 'Track 2: 30D Tail Risk Audit (Drawdown ≤ -15% & 80% ACI Coverage)'}
+                  </div>
+                  <TrafficLightBadge
+                    tone={wf?.status === 'verified_causal_walk_forward' ? 'positive' : 'neutral'}
+                    showDot={false}
+                  >
+                    <CheckCircle2 className="w-3 h-3" />{' '}
+                    {wf?.evaluatedWindows
+                      ? `${wf.evaluatedWindows} ${isVi ? 'cửa sổ 30D' : '30D windows'}`
+                      : 'Loading'}
+                  </TrafficLightBadge>
+                </div>
+
+                {wf && wf.status === 'verified_causal_walk_forward' ? (
+                  <>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5">
+                        <div className="text-[10.5px] text-[var(--text-muted)]">Model Brier</div>
+                        <div className="text-base font-extrabold font-mono text-[var(--text-primary)] tabular-nums mt-0.5">
+                          {wf.modelBrierScore?.toFixed(4) ?? '—'}
+                        </div>
+                        <div className="text-[10px] font-mono text-[var(--text-muted)]">
+                          Clim: {wf.climatologyBrierScore?.toFixed(4) ?? '—'}
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5">
+                        <div className="text-[10.5px] text-[var(--text-muted)]">Walk-Fwd BSS</div>
+                        <div
+                          className={`text-base font-extrabold font-mono tabular-nums mt-0.5 ${
+                            (wf.brierSkillScore ?? 0) >= 0 ? 'text-[#16865C]' : 'text-[#D97706]'
+                          }`}
+                        >
+                          {wf.brierSkillScore != null
+                            ? `${wf.brierSkillScore >= 0 ? '+' : ''}${wf.brierSkillScore.toFixed(3)}`
+                            : 'N/A'}
+                        </div>
+                        <div className="text-[10px] font-mono text-[var(--text-muted)]">
+                          {isVi ? 'Sự kiện ≤ -15%' : '≤ -15% Event'}
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5">
+                        <div className="text-[10.5px] text-[var(--text-muted)]">
+                          {isVi ? 'Độ Phủ P10–P90' : '80% CI Hit-Rate'}
+                        </div>
+                        <div className="text-base font-extrabold font-mono text-[#2563EB] tabular-nums mt-0.5">
+                          {wf.empiricalCoverage80Pct != null ? `${wf.empiricalCoverage80Pct.toFixed(1)}%` : '—'}
+                        </div>
+                        <div className="text-[10px] font-mono text-[var(--text-muted)]">
+                          {isVi ? 'Chuẩn: 80.0%' : 'Target: 80.0%'}
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5">
+                        <div className="text-[10.5px] text-[var(--text-muted)]">
+                          {isVi ? 'Thực tế vs Dự báo' : 'Realized vs Pred'}
+                        </div>
+                        <div className="text-base font-extrabold font-mono text-[var(--text-primary)] tabular-nums mt-0.5">
+                          {wf.realizedDrawdown15RatePct?.toFixed(0) ?? '—'}%
+                        </div>
+                        <div className="text-[10px] font-mono text-[var(--text-muted)]">
+                          Pred: {wf.avgPredictedDrawdown15Pct?.toFixed(0) ?? '—'}%
+                        </div>
+                      </div>
+                    </div>
+
+                    <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
+                      {isVi ? wf.methodologyVi : wf.methodologyEn}
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-xs text-[var(--text-muted)]">
+                    {isVi
+                      ? 'Đang tính toán kiểm định Walk-Forward 30D từ chuỗi giá đóng cửa lịch sử...'
+                      : 'Computing live causal 30D walk-forward audit from historical daily closes...'}
+                  </p>
+                )}
+              </div>
+            </div>
+          </SectionCard>
+        );
+      })()}
+
+      {/* Block 3: 5 Quantitative Model Families & Configurable Composite Q(t) */}
+      <SectionCard
+        title={
+          isVi
+            ? '5 Họ Mô Hình Định Lượng & Điểm Xu Hướng Ngắn Hạn Q(t) (Short-Term Momentum Regime)'
+            : '5 Quantitative Model Families & Short-Term Momentum Regime Q(t)'
+        }
+        subtitle={
+          isVi
+            ? 'Lưu ý phân cực: Q(t) đo động lượng ngắn hạn (thấp khi thị trường đang xả bán), nghịch pha có chủ đích với Điểm Định Giá Tích Sản (Contrarian Valuation) ở Trang Tổng Quan.'
+            : 'Polarity note: Q(t) measures short-term momentum (low during selloffs), intentionally inverse to the Contrarian Valuation Score on Overview.'
+        }
+        action={
+          <TrafficLightBadge tone="info" showDot={false}>
+            <Cpu className="w-3 h-3" /> 5 Model Families
+          </TrafficLightBadge>
+        }
+        bodyClassName="p-3 sm:p-5"
+      >
+        <QuantModelsCalibrationPanel />
+      </SectionCard>
+    </div>
+  );
+};

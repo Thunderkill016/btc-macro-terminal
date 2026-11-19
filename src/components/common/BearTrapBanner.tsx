@@ -8,64 +8,75 @@ export const BearTrapBanner: React.FC = () => {
   const confluence = useTerminalStore((s) => s.confluenceResult);
   const quantMaster = useTerminalStore((s) => s.quantMaster);
   const locale = useTerminalStore((s) => s.locale);
+  const experienceMode = useTerminalStore((s) => s.experienceMode);
+  const isPro = experienceMode === 'pro';
   const alert = confluence.bearTrapAlert;
 
   // Strict check: ONLY render when alert exists, is active, and not dismissed
   if (!alert || !alert.active || dismissed) return null;
 
-  const headline = locale === 'vi' ? alert.headlineVi : alert.headlineEn;
-  const description = locale === 'vi' ? alert.descriptionVi : alert.descriptionEn;
-  const factors = locale === 'vi' ? alert.triggerFactorsVi : alert.triggerFactorsEn;
+  const isVi = locale === 'vi';
+  const headline = isVi ? alert.headlineVi : alert.headlineEn;
+  const description = isVi ? alert.descriptionVi : alert.descriptionEn;
+  const factors = isVi ? alert.triggerFactorsVi : alert.triggerFactorsEn;
   const multiplierText = quantMaster?.multiplierLabel ?? '2.0X';
 
   return (
-    <div className="w-full bg-purple-50 border-b border-purple-200 py-2.5 shadow-sm relative z-30 text-xs font-mono">
-      <div className="ml-20 sm:ml-24 mr-4 sm:mr-6 lg:mr-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
+    <div className="w-full bg-purple-50 dark:bg-purple-950/55 border-b border-purple-200 dark:border-purple-800/70 py-2.5 shadow-sm relative z-20 text-xs font-sans">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
         <div className="flex items-start gap-3">
-          <div className="p-2 rounded-xl bg-purple-100 border border-purple-200 text-[#7C3AED] shrink-0 mt-0.5">
-            <ShieldAlert className="w-5 h-5 text-[#7C3AED]" />
+          <div className="p-2 rounded-xl bg-purple-100 dark:bg-purple-900/60 border border-purple-200 dark:border-purple-700/70 text-[#7C3AED] dark:text-violet-300 shrink-0 mt-0.5">
+            <ShieldAlert className="w-5 h-5" aria-hidden="true" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono font-bold text-[10px] uppercase px-2 py-0.5 rounded-full bg-[#7C3AED] text-white tracking-wider">
-                QUANT ALERT • PHASE 2
+                {isPro
+                  ? 'QUANT ALERT • PHASE 2'
+                  : isVi
+                  ? 'CƠ HỘI GOM HÀNG'
+                  : 'OPPORTUNITY ALERT'}
               </span>
-              <span className="font-bold text-sm text-[#111827]">
+              <span className="font-bold text-sm text-[var(--text-primary)]">
                 {headline}
               </span>
             </div>
-            <p className="text-gray-700 text-xs font-medium mt-1 leading-relaxed font-sans">
+            <p className="text-[var(--text-secondary)] text-xs font-medium mt-1 leading-relaxed">
               {description}
             </p>
-            <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[10px] text-gray-600">
-              {factors.map((factor, i) => (
-                <span
-                  key={i}
-                  className="inline-flex items-center gap-1 bg-white border border-purple-200 px-2 py-0.5 rounded-full shadow-sm"
-                >
-                  <CheckCircle2 className="w-3 h-3 text-[#10B981]" />
-                  {factor}
-                </span>
-              ))}
-            </div>
+            {isPro && (
+              <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[10px] text-[var(--text-secondary)]">
+                {factors.map((factor, i) => (
+                  <span
+                    key={i}
+                    className="inline-flex items-center gap-1 bg-[var(--bg-surface)] border border-purple-200 dark:border-purple-800/60 px-2 py-0.5 rounded-full shadow-sm"
+                  >
+                    <CheckCircle2 className="w-3 h-3 text-[#10B981]" aria-hidden="true" />
+                    {factor}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
         <div className="flex items-center gap-3 shrink-0 self-end md:self-center">
-          <div className="px-3.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold text-center shadow-sm">
-            <div className="text-[9px] uppercase tracking-wider text-emerald-600">
-              {t('multiplierBadge', locale)}
+          <div className="px-3.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300 font-bold text-center shadow-sm">
+            <div className="text-[9px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+              {isPro ? t('multiplierBadge', locale) : isVi ? 'Mức mua gợi ý' : 'Suggested Buy'}
             </div>
-            <div className="text-base font-extrabold font-mono">{multiplierText} DEPLOY</div>
+            <div className="text-base font-extrabold font-mono">
+              {isPro ? `${multiplierText} DEPLOY` : `${multiplierText}`}
+            </div>
           </div>
 
-          {/* Close button */}
           <button
+            type="button"
             onClick={() => setDismissed(true)}
-            title="Đóng thông báo"
-            className="p-1.5 rounded-full bg-white hover:bg-gray-100 border border-purple-200 text-gray-500 hover:text-gray-900 transition-colors shadow-sm"
+            aria-label={locale === 'vi' ? 'Đóng thông báo cảnh báo' : 'Dismiss alert banner'}
+            className="min-w-9 min-h-9 p-1.5 rounded-full bg-white dark:bg-slate-900 hover:bg-gray-100 dark:hover:bg-slate-800 border border-purple-200 dark:border-purple-800/70 text-gray-500 dark:text-slate-300 hover:text-gray-900 dark:hover:text-white transition-colors shadow-sm flex items-center justify-center cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
       </div>

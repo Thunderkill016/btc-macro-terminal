@@ -41,6 +41,16 @@ export function formatPercent(value: number, withSign: boolean = true): string {
   return `${prefix}${value.toFixed(2)}%`;
 }
 
+/**
+ * Signed percentage formatter that prevents double-sign rendering (e.g. "+-15.0%").
+ */
+export function formatSignedPct(value: number, decimals: number = 1): string {
+  if (!Number.isFinite(value)) return `0.${'0'.repeat(Math.max(0, decimals))}%`;
+  const normalized = Math.abs(value) < Math.pow(10, -(decimals + 1)) ? 0 : value;
+  const sign = normalized > 0 ? '+' : '';
+  return `${sign}${normalized.toFixed(decimals)}%`;
+}
+
 export function formatSats(btcAmount: number): string {
   const sats = Math.round(btcAmount * 100000000);
   return new Intl.NumberFormat('en-US').format(sats) + ' sats';

@@ -80,15 +80,15 @@ describe('VÒNG 2 INSTITUTIONAL INVARIANT AUDIT', () => {
   // INVARIANT 3: ETF FLOW CONSERVATION LAW
   // ----------------------------------------------------------------------------
   describe('Invariant 3: US Spot Bitcoin ETF Flow Conservation', () => {
-    it('verifies sum of individual ETF 24h flows matches aggregate net inflow ($84.6M) within 0.1M', () => {
+    it('verifies sum of individual ETF 24h flows matches aggregate Farside Nov 18 net outflow (-$157.8M) within 0.01M', () => {
       const sumIndividualFlows = US_SPOT_BITCOIN_ETFS.reduce(
         (acc, etf) => acc + etf.flow24hMillionsUSD,
         0
       );
 
-      const targetFlow = ETF_AGGREGATE_SUMMARY.dayNetInflowMillionsUSD; // 84.6
+      const targetFlow = ETF_AGGREGATE_SUMMARY.dayNetInflowMillionsUSD; // -157.8
       expect(Math.abs(sumIndividualFlows - targetFlow)).toBeLessThan(0.01);
-      expect(sumIndividualFlows).toBeCloseTo(84.6, 2);
+      expect(sumIndividualFlows).toBeCloseTo(-157.8, 2);
     });
 
     it('verifies aggregate ETF BTC holdings exceed 1.49M BTC with IBIT as dominant sovereign holder', () => {

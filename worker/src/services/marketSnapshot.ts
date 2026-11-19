@@ -1,0 +1,583 @@
+
+import {
+  BITCOIN_GENESIS_EPOCH,
+  CANONICAL_P2P_FX_BENCHMARKS,
+  getDaysSinceGenesis,
+  calculatePowerLawFairValue,
+  calculateAhr999Index,
+  computeLegacyAhr999Index,
+  computeMonotonic200WMAFromWeeklyCloses,
+  getCalibratedMonotonic200WMAFloor,
+  computeWilderRsi14,
+  computeWorkerConfluenceScore,
+} from '../../../src/domain/quant/sharedCoreMath';
+import {
+  buildDefaultInstitutionalInput,
+  calculateInstitutionalCommandDesk,
+  computeInstitutionalStrategyTearsheet,
+  generateOrnsteinUhlenbeckConeSeries,
+} from '../../../src/domain/quant/institutionalQuantEngine';
+import { fetchLiveVietnamP2PUsdtVnd } from '../forecastQuantEdge';
+import type { ConfluenceResult, EdgeQuantSnapshot, LiveMarketSnapshot } from '../core/types';
+
+export { BITCOIN_GENESIS_EPOCH, calculatePowerLawFairValue, getDaysSinceGenesis };
+
+export function getMonotonic200WMA(daysSinceGenesis?: number, weeklyCloses?: number[]): number {
+  const targetDay = daysSinceGenesis ?? getDaysSinceGenesis();
+  const calibratedFallback = getCalibratedMonotonic200WMAFloor(targetDay);
+  if (weeklyCloses && weeklyCloses.length > 0) {
+    return computeMonotonic200WMAFromWeeklyCloses(weeklyCloses, calibratedFallback);
+  }
+  return calibratedFallback;
+}
+
+
+
+export function calculateAhr999(currentPrice: number, geom200d: number, fairValue: number): number {
+  return calculateAhr999Index(currentPrice, geom200d, fairValue);
+}
+
+
+
+export function computeConfluenceScore(
+  params: Parameters<typeof computeWorkerConfluenceScore>[0]
+): ConfluenceResult {
+  return computeWorkerConfluenceScore(params);
+}
+
+// ==============================================================================
+// 2. LIVE DATA ENGINE WITH 30-SECOND IN-MEMORY EDGE CACHE
+// ==============================================================================
+
+
+
+export interface CointimeSnapshotOverrides {
+  trueMarketMeanUsd?: number | null;
+  sthRealizedPriceUsd?: number | null;
+  realizedPriceUtxoUsd?: number | null;
+  dxyChangePct?: number | null;
+  m2MomentumYoYPct?: number | null;
+  etfNetFlow7dUsdM?: number | null;
+}
+
+/**
+ * Shared edge quantitative pipeline aligned 1:1 with the frontend SSOT math in
+ * sharedCoreMath.ts, quantEngine.ts, and institutionalQuantEngine.ts.
+ */
+export function buildEdgeQuantSnapshot(
+  live: LiveMarketSnapshot,
+  isBearTrap: boolean = false,
+  cointimeOverrides?: CointimeSnapshotOverrides
+): EdgeQuantSnapshot {
+  const timestampMs = live.timestamp || Date.now();
+  const daysSince = getDaysSinceGenesis(timestampMs);
+  const fairValue = calculatePowerLawFairValue(daysSince);
+
+  const validDaily = live.dailyCloses.filter((c) => Number.isFinite(c) && c > 0);
+  const sma200d =
+    validDaily.length >= 30
+      ? Math.round(validDaily.slice(-200).reduce((a, b) => a + b, 0) / Math.min(200, validDaily.length))
+      : Math.round(fairValue * 0.808);
+  const geom200d =
+    validDaily.length >= 30
+      ? Math.round(
+          Math.exp(
+            validDaily.slice(-200).reduce((acc, c) => acc + Math.log(c), 0) /
+              Math.min(200, validDaily.length)
+          )
+        )
+      : Math.round(sma200d * 0.976);
+
+  const sma200w = getMonotonic200WMA(daysSince, live.weeklyCloses);
+  const rsi14 = computeWilderRsi14(validDaily, 48);
+  const ahr999 = calculateAhr999(live.price, geom200d, fairValue);
+  const modAhr999 =
+    geom200d > 0 && fairValue > 0
+      ? Number(((live.price / geom200d) * (live.price / fairValue)).toFixed(2))
+      : Number(ahr999.toFixed(2));
+  const legacyAhr999 = computeLegacyAhr999Index(live.price, geom200d, daysSince);
+  const mayer = sma200d > 0 ? parseFloat((live.price / sma200d).toFixed(2)) : 1.04;
+
+  const realizedPrice =
+    cointimeOverrides?.realizedPriceUtxoUsd && cointimeOverrides.realizedPriceUtxoUsd > 10000
+      ? Math.round(cointimeOverrides.realizedPriceUtxoUsd)
+      : live.coinMetricsRealizedPrice && live.coinMetricsRealizedPrice > 10000
+        ? live.coinMetricsRealizedPrice
+        : 53950;
+  const trueMarketMean =
+    cointimeOverrides?.trueMarketMeanUsd && cointimeOverrides.trueMarketMeanUsd > 10000
+      ? Math.round(cointimeOverrides.trueMarketMeanUsd)
+      : Math.round(0.72 * (realizedPrice * 1.185) + 0.28 * geom200d);
+  const sth155dVwap =
+    cointimeOverrides?.sthRealizedPriceUsd && cointimeOverrides.sthRealizedPriceUsd > 10000
+      ? Math.round(cointimeOverrides.sthRealizedPriceUsd)
+      : live.sth155dVwap && live.sth155dVwap > 10000
+        ? live.sth155dVwap
+        : Math.round(geom200d * 1.003);
+  const mvrv = Number((live.price / Math.max(realizedPrice, 1)).toFixed(2));
+  const avivRatio = Number((live.price / Math.max(trueMarketMean, 1)).toFixed(2));
+  const fundingRateAprPct = Number((live.fundingRate * 3 * 365 * 100).toFixed(2));
+  const oiZScore = Number(
+    Math.max(-2.5, Math.min(3.0, (fundingRateAprPct - 10) / 25 - (isBearTrap ? 0.65 : 0.2))).toFixed(2)
+  );
+
+  const liveDxyChange =
+    typeof cointimeOverrides?.dxyChangePct === 'number' && Number.isFinite(cointimeOverrides.dxyChangePct)
+      ? cointimeOverrides.dxyChangePct
+      : 0;
+  const liveM2YoY =
+    typeof cointimeOverrides?.m2MomentumYoYPct === 'number' && Number.isFinite(cointimeOverrides.m2MomentumYoYPct)
+      ? cointimeOverrides.m2MomentumYoYPct
+      : 0;
+  const liveEtf7dUsdM =
+    typeof cointimeOverrides?.etfNetFlow7dUsdM === 'number' && Number.isFinite(cointimeOverrides.etfNetFlow7dUsdM)
+      ? cointimeOverrides.etfNetFlow7dUsdM
+      : 0;
+
+  const conf = computeConfluenceScore({
+    currentPrice: live.price,
+    ahr999,
+    mayer,
+    rsi14,
+    fundingRate: live.fundingRate,
+    fearGreed: live.fearGreed.value,
+    dxyChange: liveDxyChange,
+    m2YoYPct: liveM2YoY,
+    isBearTrap,
+    geom200d,
+    fairValue,
+    sma200w,
+    realizedPrice,
+    trueMarketMean,
+    mvrv,
+    avivRatio,
+    timestampMs,
+  });
+
+  const annualizedVol = live.realizedVol30d ?? 0.45;
+  const realizedVolPct = Number((annualizedVol * 100).toFixed(1));
+  const instInput = buildDefaultInstitutionalInput({
+    spotPrice: live.price,
+    realizedPrice,
+    trueMarketMeanPrice: trueMarketMean,
+    powerLawFairValue: fairValue,
+    sthCostBasis: sth155dVwap,
+    mvrv,
+    avivRatio,
+    annualizedVol,
+    fundingRateAprPct,
+    oiZScore,
+    m2MomentumYoYPct: liveM2YoY,
+    etfNetFlow7dUsdM: liveEtf7dUsdM,
+    baseDcaMultiplier: conf.multiplier,
+    capitulationGateOpen: conf.capitulationUnlocked,
+    horizonDays: 90,
+  });
+
+  const institutional = calculateInstitutionalCommandDesk(instInput);
+  const startIsoDate = new Date(timestampMs).toISOString().slice(0, 10);
+  const ouSeries = generateOrnsteinUhlenbeckConeSeries(instInput, startIsoDate, [0, 30, 60, 90]);
+  const tearsheet = computeInstitutionalStrategyTearsheet();
+
+  return {
+    daysSince,
+    fairValue,
+    sma200d,
+    geom200d,
+    sma200w,
+    rsi14,
+    ahr999,
+    legacyAhr999,
+    mayer,
+    modAhr999,
+    realizedPrice,
+    trueMarketMean,
+    sth155dVwap,
+    realizedVolPct,
+    mvrv,
+    avivRatio,
+    conf,
+    institutional,
+    ouSeries,
+    tearsheet,
+  };
+}
+
+let cachedSnapshot: LiveMarketSnapshot | null = null;
+let lastSnapshotFetchTime = 0;
+
+async function fetchJsonTimed(
+  url: string,
+  timeoutMs = 3500,
+  userAgent = 'BTCMacroTerminal-Edge/2.1'
+): Promise<any> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': userAgent,
+        Accept: 'application/json',
+      },
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
+  const now = Date.now();
+  if (cachedSnapshot && now - lastSnapshotFetchTime < 30000) {
+    return cachedSnapshot;
+  }
+
+  const defaultVnd = CANONICAL_P2P_FX_BENCHMARKS.p2pUsdtVndRate;
+  const defaultOfficial = CANONICAL_P2P_FX_BENCHMARKS.officialUsdVndRate;
+  const prevGood = cachedSnapshot;
+
+  try {
+    // Split 17 upstream calls into 3 batches of <=6 sockets to respect Cloudflare Workers' 6-connection pool
+    const [
+      tickerRes,
+      fundingRes,
+      coinMetricsRes,
+      mempoolRes,
+      fngRes,
+      fxRes,
+    ] = await Promise.allSettled([
+      fetchJsonTimed(
+        'https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT',
+        2500,
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+      ),
+      fetchJsonTimed('https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT', 2000),
+      fetchJsonTimed(
+        `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=PriceUSD,CapMVRVCur&frequency=1d&start_time=${new Date(Date.now() - 30 * 86400_000).toISOString().slice(0, 10)}&page_size=35`,
+        3500
+      ),
+      fetchJsonTimed('https://mempool.space/api/v1/fees/recommended', 3000),
+      fetchJsonTimed('https://api.alternative.me/fng/?limit=1', 3000),
+      fetchJsonTimed('https://open.er-api.com/v6/latest/USD', 3000),
+    ]);
+
+    const [
+      dailyKlinesRes,
+      weeklyKlinesRes,
+      okxDailyKlinesRes,
+      okxWeeklyKlinesRes,
+      coinbaseDailyRes,
+      okxHourlyKlinesRes,
+    ] = await Promise.allSettled([
+      fetchJsonTimed('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=200', 2500),
+      fetchJsonTimed('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1w&limit=200', 2500),
+      fetchJsonTimed('https://www.okx.com/api/v5/market/candles?instId=BTC-USDT&bar=1D&limit=200', 3000),
+      fetchJsonTimed('https://www.okx.com/api/v5/market/candles?instId=BTC-USDT&bar=1W&limit=200', 3000),
+      fetchJsonTimed('https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=86400', 3500),
+      fetchJsonTimed('https://www.okx.com/api/v5/market/candles?instId=BTC-USDT&bar=1H&limit=2', 3000),
+    ]);
+
+    const [
+      okxFundingRes,
+      deribitFundingRes,
+      okxTickerRes,
+      coinbaseTickerRes,
+      coinbaseHourlyRes,
+    ] = await Promise.allSettled([
+      fetchJsonTimed('https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP', 3000),
+      fetchJsonTimed('https://www.deribit.com/api/v2/public/ticker?instrument_name=BTC-PERPETUAL', 3000),
+      fetchJsonTimed('https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT', 3000),
+      fetchJsonTimed('https://api.exchange.coinbase.com/products/BTC-USD/ticker', 3000),
+      fetchJsonTimed('https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=3600', 3000),
+    ]);
+
+    // Parse Spot Ticker (Binance -> OKX Spot -> Coinbase Spot -> Deribit Index -> last good cache)
+    let price = prevGood?.price ?? 75925;
+    let priceChange24h = prevGood?.priceChange24h ?? 1.85;
+    let high24h = prevGood?.high24h ?? 76800;
+    let low24h = prevGood?.low24h ?? 74500;
+    let volume24h = prevGood?.volume24h ?? 32500;
+
+    const tickerVal = tickerRes.status === 'fulfilled' ? (tickerRes.value as any) : null;
+    const okxTickerVal = okxTickerRes.status === 'fulfilled' ? (okxTickerRes.value as any)?.data?.[0] : null;
+    const cbTickerVal = coinbaseTickerRes.status === 'fulfilled' ? (coinbaseTickerRes.value as any) : null;
+    const deribitVal = deribitFundingRes.status === 'fulfilled' ? (deribitFundingRes.value as any) : null;
+
+    if (tickerVal?.lastPrice) {
+      price = parseFloat(tickerVal.lastPrice);
+      priceChange24h = parseFloat(tickerVal.priceChangePercent);
+      high24h = parseFloat(tickerVal.highPrice);
+      low24h = parseFloat(tickerVal.lowPrice);
+      volume24h = parseFloat(tickerVal.volume);
+    } else if (okxTickerVal?.last) {
+      const okxPrice = parseFloat(okxTickerVal.last);
+      const okxOpen = parseFloat(okxTickerVal.open24h);
+      if (Number.isFinite(okxPrice) && okxPrice > 0) {
+        price = okxPrice;
+        if (Number.isFinite(okxOpen) && okxOpen > 0) {
+          priceChange24h = Number((((okxPrice - okxOpen) / okxOpen) * 100).toFixed(2));
+        }
+        high24h = parseFloat(okxTickerVal.high24h) || high24h;
+        low24h = parseFloat(okxTickerVal.low24h) || low24h;
+        volume24h = parseFloat(okxTickerVal.vol24h) || volume24h;
+      }
+    } else if (cbTickerVal?.price) {
+      const cbPrice = parseFloat(cbTickerVal.price);
+      if (Number.isFinite(cbPrice) && cbPrice > 0) {
+        price = cbPrice;
+        volume24h = parseFloat(cbTickerVal.volume) || volume24h;
+      }
+    } else if (deribitVal?.result?.index_price || deribitVal?.result?.last_price) {
+      const derPrice = Number(deribitVal.result.index_price ?? deribitVal.result.last_price);
+      if (Number.isFinite(derPrice) && derPrice > 0) {
+        price = derPrice;
+        if (Number.isFinite(Number(deribitVal?.result?.stats?.price_change))) {
+          priceChange24h = Number(Number(deribitVal.result.stats.price_change).toFixed(2));
+        }
+        high24h = Number(deribitVal?.result?.stats?.high) || high24h;
+        low24h = Number(deribitVal?.result?.stats?.low) || low24h;
+        volume24h = Number(deribitVal?.result?.stats?.volume) || volume24h;
+      }
+    }
+
+    // Parse Funding Rate (Binance Futures primary -> OKX Swap -> Deribit Perp -> neutral positive fallback)
+    let fundingRate = prevGood?.fundingRate ?? 0.00005;
+    const fundingVal = fundingRes.status === 'fulfilled' ? (fundingRes.value as any) : null;
+    const okxVal = okxFundingRes.status === 'fulfilled' ? (okxFundingRes.value as any) : null;
+    const parsedBinanceFr = fundingVal?.lastFundingRate !== undefined ? parseFloat(fundingVal.lastFundingRate) : NaN;
+    const parsedOkxFr = okxVal?.data?.[0]?.fundingRate !== undefined ? parseFloat(okxVal.data[0].fundingRate) : NaN;
+    const parsedDeribitFr = deribitVal?.result?.funding_8h !== undefined ? Number(deribitVal.result.funding_8h) : NaN;
+    if (Number.isFinite(parsedBinanceFr)) {
+      fundingRate = parsedBinanceFr;
+    } else if (Number.isFinite(parsedOkxFr)) {
+      fundingRate = parsedOkxFr;
+    } else if (Number.isFinite(parsedDeribitFr)) {
+      fundingRate = parsedDeribitFr;
+    }
+
+    // Parse CoinMetrics Live Realized Price (PriceUSD / CapMVRVCur)
+    let coinMetricsRealizedPrice: number | undefined = prevGood?.coinMetricsRealizedPrice;
+    const cmVal = coinMetricsRes.status === 'fulfilled' ? (coinMetricsRes.value as any) : null;
+    const cmRows = Array.isArray(cmVal?.data) ? cmVal.data : [];
+    for (let i = cmRows.length - 1; i >= 0; i--) {
+      const pUsd = parseFloat(cmRows[i]?.PriceUSD);
+      const capMvrv = parseFloat(cmRows[i]?.CapMVRVCur);
+      if (Number.isFinite(pUsd) && pUsd > 0 && Number.isFinite(capMvrv) && capMvrv > 0) {
+        coinMetricsRealizedPrice = Math.round(pUsd / capMvrv);
+        break;
+      }
+    }
+
+    // Parse Mempool Fees (preserve last-known-good on transient mempool.space timeout)
+    let fastestFee = prevGood?.mempool.fastestFee ?? 3.5;
+    let halfHourFee = prevGood?.mempool.halfHourFee ?? 2.8;
+    let economyFee = prevGood?.mempool.economyFee ?? 1.9;
+
+    const mempoolVal = mempoolRes.status === 'fulfilled' ? (mempoolRes.value as any) : null;
+    if (mempoolVal?.halfHourFee) {
+      fastestFee = parseFloat(Number(mempoolVal.fastestFee).toFixed(1));
+      halfHourFee = parseFloat(Number(mempoolVal.halfHourFee).toFixed(1));
+      economyFee = parseFloat(Number(mempoolVal.economyFee).toFixed(1));
+    }
+
+    // Parse Fear & Greed
+    let fngVal = prevGood?.fearGreed.value ?? 28;
+    let labelEn = prevGood?.fearGreed.labelEn ?? 'Fear';
+    let labelVi = prevGood?.fearGreed.labelVi ?? 'Sợ Hãi';
+
+    const fngValObj = fngRes.status === 'fulfilled' ? (fngRes.value as any) : null;
+    if (fngValObj?.data?.[0]?.value) {
+      fngVal = parseInt(fngValObj.data[0].value, 10);
+      labelEn = fngValObj.data[0].value_classification || 'Fear';
+      if (fngVal <= 25) labelVi = 'Cực Kỳ Sợ Hãi';
+      else if (fngVal <= 45) labelVi = 'Sợ Hãi';
+      else if (fngVal <= 55) labelVi = 'Trung Lập';
+      else if (fngVal <= 75) labelVi = 'Tham Lam';
+      else labelVi = 'Cực Kỳ Tham Lam';
+    }
+
+    // Daily Candles cascade: Binance -> OKX (reversed to asc) -> Coinbase Exchange US-native (reversed to asc, [ts,low,high,open,close,vol])
+    const binanceDailyRaw = dailyKlinesRes.status === 'fulfilled' ? dailyKlinesRes.value : null;
+    const okxDailyVal = okxDailyKlinesRes.status === 'fulfilled' ? (okxDailyKlinesRes.value as any) : null;
+    const cbDailyVal = coinbaseDailyRes.status === 'fulfilled' ? coinbaseDailyRes.value : null;
+    const dailyRaw =
+      Array.isArray(binanceDailyRaw) && binanceDailyRaw.length >= 30
+        ? binanceDailyRaw
+        : Array.isArray(okxDailyVal?.data) && okxDailyVal.data.length >= 30
+          ? [...okxDailyVal.data].reverse()
+          : Array.isArray(cbDailyVal) && cbDailyVal.length >= 30
+            ? [...cbDailyVal].reverse()
+            : null;
+    const parsedDailyCloses = Array.isArray(dailyRaw)
+      ? dailyRaw.map((k: any) => parseFloat(k?.[4])).filter((n) => Number.isFinite(n) && n > 0)
+      : [];
+    const dailyCloses =
+      parsedDailyCloses.length >= 30
+        ? parsedDailyCloses
+        : prevGood && prevGood.dailyCloses.length >= 30
+          ? prevGood.dailyCloses
+          : parsedDailyCloses;
+    if (price === 75925 && dailyCloses.length > 0) {
+      price = dailyCloses[dailyCloses.length - 1];
+    }
+
+    // Compute 155D Volume-Weighted STH Cost Basis & 30D Annualized Realized Volatility
+    let sthVolSum = 0;
+    let sthVolPriceSum = 0;
+    if (Array.isArray(dailyRaw)) {
+      for (const k of dailyRaw.slice(-155)) {
+        const close = parseFloat(k?.[4]);
+        const vol = parseFloat(k?.[5]);
+        if (Number.isFinite(close) && close > 0 && Number.isFinite(vol) && vol > 0) {
+          sthVolSum += vol;
+          sthVolPriceSum += vol * close;
+        }
+      }
+    }
+    const sth155dVwap =
+      sthVolSum > 0 ? Math.round(sthVolPriceSum / sthVolSum) : prevGood?.sth155dVwap;
+
+    let realizedVol30d: number | undefined = prevGood?.realizedVol30d;
+    if (dailyCloses.length >= 30) {
+      const last30 = dailyCloses.slice(-30);
+      const rets: number[] = [];
+      for (let i = 1; i < last30.length; i++) {
+        if (last30[i - 1] > 0 && last30[i] > 0) {
+          rets.push(Math.log(last30[i] / last30[i - 1]));
+        }
+      }
+      if (rets.length > 5) {
+        const meanRet = rets.reduce((a, b) => a + b, 0) / rets.length;
+        const variance = rets.reduce((a, r) => a + (r - meanRet) ** 2, 0) / (rets.length - 1);
+        const annualized = Math.sqrt(variance * 365);
+        if (Number.isFinite(annualized) && annualized >= 0.05) {
+          realizedVol30d = Number(annualized.toFixed(4));
+        }
+      }
+    }
+
+    // Weekly Candles cascade: Binance -> OKX (reversed) -> CoinMetrics 1450d Sunday sampling -> cached
+    const binanceWeeklyRaw = weeklyKlinesRes.status === 'fulfilled' ? weeklyKlinesRes.value : null;
+    const okxWeeklyVal = okxWeeklyKlinesRes.status === 'fulfilled' ? (okxWeeklyKlinesRes.value as any) : null;
+    const weeklyRaw =
+      Array.isArray(binanceWeeklyRaw) && binanceWeeklyRaw.length >= 30
+        ? binanceWeeklyRaw
+        : Array.isArray(okxWeeklyVal?.data) && okxWeeklyVal.data.length >= 30
+          ? [...okxWeeklyVal.data].reverse()
+          : null;
+    let weeklyCloses = Array.isArray(weeklyRaw)
+      ? weeklyRaw.map((k: any) => parseFloat(k?.[4])).filter((n) => Number.isFinite(n) && n > 0)
+      : [];
+
+    if (weeklyCloses.length < 180) {
+      if (prevGood && prevGood.weeklyCloses.length >= 180) {
+        weeklyCloses = prevGood.weeklyCloses;
+      } else {
+        const start4y = new Date(Date.now() - 1450 * 86400_000).toISOString().slice(0, 10);
+        const cm4y = await fetchJsonTimed(
+          `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=PriceUSD&frequency=1d&start_time=${start4y}&page_size=1600`,
+          4000
+        );
+        const cmDailyRows = Array.isArray(cm4y?.data) ? cm4y.data : [];
+        const sampledWeeks: number[] = [];
+        for (let i = cmDailyRows.length - 1; i >= 0; i -= 7) {
+          const px = parseFloat(cmDailyRows[i]?.PriceUSD);
+          if (Number.isFinite(px) && px > 0) sampledWeeks.push(px);
+        }
+        if (sampledWeeks.length >= 180) {
+          weeklyCloses = sampledWeeks.reverse().slice(-200);
+        }
+      }
+    }
+
+    const fxVal = fxRes.status === 'fulfilled' ? (fxRes.value as any) : null;
+    const officialUsdVnd =
+      fxVal?.rates?.VND && Number(fxVal.rates.VND) > 20000
+        ? Math.round(Number(fxVal.rates.VND))
+        : defaultOfficial;
+    const liveP2P = await fetchLiveVietnamP2PUsdtVnd(officialUsdVnd);
+    const p2pUsdtVnd =
+      liveP2P ||
+      (officialUsdVnd === defaultVnd ? defaultVnd : Math.round(officialUsdVnd * 1.006));
+    const p2pPremiumPercent = parseFloat(
+      (((p2pUsdtVnd - officialUsdVnd) / Math.max(1, officialUsdVnd)) * 100).toFixed(2)
+    );
+
+    // Compute live 1H price change % from OKX 1H candle -> Coinbase 1H candle fallback
+    let pctChange1h = prevGood?.pctChange1h ?? 0;
+    const okxHourlyVal = okxHourlyKlinesRes.status === 'fulfilled' ? (okxHourlyKlinesRes.value as any) : null;
+    const hourlyRows = Array.isArray(okxHourlyVal?.data) ? okxHourlyVal.data : [];
+    const cbHourlyRows =
+      coinbaseHourlyRes.status === 'fulfilled' && Array.isArray(coinbaseHourlyRes.value)
+        ? coinbaseHourlyRes.value
+        : [];
+    const ref1hPrice = parseFloat(
+      hourlyRows[0]?.[1] ??
+        hourlyRows[1]?.[4] ??
+        cbHourlyRows[0]?.[3] ??
+        cbHourlyRows[1]?.[4] ??
+        ''
+    );
+    if (Number.isFinite(ref1hPrice) && ref1hPrice > 0 && Number.isFinite(price) && price > 0) {
+      pctChange1h = Number((((price - ref1hPrice) / ref1hPrice) * 100).toFixed(2));
+    }
+
+    const snapshot: LiveMarketSnapshot = {
+      price,
+      priceChange24h,
+      pctChange1h,
+      high24h,
+      low24h,
+      volume24h,
+      fundingRate,
+      mempool: {
+        fastestFee,
+        halfHourFee,
+        economyFee,
+      },
+      fearGreed: {
+        value: fngVal,
+        labelVi,
+        labelEn,
+      },
+      p2pUsdtVnd,
+      officialUsdVnd,
+      p2pPremiumPercent,
+      dailyCloses,
+      weeklyCloses,
+      coinMetricsRealizedPrice,
+      sth155dVwap,
+      realizedVol30d,
+      timestamp: now,
+    };
+
+    cachedSnapshot = snapshot;
+    lastSnapshotFetchTime = now;
+    return snapshot;
+  } catch {
+    if (cachedSnapshot) return cachedSnapshot;
+    return {
+      price: 75925,
+      priceChange24h: 1.85,
+      pctChange1h: 0,
+      high24h: 76800,
+      low24h: 74500,
+      volume24h: 32500,
+      fundingRate: 0.00005,
+      mempool: { fastestFee: 3.5, halfHourFee: 2.8, economyFee: 1.9 },
+      fearGreed: { value: 28, labelVi: 'Sợ Hãi', labelEn: 'Fear' },
+      p2pUsdtVnd: defaultVnd,
+      officialUsdVnd: defaultOfficial,
+      p2pPremiumPercent: 0,
+      dailyCloses: [],
+      weeklyCloses: [],
+      coinMetricsRealizedPrice: 53950,
+      realizedVol30d: 0.45,
+      timestamp: now,
+    };
+  }
+}

@@ -14,61 +14,23 @@
  */
 
 import { HISTORICAL_DAILY_CANDLES, HISTORICAL_WEEKLY_CANDLES } from '../data/historicalMultiCycleCandles';
+import type {
+  BinanceRawKline,
+  CoinMetricsItem,
+  FearAndGreedItem,
+  MempoolFees,
+  LiveTickerData,
+  AllQuantitativeApiPayload,
+} from '../types';
 
-export interface BinanceRawKline {
-  openTime: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-  closeTime: number;
-  quoteVolume: number;
-  trades: number;
-  takerBuyBaseVolume: number;
-  takerBuyQuoteVolume: number;
-  timeStr: string; // YYYY-MM-DD
-}
-
-export interface CoinMetricsItem {
-  time: string;
-  CapMVRVCur: number;
-  PriceUSD: number;
-}
-
-export interface FearAndGreedItem {
-  value: number;
-  value_classification: string;
-  timestamp: number;
-  timeStr: string;
-}
-
-export interface MempoolFees {
-  fastestFee: number;
-  halfHourFee: number;
-  economyFee: number;
-  minimumFee: number;
-}
-
-export interface LiveTickerData {
-  price: number;
-  change24h: number;
-  high24h: number;
-  low24h: number;
-  volume24h: number;
-  quoteVolume24h: number;
-  timestamp: number;
-}
-
-export interface AllQuantitativeApiPayload {
-  dailyKlines: BinanceRawKline[];
-  weeklyKlines: BinanceRawKline[];
-  coinMetrics: CoinMetricsItem[];
-  fearAndGreed: FearAndGreedItem[];
-  mempoolFees: MempoolFees;
-  isCached: boolean;
-  timestamp: number;
-}
+export type {
+  BinanceRawKline,
+  CoinMetricsItem,
+  FearAndGreedItem,
+  MempoolFees,
+  LiveTickerData,
+  AllQuantitativeApiPayload,
+};
 
 // 15-minute TTL in milliseconds
 const CACHE_TTL_MS = 15 * 60 * 1000;
@@ -123,81 +85,7 @@ async function fetchWithTimeout(url: string, options: RequestInit = {}, timeoutM
 }
 
 /**
- * 1. LIVE BTC PRICE TICKER (WebSocket)
- * Connects to wss://stream.binance.com:9443/ws/btcusdt@ticker
- * Returns cleanup disconnect function.
- */
-export function connectLiveTickerWebSocket(
-  onTicker: (ticker: LiveTickerData) => void
-): () => void {
-  let ws: WebSocket | null = null;
-  let isClosedManually = false;
-  let reconnectTimeout: any = null;
-
-  const connect = () => {
-    try {
-      ws = new WebSocket('wss://stream.binance.com:9443/ws/btcusdt@ticker');
-
-      ws.onmessage = (event) => {
-        try {
-          const d = JSON.parse(event.data);
-          // Binance ticker fields:
-          // c = Current day's close price
-          // P = Price change percent
-          // h = High price
-          // l = Low price
-          // v = Total traded base asset volume
-          // q = Total traded quote asset volume
-          // E = Event time
-          if (d && d.c) {
-            const liveData: LiveTickerData = {
-              price: parseFloat(d.c),
-              change24h: parseFloat(d.P || '0'),
-              high24h: parseFloat(d.h || '0'),
-              low24h: parseFloat(d.l || '0'),
-              volume24h: parseFloat(d.v || '0'),
-              quoteVolume24h: parseFloat(d.q || '0'),
-              timestamp: d.E || Date.now(),
-            };
-            onTicker(liveData);
-          }
-        } catch (err) {
-          console.warn('[Ticker WS] parse error:', err);
-        }
-      };
-
-      ws.onerror = (e) => {
-        console.warn('[Ticker WS] error, reconnecting...', e);
-      };
-
-      ws.onclose = () => {
-        if (!isClosedManually) {
-          reconnectTimeout = setTimeout(connect, 3000);
-        }
-      };
-    } catch (err) {
-      console.warn('[Ticker WS] connection error:', err);
-      if (!isClosedManually) {
-        reconnectTimeout = setTimeout(connect, 5000);
-      }
-    }
-  };
-
-  connect();
-
-  return () => {
-    isClosedManually = true;
-    if (reconnectTimeout) clearTimeout(reconnectTimeout);
-    if (ws) {
-      try {
-        ws.close();
-      } catch {}
-    }
-  };
-}
-
-/**
- * 2. HISTORICAL DAILY KLINES (Binance REST API)
+ * 1. HISTORICAL DAILY KLINES (Binance REST API)
  * Fetch 1000 daily candles: https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=1000
  */
 export async function fetchHistoricalDailyKlines(limit = 1000): Promise<BinanceRawKline[]> {
@@ -332,7 +220,8 @@ export async function fetchCoinMetricsMVRV(): Promise<CoinMetricsItem[]> {
   }
 
   try {
-    const url = 'https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMVRVCur,PriceUSD&page_size=365';
+    const startDate = new Date(Date.now() - 375 * 86400_000).toISOString().slice(0, 10);
+    const url = `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMVRVCur,PriceUSD&frequency=1d&start_time=${startDate}&page_size=400`;
     const res = await fetchWithTimeout(url, { headers: { 'Accept': 'application/json' } }, 6000);
     if (!res.ok) throw new Error(`CoinMetrics HTTP ${res.status}`);
     const json = await res.json();

@@ -1,0 +1,135 @@
+
+import type {
+  WorkerConfluenceResult,
+} from '../../../src/domain/quant/sharedCoreMath';
+import type {
+  InstitutionalCommandDeskResult,
+  InstitutionalTearsheetRow,
+  OrnsteinUhlenbeckConePoint,
+} from '../../../src/domain/quant/institutionalQuantEngine';
+
+export interface Env {
+  DB: D1Database;
+  AI?: Ai;
+  TELEGRAM_BOT_TOKEN?: string;
+  TELEGRAM_WEBHOOK_SECRET?: string;
+  ADMIN_API_SECRET?: string;
+  BINANCE_API_KEY?: string;
+  BINANCE_API_SECRET?: string;
+  GLASSNODE_API_KEY?: string;
+  CRYPTOQUANT_API_KEY?: string;
+  COINGLASS_API_KEY?: string;
+  FRED_API_KEY?: string;
+  ENVIRONMENT?: string;
+}
+
+export type Locale = 'vi' | 'en';
+
+export interface DailyMetricRow {
+  date: string;
+  close_price: number;
+  sma200d: number;
+  sma200w: number;
+  geom200d: number;
+  rsi14: number;
+  ahr999: number;
+  mayer_multiple: number;
+  fear_greed: number;
+  etf_netflow_usd: number;
+  dxy: number;
+  us10y: number;
+  vnd_p2p_rate: number;
+  confluence_score: number;
+}
+
+export interface MacroShockRow {
+  id: number;
+  timestamp: number;
+  category: 'FED' | 'WAR' | 'ONCHAIN' | 'ETF';
+  headline: string;
+  btc_price_at_event: number;
+  pct_change_1h: number;
+  is_bear_trap: number;
+}
+
+export interface AlertSubscriberRow {
+  telegram_chat_id: string;
+  min_confluence_score: number;
+  max_mempool_fee: number;
+  exchange_uid: string | null;
+  created_at: number;
+}
+
+export interface UserProfileRow {
+  telegram_chat_id: string;
+  lang: Locale;
+  monthly_budget: number;
+  min_confluence_score: number;
+  max_mempool_fee: number;
+  binance_api_key?: string;
+  binance_api_secret?: string;
+  updated_at: number;
+}
+
+export interface SpotTransactionRow {
+  id: number;
+  telegram_chat_id: string;
+  usd_amount: number;
+  btc_price: number;
+  btc_amount: number;
+  created_at: number;
+}
+
+export type ConfluenceResult = WorkerConfluenceResult;
+
+export interface LiveMarketSnapshot {
+  price: number;
+  priceChange24h: number;
+  pctChange1h: number;
+  high24h: number;
+  low24h: number;
+  volume24h: number;
+  fundingRate: number;
+  mempool: {
+    fastestFee: number;
+    halfHourFee: number;
+    economyFee: number;
+  };
+  fearGreed: {
+    value: number;
+    labelVi: string;
+    labelEn: string;
+  };
+  p2pUsdtVnd: number;
+  officialUsdVnd: number;
+  p2pPremiumPercent: number;
+  dailyCloses: number[];
+  weeklyCloses: number[];
+  coinMetricsRealizedPrice?: number;
+  sth155dVwap?: number;
+  realizedVol30d?: number;
+  timestamp: number;
+}
+
+export interface EdgeQuantSnapshot {
+  daysSince: number;
+  fairValue: number;
+  sma200d: number;
+  geom200d: number;
+  sma200w: number;
+  rsi14: number;
+  ahr999: number;
+  legacyAhr999: number;
+  mayer: number;
+  modAhr999: number;
+  realizedPrice: number;
+  trueMarketMean: number;
+  sth155dVwap: number;
+  realizedVolPct: number;
+  mvrv: number;
+  avivRatio: number;
+  conf: ConfluenceResult;
+  institutional: InstitutionalCommandDeskResult;
+  ouSeries: OrnsteinUhlenbeckConePoint[];
+  tearsheet: InstitutionalTearsheetRow[];
+}

@@ -1,0 +1,752 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Clock, Database, Layers, RefreshCw } from 'lucide-react';
+import { useTerminalStore } from '../../store/useTerminalStore';
+import { selectUnifiedMetrics } from '../../lib/metricsSelector';
+import { describeCycleStagePlain } from '../../lib/plainQuantCopy';
+import {
+  fetchHybridOnchain,
+  HybridOnchainResponse,
+} from '../../infrastructure/api/institutionalQuantClient';
+import {
+  MetricKpiCard,
+  PlainGuideBanner,
+  SectionCard,
+  SignalTone,
+  TrafficLightBadge,
+} from '../../shared/ui/InstitutionalPrimitives';
+
+const HALVING_4_EPOCH_MS = Date.UTC(2024, 3, 20); // April 20, 2024
+const CYCLE_LENGTH_DAYS = 1460;
+
+export const OnchainCyclesPage: React.FC = () => {
+  const locale = useTerminalStore((s) => s.locale);
+  const experienceMode = useTerminalStore((s) => s.experienceMode);
+  const ticker = useTerminalStore((s) => s.ticker);
+  const realCyclePoints = useTerminalStore((s) => s.realCyclePoints);
+  const liveCoinMetrics = useTerminalStore((s) => s.liveCoinMetrics);
+  const confluenceResult = useTerminalStore((s) => s.confluenceResult);
+  const realFutures = useTerminalStore((s) => s.realFutures);
+  const derivatives = useTerminalStore((s) => s.derivatives);
+  const macro = useTerminalStore((s) => s.macro);
+  const quantMaster = useTerminalStore((s) => s.quantMaster);
+  const deribitOptions = useTerminalStore((s) => s.deribitOptions);
+  const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
+
+  const isVi = locale === 'vi';
+  const isPro = experienceMode === 'pro';
+
+  const [dataMode, setDataMode] = useState<'live' | 'simulated'>('live');
+  const [onchainData, setOnchainData] = useState<HybridOnchainResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const loadOnchain = async (mode: 'live' | 'simulated') => {
+    setLoading(true);
+    const res = await fetchHybridOnchain(mode);
+    if (res) setOnchainData(res);
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    void loadOnchain(dataMode);
+  }, [dataMode]);
+
+  const unified = useMemo(
+    () =>
+      selectUnifiedMetrics({
+        ticker,
+        realCyclePoints,
+        liveCoinMetrics,
+        confluenceResult,
+        realFutures,
+        derivatives,
+        macro,
+        quantMaster,
+        deribitOptions,
+        modernForecastSuite,
+      }),
+    [
+      ticker,
+      realCyclePoints,
+      liveCoinMetrics,
+      confluenceResult,
+      realFutures,
+      derivatives,
+      macro,
+      quantMaster,
+      deribitOptions,
+      modernForecastSuite,
+    ]
+  );
+
+  const daysSinceHalving = Math.max(
+    1,
+    Math.floor((Date.now() - HALVING_4_EPOCH_MS) / 86400_000)
+  );
+  const daysSinceAth = Math.max(
+    1,
+    Math.floor((Date.now() - Date.UTC(2025, 9, 6)) / 86400_000)
+  );
+  const cycleProgressPct = Math.min(100, Math.round((daysSinceHalving / CYCLE_LENGTH_DAYS) * 100));
+  const stageInfo = describeCycleStagePlain(daysSinceHalving, isVi);
+
+  const weeklyRsi = quantMaster?.axes?.weeklyRsi?.rawValue ?? 46;
+  const fng = quantMaster?.axes?.sentimentAndFlow?.fngValue ?? macro?.fearGreedIndex ?? 12;
+  const nuplPct = Math.round((1 - 1 / Math.max(0.1, unified.mvrv)) * 100);
+  const dynPiTop = Math.round(unified.sma350d * 1.555);
+  const piGapPct =
+    dynPiTop > 0
+      ? ((dynPiTop - unified.livePrice) / dynPiTop) * 100
+      : 45;
+
+  // 5 Plain-Language Traffic-Light Market Heat Gauges
+  const gauges: Array<{
+    id: string;
+    label: string;
+    value: string;
+    tone: SignalTone;
+    badge: string;
+    plain: string;
+    tech: string;
+  }> = [
+    {
+      id: 'mvrv',
+      label: isVi ? 'Độ Lãi Toàn Thị Trường (MVRV & NUPL)' : 'Market Profit Ratio (MVRV & NUPL)',
+      value: `${unified.mvrv.toFixed(2)}×`,
+      tone: unified.livePrice < unified.sthCostBasis ? 'warning' : unified.mvrv < 1.5 ? 'positive' : 'negative',
+      badge:
+        unified.livePrice < unified.sthCostBasis
+          ? isVi
+            ? `MVRV−1: +${Math.round((unified.mvrv - 1) * 100)}% · NUPL: +${nuplPct}%`
+            : `MVRV−1: +${Math.round((unified.mvrv - 1) * 100)}% · NUPL: +${nuplPct}%`
+          : unified.mvrv < 1.5
+          ? isVi
+            ? 'An toàn / Vùng gom'
+            : 'Safe / Buy Zone'
+          : isVi
+          ? 'Nóng (Cẩn thận đỉnh)'
+          : 'Overheated',
+      plain:
+        unified.mvrv < 1.5
+          ? isVi
+            ? `Mạng lưới lãi nhẹ (+${Math.round((unified.mvrv - 1) * 100)}% so với Realized Price, NUPL +${nuplPct}%), trong khi nhóm mua ngắn hạn STH 155D (~$${Math.round(unified.sthCostBasis).toLocaleString()}) đang lỗ ${Math.abs(unified.sthDiscountPct).toFixed(1)}%.`
+            : `Aggregate profit is modest (NUPL +${nuplPct}%), while 155D Short-Term Holders (~$${Math.round(unified.sthCostBasis).toLocaleString()}) sit ${Math.abs(unified.sthDiscountPct).toFixed(1)}% underwater.`
+          : isVi
+          ? 'Đa số nhà đầu tư đã có lời đáng kể — nên theo dõi dần các mốc chốt lời từng phần.'
+          : 'Average holders sit on substantial profits; monitor partial scale-out zones.',
+      tech: `Spot $${Math.round(unified.livePrice).toLocaleString()} / Realized $${Math.round(unified.realizedPrice).toLocaleString()} · STH 155D $${Math.round(unified.sthCostBasis).toLocaleString()}`,
+    },
+    {
+      id: 'mayer',
+      label: isVi ? 'Độ Giãn So Với Trung Bình 200 Ngày' : '200-Day Stretch (Mayer)',
+      value: `${unified.mayerMultiple.toFixed(2)}×`,
+      tone: unified.mayerMultiple <= 1.1 ? 'positive' : unified.mayerMultiple <= 1.8 ? 'info' : 'negative',
+      badge:
+        unified.mayerMultiple <= 1.1
+          ? isVi
+            ? 'Đang rẻ'
+            : 'Discounted'
+          : unified.mayerMultiple <= 1.8
+          ? isVi
+            ? 'Ổn định'
+            : 'Healthy'
+          : isVi
+          ? 'Tăng quá nóng'
+          : 'Stretched',
+      plain:
+        unified.mayerMultiple <= 1.1
+          ? isVi
+            ? 'Giá hiện thấp hơn hoặc sát trung bình 200 ngày — không bị mua đu đỉnh.'
+            : 'Spot sits near or below the 200-day average — zero FOMO stretch.'
+          : isVi
+          ? 'Giá đã vượt khá xa trung bình 200 ngày — cần chia nhỏ lệnh thay vì mua dồn.'
+          : 'Spot sits well above its 200-day average — avoid chasing green candles.',
+      tech: `Spot / SMA200D ($${Math.round(unified.sma200d).toLocaleString()}) · Historic Peak > 2.4×`,
+    },
+    {
+      id: 'wrsi',
+      label: isVi ? 'Động Lượng Khung Tuần (Weekly RSI)' : 'Weekly Momentum (RSI 14W)',
+      value: weeklyRsi.toFixed(1),
+      tone: weeklyRsi <= 50 ? 'positive' : weeklyRsi <= 72 ? 'info' : 'negative',
+      badge:
+        weeklyRsi <= 50
+          ? isVi
+            ? 'Mát mẻ'
+            : 'Cool'
+          : weeklyRsi <= 72
+          ? isVi
+            ? 'Tăng khỏe'
+            : 'Bullish'
+          : isVi
+          ? 'Quá mua'
+          : 'Overbought',
+      plain:
+        weeklyRsi <= 50
+          ? isVi
+            ? 'Đà tăng dài hạn đang nghỉ lấy sức, chưa có dấu hiệu hưng phấn tạo đỉnh.'
+            : 'Weekly momentum is cool with plenty of room before cycle exhaustion.'
+          : isVi
+          ? 'Đà tăng đang mạnh — nếu vượt trên 80 thường là dấu hiệu hưng phấn cuối sóng.'
+          : 'Strong upside momentum — readings above 80 historically mark late-stage euphoria.',
+      tech: 'Wilder RSI(14) on Weekly Closes · Bottom < 40, Peak > 82',
+    },
+    {
+      id: 'picycle',
+      label: isVi ? 'Khoảng Cách Tới Đỉnh Pi Cycle (1.555×350DMA)' : 'Distance to Dynamic Pi Cycle Top',
+      value: `${piGapPct.toFixed(0)}%`,
+      tone: piGapPct > 25 ? 'positive' : piGapPct > 10 ? 'warning' : 'negative',
+      badge: piGapPct > 25 ? (isVi ? 'Cách xa đỉnh' : 'Far from Top') : isVi ? 'Áp sát vùng đỉnh' : 'Near Top',
+      plain: isVi
+        ? `Giá còn cách rất xa ngưỡng đỉnh động chu kỳ 4 (~$${dynPiTop.toLocaleString()} · 111DMA hiện ở $${Math.round(unified.sma111d).toLocaleString()}).`
+        : `Price remains well below the Epoch-4 dynamic Pi Cycle Top (~$${dynPiTop.toLocaleString()} · 111DMA at $${Math.round(unified.sma111d).toLocaleString()}).`,
+      tech: `1.555×350DMA ≈ $${dynPiTop.toLocaleString()} · Legacy 2×350DMA ≈ $${Math.round(unified.piCycleTop).toLocaleString()} · 111DMA = $${Math.round(unified.sma111d).toLocaleString()}`,
+    },
+    {
+      id: 'fng',
+      label: isVi ? 'Chỉ Số Sợ Hãi & Tham Lam' : 'Fear & Greed Index',
+      value: `${Math.round(fng)}/100`,
+      tone: fng <= 35 ? 'positive' : fng <= 65 ? 'info' : 'negative',
+      badge:
+        fng <= 35
+          ? isVi
+            ? 'Đám đông sợ hãi'
+            : 'Fear'
+          : fng <= 65
+          ? isVi
+            ? 'Trung lập'
+            : 'Neutral'
+          : isVi
+          ? 'Tham lam'
+          : 'Greed',
+      plain:
+        fng <= 35
+          ? isVi
+            ? 'Đám đông đang bi quan — lịch sử cho thấy mua tích lũy lúc này thường lợi thế hơn lúc ai cũng hào hứng.'
+            : 'Crowd pessimism historically creates better long-term entry points than euphoria.'
+          : isVi
+          ? 'Tâm lý đang hưng phấn dần — luôn giữ kỷ luật, không dùng đòn bẩy quá mức.'
+          : 'Crowd optimism is rising — maintain strict discipline and avoid chasing.',
+      tech: 'Alternative.me Daily Sentiment Index (0 = Extreme Fear, 100 = Extreme Greed)',
+    },
+  ];
+
+  const hotWarnings = gauges.filter((g) => g.tone === 'negative').length;
+
+  return (
+    <div className="space-y-6" data-testid="onchain-cycles-page">
+      <PlainGuideBanner
+        title={isVi ? 'Hiểu nhanh về Chu Kỳ 4 Năm & On-Chain' : 'Plain Guide to 4-Year Cycles & On-Chain'}
+        description={
+          isVi
+            ? 'Dữ liệu On-Chain đọc trực tiếp từ sổ cái Blockchain Bitcoin để biết dòng tiền thật đang lời hay lỗ — tách biệt hoàn toàn khỏi tin đồn trên mạng xã hội.'
+            : 'On-chain metrics read directly from the Bitcoin ledger to measure real holder profitability and network demand.'
+        }
+      />
+
+      {/* Block 1: 4-Year Halving Cycle Clock */}
+      <SectionCard
+        title={isVi ? 'Đồng Hồ Chu Kỳ 4 Năm Bitcoin (Halving Epoch 5)' : 'Bitcoin 4-Year Halving Cycle Clock'}
+        subtitle={
+          isVi
+            ? 'Mỗi ~4 năm nguồn cung Bitcoin mới giảm một nửa (Halving). Lịch sử thị trường thường vận động qua 4 giai đoạn chính.'
+            : 'Every ~4 years new Bitcoin issuance cuts in half, anchoring recurring multi-year supply cycles.'
+        }
+        action={
+          <div className="flex flex-wrap items-center gap-1.5">
+            <TrafficLightBadge tone="info" showDot={false}>
+              <Clock className="w-3 h-3" /> {isVi ? `Halving: Ngày ${daysSinceHalving} / ${CYCLE_LENGTH_DAYS}` : `Halving: Day ${daysSinceHalving} / ${CYCLE_LENGTH_DAYS}`}
+            </TrafficLightBadge>
+            <TrafficLightBadge tone="warning" showDot={false}>
+              {isVi ? `Từ Đỉnh 10/2025 ($126k): ${daysSinceAth} ngày` : `Since Oct 2025 ATH ($126k): ${daysSinceAth}d`}
+            </TrafficLightBadge>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <div className="text-base font-extrabold text-[var(--text-primary)]">
+                {stageInfo.stageLabel}
+              </div>
+              <p className="text-xs text-[var(--text-secondary)] mt-0.5 max-w-3xl">
+                {stageInfo.summary}
+              </p>
+            </div>
+            <div className="text-2xl font-extrabold font-mono text-[#2563EB] tabular-nums">
+              {cycleProgressPct}%
+            </div>
+          </div>
+
+          <div className="h-2.5 w-full rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+            <div
+              className="h-full rounded-full bg-[#2563EB] transition-all duration-500"
+              style={{ width: `${cycleProgressPct}%` }}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+            {[
+              { n: '1', t: isVi ? 'Tích lũy hậu Halving' : 'Post-Halving Base', r: '0–25%' },
+              { n: '2', t: isVi ? 'Tăng tốc mở rộng' : 'Bull Expansion', r: '25–55%' },
+              { n: '3', t: isVi ? 'Điều chỉnh & Tái tích lũy' : 'Reset & Re-Accumulation', r: '55–80%' },
+              { n: '4', t: isVi ? 'Tạo đáy chuẩn bị chu kỳ mới' : 'Cycle Floor Formation', r: '80–100%' },
+            ].map((st) => (
+              <div
+                key={st.n}
+                className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] px-3 py-2"
+              >
+                <div className="font-bold text-[var(--text-primary)]">
+                  {st.n}. {st.t}
+                </div>
+                <div className="font-mono text-[10px] text-[var(--text-muted)]">{st.r}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </SectionCard>
+
+      {/* Block 2: 5 Traffic-Light Heat Gauges */}
+      <SectionCard
+        title={isVi ? '5 Đèn Giao Thông Đo Độ Nóng Thị Trường' : '5 Market Temperature Traffic Lights'}
+        subtitle={
+          isVi
+            ? 'Chỉ khi từ 3/5 đèn trở lên chuyển Đỏ, thị trường mới thực sự vào vùng bong bóng rủi ro cao.'
+            : 'Historical cycle peaks only occur when 3 or more of these 5 gauges flash Red simultaneously.'
+        }
+        action={
+          <TrafficLightBadge tone={hotWarnings >= 3 ? 'negative' : hotWarnings >= 1 ? 'warning' : 'positive'}>
+            {hotWarnings}/5 {isVi ? 'đèn cảnh báo nóng' : 'overheat alerts'}
+          </TrafficLightBadge>
+        }
+      >
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {gauges.map((g) => (
+            <MetricKpiCard
+              key={g.id}
+              label={g.label}
+              value={g.value}
+              tone={g.tone}
+              badgeText={g.badge}
+              plainExplanation={g.plain}
+              defaultOpenTechnical={isPro}
+              technicalDetails={<div>{g.tech}</div>}
+            />
+          ))}
+        </div>
+      </SectionCard>
+
+      {/* Block 2.5: Free Real UTXO Cointime Economics (BGeometrics T-7 Anchor + T-1 Live Liveliness & CoinMetrics) */}
+      {onchainData?.cointime_utxo && onchainData.cointime_utxo.trueMarketMeanUtxoUsd != null && (() => {
+        const ct = onchainData.cointime_utxo!;
+        const spot = unified.livePrice;
+        const tmmAnchor = ct.trueMarketMeanUtxoUsd!;
+        const tmmNowcast = ct.trueMarketMeanNowcastUsd ?? tmmAnchor;
+        const tmmDiffPct = spot > 0 && tmmNowcast > 0 ? ((spot - tmmNowcast) / tmmNowcast) * 100 : null;
+        const sthDiffPct =
+          spot > 0 && ct.sthRealizedPriceUtxoUsd
+            ? ((spot - ct.sthRealizedPriceUtxoUsd) / ct.sthRealizedPriceUtxoUsd) * 100
+            : null;
+        const lthDiffPct =
+          spot > 0 && ct.lthRealizedPriceUtxoUsd
+            ? ((spot - ct.lthRealizedPriceUtxoUsd) / ct.lthRealizedPriceUtxoUsd) * 100
+            : null;
+
+        return (
+          <SectionCard
+            title={
+              isVi
+                ? 'Cointime Economics & Giá Vốn Nhóm Ví UTXO Thật (Thay Thế Glassnode — $0/Tháng)'
+                : 'Real UTXO Cointime Economics & Holder Cost Basis (Free Glassnode Alternative)'
+            }
+            subtitle={
+              isVi
+                ? 'Dữ liệu UTXO thực đo từ sổ cái Bitcoin qua BGeometrics Open CDN (0 USD/tháng, cache D1 6 giờ): True Market Mean T-1 Live, LTH T-2 Live, STH Realized Price, STH-SOPR & Supply in Profit.'
+                : 'True Bitcoin UTXO cohorts via BGeometrics Open CDN ($0/mo, 6h D1 cache): T-1 Live True Market Mean, T-2 Live LTH Cost Basis, STH Cost Basis, STH-SOPR & Supply in Profit.'
+            }
+            action={
+              <TrafficLightBadge tone="positive" showDot={false}>
+                <Layers className="w-3 h-3" />{' '}
+                {isVi ? 'UTXO Thật · BGeometrics + CoinMetrics' : 'Real UTXO · BGeometrics + CoinMetrics'}
+              </TrafficLightBadge>
+            }
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+              {/* True Market Mean & AVIV */}
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-xs font-bold text-[var(--text-primary)] leading-snug">
+                    {isVi ? 'True Market Mean (Cointime UTXO)' : 'True Market Mean (Cointime UTXO)'}
+                  </span>
+                  <TrafficLightBadge tone="info" showDot={false}>
+                    {ct.avivRatio != null ? `AVIV ${ct.avivRatio.toFixed(2)}×` : 'T-7 UTXO'}
+                  </TrafficLightBadge>
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <span className="text-xl font-extrabold font-mono text-[var(--text-primary)] tabular-nums">
+                    ${tmmNowcast.toLocaleString('en-US')}
+                  </span>
+                  {tmmDiffPct != null && (
+                    <span
+                      className={`text-xs font-mono font-bold tabular-nums ${
+                        tmmDiffPct < 0 ? 'text-[#16865C]' : 'text-[#D97706]'
+                      }`}
+                    >
+                      {tmmDiffPct >= 0 ? '+' : ''}
+                      {tmmDiffPct.toFixed(1)}%
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
+                  {isVi
+                    ? `Giá vốn trung bình thật theo Cointime Economics của nhà đầu tư hoạt động (loại bỏ coin ngủ đông). Cập nhật T-1 Live trực tiếp từ sổ cái UTXO.`
+                    : `True Cointime Economics active-investor cost basis excluding dormant coins. Updated T-1 Live directly from Bitcoin UTXO records.`}
+                </p>
+                <div className="pt-2 border-t border-[var(--border-card)] flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
+                  <span>BGeometrics T-1 LIVE</span>
+                  <span>{ct.trueMarketMeanUtxoDate || 'T-1'}</span>
+                </div>
+              </div>
+
+              {/* STH Realized Price (UTXO) */}
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-xs font-bold text-[var(--text-primary)] leading-snug">
+                    {isVi ? 'Giá Vốn Nhóm Ngắn Hạn (STH UTXO)' : 'Short-Term Holder Cost Basis (STH)'}
+                  </span>
+                  <TrafficLightBadge
+                    tone={sthDiffPct != null && sthDiffPct < 0 ? 'warning' : 'positive'}
+                    showDot={false}
+                  >
+                    {ct.sthSopr != null ? `SOPR ${ct.sthSopr.toFixed(3)}` : 'T-7 UTXO'}
+                  </TrafficLightBadge>
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <span className="text-xl font-extrabold font-mono text-[var(--text-primary)] tabular-nums">
+                    {ct.sthRealizedPriceUtxoUsd
+                      ? `$${ct.sthRealizedPriceUtxoUsd.toLocaleString('en-US')}`
+                      : '—'}
+                  </span>
+                  {sthDiffPct != null && (
+                    <span
+                      className={`text-xs font-mono font-bold tabular-nums ${
+                        sthDiffPct < 0 ? 'text-[#DC5757]' : 'text-[#16865C]'
+                      }`}
+                    >
+                      {sthDiffPct >= 0 ? '+' : ''}
+                      {sthDiffPct.toFixed(1)}%
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
+                  {isVi
+                    ? sthDiffPct != null && sthDiffPct < 0
+                      ? `Nhóm nắm giữ < 155 ngày đang lỗ trung bình ${Math.abs(sthDiffPct).toFixed(1)}%${ct.sthSopr != null ? ` (STH-SOPR = ${ct.sthSopr.toFixed(4)})` : ''} — áp lực cắt lỗ ngắn hạn nhưng là vùng chiết khấu cho Spot dài hạn.`
+                      : 'Nhóm nắm giữ ngắn hạn (< 155 ngày) đang có lãi — mốc STH đóng vai trò hỗ trợ động.'
+                    : sthDiffPct != null && sthDiffPct < 0
+                    ? `Short-term holders (<155d) sit ${Math.abs(sthDiffPct).toFixed(1)}% underwater${ct.sthSopr != null ? ` (STH-SOPR ${ct.sthSopr.toFixed(4)})` : ''} — near-term overhead, long-term value zone.`
+                    : 'Short-term holders (<155d) are in profit — STH cost basis acts as dynamic bull support.'}
+                </p>
+                <div className="pt-2 border-t border-[var(--border-card)] flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
+                  <span>BGeometrics Free UTXO</span>
+                  <span>{ct.sthRealizedPriceDate || 'T-7'}</span>
+                </div>
+              </div>
+
+              {/* LTH Realized Price (UTXO) */}
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-xs font-bold text-[var(--text-primary)] leading-snug">
+                    {isVi ? 'Giá Vốn Nhóm Dài Hạn (LTH UTXO)' : 'Long-Term Holder Cost Basis (LTH)'}
+                  </span>
+                  <TrafficLightBadge tone="positive" showDot={false}>
+                    T-2 LIVE
+                  </TrafficLightBadge>
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <span className="text-xl font-extrabold font-mono text-[var(--text-primary)] tabular-nums">
+                    {ct.lthRealizedPriceUtxoUsd
+                      ? `$${ct.lthRealizedPriceUtxoUsd.toLocaleString('en-US')}`
+                      : '—'}
+                  </span>
+                  {lthDiffPct != null && (
+                    <span
+                      className={`text-xs font-mono font-bold tabular-nums ${
+                        lthDiffPct >= 0 ? 'text-[#16865C]' : 'text-[#DC5757]'
+                      }`}
+                    >
+                      {lthDiffPct >= 0 ? '+' : ''}
+                      {lthDiffPct.toFixed(1)}%
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
+                  {isVi
+                    ? 'Giá vốn on-chain của nhóm nắm giữ ≥ 155 ngày — vùng sàn phòng thủ cấu trúc sâu của chu kỳ Bitcoin.'
+                    : 'Aggregate on-chain cost basis of holders ≥ 155 days — deep structural cycle floor.'}
+                </p>
+                <div className="pt-2 border-t border-[var(--border-card)] flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
+                  <span>BGeometrics T-2 LIVE</span>
+                  <span>{ct.lthRealizedPriceDate || 'T-2'}</span>
+                </div>
+              </div>
+
+              {/* Supply in Profit % & Realized Price UTXO */}
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-xs font-bold text-[var(--text-primary)] leading-snug">
+                    {isVi ? 'Tỷ Lệ Nguồn Cung Đang Có Lãi (UTXO)' : 'Percent Supply in Profit (UTXO)'}
+                  </span>
+                  <TrafficLightBadge
+                    tone={
+                      ct.supplyInProfitPct != null && ct.supplyInProfitPct < 60
+                        ? 'positive'
+                        : ct.supplyInProfitPct != null && ct.supplyInProfitPct > 90
+                        ? 'warning'
+                        : 'info'
+                    }
+                    showDot={false}
+                  >
+                    {ct.realizedPriceUtxoUsd
+                      ? `RP $${Math.round(ct.realizedPriceUtxoUsd / 1000)}k`
+                      : 'UTXO'}
+                  </TrafficLightBadge>
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <span className="text-xl font-extrabold font-mono text-[var(--text-primary)] tabular-nums">
+                    {ct.supplyInProfitPct != null ? `${ct.supplyInProfitPct.toFixed(1)}%` : '—'}
+                  </span>
+                  {ct.realizedPriceUtxoUsd != null && (
+                    <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                      RP ${ct.realizedPriceUtxoUsd.toLocaleString('en-US')}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
+                  {isVi
+                    ? 'Phần trăm tổng nguồn cung BTC đang có giá vốn UTXO thấp hơn giá thị trường. Dưới 60% lịch sử thường tương ứng vùng nén tích lũy sâu.'
+                    : 'Percentage of circulating BTC UTXOs currently in unrealized profit. Readings under 60% historically mark deep cycle reset zones.'}
+                </p>
+                <div className="pt-2 border-t border-[var(--border-card)] flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
+                  <span>BGeometrics Free UTXO</span>
+                  <span>{ct.supplyInProfitDate || ct.realizedPriceDate || 'T-7'}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-3 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+              <strong className="text-[var(--text-primary)]">
+                {isVi ? 'Minh bạch nguồn dữ liệu ($0/tháng): ' : 'Free Data Provenance ($0/mo): '}
+              </strong>
+              {isVi ? ct.methodologyVi : ct.methodologyEn}
+            </div>
+          </SectionCard>
+        );
+      })()}
+
+      {/* Block 3: Hybrid On-Chain Provider Data (8/8 Free Public Institutional Feeds) */}
+      <SectionCard
+        title={isVi ? 'Dữ Liệu On-Chain Chuẩn Tổ Chức (8/8 Nguồn Công Khai Miễn Phí)' : 'Institutional Hybrid On-Chain Telemetry (8/8 Free Public Feeds)'}
+        subtitle={
+          isVi
+            ? 'Tất cả 8/8 chỉ số On-Chain đều lấy dữ liệu thật 100% miễn phí từ CoinMetrics Community v4 (MVRV, NUPL, Realized Cap, Active Addresses, Exchange Netflow, Miner Issuance/Puell, Off-Exchange Supply %) và BGeometrics Public API (SOPR).'
+            : 'All 8/8 institutional on-chain metrics stream live from free public CoinMetrics Community v4 & BGeometrics APIs with zero paid API keys required.'
+        }
+        action={
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setDataMode('live')}
+                className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                  dataMode === 'live'
+                    ? 'bg-[#16865C] text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {isVi ? 'Dữ liệu thật (Live)' : 'Live Mode'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDataMode('simulated')}
+                className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                  dataMode === 'simulated'
+                    ? 'bg-[#D97706] text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {isVi ? 'Mô phỏng đầy đủ' : 'Simulated Demo'}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadOnchain(dataMode)}
+              aria-label="Refresh On-Chain"
+              className="p-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        }
+      >
+        {!onchainData ? (
+          <div className="py-8 text-center text-xs text-[var(--text-muted)]">
+            {isVi ? 'Đang tải dữ liệu On-Chain từ Edge Worker...' : 'Loading On-Chain telemetry from Edge Worker...'}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            {onchainData.metrics.map((m) => {
+              const isUnavailable = m.freshness_status === 'unavailable' || m.value === null;
+              const badgeTone: SignalTone =
+                m.freshness_status === 'live' || m.freshness_status === 'delayed'
+                  ? 'positive'
+                  : m.freshness_status === 'simulated'
+                  ? 'warning'
+                  : 'neutral';
+              const badgeText =
+                m.freshness_status === 'live'
+                  ? 'LIVE'
+                  : m.freshness_status === 'delayed'
+                  ? 'T-1 LIVE'
+                  : m.freshness_status === 'simulated'
+                  ? 'SIMULATED'
+                  : isVi
+                  ? 'Cần API trả phí'
+                  : 'API Required';
+
+              const formattedVal = isUnavailable
+                ? '—'
+                : m.unit === 'B USD' || m.unit === 'USD B'
+                ? `$${m.value!.toFixed(1)}B`
+                : m.unit === 'addresses'
+                ? Math.round(m.value!).toLocaleString('en-US')
+                : m.unit === 'BTC'
+                ? `${Math.round(m.value!).toLocaleString('en-US')} BTC`
+                : m.unit === '× Puell'
+                ? `${m.value!.toFixed(2)}×`
+                : m.unit === 'BTC/day'
+                ? `${m.value! >= 0 ? '+' : ''}${Math.round(m.value!).toLocaleString('en-US')} BTC/d`
+                : m.unit === '%'
+                ? `${m.value!.toFixed(2)}%`
+                : m.key === 'nupl' || m.key === 'sopr'
+                ? m.value!.toFixed(4)
+                : `${m.value!.toFixed(2)} ${m.unit}`.trim();
+
+              return (
+                <div
+                  key={m.key}
+                  className={`rounded-xl border p-4 space-y-2 ${
+                    isUnavailable
+                      ? 'border-dashed border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60'
+                      : 'border-[var(--border-card)] bg-[var(--bg-surface)]'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="text-xs font-bold text-[var(--text-primary)] leading-snug">
+                      {isVi ? m.label_vi : m.label_en}
+                    </span>
+                    <TrafficLightBadge tone={badgeTone} showDot={false}>
+                      {badgeText}
+                    </TrafficLightBadge>
+                  </div>
+                  <div className="text-xl font-extrabold font-mono text-[var(--text-primary)] tabular-nums">
+                    {formattedVal}
+                  </div>
+                  <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
+                    {isVi ? m.interpretation_vi : m.interpretation_en}
+                  </p>
+                  <div className="pt-2 border-t border-[var(--border-card)] flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
+                    <span className="inline-flex items-center gap-1 truncate">
+                      <Database className="w-3 h-3 shrink-0" />
+                      {m.source}
+                    </span>
+                    {m.observed_at && <span>{m.observed_at.slice(0, 10)}</span>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* 30-Day Exchange Netflow & Self-Custody Trend Strip */}
+        {onchainData?.history && onchainData.history.some((h) => h.exchange_netflow_btc != null) && (() => {
+          const recent30 = onchainData.history
+            .filter((h) => h.exchange_netflow_btc != null)
+            .slice(-30);
+          if (recent30.length < 5) return null;
+          const maxAbs = Math.max(
+            500,
+            ...recent30.map((h) => Math.abs(h.exchange_netflow_btc ?? 0))
+          );
+          const cum30dBtc = Math.round(
+            recent30.reduce((s, h) => s + (h.exchange_netflow_btc ?? 0), 0)
+          );
+          const outflowDays = recent30.filter((h) => (h.exchange_netflow_btc ?? 0) < 0).length;
+
+          return (
+            <div className="mt-5 pt-4 border-t border-[var(--border-card)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-[var(--text-primary)]">
+                    {isVi
+                      ? 'Chuỗi 30 Ngày Dòng Tiền Nạp / Rút Sàn (CoinMetrics Exchange Netflow)'
+                      : '30-Day Exchange Netflow History (CoinMetrics FlowInExNtv - FlowOutExNtv)'}
+                  </div>
+                  <p className="text-[11px] text-[var(--text-secondary)]">
+                    {isVi
+                      ? `Trong ${recent30.length} ngày qua có ${outflowDays} ngày rút ròng về ví lạnh · Tổng lũy kế 30 ngày: ${cum30dBtc >= 0 ? '+' : ''}${cum30dBtc.toLocaleString()} BTC`
+                      : `${outflowDays}/${recent30.length} net outflow days · 30D cumulative netflow: ${cum30dBtc >= 0 ? '+' : ''}${cum30dBtc.toLocaleString()} BTC`}
+                  </p>
+                </div>
+                <TrafficLightBadge tone={cum30dBtc <= 0 ? 'positive' : 'warning'} showDot={false}>
+                  {cum30dBtc <= 0
+                    ? isVi
+                      ? `Rút ròng 30D: ${cum30dBtc.toLocaleString()} BTC`
+                      : `30D Outflow: ${cum30dBtc.toLocaleString()} BTC`
+                    : isVi
+                    ? `Nạp ròng 30D: +${cum30dBtc.toLocaleString()} BTC`
+                    : `30D Inflow: +${cum30dBtc.toLocaleString()} BTC`}
+                </TrafficLightBadge>
+              </div>
+
+              <div className="grid grid-cols-15 sm:grid-cols-30 gap-1 items-end h-14 px-2 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)]">
+                {recent30.map((pt) => {
+                  const val = pt.exchange_netflow_btc ?? 0;
+                  const pct = Math.max(14, Math.min(100, Math.round((Math.abs(val) / maxAbs) * 100)));
+                  const isOutflow = val < 0;
+                  return (
+                    <div
+                      key={pt.date}
+                      title={`${pt.date}: ${val >= 0 ? '+' : ''}${Math.round(val).toLocaleString()} BTC/day`}
+                      className="flex flex-col items-center justify-end h-full"
+                    >
+                      <div
+                        className={`w-full rounded-sm ${
+                          isOutflow ? 'bg-[#16865C]' : 'bg-[#DC5757]'
+                        }`}
+                        style={{ height: `${pct}%` }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
+                <span>{recent30[0]?.date}</span>
+                <span className="inline-flex items-center gap-3">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-xs bg-[#16865C]" />
+                    {isVi ? 'Xanh: Rút khỏi sàn về ví lạnh (< 0)' : 'Green: Exchange Outflow (< 0)'}
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-xs bg-[#DC5757]" />
+                    {isVi ? 'Đỏ: Nạp lên sàn (> 0)' : 'Red: Exchange Inflow (> 0)'}
+                  </span>
+                </span>
+                <span>{recent30[recent30.length - 1]?.date}</span>
+              </div>
+            </div>
+          );
+        })()}
+      </SectionCard>
+    </div>
+  );
+};

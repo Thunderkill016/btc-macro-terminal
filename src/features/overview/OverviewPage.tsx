@@ -1,0 +1,801 @@
+import React, { useMemo } from 'react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  PlusCircle,
+  SlidersHorizontal,
+  Sparkles,
+} from 'lucide-react';
+import { useTerminalStore } from '../../store/useTerminalStore';
+import {
+  calculateInstitutionalCommandDesk,
+  useQuantTerminalData,
+} from '../../domain/quant/quantEngine';
+import { computeSharedAllocation } from '../../domain/quant/v3/sharedAllocationKernel';
+import { selectUnifiedMetrics } from '../../lib/metricsSelector';
+import { formatSignedPct } from '../../lib/formatters';
+import {
+  describeCycleScore,
+  describeFearGreed,
+  describeMempoolPlain,
+  describeMvrvPlain,
+  describeValuationVsFair,
+} from '../../lib/plainQuantCopy';
+import { navigateToTab } from '../../lib/router';
+import { TradingViewAccumulationSplineChart } from './TradingViewAccumulationSplineChart';
+import {
+  FormulaDisclosure,
+  MetricKpiCard,
+  SectionCard,
+  SignalTone,
+  TrafficLightBadge,
+} from '../../shared/ui/InstitutionalPrimitives';
+
+export const OverviewPage: React.FC = () => {
+  const locale = useTerminalStore((s) => s.locale);
+  const currency = useTerminalStore((s) => s.currency);
+  const experienceMode = useTerminalStore((s) => s.experienceMode);
+  const ticker = useTerminalStore((s) => s.ticker);
+  const userBaseBudget = useTerminalStore((s) => s.userBaseBudget);
+  const dcaFrequency = useTerminalStore((s) => s.dcaFrequency);
+  const realCyclePoints = useTerminalStore((s) => s.realCyclePoints);
+  const liveCoinMetrics = useTerminalStore((s) => s.liveCoinMetrics);
+  const confluenceResult = useTerminalStore((s) => s.confluenceResult);
+  const realFutures = useTerminalStore((s) => s.realFutures);
+  const derivatives = useTerminalStore((s) => s.derivatives);
+  const macro = useTerminalStore((s) => s.macro);
+  const quantMaster = useTerminalStore((s) => s.quantMaster);
+  const deribitOptions = useTerminalStore((s) => s.deribitOptions);
+  const institutionalDerivatives = useTerminalStore((s) => s.institutionalDerivatives);
+  const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
+  const mempool = useTerminalStore((s) => s.mempool);
+  const setAddTransactionModalOpen = useTerminalStore((s) => s.setAddTransactionModalOpen);
+  const setBudgetModalOpen = useTerminalStore((s) => s.setBudgetModalOpen);
+  const openAiWithPrompt = useTerminalStore((s) => s.openAiWithPrompt);
+
+  const isVi = locale === 'vi';
+  const isPro = experienceMode === 'pro';
+  const quantData = useQuantTerminalData(userBaseBudget);
+
+  const unified = useMemo(
+    () =>
+      selectUnifiedMetrics({
+        ticker,
+        realCyclePoints,
+        liveCoinMetrics,
+        confluenceResult,
+        realFutures,
+        derivatives,
+        macro,
+        quantMaster,
+        deribitOptions,
+        modernForecastSuite,
+      }),
+    [
+      ticker,
+      realCyclePoints,
+      liveCoinMetrics,
+      confluenceResult,
+      realFutures,
+      derivatives,
+      macro,
+      quantMaster,
+      deribitOptions,
+      modernForecastSuite,
+    ]
+  );
+
+  const instDesk = useMemo(
+    () => calculateInstitutionalCommandDesk(unified.institutionalInput),
+    [unified.institutionalInput]
+  );
+
+  const livePrice = unified.livePrice;
+  const p2pRate = unified.p2pRate;
+  const score = Math.round(quantData.masterScore);
+
+  const periodBaseBudget =
+    dcaFrequency === 'daily'
+      ? Math.max(10, Math.round(userBaseBudget / 30))
+      : dcaFrequency === 'weekly'
+      ? Math.max(25, Math.round(userBaseBudget / 4.33))
+      : Math.max(50, Math.round(userBaseBudget));
+
+  const periodLabelVi =
+    dcaFrequency === 'daily'
+      ? 'hôm nay'
+      : dcaFrequency === 'weekly'
+      ? 'tuần này'
+      : 'tháng này';
+  const periodLabelEn =
+    dcaFrequency === 'daily'
+      ? 'Today'
+      : dcaFrequency === 'weekly'
+      ? 'This Week'
+      : 'This Month';
+
+  // Shared Allocation Kernel v3.0 (LIVE ENGINE == BACKTEST ENGINE)
+  const v3Allocation = useMemo(() => {
+    const etf7dUsdM = macro?.etfNetInflow7dUsd ?? null;
+    const etfAbsorb7dRatio =
+      etf7dUsdM !== null && livePrice > 1000
+        ? Number(((etf7dUsdM * 1_000_000) / livePrice / (7 * 450)).toFixed(2))
+        : null;
+    const distBearProb = instDesk.regimeResult.probabilities?.DISTRIBUTION_BEAR;
+    const hmmBearishProb =
+      typeof distBearProb === 'number' && Number.isFinite(distBearProb)
+        ? Number((distBearProb > 1 ? distBearProb / 100 : distBearProb).toFixed(3))
+        : instDesk.regimeResult.regime === 'DISTRIBUTION_BEAR'
+          ? Number((instDesk.regimeResult.probabilityPct / 100).toFixed(3))
+          : 0.25;
+
+    const liveLongMagnetUsd =
+      institutionalDerivatives?.liquidation_heatmap?.top_long_magnet?.priceUsd ?? null;
+    const liveSkew25dPct =
+      institutionalDerivatives?.options_surface?.put_call_25d_skew_pct ??
+      deribitOptions?.putCall25DeltaSkewPct ??
+      null;
+
+    return computeSharedAllocation(
+      {
+        dateUtc: new Date().toISOString().slice(0, 10),
+        spotPrice: livePrice,
+        realizedPrice: unified.realizedPrice,
+        trueMarketMeanPrice: unified.trueMarketMeanPrice,
+        sthRealizedPrice: unified.sthCostBasis,
+        sma200w: unified.floorSma200w,
+        mvrvRatio: unified.mvrv,
+        rsi14w: quantData.rsi14w || 38,
+        pillarMultiplier: Number(quantData.dcaMultiplier.toFixed(2)),
+        kellyMultiplier: Number(instDesk.kellyMultiplier.toFixed(2)),
+        hmmBearishProb,
+        etfAbsorb7dRatio,
+        longMagnetPrice: liveLongMagnetUsd,
+        skew25dPct: liveSkew25dPct,
+      },
+      periodBaseBudget
+    );
+  }, [
+    livePrice,
+    unified.realizedPrice,
+    unified.trueMarketMeanPrice,
+    unified.sthCostBasis,
+    unified.floorSma200w,
+    unified.mvrv,
+    quantData.rsi14w,
+    quantData.dcaMultiplier,
+    instDesk.kellyMultiplier,
+    instDesk.regimeResult.regime,
+    instDesk.regimeResult.probabilityPct,
+    macro?.etfNetInflow7dUsd,
+    deribitOptions?.putCall25DeltaSkewPct,
+    institutionalDerivatives,
+    periodBaseBudget,
+  ]);
+
+  const mult = v3Allocation.valuationMultiplier;
+  const suggestedUsd = Math.round(v3Allocation.totalBudgetUsd);
+  const suggestedVnd = Math.round(suggestedUsd * p2pRate);
+  const suggestedBtc = livePrice > 0 ? suggestedUsd / livePrice : 0;
+
+  const scoreCopy = describeCycleScore(score, isVi);
+  const valCopy = describeValuationVsFair(livePrice, unified.powerLawFairValue, isVi);
+  const mvrvCopy = describeMvrvPlain(unified.mvrv, isVi);
+  const fngVal = quantMaster?.axes?.sentimentAndFlow?.fngValue ?? macro?.fearGreedIndex ?? 28;
+  const fngCopy = describeFearGreed(fngVal, isVi);
+  const feeSat = mempool?.halfHourFee ?? 2;
+  const feeCopy = describeMempoolPlain(feeSat, livePrice, isVi);
+
+  const scoreTone: SignalTone =
+    score >= 70 ? 'positive' : score >= 45 ? 'info' : score >= 30 ? 'warning' : 'negative';
+  const valPct =
+    unified.powerLawFairValue > 0
+      ? ((livePrice - unified.powerLawFairValue) / unified.powerLawFairValue) * 100
+      : 0;
+  const mvrvGainPct = Math.round((unified.mvrv - 1) * 100);
+  const nuplPct = Math.round((1 - 1 / Math.max(0.1, unified.mvrv)) * 100);
+  const sthUnderWater = livePrice < unified.sthCostBasis;
+  const dist200wPct =
+    unified.floorSma200w > 0
+      ? ((livePrice - unified.floorSma200w) / unified.floorSma200w) * 100
+      : 0;
+  const coneMedianDriftPct =
+    livePrice > 0 ? ((instDesk.cone90d.p50 - livePrice) / livePrice) * 100 : 0;
+  const fundingPct = (realFutures?.fundingRate ?? derivatives?.fundingRate ?? 0) * 100;
+  const daysSinceGenesis = Math.floor((Date.now() - Date.UTC(2009, 0, 3)) / 86400_000);
+  const daysSinceAth = quantData.daysSinceCyclePeak ?? 409;
+
+  const formatMoney = (usd: number) =>
+    currency === 'VND'
+      ? `${Math.round(usd * p2pRate).toLocaleString('vi-VN')} ₫`
+      : `$${Math.round(usd).toLocaleString('en-US')}`;
+
+  // 5 Core Institutional Research Questions mapped directly to dedicated pages
+  const coreQuestions = [
+    {
+      num: '01',
+      qVi: 'Bitcoin hiện đang đắt hay rẻ?',
+      qEn: 'Is Bitcoin cheap or expensive today?',
+      aVi: valCopy.headline,
+      aEn: valCopy.headline,
+      tone: (valPct <= -10 ? 'positive' : valPct <= 20 ? 'info' : 'warning') as SignalTone,
+      targetTab: 'candles' as const,
+    },
+    {
+      num: '02',
+      qVi: 'Dữ liệu On-Chain & Chu kỳ nói gì?',
+      qEn: 'What do On-Chain & Cycles indicate?',
+      aVi: isPro
+        ? `MVRV − 1: ${formatSignedPct(mvrvGainPct, 0)} · NUPL: ${formatSignedPct(nuplPct, 0)}`
+        : mvrvCopy.headline,
+      aEn: isPro
+        ? `MVRV − 1: ${formatSignedPct(mvrvGainPct, 0)} · NUPL: ${formatSignedPct(nuplPct, 0)}`
+        : mvrvCopy.headline,
+      tone: (sthUnderWater ? 'warning' : unified.mvrv <= 1.5 ? 'positive' : 'warning') as SignalTone,
+      targetTab: 'models' as const,
+    },
+    {
+      num: '03',
+      qVi: 'Đòn bẩy phái sinh có quá nóng?',
+      qEn: 'Is derivatives leverage overheated?',
+      aVi:
+        fundingPct > 0.03
+          ? isVi
+            ? 'Nóng (cẩn thận quét Long)'
+            : 'Heated Longs'
+          : isVi
+          ? 'Lành mạnh / Không quá nóng'
+          : 'Healthy leverage',
+      aEn: fundingPct > 0.03 ? 'Heated Longs' : 'Healthy leverage',
+      tone: (fundingPct > 0.03 ? 'warning' : 'positive') as SignalTone,
+      targetTab: 'derivatives' as const,
+    },
+    {
+      num: '04',
+      qVi: isPro
+        ? 'Mô hình OU 90D (Tin cậy 80%: P10–P90)?'
+        : 'Vùng giá ước tính 3 tháng tới?',
+      qEn: isPro
+        ? '90D OU Cone (80% CI: P10–P90)?'
+        : 'Estimated 3-Month Price Range?',
+      aVi: isPro
+        ? `$${Math.round(instDesk.cone90d.p10).toLocaleString()}–$${Math.round(
+            instDesk.cone90d.p90
+          ).toLocaleString()} (P50 ${formatSignedPct(coneMedianDriftPct, 1)})`
+        : `${formatMoney(instDesk.cone90d.p10)}–${formatMoney(instDesk.cone90d.p90)}`,
+      aEn: isPro
+        ? `$${Math.round(instDesk.cone90d.p10).toLocaleString()}–$${Math.round(
+            instDesk.cone90d.p90
+          ).toLocaleString()} (P50 ${formatSignedPct(coneMedianDriftPct, 1)})`
+        : `${formatMoney(instDesk.cone90d.p10)}–${formatMoney(instDesk.cone90d.p90)}`,
+      tone: 'info' as SignalTone,
+      targetTab: 'quant' as const,
+    },
+    {
+      num: '05',
+      qVi: 'Kiểm chứng lịch sử có đáng tin không?',
+      qEn: 'Does historical backtesting confirm edge?',
+      aVi: isVi ? 'Xem Backtest & 10 Kiểm Định' : 'View Backtest & 10 Tests',
+      aEn: 'View Backtest & 10 Tests',
+      tone: 'neutral' as SignalTone,
+      targetTab: 'research' as const,
+    },
+  ];
+
+  return (
+    <div className="space-y-6" data-testid="overview-page">
+      {/* ROW 1: HERO DAILY ACTION + 5 FUNDAMENTAL RESEARCH QUESTIONS */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Hero Verdict & DCA Sizing Card (7 cols) */}
+        <SectionCard
+          className="lg:col-span-7"
+          title={isVi ? 'Hôm Nay Nên Làm Gì Với Bitcoin?' : 'What Should You Do With Bitcoin Today?'}
+          subtitle={
+            isVi
+              ? 'Kết luận tự động tổng hợp từ 6 trụ cột định giá, dòng tiền và tâm lý thị trường.'
+              : 'Live synthesis across valuation floors, on-chain profit/loss, and market sentiment.'
+          }
+          action={
+            <TrafficLightBadge tone={scoreTone}>
+              {isPro
+                ? isVi
+                  ? 'Điểm Định Giá Tích Sản (Contrarian)'
+                  : 'Contrarian Valuation'
+                : isVi
+                ? 'Điểm Cơ Hội Mua'
+                : 'Buy Opportunity Score'}{' '}
+              · {score}/100
+            </TrafficLightBadge>
+          }
+        >
+          <div className="space-y-5">
+            {/* Plain Verdict Summary */}
+            <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 space-y-1.5">
+              <div className="text-base sm:text-lg font-extrabold text-[var(--text-primary)] tracking-tight">
+                {scoreCopy.verdict}
+              </div>
+              <p className="text-xs sm:text-[13px] text-[var(--text-secondary)] leading-relaxed">
+                {scoreCopy.shortSummary} {scoreCopy.actionHint}
+              </p>
+            </div>
+
+            {/* Suggested Periodic Buy Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5">
+                <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  {isVi ? `Số tiền gợi ý mua ${periodLabelVi}` : `Suggested Buy ${periodLabelEn}`}
+                </div>
+                <div className="text-2xl font-extrabold text-[#172B45] dark:text-white tabular-nums mt-1">
+                  {formatMoney(suggestedUsd)}
+                </div>
+                <div className="text-[11px] font-mono text-[var(--text-muted)] mt-0.5 tabular-nums">
+                  {currency === 'USD'
+                    ? `≈ ${suggestedVnd.toLocaleString('vi-VN')} ₫`
+                    : `≈ $${suggestedUsd.toLocaleString('en-US')}`}{' '}
+                  · ~{suggestedBtc.toFixed(5)} BTC
+                </div>
+              </div>
+
+              <div
+                className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5"
+                title={v3Allocation.formulaBreakdown}
+              >
+                <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  {isPro
+                    ? isVi
+                      ? 'Hệ số nhân ngân sách (Kernel v3.0)'
+                      : 'Valuation Sizing Multiplier (v3.0)'
+                    : isVi
+                    ? 'Tỷ lệ so với vốn định kỳ'
+                    : 'Suggested Allocation Ratio'}
+                </div>
+                <div className="text-2xl font-extrabold text-[#2563EB] dark:text-blue-400 tabular-nums mt-1">
+                  {mult.toFixed(2)}×
+                </div>
+                <div className="text-[10.5px] text-[var(--text-muted)] mt-0.5 leading-snug">
+                  {isPro
+                    ? isVi
+                      ? `min(Pillar ${quantData.dcaMultiplier.toFixed(2)}×, Kelly ${instDesk.kellyMultiplier.toFixed(2)}×, Trần ${v3Allocation.maxGateCap.toFixed(2)}×)`
+                      : `min(Pillar ${quantData.dcaMultiplier.toFixed(2)}×, Kelly ${instDesk.kellyMultiplier.toFixed(2)}×, Cap ${v3Allocation.maxGateCap.toFixed(2)}×)`
+                    : isVi
+                    ? `Vốn gốc ${periodLabelVi}: ${formatMoney(periodBaseBudget)}`
+                    : `Base ${periodLabelEn.toLowerCase()} budget: ${formatMoney(periodBaseBudget)}`}
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5">
+                <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  {isVi ? 'Mốc hỗ trợ lịch sử (200W MA)' : 'Historical 200W MA Support'}
+                </div>
+                <div
+                  className={`text-2xl font-extrabold tabular-nums mt-1 ${
+                    livePrice < unified.floorSma200w
+                      ? 'text-[#D97706] dark:text-amber-400'
+                      : 'text-[#16865C] dark:text-emerald-400'
+                  }`}
+                >
+                  ${Math.round(unified.floorSma200w).toLocaleString('en-US')}
+                </div>
+                <div className="text-[10.5px] text-[var(--text-muted)] mt-0.5 leading-snug">
+                  {livePrice < unified.floorSma200w
+                    ? isVi
+                      ? `Thấp hơn 200W ${Math.abs(dist200wPct).toFixed(1)}% · Hỗ trợ kế: $62k → $${(unified.realizedPrice / 1000).toFixed(1)}k`
+                      : `${Math.abs(dist200wPct).toFixed(1)}% below 200W · Next support: $62k → $${(unified.realizedPrice / 1000).toFixed(1)}k`
+                    : isVi
+                    ? `Cao hơn 200W ${formatSignedPct(dist200wPct, 1)}`
+                    : `${formatSignedPct(dist200wPct, 1)} above 200W MA`}
+                </div>
+              </div>
+            </div>
+
+            {/* 3-Tier Execution Plan (Plain language in Simple Mode, full Kernel v3.0 telemetry in Pro Mode) */}
+            <div className="rounded-xl border border-[#2563EB]/25 bg-[#2563EB]/[0.03] dark:bg-blue-500/10 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-extrabold text-[var(--text-primary)]">
+                  {isPro
+                    ? isVi
+                      ? 'Kế Hoạch Chia Lệnh 3 Tầng (Shared Allocation Kernel v3.0)'
+                      : '3-Tier Execution Plan (Shared Allocation Kernel v3.0)'
+                    : isVi
+                    ? 'Cách Chia 3 Bước Mua An Toàn (Không Mua Đuổi Một Lần)'
+                    : '3-Step Safe Buy Plan (Avoid Buying All at Once)'}
+                </div>
+                {isPro ? (
+                  <span className="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-card)] text-[#2563EB] dark:text-blue-300">
+                    {isVi ? 'Gió ngược ngắn hạn H(t):' : 'Headwind H(t):'}{' '}
+                    {(v3Allocation.headwindIndex * 100).toFixed(0)}%
+                    {v3Allocation.activeHeadwindSignals.length > 0
+                      ? ` (${v3Allocation.activeHeadwindSignals.length}/4)`
+                      : ''}
+                  </span>
+                ) : (
+                  <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-card)] text-[var(--text-secondary)]">
+                    {v3Allocation.headwindIndex >= 0.5
+                      ? isVi
+                        ? 'Thị trường đang rung lắc — ưu tiên chờ giá tốt'
+                        : 'Choppy market — lean on patient limit bids'
+                      : isVi
+                      ? 'Xu hướng ổn định — mua đều kỷ luật'
+                      : 'Balanced conditions — steady execution'}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {v3Allocation.tranches.map((tr) => {
+                  const trVnd = Math.round(tr.amountUsd * p2pRate);
+                  const trBtc = tr.limitPriceUsd > 0 ? tr.amountUsd / tr.limitPriceUsd : 0;
+                  const titleLabel =
+                    tr.tier === 'MARKET_SPOT'
+                      ? isVi
+                        ? isPro
+                          ? 'Tầng 1: Spot Khớp Ngay'
+                          : 'Bước 1: Mua Ngay Giá Hiện Tại'
+                        : isPro
+                        ? 'Tier 1: Market Spot'
+                        : 'Step 1: Buy Now'
+                      : tr.tier === 'LIMIT_LIQUIDATION'
+                      ? isVi
+                        ? isPro
+                          ? 'Tầng 2: Limit Nhịp Rũ (14D)'
+                          : 'Bước 2: Đặt Chờ Giảm Nhẹ'
+                        : isPro
+                        ? 'Tier 2: Tactical Limit (14D)'
+                        : 'Step 2: Dip Limit Order'
+                      : isVi
+                      ? isPro
+                        ? 'Tầng 3: Limit Sàn On-Chain (14D)'
+                        : 'Bước 3: Dự Phòng Giá Rẻ Sâu'
+                      : isPro
+                      ? 'Tier 3: Floor Limit (14D)'
+                      : 'Step 3: Deep Value Reserve';
+                  return (
+                    <div
+                      key={tr.tier}
+                      className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-1 text-[10.5px] font-bold text-[var(--text-secondary)]">
+                        <span className="truncate">{titleLabel}</span>
+                        <span className="font-mono text-[#2563EB] dark:text-blue-300">
+                          {Math.round(tr.weight * 100)}%
+                        </span>
+                      </div>
+                      <div className="text-sm font-extrabold font-mono text-[var(--text-primary)] tabular-nums">
+                        {formatMoney(tr.amountUsd)}{' '}
+                        <span className="text-[10.5px] font-normal text-[var(--text-muted)]">
+                          @ ${tr.limitPriceUsd.toLocaleString('en-US')}
+                        </span>
+                      </div>
+                      <div className="text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
+                        {currency === 'USD'
+                          ? `≈ ${trVnd.toLocaleString('vi-VN')} ₫`
+                          : `≈ $${Math.round(tr.amountUsd).toLocaleString('en-US')}`}{' '}
+                        · {trBtc.toFixed(5)} BTC
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Model Output Disclaimer + Two-Sided Downside Risk & Invalidation Box */}
+            <div className="rounded-lg border border-[#D97706]/30 bg-[#D97706]/[0.06] dark:bg-amber-500/10 px-3.5 py-2.5 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-[#B45309] dark:text-amber-300">
+                <span>
+                  {isVi
+                    ? '⚠️ Rủi ro ngược chiều & Điều gì có thể làm mô hình sai?'
+                    : '⚠️ Downside Risks & What Could Invalidate the Model?'}
+                </span>
+                <span className="font-mono text-[10px]">
+                  {isVi
+                    ? `Đỉnh→Hiện tại: ${daysSinceAth} ngày · STH: ${unified.sthDiscountPct.toFixed(1)}%`
+                    : `Peak→Now: ${daysSinceAth}d · STH: ${unified.sthDiscountPct.toFixed(1)}%`}
+                </span>
+              </div>
+              <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
+                {livePrice < unified.floorSma200w
+                  ? isVi
+                    ? `Giá hiện nằm dưới 200W MA (${dist200wPct.toFixed(1)}%) và nhóm mua ngắn hạn STH (~$${Math.round(unified.sthCostBasis).toLocaleString()}) đang ${unified.sthDiscountPct < 0 ? `lỗ ${Math.abs(unified.sthDiscountPct).toFixed(1)}%` : `lãi +${unified.sthDiscountPct.toFixed(1)}%`}. Năm 2022 giá từng nằm dưới 200W MA nhiều tháng; nếu thủng vùng hỗ trợ $62,000 do áp lực rút vốn ETF, giá có thể lùi về $58,500 rồi Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}).`
+                    : `Spot trades below the 200W MA (${dist200wPct.toFixed(1)}%) while Short-Term Holders (~$${Math.round(unified.sthCostBasis).toLocaleString()}) sit at ${unified.sthDiscountPct.toFixed(1)}%. In 2022 price stayed below 200W MA for months; losing $62k support on ETF outflows risks retesting $58.5k and Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}).`
+                  : isVi
+                  ? `Giá đang cao hơn 200W MA (+${dist200wPct.toFixed(1)}%) với mốc giá vốn ngắn hạn STH tại ~$${Math.round(unified.sthCostBasis).toLocaleString()} (${unified.sthDiscountPct >= 0 ? '+' : ''}${unified.sthDiscountPct.toFixed(1)}%). Nếu dòng tiền ETF đảo chiều rút ròng hoặc vĩ mô thắt chặt, giá luôn có thể kiểm định lại 200W MA ($${Math.round(unified.floorSma200w).toLocaleString()}) và Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}).`
+                  : `Spot trades +${dist200wPct.toFixed(1)}% above the 200W MA with STH cost basis at ~$${Math.round(unified.sthCostBasis).toLocaleString()} (${unified.sthDiscountPct >= 0 ? '+' : ''}${unified.sthDiscountPct.toFixed(1)}%). ETF outflow reversals or macro tightening can trigger retests of the 200W MA ($${Math.round(unified.floorSma200w).toLocaleString()}) and Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}).`}
+              </p>
+              <div className="text-[10.5px] font-semibold text-[var(--text-muted)] pt-0.5">
+                {isVi
+                  ? '⚖️ Kết quả tính toán tự động từ mô hình định lượng, không phải khuyến nghị đầu tư tài chính.'
+                  : '⚖️ Automated quantitative model output — not financial or investment advice.'}
+              </div>
+            </div>
+
+            {/* Primary Action Buttons */}
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setAddTransactionModalOpen(true)}
+                className="px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <PlusCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isVi ? 'Ghi nhận lệnh mua DCA' : 'Log DCA Purchase'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setBudgetModalOpen(true)}
+                className="px-3.5 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                <span>{isVi ? 'Đổi ngân sách mỗi kỳ' : 'Edit Periodic Budget'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  openAiWithPrompt(
+                    isVi
+                      ? 'Giải thích ngắn gọn dễ hiểu hôm nay có nên mua Bitcoin không và nên chia vốn thế nào?'
+                      : 'Explain in plain English whether today is a good zone to accumulate Bitcoin and how to size it.'
+                  )
+                }
+                className="px-3.5 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] text-xs font-semibold text-[#2563EB] dark:text-blue-300 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isVi ? 'Hỏi AI giải thích dễ hiểu' : 'Ask AI Plain Summary'}</span>
+              </button>
+            </div>
+          </div>
+        </SectionCard>
+
+        {/* 5 Core Questions Navigator (5 cols) */}
+        <SectionCard
+          className="lg:col-span-5"
+          title={isVi ? '5 Câu Hỏi Cốt Lõi Về Thị Trường' : '5 Core Market Research Questions'}
+          subtitle={
+            isVi
+              ? 'Bấm vào từng dòng để đi thẳng tới trang phân tích chuyên sâu.'
+              : 'Click any row to open its dedicated analytical workspace.'
+          }
+        >
+          <div className="divide-y divide-[var(--border-card)] -my-1">
+            {coreQuestions.map((item) => (
+              <button
+                key={item.num}
+                type="button"
+                onClick={() => navigateToTab(item.targetTab)}
+                className="w-full py-2.5 flex items-center justify-between gap-3 text-left group hover:bg-[var(--bg-elevated)] -mx-2 px-2 rounded-lg transition-colors cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-mono font-bold text-[var(--text-muted)]">
+                      {item.num}
+                    </span>
+                    <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                      {isVi ? item.qVi : item.qEn}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <TrafficLightBadge tone={item.tone} showDot={false}>
+                    {isVi ? item.aVi : item.aEn}
+                  </TrafficLightBadge>
+                  <ArrowRight className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[#2563EB] transition-colors" />
+                </div>
+              </button>
+            ))}
+          </div>
+        </SectionCard>
+      </div>
+
+      {/* ROW 2: 4 PLAIN-LANGUAGE MARKET HEALTH KPI CARDS */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <MetricKpiCard
+          label={isVi ? '1. Giá So Với Dài Hạn' : '1. Valuation vs Fair Value'}
+          value={`${valPct >= 0 ? '+' : ''}${valPct.toFixed(1)}%`}
+          delta={`Fair $${Math.round(unified.powerLawFairValue).toLocaleString()}`}
+          tone={valPct <= -10 ? 'positive' : valPct <= 25 ? 'info' : 'warning'}
+          badgeText={valCopy.headline}
+          plainExplanation={valCopy.detail}
+          defaultOpenTechnical={isPro}
+          technicalLabel={isVi ? 'Xem công thức Power Law & AHR999' : 'Power Law & AHR999 Details'}
+          technicalDetails={
+            <>
+              <div>Power Law: 10^(5.65×log10({daysSinceGenesis}d) − 16.603) = ${Math.round(unified.powerLawFairValue).toLocaleString()}</div>
+              <div>Mod-AHR999: {unified.ahr999.toFixed(2)} · Mayer: {unified.mayerMultiple.toFixed(2)}×</div>
+              <div>200D SMA: ${Math.round(unified.sma200d).toLocaleString()} · Đỉnh→Nay: {daysSinceAth} ngày</div>
+            </>
+          }
+        />
+
+        <MetricKpiCard
+          label={isVi ? '2. Lãi / Lỗ Thị Trường' : '2. Market Profit & NUPL'}
+          value={`${mvrvGainPct >= 0 ? '+' : ''}${mvrvGainPct}%`}
+          delta={`MVRV ${unified.mvrv.toFixed(2)}× · NUPL ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`}
+          tone={sthUnderWater ? 'warning' : unified.mvrv <= 1.4 ? 'positive' : 'info'}
+          badgeText={
+            sthUnderWater
+              ? isVi
+                ? `Mạng lưới ${mvrvGainPct >= 0 ? '+' : ''}${mvrvGainPct}% · STH lỗ ${Math.abs(unified.sthDiscountPct).toFixed(0)}%`
+                : `Net ${mvrvGainPct >= 0 ? '+' : ''}${mvrvGainPct}% · STH ${unified.sthDiscountPct.toFixed(0)}%`
+              : mvrvCopy.headline
+          }
+          plainExplanation={
+            isVi
+              ? `MVRV − 1 = ${mvrvGainPct >= 0 ? '+' : ''}${mvrvGainPct}% (NUPL = ${nuplPct >= 0 ? '+' : ''}${nuplPct}%). ${
+                  mvrvGainPct >= 0 ? 'Tổng mạng lưới đang có lãi' : 'Tổng mạng lưới đang dưới giá vốn'
+                }, và nhóm mua ngắn hạn 155D (~$${Math.round(unified.sthCostBasis).toLocaleString()}) đang ${
+                  sthUnderWater
+                    ? `tạm lỗ ${Math.abs(unified.sthDiscountPct).toFixed(1)}%`
+                    : `có lãi +${Math.abs(unified.sthDiscountPct).toFixed(1)}%`
+                }.`
+              : `MVRV − 1 = ${mvrvGainPct >= 0 ? '+' : ''}${mvrvGainPct}% (NUPL = ${nuplPct >= 0 ? '+' : ''}${nuplPct}%). ${
+                  mvrvGainPct >= 0 ? 'Aggregate holders sit in profit' : 'Aggregate holders sit below cost basis'
+                }, while 155D Short-Term Holders (~$${Math.round(unified.sthCostBasis).toLocaleString()}) sit ${
+                  sthUnderWater
+                    ? `${Math.abs(unified.sthDiscountPct).toFixed(1)}% underwater`
+                    : `+${Math.abs(unified.sthDiscountPct).toFixed(1)}% in profit`
+                }.`
+          }
+          defaultOpenTechnical={isPro}
+          technicalLabel={isVi ? 'Xem Realized & Giá vốn cung hoạt động' : 'Cost-Basis Anchors'}
+          technicalDetails={
+            <>
+              <div>Realized Price: ${Math.round(unified.realizedPrice).toLocaleString()} (NUPL = 1 − 1/MVRV = {nuplPct >= 0 ? '+' : ''}{nuplPct}%)</div>
+              <div>
+                {!unified.sthCostBasisIsEstimate
+                  ? isVi
+                    ? 'True Market Mean (Cointime UTXO):'
+                    : 'True Market Mean (Cointime UTXO):'
+                  : isVi
+                  ? 'Giá vốn cung hoạt động (Ước tính):'
+                  : 'Active Supply Cost (Est.):'}{' '}
+                ${Math.round(unified.institutionalInput.trueMarketMeanPrice).toLocaleString()} (AVIV {unified.avivRatio.toFixed(2)}×)
+              </div>
+              <div>
+                {!unified.sthCostBasisIsEstimate ? 'STH Cost Basis (UTXO):' : 'STH 155D Cost Basis:'} ${Math.round(unified.sthCostBasis).toLocaleString()} ({unified.sthDiscountPct >= 0 ? '+' : ''}{unified.sthDiscountPct.toFixed(1)}%)
+              </div>
+            </>
+          }
+        />
+
+        <MetricKpiCard
+          label={isVi ? '3. Tâm Lý Đám Đông' : '3. Market Sentiment'}
+          value={`${Math.round(fngVal)} / 100`}
+          tone={fngVal <= 30 ? 'positive' : fngVal <= 60 ? 'info' : 'warning'}
+          badgeText={fngCopy.headline}
+          plainExplanation={fngCopy.detail}
+          defaultOpenTechnical={isPro}
+          technicalLabel={isVi ? 'Xem trạng thái Markov & Biến động' : 'Markov & Volatility'}
+          technicalDetails={
+            <>
+              <div>Markov Regime: {isVi ? instDesk.regimeResult.labelVi : instDesk.regimeResult.labelEn} ({instDesk.regimeResult.probabilityPct}%)</div>
+              <div>
+                DVOL / Realized Vol:{' '}
+                {(unified.institutionalInput.impliedVolDvol <= 2.5
+                  ? unified.institutionalInput.impliedVolDvol * 100
+                  : unified.institutionalInput.impliedVolDvol
+                ).toFixed(1)}
+                % /{' '}
+                {(unified.institutionalInput.annualizedVol <= 2.5
+                  ? unified.institutionalInput.annualizedVol * 100
+                  : unified.institutionalInput.annualizedVol
+                ).toFixed(1)}
+                %
+              </div>
+              <div>Optimal Kelly: {instDesk.kellyMultiplier.toFixed(2)}× (Payoff {instDesk.payoffRatio.toFixed(2)}×)</div>
+            </>
+          }
+        />
+
+        <MetricKpiCard
+          label={isVi ? '4. Phí Mạng & Tỷ Giá P2P' : '4. Network Fee & VN P2P Rate'}
+          value={`${feeSat} sat/vB`}
+          delta={`${Math.round(p2pRate).toLocaleString('vi-VN')} ₫`}
+          tone={feeSat <= 10 ? 'positive' : feeSat <= 30 ? 'warning' : 'negative'}
+          badgeText={feeCopy.status}
+          plainExplanation={feeCopy.detail}
+          defaultOpenTechnical={isPro}
+          technicalLabel={isVi ? 'Chi tiết phí giao dịch & tỷ giá' : 'Mempool & FX Details'}
+          technicalDetails={
+            <>
+              <div>Fast / 30m / Eco: {mempool?.fastestFee ?? 3} / {feeSat} / {mempool?.economyFee ?? 1} sat/vB (mempool.space live)</div>
+              <div>Official USD/VND: {Math.round(ticker.officialUsdVndRate || 25450).toLocaleString('vi-VN')} ₫</div>
+              <div>P2P Premium: {(ticker.p2pPremiumPercent ?? 0).toFixed(2)}%</div>
+            </>
+          }
+        />
+      </div>
+
+      {/* ROW 3: INTERACTIVE VALUATION FLOORS CHART */}
+      <SectionCard
+        title={
+          isVi
+            ? 'Giá Bitcoin So Với 4 Mốc Hỗ Trợ & Giá Vốn Dài Hạn'
+            : 'Bitcoin Spot Price vs 4 Long-Term Support & Cost-Basis Levels'
+        }
+        subtitle={
+          !unified.sthCostBasisIsEstimate
+            ? isVi
+              ? `Đường Tím: Giá Spot BTC · Hồng đứt: True Market Mean (Cointime UTXO: $${Math.round(unified.trueMarketMeanPrice).toLocaleString()}) · Cam đứt: Trung bình DCA 200 ngày · Xanh lá: Hỗ trợ lịch sử 200 Tuần (200W MA) · Xanh lam chấm: Realized Price.`
+              : `Purple: Spot BTC · Pink dashed: True Market Mean (Cointime UTXO: $${Math.round(unified.trueMarketMeanPrice).toLocaleString()}) · Amber dashed: 200D DCA · Green: Historical 200W MA Support · Cyan dotted: Realized Price.`
+            : isVi
+            ? 'Đường Tím: Giá Spot BTC · Hồng đứt: Giá vốn cung hoạt động (Ước tính) · Cam đứt: Trung bình DCA 200 ngày · Xanh lá: Hỗ trợ lịch sử 200 Tuần (200W MA) · Xanh lam chấm: Realized Price.'
+            : 'Purple: Spot BTC · Pink dashed: Active Supply Cost Basis (Est.) · Amber dashed: 200D DCA · Green: Historical 200W MA Support · Cyan dotted: Realized Price.'
+        }
+        action={
+          <button
+            type="button"
+            onClick={() => navigateToTab('candles')}
+            className="text-xs font-semibold text-[#2563EB] hover:underline inline-flex items-center gap-1 cursor-pointer"
+          >
+            <span>{isVi ? 'Mở Biểu Đồ Đầy Đủ' : 'Open Full Chart Studio'}</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        }
+        bodyClassName="p-3 sm:p-5"
+      >
+        <TradingViewAccumulationSplineChart
+          points={quantData.allSplineChartPoints || quantData.splineChartPoints}
+          livePrice={livePrice}
+          isVi={isVi}
+          realizedPrice={unified.realizedPrice}
+          ma200wFloor={unified.floorSma200w}
+          trueMarketMean={unified.institutionalInput.trueMarketMeanPrice}
+        />
+      </SectionCard>
+
+      {/* ROW 4: 6-PILLAR TRANSPARENCY AUDIT TABLE (Collapsible in Simple, Open in Pro) */}
+      <FormulaDisclosure
+        defaultOpen={isPro}
+        summary={
+          isVi
+            ? `Chi tiết 6 trụ cột chấm điểm (${score}/100) — Xem vì sao hệ thống đưa ra khuyến nghị hôm nay`
+            : `6-Pillar Confluence Audit (${score}/100) — Inspect exact scoring weights & triggers`
+        }
+      >
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label={isVi ? 'Bảng chấm điểm 6 trụ cột định lượng' : '6-Pillar Quant Score Table'}
+          className="quant-table-wrapper mt-1"
+        >
+          <table className="text-xs text-left">
+            <thead>
+              <tr className="border-b border-[var(--border-card)] text-[11px] font-bold text-[var(--text-muted)]">
+                <th className="py-2.5 px-3">{isVi ? 'Trụ cột đánh giá' : 'Pillar'}</th>
+                <th className="py-2.5 px-3">{isVi ? 'Chỉ số thực tế' : 'Live Reading'}</th>
+                <th className="py-2.5 px-3 text-right">{isVi ? 'Điểm (0–100)' : 'Score'}</th>
+                <th className="py-2.5 px-3">{isVi ? 'Ý nghĩa ngắn gọn' : 'Plain Status'}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border-card)]">
+              {(quantData.recentSignals || []).map((sig, idx) => (
+                <tr key={sig.pillarId || idx} className="hover:bg-[var(--bg-elevated)]/60">
+                  <th className="py-2.5 px-3 font-semibold text-[var(--text-primary)] whitespace-nowrap">
+                    {sig.indicator}
+                  </th>
+                  <td className="py-2.5 px-3 font-mono text-[var(--text-secondary)] tabular-nums">
+                    {sig.value || '--'}
+                  </td>
+                  <td className="py-2.5 px-3 text-right font-mono font-bold text-[var(--text-primary)] tabular-nums">
+                    {Math.round(sig.score ?? 50)}/100
+                  </td>
+                  <td className="py-2.5 px-3 text-[var(--text-secondary)]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <CheckCircle2
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          (sig.score ?? 50) >= 65
+                            ? 'text-[#16865C]'
+                            : (sig.score ?? 50) >= 40
+                            ? 'text-[#2563EB]'
+                            : 'text-[#D97706]'
+                        }`}
+                      />
+                      <span>{sig.action}</span>
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </FormulaDisclosure>
+    </div>
+  );
+};

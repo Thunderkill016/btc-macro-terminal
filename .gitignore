@@ -6,3 +6,16 @@ dist
 .env
 .env.*
 *.local
+
+# Generated audit export bundles & local design artifacts
+gemini_report_bundle/
+gemini_ssot_cron_review_bundle/
+gemini_txt_files/
+stitch_designs/
+docs/Prompt/
+GEMINI_SOURCE_CODE_BUNDLE.txt
+BTCArchitect.md.txt
+BTC_QUANT_FULL_PROJECT_REPORT.md
+BTC_Quant_*.pdf
+BTC_Quant_*.zip
+*.exe

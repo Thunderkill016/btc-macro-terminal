@@ -1,6 +1,47 @@
 export type Locale = 'vi' | 'en';
 
-export type ActiveTab = 'valuation' | 'portfolio' | 'research';
+export type ActiveTab =
+  | 'valuation'
+  | 'candles'
+  | 'models'
+  | 'derivatives'
+  | 'quant'
+  | 'research'
+  | 'verify'
+  | 'portfolio'
+  | 'settings';
+
+export interface WatchOnlyColdWalletStats {
+  address: string;
+  addressKind: 'bech32' | 'p2pkh' | 'p2sh';
+  confirmedSats: number;
+  unconfirmedSats: number;
+  totalSats: number;
+  confirmedBtc: number;
+  unconfirmedBtc: number;
+  totalBtc: number;
+  utxoCount: number;
+  txCount: number;
+  totalReceivedBtc: number;
+  totalSpentBtc: number;
+  explorerUrl: string;
+  source: 'mempool_space_live';
+  fetchedAtUtc: string;
+}
+
+export interface WatchOnlyColdWalletEntry {
+  id: string;
+  label: string;
+  address: string;
+  addedAt: number;
+  stats: WatchOnlyColdWalletStats | null;
+  lastError?: string | null;
+}
+
+export type ThemePreference = 'system' | 'light' | 'dark';
+export type ResolvedTheme = 'light' | 'dark';
+export type CurrencyCode = 'USD' | 'VND';
+export type ExperienceMode = 'simple' | 'pro';
 
 export type ExecutionFrequency = 'daily' | 'weekly' | 'monthly';
 
@@ -233,7 +274,8 @@ export interface SpotCvdAnalysis {
 export type RadarSubTab = 'peak' | 'cone' | 'downside' | 'halving_miners';
 
 export interface OrderbookLiquidityMetrics {
-  bidAskImbalancePct: number; // e.g., 56.4% (Bid volume / Total ±3% depth)
+  bidAskImbalancePct: number; // Signed imbalance: ((Bid - Ask) / Total ±3% depth) * 100, e.g., -3.0% or +12.4%
+  bidDepthSharePct?: number; // Raw Bid Share: (Bid / Total ±3% depth) * 100, e.g., 48.5%
   bidVolume3PctBtc: number;
   askVolume3PctBtc: number;
   largestBidWallPrice: number; // e.g., $71,850
@@ -461,6 +503,8 @@ export interface BacktestParams {
   sjcPhysicalSpread: number; // default 0.015 (1.5% spread)
   vndBankAnnualRate: number; // default 0.06 (6.0% APY, adjustable 4-8%)
   vndInflationRate: number; // default 0.038 (3.8% CPI)
+  backtestMode?: 'MULTI_CYCLE_CORE' | 'ETF_ERA_CROSS_DOMAIN';
+  enableV3LimitPacing?: boolean;
 }
 
 export interface BacktestResult {
@@ -518,6 +562,17 @@ export interface BacktestResult {
     cumulativeInvested: number;
   }[];
   executionLedger: MonthlyExecutionItem[];
+  v3ExecutionStats?: {
+    mode: 'MULTI_CYCLE_CORE' | 'ETF_ERA_CROSS_DOMAIN';
+    limitPacingEnabled: boolean;
+    marketOrdersCount: number;
+    limitOrdersPlaced: number;
+    limitOrdersFilled: number;
+    limitOrdersExpired: number;
+    avgHeadwindIndex: number;
+    dryPowderDeployedAtCloseUsd: number;
+    sharedKernelParityVerified: boolean;
+  };
 }
 
 // ==============================================================================
@@ -579,4 +634,169 @@ export interface BinancePortfolioSummary {
   openLimitOrders: BinanceOpenLimitOrder[];
   nonZeroAssets?: Array<{ asset: string; total: number; wallet: string }>;
   authError?: string;
+}
+
+// ==============================================================================
+// QUANTITATIVE API PIPELINE TYPES (SSOT)
+// ==============================================================================
+
+export interface BinanceRawKline {
+  openTime: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  closeTime: number;
+  quoteVolume: number;
+  trades: number;
+  takerBuyBaseVolume: number;
+  takerBuyQuoteVolume: number;
+  timeStr: string; // YYYY-MM-DD
+}
+
+export interface CoinMetricsItem {
+  time: string;
+  CapMVRVCur: number;
+  PriceUSD: number;
+}
+
+export interface FearAndGreedItem {
+  value: number;
+  value_classification: string;
+  timestamp: number;
+  timeStr: string;
+}
+
+export interface MempoolFees {
+  fastestFee: number;
+  halfHourFee: number;
+  economyFee: number;
+  minimumFee: number;
+}
+
+export interface LiveTickerData {
+  price: number;
+  change24h: number;
+  high24h: number;
+  low24h: number;
+  volume24h: number;
+  quoteVolume24h: number;
+  timestamp: number;
+}
+
+export interface AllQuantitativeApiPayload {
+  dailyKlines: BinanceRawKline[];
+  weeklyKlines: BinanceRawKline[];
+  coinMetrics: CoinMetricsItem[];
+  fearAndGreed: FearAndGreedItem[];
+  mempoolFees: MempoolFees;
+  isCached: boolean;
+  timestamp: number;
+}
+
+export interface LiveFredMacroSnapshot {
+  usM2Billions: number;
+  usM2YoYPct: number;
+  usM23mAnnPct: number;
+  usM2Date: string;
+  fedWalclTrillions: number;
+  fedWalcl4wDeltaBillions: number;
+  fedWalclDate: string;
+  fedTgaBillions?: number | null;
+  fedRrpBillions?: number | null;
+  fedNetLiquidityTrillions?: number | null;
+  fedNetLiquidity4wRocPct?: number | null;
+  fedNetLiquiditySource?: 'fred_live' | 'unavailable';
+  us10yYieldPct: number;
+  us10yDate: string;
+  dxyBroadIndex: number;
+  dxy30dChangePct: number;
+  dxyDate: string;
+  m2History24M: { date: string; value: number }[];
+  source: 'fred_live_api' | 'fed_board_live_ddp' | 'fred_live_csv' | 'fallback_model';
+  fetchedAtUtc: string;
+}
+
+export interface LiveDeribitOptionsSnapshot {
+  dvolIndex: number;
+  totalContracts: number;
+  totalOpenInterestBtc: number;
+  totalOpenInterestUsd: number;
+  callOpenInterestBtc: number;
+  putOpenInterestBtc: number;
+  putCallOiRatio: number;
+  putCallVolRatio: number;
+  maxPainStrikeUsd: number;
+  nearestExpiryLabel?: string;
+  putCall25DeltaSkewPct: number;
+  skewTenorLabel?: string;
+  avgAtmIvPct: number;
+  source: 'deribit_public_v2' | 'fallback_model';
+  fetchedAtUtc: string;
+}
+
+export interface MonteCarloHorizonBand {
+  days: number;
+  p5: number;
+  p15: number;
+  p50: number;
+  p85: number;
+  p95: number;
+  probAboveSpot: number;
+  probBelow200w: number;
+}
+
+export interface MonteCarloStudentTResult {
+  paths: number;
+  degreesOfFreedom: number;
+  conformalScaleApplied: number;
+  var95Pct30D: number;
+  cvar95Pct30D: number;
+  horizons: MonteCarloHorizonBand[];
+}
+
+export interface MarkovRegimeAnalysis {
+  currentState: 'ACCUMULATION' | 'EXPANSION' | 'DELEVERAGING';
+  stateProb30D: {
+    accumulation: number;
+    expansion: number;
+    deleveraging: number;
+  };
+  persistenceProbPct: number;
+  sampleDays: number;
+  transitionMatrix: number[][];
+}
+
+export interface WalkForwardCalibrationResult {
+  totalWindows: number;
+  coverage70PctCandidate: number;
+  coverage90PctCandidate: number;
+  coverage70PctBaseline0: number;
+  coverage90PctBaseline0: number;
+  crpsCandidateUsd: number;
+  crpsBaseline0Usd: number;
+  brierScore: number;
+  baseBrierScore: number;
+  brierSkillScore: number;
+  baseClimatologyPct: number;
+  conformalScaleFactor: number;
+  conformalCoverageAfterPct: number;
+  garmanKlassVolPct: number;
+  ewmaVolPct: number;
+  computedLiveFromWorker: boolean;
+  reliabilityBuckets: {
+    bucketMin: number;
+    bucketMax: number;
+    predictedP: number;
+    empiricalP: number;
+    count: number;
+  }[];
+}
+
+export interface ModernForecastSuiteResult {
+  calibration: WalkForwardCalibrationResult;
+  monteCarlo: MonteCarloStudentTResult;
+  markovRegime: MarkovRegimeAnalysis;
+  computedAt: number;
 }

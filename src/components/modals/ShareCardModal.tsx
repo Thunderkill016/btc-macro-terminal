@@ -15,6 +15,7 @@ export const ShareCardModal: React.FC = () => {
   const result = useTerminalStore((s) => s.backtestResult);
   const ticker = useTerminalStore((s) => s.ticker);
   const confluence = useTerminalStore((s) => s.confluenceResult);
+  const quantMaster = useTerminalStore((s) => s.quantMaster);
   const params = useTerminalStore((s) => s.backtestParams);
   const locale = useTerminalStore((s) => s.locale);
 
@@ -76,21 +77,21 @@ export const ShareCardModal: React.FC = () => {
       }}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn"
     >
-      <div className="bg-white border border-[#EEF0F5] rounded-3xl max-w-xl w-full p-6 sm:p-7 shadow-2xl relative font-sans">
+      <div className="bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-card)] rounded-3xl max-w-xl w-full p-6 sm:p-7 shadow-2xl relative font-sans">
         <button
           type="button"
           aria-label={locale === 'vi' ? 'Đóng' : 'Close'}
           onClick={() => setIsOpen(false)}
-          className="absolute top-5 right-5 text-gray-400 hover:text-[#111827] p-2 rounded-xl hover:bg-gray-100 transition-colors focus-visible:ring-2 focus-visible:ring-[#7C3AED] focus-visible:outline-none"
+          className="absolute top-5 right-5 text-[var(--text-muted)] hover:text-[var(--text-primary)] p-2 rounded-xl hover:bg-[var(--bg-elevated)] transition-colors focus-visible:ring-2 focus-visible:ring-[#7C3AED] focus-visible:outline-none cursor-pointer"
         >
           <X className="w-5 h-5" />
         </button>
 
-        <h3 id="share-modal-title" className="text-sm font-extrabold text-[#111827] uppercase tracking-wider mb-1 flex items-center gap-2">
+        <h3 id="share-modal-title" className="text-sm font-extrabold text-[var(--text-primary)] uppercase tracking-wider mb-1 flex items-center gap-2">
           <Share2 className="w-4 h-4 text-[#7C3AED]" />
           <span>{t('modalShareTitle', locale)}</span>
         </h3>
-        <p className="text-xs text-gray-500 mb-4">
+        <p className="text-xs text-[var(--text-muted)] mb-4">
           {t('modalShareDesc', locale)}
         </p>
 
@@ -194,9 +195,11 @@ export const ShareCardModal: React.FC = () => {
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-[#7C3AED]" />
               <div>
-                <div className="font-bold text-[#111827]">{t('confluenceEngineTitle', locale)}</div>
+                <div className="font-bold text-[#111827]">
+                  {locale === 'vi' ? 'ĐIỂM HỢP LƯU CHU KỲ 6 TRỤ CỘT (SSOT)' : '6-PILLAR CYCLE CONFLUENCE (SSOT)'}
+                </div>
                 <div className="text-[10px] text-gray-500 font-sans">
-                  On-Chain (35%) • Macro (25%) • Technicals (25%) • Sentiment (15%)
+                  AHR999 (25%) • MVRV (25%) • 200W MA (15%) • Mayer (15%) • W-RSI (10%) • Flow/F&amp;G (10%)
                 </div>
               </div>
             </div>
@@ -205,7 +208,7 @@ export const ShareCardModal: React.FC = () => {
                 className="text-lg font-black"
                 style={{ color: confluence.zoneColor }}
               >
-                {confluence.totalScore}/100
+                {Math.round(quantMaster?.masterScore ?? confluence.totalScore)}/100
               </span>
               <div
                 className="text-[10px] font-bold"

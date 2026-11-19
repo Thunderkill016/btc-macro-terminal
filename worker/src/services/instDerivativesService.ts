@@ -1,0 +1,619 @@
+import { fetchLiveDeribitOptionsSurface } from './deribitOptionsService';
+import { fetchLiveEstimatedLiquidationHeatmap } from './liquidationHeatmapService';
+import { upsertD1TelemetrySnapshot } from './instResearchStorageService';
+import { fetchJsonTimed, postJsonTimed, type FreshnessStatus, type InstitutionalEnv, type LiveSnapshotSummary } from './instSharedHelpers';
+
+export async function handleInstitutionalDerivativesEndpoint(
+  env: InstitutionalEnv,
+  url: URL,
+  live: LiveSnapshotSummary,
+  corsHeaders: Record<string, string>
+): Promise<Response> {
+  const mode = url.searchParams.get('mode') === 'simulated' ? 'simulated' : 'live';
+  const nowIso = new Date().toISOString();
+  const spot = Number.isFinite(live.price) && live.price > 1000 ? live.price : 68000;
+
+  // Split 21 external derivatives fetches into 6 sequential batches of <= 4 requests
+  // (accounting for fetchLiveDeribitOptionsSurface's 2 internal fetches) to stay strictly
+  // within Cloudflare Workers' 6-connection concurrent outbound socket cap.
+  const [okxOiRes, okxCoinOiRes, okxFundingRes, okxMarkRes] = await Promise.all([
+    fetchJsonTimed<{ data?: Array<{ oiUsd?: string; oiCcy?: string }> }>(
+      'https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=BTC-USDT-SWAP',
+      4000
+    ),
+    fetchJsonTimed<{ data?: Array<{ oiUsd?: string; oiCcy?: string }> }>(
+      'https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=BTC-USD-SWAP',
+      3500
+    ),
+    fetchJsonTimed<{ data?: Array<{ fundingRate?: string }> }>(
+      'https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP',
+      4000
+    ),
+    fetchJsonTimed<{ data?: Array<{ markPx?: string }> }>(
+      'https://www.okx.com/api/v5/public/mark-price?instType=SWAP&instId=BTC-USDT-SWAP',
+      4000
+    ),
+  ]);
+
+  const [okxLsRes, deribitPerpRes, bitgetTickerRes, gateContractRes] = await Promise.all([
+    // Use period=1H (OKX Rubik reliably serves 1H; period=1D frequently returns empty on edge)
+    fetchJsonTimed<{ data?: Array<[string, string]> }>(
+      'https://www.okx.com/api/v5/rubik/stat/contracts/long-short-account-ratio?ccy=BTC&period=1H',
+      4000
+    ),
+    fetchJsonTimed<{
+      result?: Array<{
+        open_interest?: number;
+        funding_8h?: number;
+        mark_price?: number;
+        underlying_price?: number;
+      }>;
+    }>(
+      'https://www.deribit.com/api/v2/public/get_book_summary_by_instrument?instrument_name=BTC-PERPETUAL',
+      4000
+    ),
+    fetchJsonTimed<{
+      data?: Array<{
+        holdingAmount?: string;
+        fundingRate?: string;
+        markPrice?: string;
+      }>;
+    }>(
+      'https://api.bitget.com/api/v2/mix/market/ticker?symbol=BTCUSDT&productType=USDT-FUTURES',
+      4000
+    ),
+    fetchJsonTimed<{
+      quanto_multiplier?: string;
+      funding_rate?: string;
+      mark_price?: string;
+      position_size?: number;
+    }>('https://api.gateio.ws/api/v4/futures/usdt/contracts/BTC_USDT', 4000),
+  ]);
+
+  const [gateStatsRes, hyperliquidRes, mexcTickerRes, kucoinContractRes] = await Promise.all([
+    fetchJsonTimed<Array<{ lsr_account?: number; lsr_taker?: number }>>(
+      'https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract=BTC_USDT&limit=1',
+      3500
+    ),
+    postJsonTimed<
+      [
+        { universe?: Array<{ name?: string }> },
+        Array<{ openInterest?: string; funding?: string; markPx?: string }>
+      ]
+    >('https://api.hyperliquid.xyz/info', { type: 'metaAndAssetCtxs' }, 4000),
+    fetchJsonTimed<{
+      data?: { holdVol?: number; fairPrice?: number; fundingRate?: number };
+    }>('https://contract.mexc.com/api/v1/contract/ticker?symbol=BTC_USDT', 3500),
+    fetchJsonTimed<{
+      data?: { openInterest?: string | number; multiplier?: number; markPrice?: number; fundingFeeRate?: number };
+    }>('https://api-futures.kucoin.com/api/v1/contracts/XBTUSDTM', 3500),
+  ]);
+
+  const [htxOiRes, bingxOiRes, krakenTickersRes, bybitTickerRes] = await Promise.all([
+    fetchJsonTimed<{
+      data?: Array<{ value?: number; amount?: number }>;
+    }>('https://api.hbdm.com/linear-swap-api/v1/swap_open_interest?contract_code=BTC-USDT', 3500),
+    fetchJsonTimed<{
+      data?: { openInterest?: string | number };
+    }>('https://open-api.bingx.com/openApi/swap/v2/quote/openInterest?symbol=BTC-USDT', 3500),
+    fetchJsonTimed<{
+      tickers?: Array<{ symbol?: string; openInterest?: number; markPrice?: number }>;
+    }>('https://futures.kraken.com/derivatives/api/v3/tickers', 3500),
+    fetchJsonTimed<{
+      result?: { list?: Array<{ openInterestValue?: string; fundingRate?: string; markPrice?: string }> };
+    }>('https://api.bybit.com/v5/market/tickers?category=linear&symbol=BTCUSDT', 2500),
+  ]);
+
+  const [binanceOiRes, binancePremRes, okxLiqUsdtRes, okxLiqUsdRes] = await Promise.all([
+    fetchJsonTimed<{ openInterest?: string }>(
+      'https://fapi.binance.com/fapi/v1/openInterest?symbol=BTCUSDT',
+      2500
+    ),
+    fetchJsonTimed<{ markPrice?: string; lastFundingRate?: string }>(
+      'https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT',
+      2500
+    ),
+    fetchJsonTimed<{
+      data?: Array<{
+        details?: Array<{ posSide?: string; bkPx?: string; sz?: string; ts?: string; time?: number }>;
+      }>;
+    }>(
+      'https://www.okx.com/api/v5/public/liquidation-orders?instType=SWAP&uly=BTC-USDT&state=filled&limit=100',
+      3500
+    ),
+    fetchJsonTimed<{
+      data?: Array<{
+        details?: Array<{ posSide?: string; bkPx?: string; sz?: string; ts?: string; time?: number }>;
+      }>;
+    }>(
+      'https://www.okx.com/api/v5/public/liquidation-orders?instType=SWAP&uly=BTC-USD&state=filled&limit=100',
+      3500
+    ),
+  ]);
+
+  // Batch 6 (2 internal sockets): Deribit Options Surface & DVOL
+  const deribitOptions = await fetchLiveDeribitOptionsSurface(spot);
+
+  let longLiqUsd = 0;
+  let shortLiqUsd = 0;
+  let liqOrderCount = 0;
+  let minLiqTs = Number.POSITIVE_INFINITY;
+  let maxLiqTs = 0;
+
+  const trackLiqTs = (rawTs?: string | number) => {
+    const t = Number(rawTs);
+    if (Number.isFinite(t) && t > 1_000_000_000_000) {
+      if (t < minLiqTs) minLiqTs = t;
+      if (t > maxLiqTs) maxLiqTs = t;
+    }
+  };
+
+  for (const grp of okxLiqUsdtRes?.data || []) {
+    for (const d of grp.details || []) {
+      const px = Number(d.bkPx) || spot;
+      const sz = Number(d.sz) || 0;
+      const usd = px * sz * 0.01; // BTC-USDT-SWAP = 0.01 BTC per contract
+      if (usd > 0) {
+        liqOrderCount++;
+        trackLiqTs(d.ts ?? d.time);
+        if (d.posSide === 'long') longLiqUsd += usd;
+        else if (d.posSide === 'short') shortLiqUsd += usd;
+      }
+    }
+  }
+  for (const grp of okxLiqUsdRes?.data || []) {
+    for (const d of grp.details || []) {
+      const sz = Number(d.sz) || 0;
+      const usd = sz * 100; // BTC-USD-SWAP = $100 per contract
+      if (usd > 0) {
+        liqOrderCount++;
+        trackLiqTs(d.ts ?? d.time);
+        if (d.posSide === 'long') longLiqUsd += usd;
+        else if (d.posSide === 'short') shortLiqUsd += usd;
+      }
+    }
+  }
+  const totalOkxLiqUsd = Math.round(longLiqUsd + shortLiqUsd);
+  const liqWindowHours =
+    maxLiqTs > minLiqTs
+      ? Number(Math.max(0.05, (maxLiqTs - minLiqTs) / 3_600_000).toFixed(2))
+      : null;
+
+  const okxOiUsd = Number(okxOiRes?.data?.[0]?.oiUsd) || (Number(okxOiRes?.data?.[0]?.oiCcy) || 0) * spot;
+  const okxCoinOiUsd =
+    Number(okxCoinOiRes?.data?.[0]?.oiUsd) || (Number(okxCoinOiRes?.data?.[0]?.oiCcy) || 0) * spot;
+  const okxFunding = Number(okxFundingRes?.data?.[0]?.fundingRate);
+  const okxMark = Number(okxMarkRes?.data?.[0]?.markPx);
+  const okxLsRatio = Number(okxLsRes?.data?.[0]?.[1]);
+
+  const deribitBook = deribitPerpRes?.result?.[0];
+  const deribitOiUsd = Number(deribitBook?.open_interest) || 0;
+  const deribitFunding = Number(deribitBook?.funding_8h);
+  const deribitMark = Number(deribitBook?.mark_price);
+
+  const bitgetRow = bitgetTickerRes?.data?.[0];
+  const bitgetMark = Number(bitgetRow?.markPrice);
+  const bitgetHoldBtc = Number(bitgetRow?.holdingAmount);
+  const bitgetOiUsd =
+    Number.isFinite(bitgetHoldBtc) && bitgetHoldBtc > 0
+      ? bitgetHoldBtc * (Number.isFinite(bitgetMark) && bitgetMark > 1000 ? bitgetMark : spot)
+      : 0;
+  const bitgetFunding = Number(bitgetRow?.fundingRate);
+
+  const gateMark = Number(gateContractRes?.mark_price);
+  const gateMult = Number(gateContractRes?.quanto_multiplier) || 0.0001;
+  const gatePosSize = Number(gateContractRes?.position_size);
+  const gateOiUsd =
+    Number.isFinite(gatePosSize) && gatePosSize > 0
+      ? gatePosSize * gateMult * (Number.isFinite(gateMark) && gateMark > 1000 ? gateMark : spot)
+      : 0;
+  const gateFunding = Number(gateContractRes?.funding_rate);
+  const gateLsRatio = Number(gateStatsRes?.[0]?.lsr_account);
+
+  let hlOiUsd = 0;
+  let hlFunding8h = NaN;
+  let hlMark = NaN;
+  if (Array.isArray(hyperliquidRes) && hyperliquidRes.length >= 2) {
+    const universe = hyperliquidRes[0]?.universe || [];
+    const ctxs = hyperliquidRes[1] || [];
+    const btcIdx = universe.findIndex((u) => u?.name === 'BTC');
+    if (btcIdx >= 0 && ctxs[btcIdx]) {
+      const ctxItem = ctxs[btcIdx];
+      hlMark = Number(ctxItem.markPx);
+      const hlOiBtc = Number(ctxItem.openInterest);
+      if (Number.isFinite(hlOiBtc) && hlOiBtc > 0) {
+        hlOiUsd = hlOiBtc * (Number.isFinite(hlMark) && hlMark > 1000 ? hlMark : spot);
+      }
+      const hlFunding1h = Number(ctxItem.funding);
+      if (Number.isFinite(hlFunding1h)) {
+        hlFunding8h = hlFunding1h * 8; // Convert 1H funding to 8H equivalent
+      }
+    }
+  }
+
+  const mexcData = mexcTickerRes?.data;
+  const mexcMark = Number(mexcData?.fairPrice);
+  const mexcHoldVol = Number(mexcData?.holdVol);
+  // MEXC BTC_USDT contractSize = 0.0001 BTC per contract
+  const mexcOiUsd =
+    Number.isFinite(mexcHoldVol) && mexcHoldVol > 0
+      ? mexcHoldVol * 0.0001 * (Number.isFinite(mexcMark) && mexcMark > 1000 ? mexcMark : spot)
+      : 0;
+  const mexcFunding = Number(mexcData?.fundingRate);
+
+  const kcData = kucoinContractRes?.data;
+  const kcMark = Number(kcData?.markPrice);
+  const kcMult = Number(kcData?.multiplier) || 0.001;
+  const kcOi = Number(kcData?.openInterest);
+  const kcOiUsd =
+    Number.isFinite(kcOi) && kcOi > 0
+      ? kcOi * kcMult * (Number.isFinite(kcMark) && kcMark > 1000 ? kcMark : spot)
+      : 0;
+  const kcFunding = Number(kcData?.fundingFeeRate);
+
+  const htxRow = htxOiRes?.data?.[0];
+  const htxOiUsd = Number(htxRow?.value) || (Number(htxRow?.amount) || 0) * spot;
+
+  const bingxOiRaw = Number(bingxOiRes?.data?.openInterest);
+  const bingxOiUsd = Number.isFinite(bingxOiRaw) && bingxOiRaw > 0 ? bingxOiRaw : 0;
+
+  const krakenBtc = (krakenTickersRes?.tickers || []).find((t) => t?.symbol === 'PF_XBTUSD');
+  const krakenMark = Number(krakenBtc?.markPrice);
+  const krakenOiBtc = Number(krakenBtc?.openInterest);
+  const krakenOiUsd =
+    Number.isFinite(krakenOiBtc) && krakenOiBtc > 0
+      ? krakenOiBtc * (Number.isFinite(krakenMark) && krakenMark > 1000 ? krakenMark : spot)
+      : 0;
+
+  const bybitRow = bybitTickerRes?.result?.list?.[0];
+  const bybitOiUsd = Number(bybitRow?.openInterestValue) || 0;
+  const bybitFunding = Number(bybitRow?.fundingRate);
+  const bybitMark = Number(bybitRow?.markPrice);
+
+  const binanceOiBtc = Number(binanceOiRes?.openInterest);
+  const binanceOiUsd = Number.isFinite(binanceOiBtc) && binanceOiBtc > 0 ? binanceOiBtc * spot : 0;
+  const binanceFunding = Number(binancePremRes?.lastFundingRate);
+  const binanceMark = Number(binancePremRes?.markPrice);
+
+  const exchanges = [
+    {
+      exchange: 'OKX USDT-SWAP',
+      status: okxOiUsd > 0 ? 'live' : 'degraded',
+      open_interest_usd: okxOiUsd > 0 ? Math.round(okxOiUsd) : null,
+      funding_8h_pct: Number.isFinite(okxFunding) ? Number((okxFunding * 100).toFixed(4)) : null,
+      annualized_funding_pct: Number.isFinite(okxFunding)
+        ? Number((okxFunding * 3 * 365 * 100).toFixed(2))
+        : null,
+      basis_bps:
+        Number.isFinite(okxMark) && okxMark > 1000
+          ? Number((((okxMark - spot) / spot) * 10000).toFixed(2))
+          : null,
+      long_short_ratio: Number.isFinite(okxLsRatio) && okxLsRatio > 0 ? Number(okxLsRatio.toFixed(3)) : null,
+    },
+    {
+      exchange: 'OKX Coin-M SWAP',
+      status: okxCoinOiUsd > 0 ? 'live' : 'degraded',
+      open_interest_usd: okxCoinOiUsd > 0 ? Math.round(okxCoinOiUsd) : null,
+      funding_8h_pct: null,
+      annualized_funding_pct: null,
+      basis_bps: null,
+      long_short_ratio: null,
+    },
+    {
+      exchange: 'Bitget USDT-Futures',
+      status: bitgetOiUsd > 0 ? 'live' : 'degraded',
+      open_interest_usd: bitgetOiUsd > 0 ? Math.round(bitgetOiUsd) : null,
+      funding_8h_pct: Number.isFinite(bitgetFunding) ? Number((bitgetFunding * 100).toFixed(4)) : null,
+      annualized_funding_pct: Number.isFinite(bitgetFunding)
+        ? Number((bitgetFunding * 3 * 365 * 100).toFixed(2))
+        : null,
+      basis_bps:
+        Number.isFinite(bitgetMark) && bitgetMark > 1000
+          ? Number((((bitgetMark - spot) / spot) * 10000).toFixed(2))
+          : null,
+      long_short_ratio: null,
+    },
+    {
+      exchange: 'MEXC USDT-Perp',
+      status: mexcOiUsd > 0 ? 'live' : 'degraded',
+      open_interest_usd: mexcOiUsd > 0 ? Math.round(mexcOiUsd) : null,
+      funding_8h_pct: Number.isFinite(mexcFunding) ? Number((mexcFunding * 100).toFixed(4)) : null,
+      annualized_funding_pct: Number.isFinite(mexcFunding)
+        ? Number((mexcFunding * 3 * 365 * 100).toFixed(2))
+        : null,
+      basis_bps:
+        Number.isFinite(mexcMark) && mexcMark > 1000
+          ? Number((((mexcMark - spot) / spot) * 10000).toFixed(2))
+          : null,
+      long_short_ratio: null,
+    },
+    {
+      exchange: 'Gate.io USDT-Futures',
+      status: gateOiUsd > 0 ? 'live' : 'degraded',
+      open_interest_usd: gateOiUsd > 0 ? Math.round(gateOiUsd) : null,
+      funding_8h_pct: Number.isFinite(gateFunding) ? Number((gateFunding * 100).toFixed(4)) : null,
+      annualized_funding_pct: Number.isFinite(gateFunding)
+        ? Number((gateFunding * 3 * 365 * 100).toFixed(2))
+        : null,
+      basis_bps:
+        Number.isFinite(gateMark) && gateMark > 1000
+          ? Number((((gateMark - spot) / spot) * 10000).toFixed(2))
+          : null,
+      long_short_ratio: Number.isFinite(gateLsRatio) && gateLsRatio > 0 ? Number(gateLsRatio.toFixed(3)) : null,
+    },
+    {
+      exchange: 'Hyperliquid Perp',
+      status: hlOiUsd > 0 ? 'live' : 'degraded',
+      open_interest_usd: hlOiUsd > 0 ? Math.round(hlOiUsd) : null,
+      funding_8h_pct: Number.isFinite(hlFunding8h) ? Number((hlFunding8h * 100).toFixed(4)) : null,
+      annualized_funding_pct: Number.isFinite(hlFunding8h)
+        ? Number((hlFunding8h * 3 * 365 * 100).toFixed(2))
+        : null,
+      basis_bps:
+        Number.isFinite(hlMark) && hlMark > 1000
+          ? Number((((hlMark - spot) / spot) * 10000).toFixed(2))
+          : null,
+      long_short_ratio: null,
+    },
+    {
+      exchange: 'Deribit Perpetual',
+      status: deribitOiUsd > 0 ? 'live' : 'degraded',
+      open_interest_usd: deribitOiUsd > 0 ? Math.round(deribitOiUsd) : null,
+      funding_8h_pct: Number.isFinite(deribitFunding) ? Number((deribitFunding * 100).toFixed(4)) : null,
+      annualized_funding_pct: Number.isFinite(deribitFunding)
+        ? Number((deribitFunding * 3 * 365 * 100).toFixed(2))
+        : null,
+      basis_bps:
+        Number.isFinite(deribitMark) && deribitMark > 1000
+          ? Number((((deribitMark - spot) / spot) * 10000).toFixed(2))
+          : null,
+      long_short_ratio: null,
+    },
+    {
+      exchange: 'HTX USDT-Swap',
+      status: htxOiUsd > 0 ? 'live' : 'degraded',
+      open_interest_usd: htxOiUsd > 0 ? Math.round(htxOiUsd) : null,
+      funding_8h_pct: null,
+      annualized_funding_pct: null,
+      basis_bps: null,
+      long_short_ratio: null,
+    },
+    {
+      exchange: 'KuCoin Futures',
+      status: kcOiUsd > 0 ? 'live' : 'degraded',
+      open_interest_usd: kcOiUsd > 0 ? Math.round(kcOiUsd) : null,
+      funding_8h_pct: Number.isFinite(kcFunding) ? Number((kcFunding * 100).toFixed(4)) : null,
+      annualized_funding_pct: Number.isFinite(kcFunding)
+        ? Number((kcFunding * 3 * 365 * 100).toFixed(2))
+        : null,
+      basis_bps:
+        Number.isFinite(kcMark) && kcMark > 1000
+          ? Number((((kcMark - spot) / spot) * 10000).toFixed(2))
+          : null,
+      long_short_ratio: null,
+    },
+    {
+      exchange: 'BingX Perp',
+      status: bingxOiUsd > 0 ? 'live' : 'degraded',
+      open_interest_usd: bingxOiUsd > 0 ? Math.round(bingxOiUsd) : null,
+      funding_8h_pct: null,
+      annualized_funding_pct: null,
+      basis_bps: null,
+      long_short_ratio: null,
+    },
+    {
+      exchange: 'Kraken Futures',
+      status: krakenOiUsd > 0 ? 'live' : 'degraded',
+      open_interest_usd: krakenOiUsd > 0 ? Math.round(krakenOiUsd) : null,
+      funding_8h_pct: null,
+      annualized_funding_pct: null,
+      basis_bps:
+        Number.isFinite(krakenMark) && krakenMark > 1000
+          ? Number((((krakenMark - spot) / spot) * 10000).toFixed(2))
+          : null,
+      long_short_ratio: null,
+    },
+    {
+      exchange: 'Bybit Linear',
+      status: bybitOiUsd > 0 ? 'live' : 'geo_blocked',
+      open_interest_usd: bybitOiUsd > 0 ? Math.round(bybitOiUsd) : null,
+      funding_8h_pct: Number.isFinite(bybitFunding) ? Number((bybitFunding * 100).toFixed(4)) : null,
+      annualized_funding_pct: Number.isFinite(bybitFunding)
+        ? Number((bybitFunding * 3 * 365 * 100).toFixed(2))
+        : null,
+      basis_bps:
+        Number.isFinite(bybitMark) && bybitMark > 1000
+          ? Number((((bybitMark - spot) / spot) * 10000).toFixed(2))
+          : null,
+      long_short_ratio: null,
+    },
+    {
+      exchange: 'Binance Futures',
+      status: binanceOiUsd > 0 ? 'live' : 'geo_blocked',
+      open_interest_usd: binanceOiUsd > 0 ? Math.round(binanceOiUsd) : null,
+      funding_8h_pct: Number.isFinite(binanceFunding) ? Number((binanceFunding * 100).toFixed(4)) : null,
+      annualized_funding_pct: Number.isFinite(binanceFunding)
+        ? Number((binanceFunding * 3 * 365 * 100).toFixed(2))
+        : null,
+      basis_bps:
+        Number.isFinite(binanceMark) && binanceMark > 1000
+          ? Number((((binanceMark - spot) / spot) * 10000).toFixed(2))
+          : null,
+      long_short_ratio: null,
+    },
+  ];
+
+  const liveExchanges = exchanges.filter((e) => e.open_interest_usd !== null);
+  const aggregatedOiUsd = liveExchanges.reduce((s, e) => s + (e.open_interest_usd || 0), 0);
+  const trackedVenuesNames = liveExchanges.map((e) => e.exchange);
+  const fundingValues = exchanges.map((e) => e.funding_8h_pct).filter((v): v is number => v !== null);
+  const avgFunding8hPct =
+    fundingValues.length > 0
+      ? Number((fundingValues.reduce((a, b) => a + b, 0) / fundingValues.length).toFixed(4))
+      : Number((live.fundingRate * 100).toFixed(4));
+  const annualizedFundingPct = Number((avgFunding8hPct * 3 * 365).toFixed(2));
+  const basisValues = exchanges.map((e) => e.basis_bps).filter((v): v is number => v !== null);
+  const avgBasisBps =
+    basisValues.length > 0
+      ? Number((basisValues.reduce((a, b) => a + b, 0) / basisValues.length).toFixed(2))
+      : 0;
+  const lsRatio =
+    Number.isFinite(okxLsRatio) && okxLsRatio > 0
+      ? Number(okxLsRatio.toFixed(3))
+      : Number.isFinite(gateLsRatio) && gateLsRatio > 0
+      ? Number(gateLsRatio.toFixed(3))
+      : null;
+
+  // Price vs OI & Funding Divergence Scanner (4 Institutional Regimes)
+  const priceUp = live.priceChange24h >= 0;
+  const leverageBuilding = avgFunding8hPct > 0.005 || avgBasisBps > 2;
+  let divergenceCode:
+    | 'NEW_LONGS_BUILDUP'
+    | 'SHORT_COVERING_SQUEEZE'
+    | 'NEW_SHORTS_PRESSURE'
+    | 'LONG_LIQUIDATION_FLUSH';
+  let divergenceLabelVi: string;
+  let divergenceLabelEn: string;
+  let divergenceDetailVi: string;
+  let divergenceDetailEn: string;
+
+  if (priceUp && leverageBuilding) {
+    divergenceCode = 'NEW_LONGS_BUILDUP';
+    divergenceLabelVi = 'Giá Tăng + Đòn Bẩy Long Mở Mới (Trend Build-up)';
+    divergenceLabelEn = 'Price Up + Fresh Long Build-up';
+    divergenceDetailVi = 'Giá đi lên cùng Funding dương & Basis mở rộng: dòng tiền phái sinh thuận xu hướng tăng, cần theo dõi ngưỡng quá nóng > 30%/năm.';
+    divergenceDetailEn = 'Rising price paired with positive funding and expanding basis indicates trend-aligned long positioning.';
+  } else if (priceUp && !leverageBuilding) {
+    divergenceCode = 'SHORT_COVERING_SQUEEZE';
+    divergenceLabelVi = 'Giá Tăng + Funding Nén/Âm (Spot-Led / Short Squeeze)';
+    divergenceLabelEn = 'Price Up + Compressed Funding (Spot-Led / Short Squeeze)';
+    divergenceDetailVi = 'Giá tăng nhưng đòn bẩy Long chưa phình to — cấu trúc tăng lành mạnh do Spot dẫn dắt hoặc Short đóng lệnh.';
+    divergenceDetailEn = 'Spot-driven rally or short-covering squeeze with restrained perpetual crowding — structurally healthy.';
+  } else if (!priceUp && leverageBuilding) {
+    divergenceCode = 'NEW_SHORTS_PRESSURE';
+    divergenceLabelVi = 'Giá Giảm + Đòn Bẩy Chưa Xả Hết (Long Crowding Risk)';
+    divergenceLabelEn = 'Price Down + Residual Leverage (Crowded Long Risk)';
+    divergenceDetailVi = 'Giá điều chỉnh nhưng Funding vẫn dương — cẩn trọng rủi ro quét thanh lý Long trước khi tạo đáy bền.';
+    divergenceDetailEn = 'Declining price while funding remains positive leaves residual long liquidation risk.';
+  } else {
+    divergenceCode = 'LONG_LIQUIDATION_FLUSH';
+    divergenceLabelVi = 'Giá Giảm + Xả Đòn Bẩy / Funding Nén (Deleveraging Flush)';
+    divergenceLabelEn = 'Price Down + Leverage Flush (Deleveraging)';
+    divergenceDetailVi = 'Đòn bẩy phái sinh được làm sạch khi giá giảm — thường xuất hiện gần vùng đáy cục bộ cho tích sản Spot.';
+    divergenceDetailEn = 'Speculative leverage flushed during drawdown — historically constructive for spot accumulation.';
+  }
+
+  // Normalized derivatives Z-score for Composite Quant Score Q(t) (bounded [-3, 3])
+  // Contrarian-friendly: moderate/low funding + balanced put/call yields neutral-positive; extreme funding negative
+  const fundingZ = Number(Math.max(-3, Math.min(3, -(annualizedFundingPct - 10) / 18)).toFixed(3));
+
+  if (mode === 'live' && totalOkxLiqUsd > 0) {
+    await upsertD1TelemetrySnapshot(env.DB, {
+      snapshot_date: nowIso.slice(0, 10),
+      spot_price_usd: spot,
+      long_liq_24h_usd: Math.round(longLiqUsd),
+      short_liq_24h_usd: Math.round(shortLiqUsd),
+      total_liq_24h_usd: totalOkxLiqUsd,
+      aggregated_oi_usd: aggregatedOiUsd > 0 ? aggregatedOiUsd : null,
+      funding_8h_pct: avgFunding8hPct,
+    });
+  }
+
+  // Free sweep-decayed 10x/25x/50x/100x liquidation cluster estimate from live 168h 1H candles & tracked OI
+  const liquidationHeatmap = await fetchLiveEstimatedLiquidationHeatmap(
+    spot,
+    aggregatedOiUsd > 0 ? aggregatedOiUsd : 18_000_000_000
+  );
+
+  return new Response(
+    JSON.stringify({
+      asset: 'BTC/USDT',
+      mode,
+      ingested_at: nowIso,
+      spot_price_usd: spot,
+      price_change_24h_pct: live.priceChange24h,
+      summary: {
+        aggregated_oi_usd: aggregatedOiUsd > 0 ? aggregatedOiUsd : null,
+        tracked_venues_count: liveExchanges.length,
+        tracked_venues_names: trackedVenuesNames,
+        oi_coverage_note_vi: `Tổng OI thực tế từ ${liveExchanges.length} sàn công khai (${trackedVenuesNames.join(', ')}); không bao gồm CME & Binance Futures bị chặn địa lý US Edge.`,
+        oi_coverage_note_en: `Live Open Interest across ${liveExchanges.length} tracked public venues (${trackedVenuesNames.join(', ')}); excludes CME & geo-blocked Binance Futures.`,
+        avg_funding_8h_pct: avgFunding8hPct,
+        annualized_funding_pct: annualizedFundingPct,
+        futures_basis_bps: avgBasisBps,
+        long_short_ratio: lsRatio,
+        derivatives_pillar_z: fundingZ,
+      },
+      options_surface: {
+        source: deribitOptions.source,
+        freshness_status: deribitOptions.source === 'deribit_public_v2' ? 'live' : 'degraded',
+        dvol_index: deribitOptions.dvolIndex,
+        atm_iv_pct: deribitOptions.avgAtmIvPct,
+        put_call_oi_ratio: deribitOptions.putCallOiRatio,
+        put_call_25d_skew_pct: deribitOptions.putCall25DeltaSkewPct,
+        max_pain_usd: deribitOptions.maxPainStrikeUsd,
+        total_options_oi_btc: deribitOptions.totalOpenInterestBtc,
+        total_contracts: deribitOptions.totalContracts,
+      },
+      liquidations_24h:
+        mode === 'simulated'
+          ? {
+              freshness_status: 'simulated' as FreshnessStatus,
+              is_simulated: true,
+              source: 'Simulated Reference (Opt-In)',
+              long_liq_24h_usd: 42_600_000,
+              short_liq_24h_usd: 31_400_000,
+              total_liq_24h_usd: 74_000_000,
+              window_hours: 24,
+              order_count: 0,
+              is_partial_window: false,
+              window_label: '24h simulated',
+            }
+          : totalOkxLiqUsd > 0
+          ? {
+              freshness_status: 'live' as FreshnessStatus,
+              is_simulated: false,
+              source: 'OKX Public Liquidation Stream (Recent Filled Orders Sample)',
+              long_liq_24h_usd: Math.round(longLiqUsd),
+              short_liq_24h_usd: Math.round(shortLiqUsd),
+              total_liq_24h_usd: totalOkxLiqUsd,
+              window_hours: liqWindowHours,
+              order_count: liqOrderCount,
+              is_partial_window: true,
+              window_label: liqWindowHours
+                ? `~${liqWindowHours}h sample (${liqOrderCount} OKX fills)`
+                : `recent sample (${liqOrderCount} OKX fills)`,
+              note: `Recent single-venue OKX sample (${liqOrderCount} fills across ~${liqWindowHours ?? '?'}h) — NOT global 24H liquidations.`,
+            }
+          : {
+              freshness_status: env.COINGLASS_API_KEY ? ('live' as FreshnessStatus) : ('unavailable' as FreshnessStatus),
+              is_simulated: false,
+              source: 'OKX Public Liquidation Stream / CoinGlass API',
+              requires_env: 'COINGLASS_API_KEY',
+              long_liq_24h_usd: null,
+              short_liq_24h_usd: null,
+              total_liq_24h_usd: null,
+              window_hours: null,
+              order_count: 0,
+              is_partial_window: true,
+              note: 'Awaiting live liquidation orders from OKX Public Stream or COINGLASS_API_KEY.',
+            },
+      divergence_scanner: {
+        code: divergenceCode,
+        label_vi: divergenceLabelVi,
+        label_en: divergenceLabelEn,
+        detail_vi: divergenceDetailVi,
+        detail_en: divergenceDetailEn,
+      },
+      liquidation_heatmap: liquidationHeatmap,
+      exchanges,
+    }),
+    {
+      headers: {
+        ...corsHeaders,
+        'Cache-Control': 'public, max-age=45',
+      },
+    }
+  );
+}
+
