@@ -371,3 +371,35 @@ describe('Phase 15 (v4.2): OpenTimestamps Binary VM Auto-Upgrade, Cross-Asset Pi
     expect(syntheticGpd!.cvar95Loss30dPct).toBeGreaterThanOrEqual(syntheticGpd!.var95Loss30dPct);
   });
 });
+
+describe('Phase 16 (v4.3): Global Zero-Console-Error Geo-Block Immunity & CI Invariants', () => {
+  it('enforces zero direct browser fetch() calls to geo-blocked exchanges or flaky direct mempool APIs in runtime clients', async () => {
+    const [derivMod, realMod, obMod, wsMod, apiMod] = await Promise.all([
+      import('../infrastructure/api/derivativesRest'),
+      import('../infrastructure/api/realDataService'),
+      import('../infrastructure/orderbook/binanceOrderbook'),
+      import('../infrastructure/websocket/binanceWebSocket'),
+      import('../services/api'),
+    ]);
+
+    const runtimeBodies = [
+      derivMod.fetchDerivativesMicrostructure.toString(),
+      realMod.fetchRealBinanceCandles.toString(),
+      realMod.fetchRealFuturesData.toString(),
+      realMod.fetchRealMempoolMiningData.toString(),
+      realMod.fetchRealFxAndPrices.toString(),
+      obMod.fetchLiveBinanceOrderbook.toString(),
+      wsMod.CryptoWebSocketManager.toString(),
+      apiMod.fetchHistoricalDailyKlines.toString(),
+      apiMod.fetchHistoricalWeeklyKlines.toString(),
+      apiMod.fetchMempoolFees.toString(),
+    ];
+
+    const forbiddenHostPattern =
+      /https:\/\/(api\.binance\.com|fapi\.binance\.com|api\.bybit\.com|mempool\.space\/api)/;
+
+    for (const src of runtimeBodies) {
+      expect(src).not.toMatch(forbiddenHostPattern);
+    }
+  });
+});

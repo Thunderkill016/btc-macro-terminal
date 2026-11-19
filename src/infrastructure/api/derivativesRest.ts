@@ -1,4 +1,5 @@
 import { DerivativesMicrostructureMetrics } from '../../types';
+import { EDGE_WORKER_BASE } from '../../lib/edgeConfig';
 
 export interface RawLongShortRatioItem {
   symbol?: string;
@@ -184,11 +185,9 @@ export function getDefaultDerivativesMicrostructure(
 }
 
 /**
- * Fetches the 3 free, zero-auth public Binance Futures microstructure endpoints in parallel
- * via Promise.allSettled with graceful deterministic fallback if CORS/network is restricted:
- * 1. Top Trader Long/Short Position Ratio (Whale Positioning)
- * 2. Global Long/Short Account Ratio (Retail Crowd Positioning)
- * 3. Perpetual Taker Buy/Sell Volume Ratio (7D Perp Taker Flow)
+ * Fetches live Whale-vs-Retail Positioning & Perp Taker Flow via geo-block-immune
+ * Cloudflare Edge Worker (`/api/v1/derivatives/microstructure`) + Deribit Public v2 DVOL.
+ * Eliminates direct browser CORS/451 errors on `fapi.binance.com` in restricted regions.
  */
 export async function fetchDerivativesMicrostructure(
   spotTakerBuyPct7D: number = 50.8,
@@ -211,16 +210,8 @@ export async function fetchDerivativesMicrostructure(
     }
   };
 
-  const [topPositionRes, globalAccountRes, perpTakerRes, liveDvolRes] = await Promise.allSettled([
-    fetchJsonWithTimeout(
-      'https://fapi.binance.com/futures/data/topLongShortPositionRatio?symbol=BTCUSDT&period=1d&limit=14'
-    ),
-    fetchJsonWithTimeout(
-      'https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=BTCUSDT&period=1d&limit=14'
-    ),
-    fetchJsonWithTimeout(
-      'https://fapi.binance.com/futures/data/takerlongshortRatio?symbol=BTCUSDT&period=1d&limit=14'
-    ),
+  const [edgeMicroRes, liveDvolRes] = await Promise.allSettled([
+    fetchJsonWithTimeout(`${EDGE_WORKER_BASE}/api/v1/derivatives/microstructure`),
     fetchLiveDeribitDvol(39.4),
   ]);
 
@@ -234,51 +225,24 @@ export async function fetchDerivativesMicrostructure(
     dvolIndex = liveDvolRes.value;
   }
 
-  if (
-    topPositionRes.status === 'fulfilled' &&
-    Array.isArray(topPositionRes.value) &&
-    topPositionRes.value.length > 0
-  ) {
-    const latest: RawLongShortRatioItem = topPositionRes.value[topPositionRes.value.length - 1];
-    const parsedLong = parseFloat(latest.longAccount) * 100;
-    if (Number.isFinite(parsedLong) && parsedLong > 0 && parsedLong < 100) {
-      topPositionLongPct = parsedLong;
-      anyLiveFulfilled = true;
+  if (edgeMicroRes.status === 'fulfilled' && edgeMicroRes.value) {
+    const m = edgeMicroRes.value as {
+      topPositionLongPct?: number;
+      retailAccountLongPct?: number;
+      perpTakerBuyPct7D?: number;
+      source?: string;
+    };
+    if (Number.isFinite(m.topPositionLongPct) && m.topPositionLongPct! > 10 && m.topPositionLongPct! < 90) {
+      topPositionLongPct = m.topPositionLongPct!;
+      anyLiveFulfilled = anyLiveFulfilled || m.source !== 'fallback_model';
     }
-  }
-
-  if (
-    globalAccountRes.status === 'fulfilled' &&
-    Array.isArray(globalAccountRes.value) &&
-    globalAccountRes.value.length > 0
-  ) {
-    const latest: RawLongShortRatioItem = globalAccountRes.value[globalAccountRes.value.length - 1];
-    const parsedRetailLong = parseFloat(latest.longAccount) * 100;
-    if (Number.isFinite(parsedRetailLong) && parsedRetailLong > 0 && parsedRetailLong < 100) {
-      retailAccountLongPct = parsedRetailLong;
-      anyLiveFulfilled = true;
+    if (Number.isFinite(m.retailAccountLongPct) && m.retailAccountLongPct! > 10 && m.retailAccountLongPct! < 90) {
+      retailAccountLongPct = m.retailAccountLongPct!;
+      anyLiveFulfilled = anyLiveFulfilled || m.source !== 'fallback_model';
     }
-  }
-
-  if (
-    perpTakerRes.status === 'fulfilled' &&
-    Array.isArray(perpTakerRes.value) &&
-    perpTakerRes.value.length > 0
-  ) {
-    const recent7 = perpTakerRes.value.slice(-7) as RawTakerBuySellRatioItem[];
-    let sumBuyVol = 0;
-    let sumTotalVol = 0;
-    for (const row of recent7) {
-      const bVol = parseFloat(row.buyVol);
-      const sVol = parseFloat(row.sellVol);
-      if (Number.isFinite(bVol) && Number.isFinite(sVol) && bVol + sVol > 0) {
-        sumBuyVol += bVol;
-        sumTotalVol += bVol + sVol;
-      }
-    }
-    if (sumTotalVol > 0) {
-      perpTakerBuyPct7D = (sumBuyVol / sumTotalVol) * 100;
-      anyLiveFulfilled = true;
+    if (Number.isFinite(m.perpTakerBuyPct7D) && m.perpTakerBuyPct7D! > 20 && m.perpTakerBuyPct7D! < 80) {
+      perpTakerBuyPct7D = m.perpTakerBuyPct7D!;
+      anyLiveFulfilled = anyLiveFulfilled || m.source !== 'fallback_model';
     }
   }
 

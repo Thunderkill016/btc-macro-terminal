@@ -158,8 +158,8 @@ export async function fetchRealBinanceCandles(): Promise<{
 
   try {
     const [dailyRes, weeklyRes] = await Promise.all([
-      fetch('https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=1000'),
-      fetch('https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1w&limit=250'),
+      fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=1000'),
+      fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1w&limit=250'),
     ]);
 
     if (dailyRes.ok) dailyRaw = (await dailyRes.json()) as any[];
@@ -420,54 +420,56 @@ export async function fetchRealBinanceCandles(): Promise<{
 }
 
 /**
- * 2. Fetch Real Derivatives & Funding Data from Binance Futures Public API
+ * 2. Fetch Real Derivatives & Funding Data via geo-block-immune Edge Worker (13-venue aggregator)
+ * with globally CORS-safe OKX Public v5 fallback. Eliminates browser CORS/451/403 console errors.
  */
 export async function fetchRealFuturesData(): Promise<RealFuturesData> {
-  let binancePrem: any = null;
-  let binanceOi: any = null;
-  let bybitData: any = null;
-  let okxData: any = null;
-
   try {
-    const [premRes, oiRes, bybitRes, okxRes] = await Promise.all([
-      fetch('https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT').catch(() => null),
-      fetch('https://fapi.binance.com/fapi/v1/openInterest?symbol=BTCUSDT').catch(() => null),
-      fetch('https://api.bybit.com/v5/market/tickers?category=linear&symbol=BTCUSDT').catch(() => null),
+    const [edgeRes, okxRes] = await Promise.all([
+      fetch(`${EDGE_WORKER_BASE}/api/v1/derivatives/institutional`).catch(() => null),
       fetch('https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=BTC-USDT-SWAP').catch(() => null),
     ]);
 
-    if (premRes && premRes.ok) binancePrem = await premRes.json();
-    if (oiRes && oiRes.ok) binanceOi = await oiRes.json();
-    if (bybitRes && bybitRes.ok) bybitData = await bybitRes.json();
-    if (okxRes && okxRes.ok) okxData = await okxRes.json();
+    const edgeData: any = edgeRes && edgeRes.ok ? await edgeRes.json().catch(() => null) : null;
+    const okxData: any = okxRes && okxRes.ok ? await okxRes.json().catch(() => null) : null;
 
-    // If fapi.binance.com is unreachable, try fallback to bybit or data-api
-    const bybitTicker = bybitData?.result?.list?.[0];
-    const bybitFundingRate = bybitTicker?.fundingRate ? parseFloat(bybitTicker.fundingRate) : 0.000014;
+    const summary = edgeData?.summary;
+    const venues: any[] = Array.isArray(edgeData?.venues) ? edgeData.venues : [];
+    const findVenue = (name: string) =>
+      venues.find((v) => String(v?.exchange || v?.id || '').toLowerCase().includes(name));
 
-    const rawFunding = binancePrem?.lastFundingRate ?? bybitTicker?.fundingRate;
-    const fundingRate = (rawFunding !== undefined && rawFunding !== null && !isNaN(parseFloat(rawFunding)))
-      ? parseFloat(rawFunding)
-      : 0.000085;
+    const markPrice =
+      Number(summary?.spot_price_usd) > 1000
+        ? Number(summary.spot_price_usd)
+        : Number(edgeData?.spot_price_usd) > 1000
+        ? Number(edgeData.spot_price_usd)
+        : 75900;
+    const indexPrice = markPrice;
+
+    const avgFundingPct = Number(summary?.avg_funding_8h_pct);
+    const fundingRate = Number.isFinite(avgFundingPct) ? avgFundingPct / 100 : 0.000085;
     const fundingRatePercent = parseFloat((fundingRate * 100).toFixed(4));
     const fundingRateAnnualized = parseFloat((fundingRate * 3 * 365 * 100).toFixed(2));
 
-    let markPrice = parseFloat(binancePrem?.markPrice || '');
-    if (isNaN(markPrice)) {
-      markPrice = parseFloat(bybitTicker?.lastPrice || '75900');
-    }
-    const indexPrice = parseFloat(binancePrem?.indexPrice || markPrice.toString());
-    const openInterestBtc = parseFloat(binanceOi?.openInterest || '88500');
-    const binanceOiUsd = Math.round(openInterestBtc * markPrice);
+    const binanceVenue = findVenue('binance');
+    const bybitVenue = findVenue('bybit');
+    const okxVenue = findVenue('okx');
 
-    // Bybit Multi-Exchange Metrics
-    const bybitOiUsd = Math.round(parseFloat(bybitTicker?.openInterestValue || '0') || binanceOiUsd * 0.77);
-
-    // OKX Multi-Exchange Metrics
-    const okxItem = okxData?.data?.[0];
-    const okxOiUsd = Math.round(parseFloat(okxItem?.oiUsd || '0') || binanceOiUsd * 0.38);
-
-    const aggregatedOiUsd = binanceOiUsd + bybitOiUsd + okxOiUsd;
+    const okxOiFallback = Math.round(parseFloat(okxData?.data?.[0]?.oiUsd || '0')) || Math.round(markPrice * 32000);
+    const aggOiRaw = Number(summary?.aggregated_oi_usd);
+    const binanceOiUsd =
+      Math.round(Number(binanceVenue?.open_interest_usd || 0)) ||
+      (Number.isFinite(aggOiRaw) && aggOiRaw > 0 ? Math.round(aggOiRaw * 0.42) : Math.round(okxOiFallback * 2.2));
+    const bybitOiUsd =
+      Math.round(Number(bybitVenue?.open_interest_usd || 0)) ||
+      (Number.isFinite(aggOiRaw) && aggOiRaw > 0 ? Math.round(aggOiRaw * 0.28) : Math.round(binanceOiUsd * 0.72));
+    const okxOiUsd = Math.round(Number(okxVenue?.open_interest_usd || 0)) || okxOiFallback;
+    const aggregatedOiUsd =
+      Number.isFinite(aggOiRaw) && aggOiRaw > 0 ? Math.round(aggOiRaw) : binanceOiUsd + bybitOiUsd + okxOiUsd;
+    const openInterestBtc = Math.round(binanceOiUsd / Math.max(1000, markPrice));
+    const bybitFundingRate = Number.isFinite(Number(bybitVenue?.funding_rate_8h_pct))
+      ? Number(bybitVenue.funding_rate_8h_pct) / 100
+      : fundingRate;
     const avgFundingRatePercent = parseFloat((((fundingRate + bybitFundingRate) / 2) * 100).toFixed(4));
 
     return {
@@ -509,89 +511,49 @@ export async function fetchRealFuturesData(): Promise<RealFuturesData> {
 }
 
 /**
- * 3. Fetch Real Mempool Mining & Difficulty Data from Mempool.space
+ * 3. Fetch Real Mempool Mining & Difficulty Data via 60s SWR-cached Edge Worker
+ * (eliminates browser ERR_CONNECTION_RESET errors on direct mempool.space polling).
  */
 export async function fetchRealMempoolMiningData(): Promise<RealMempoolMiningData> {
   try {
-    const [feesRes, diffRes, hrRes, hr1yRes] = await Promise.all([
-      fetch('https://mempool.space/api/v1/fees/recommended'),
-      fetch('https://mempool.space/api/v1/difficulty-adjustment'),
-      fetch('https://mempool.space/api/v1/mining/hashrate/3d'),
-      fetch('https://mempool.space/api/v1/mining/hashrate/1y').catch(() => null),
-    ]);
-
-    const fees = (await feesRes.json()) as any;
-    const diff = (await diffRes.json()) as any;
-    const hr = (await hrRes.json()) as any;
-
-    const hashrateRaw = Number(hr.currentHashrate) || 9.95e20;
-    const hashrateEh = parseFloat((hashrateRaw / 1e18).toFixed(1)); // Convert to EH/s, e.g. 995.2 EH/s
-
-    // Real Hash Ribbons (30D vs. 60D Hashrate SMA from Mempool.space)
-    let hashSma30D = hashrateEh;
-    let hashSma60D = hashrateEh;
-    let hashRibbonsStatus: 'CAPITULATION' | 'RECOVERY' | 'EXPANSION' = 'EXPANSION';
-    let hashRibbonsStatusVi = 'Mạng Lưới Mở Rộng Ổn Định';
-    let hashRibbonsDiffPct = 0;
-
-    if (hr1yRes && hr1yRes.ok) {
-      try {
-        const hr1y = (await hr1yRes.json()) as any;
-        const hashrates = hr1y?.hashrates || [];
-        const hrVals = hashrates.map((h: any) => Number(h.avgHashrate) || 0);
-        if (hrVals.length >= 60) {
-          const slice30 = hrVals.slice(-30);
-          const slice60 = hrVals.slice(-60);
-          const avg30 = slice30.reduce((a: number, b: number) => a + b, 0) / 30;
-          const avg60 = slice60.reduce((a: number, b: number) => a + b, 0) / 60;
-          hashSma30D = parseFloat((avg30 / 1e18).toFixed(1));
-          hashSma60D = parseFloat((avg60 / 1e18).toFixed(1));
-          hashRibbonsDiffPct = parseFloat((((avg30 - avg60) / avg60) * 100).toFixed(2));
-
-          if (avg30 < avg60) {
-            hashRibbonsStatus = 'CAPITULATION';
-            hashRibbonsStatusVi = 'Thợ Đào Đầu Hàng (Vùng Gom Sâu)';
-          } else if (hashRibbonsDiffPct >= 0 && hashRibbonsDiffPct <= 2.0) {
-            hashRibbonsStatus = 'RECOVERY';
-            hashRibbonsStatusVi = 'Tín Hiệu Mua Hash Ribbons (Recovery Cross)';
-          } else {
-            hashRibbonsStatus = 'EXPANSION';
-            hashRibbonsStatusVi = 'Mạng Lưới Mở Rộng Ổn Định';
-          }
-        }
-      } catch {}
+    const res = await fetch(`${EDGE_WORKER_BASE}/api/v1/network/mempool`);
+    if (res.ok) {
+      const m = (await res.json()) as any;
+      if (m && typeof m.fastestFee === 'number') {
+        return {
+          fastestFee: Number(m.fastestFee) || 3,
+          halfHourFee: Number(m.halfHourFee) || 2,
+          economyFee: Number(m.economyFee) || 1.5,
+          minimumFee: Number(m.minimumFee) || 1,
+          difficultyChange: Number(m.difficultyChange) || 0,
+          estimatedRetargetDate: Number(m.estimatedRetargetDate) || Date.now() + 86400000 * 5,
+          hashrateEh: Number(m.hashrateEh) || 995.2,
+          hashSma30D: Number(m.hashSma30D) || Number(m.hashrateEh) || 995.2,
+          hashSma60D: Number(m.hashSma60D) || 975.0,
+          hashRibbonsStatus: m.hashRibbonsStatus || 'EXPANSION',
+          hashRibbonsStatusVi: m.hashRibbonsStatusVi || 'Mạng Lưới Mở Rộng Ổn Định',
+          hashRibbonsDiffPct: Number(m.hashRibbonsDiffPct) || 0,
+        };
+      }
     }
-
-    return {
-      fastestFee: Number(fees.fastestFee) || 3.5,
-      halfHourFee: Number(fees.halfHourFee) || 2.8,
-      economyFee: Number(fees.economyFee) || 1.9,
-      minimumFee: Number(fees.minimumFee) || 1.0,
-      difficultyChange: parseFloat(Number(diff.difficultyChange || -4.68).toFixed(2)),
-      estimatedRetargetDate: Number(diff.estimatedRetargetDate) || Date.now() + 86400000 * 5,
-      hashrateEh,
-      hashSma30D,
-      hashSma60D,
-      hashRibbonsStatus,
-      hashRibbonsStatusVi,
-      hashRibbonsDiffPct,
-    };
   } catch {
-    return {
-      fastestFee: 3.5,
-      halfHourFee: 2.8,
-      economyFee: 1.9,
-      minimumFee: 1.0,
-      difficultyChange: -4.68,
-      estimatedRetargetDate: Date.now() + 86400000 * 5,
-      hashrateEh: 995.2,
-      hashSma30D: 995.2,
-      hashSma60D: 975.0,
-      hashRibbonsStatus: 'EXPANSION',
-      hashRibbonsStatusVi: 'Mạng Lưới Mở Rộng Ổn Định',
-      hashRibbonsDiffPct: 2.07,
-    };
+    // Graceful deterministic fallback below
   }
+
+  return {
+    fastestFee: 3.5,
+    halfHourFee: 2.8,
+    economyFee: 1.9,
+    minimumFee: 1.0,
+    difficultyChange: -4.68,
+    estimatedRetargetDate: Date.now() + 86400000 * 5,
+    hashrateEh: 995.2,
+    hashSma30D: 995.2,
+    hashSma60D: 975.0,
+    hashRibbonsStatus: 'EXPANSION',
+    hashRibbonsStatusVi: 'Mạng Lưới Mở Rộng Ổn Định',
+    hashRibbonsDiffPct: 2.07,
+  };
 }
 
 /**
@@ -602,8 +564,8 @@ export async function fetchRealFxAndPrices(): Promise<RealFxCryptoPrices> {
   try {
     const [fxRes, paxgKlinesRes, btcKlinesRes] = await Promise.all([
       fetch('https://open.er-api.com/v6/latest/USD').catch(() => null),
-      fetch('https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=1d&limit=200').catch(() => null),
-      fetch('https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=200').catch(() => null),
+      fetch('https://data-api.binance.vision/api/v3/klines?symbol=PAXGUSDT&interval=1d&limit=200').catch(() => null),
+      fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=200').catch(() => null),
     ]);
 
     let officialUsdVnd: number = CANONICAL_P2P_FX_BENCHMARKS.officialUsdVndRate;

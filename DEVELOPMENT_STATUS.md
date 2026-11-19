@@ -1,9 +1,23 @@
-# BTC Macro Terminal — Institutional Quant Integration Status (`v4.2.0 Cross-Asset PiT, GARCH-EVT & Bitcoin Block Confirmed OTS`)
+# BTC Macro Terminal — Institutional Quant Integration Status (`v4.3.0 Zero-Console-Error Edge Proxy, -28% Entry Bundle & CI/CD`)
 
 ## Architecture
 - **Frontend:** React + TypeScript + Vite + Tailwind CSS + Zustand + TradingView Lightweight Charts + Dedicated Web Worker (`src/workers/quantWorker.ts`), deployed via Cloudflare Workers Static Assets at `https://btc.thunderkill016.workers.dev`
-- **Backend Edge BFF:** Modular Cloudflare Worker (`worker/src/index.ts`, `worker/src/services/*` — `18` modular domain services) + Cloudflare D1 (`btc-macro-db`, `15` tables) + Cloudflare Workers AI, deployed at `https://btc-macro-edge-worker.thunderkill016.workers.dev`
+- **Backend Edge BFF:** Modular Cloudflare Worker (`worker/src/index.ts`, `worker/src/services/*` — `19` modular domain services) + Cloudflare D1 (`btc-macro-db`, `15` tables) + Cloudflare Workers AI, deployed at `https://btc-macro-edge-worker.thunderkill016.workers.dev`
 - **Telegram Bot:** `@AtorynBot` Institutional v7.1 (Zero-Knowledge hardened, single-query SQL `JOIN`, all-regime alerts including `Score < 30` overheat & Capitulation Gate transitions)
+
+---
+
+## v4.3.0 Release — Global `0` Console Errors (Geo-Block Immunity), `-28%` Initial JS Bundle & Automated GitHub Actions CI/CD
+
+- **Global Zero-Console-Error Edge Routing (`worker/src/services/networkMicrostructureService.ts`, `worker/src/index.ts`, `derivativesRest.ts`, `realDataService.ts`, `binanceOrderbook.ts`, `binanceWebSocket.ts`, `services/api.ts`, `public/_headers`):**
+  - Added 60s–120s D1 SWR-cached Edge endpoints `GET /api/v1/network/mempool` (Mempool fees, difficulty & Hash Ribbons) and `GET /api/v1/derivatives/microstructure` (OKX Rubik Whale-vs-Retail Positioning & Perp Taker Flow with Binance fallback).
+  - Eliminated 100% of direct browser REST fetches to geo-blocked hosts (`api.binance.com`, `fapi.binance.com`, `api.bybit.com`) and flaky direct `mempool.space/api` polling — routing spot market data via globally CORS-enabled `data-api.binance.vision` / `wss://data-stream.binance.vision` and futures/mempool via Edge Worker.
+  - Tightened `public/_headers` CSP `connect-src` accordingly (removed `api.binance.com`, `fapi.binance.com`, `api.bybit.com`, `https://mempool.space`; added `wss://data-stream.binance.vision`).
+- **Initial JS Bundle Optimization (`CommandPalette.tsx`, `vite.config.ts`, `App.tsx`):**
+  - Converted `CommandPalette.tsx` into a lightweight `Cmd+K` listener shell lazily loading `AiCommandDrawer` (`94.8 kB` / `29.3 kB` gzip) on first open (with background idle prefetch) and isolated `quant-research-lab` chunk cleanly with zero circular warnings.
+  - Cut main entry `dist/assets/index-*.js` from **`461.99 kB` (`158.92 kB` gzip) → `331.42 kB` (`116.37 kB` gzip)** (`-130.6 kB` / `-28.3%` raw).
+- **Automated GitHub Actions CI/CD (`.github/workflows/ci-and-deploy.yml`):**
+  - Automated `quality-gate` running Frontend `tsc`, Edge Worker strict `tsc`, full Vitest suite (`19/19` suites, `140` tests), Static Geo-Block Guard, and `< 140 KB` gzip entry bundle budget guard, plus gated Cloudflare deployment on `main`.
 
 ---
 

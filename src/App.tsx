@@ -107,6 +107,7 @@ export const App: React.FC = () => {
           import('./features/verify/VerifyProofPage'),
           import('./features/portfolio/PortfolioCustodyPage'),
           import('./features/settings/SettingsSystemPage'),
+          import('./components/layout/AiCommandDrawer'),
         ]);
       },
       { priority: 'background', signal: controller.signal }

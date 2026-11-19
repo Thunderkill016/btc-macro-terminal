@@ -32,6 +32,13 @@ export default defineConfig({
           if (id.includes('historicalMultiCycleCandles')) {
             return 'dataset-historical';
           }
+          if (
+            id.includes('src/domain/quant/research/statisticalLabEngine') ||
+            id.includes('src/domain/quant/research/quantModelFamilies') ||
+            id.includes('src/domain/quant/institutionalResearchEngine')
+          ) {
+            return 'quant-research-lab';
+          }
         },
       },
     },

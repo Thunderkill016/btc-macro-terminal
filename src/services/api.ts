@@ -14,6 +14,7 @@
  */
 
 import { HISTORICAL_DAILY_CANDLES, HISTORICAL_WEEKLY_CANDLES } from '../data/historicalMultiCycleCandles';
+import { EDGE_WORKER_BASE } from '../lib/edgeConfig';
 import type {
   BinanceRawKline,
   CoinMetricsItem,
@@ -96,7 +97,7 @@ export async function fetchHistoricalDailyKlines(limit = 1000): Promise<BinanceR
   }
 
   try {
-    const url = `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=${limit}`;
+    const url = `https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=${limit}`;
     const res = await fetchWithTimeout(url, {}, 8000);
     if (!res.ok) throw new Error(`Binance HTTP ${res.status}`);
     const rawArray: any[][] = await res.json();
@@ -158,7 +159,7 @@ export async function fetchHistoricalWeeklyKlines(limit = 300): Promise<BinanceR
   }
 
   try {
-    const url = `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1w&limit=${limit}`;
+    const url = `https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1w&limit=${limit}`;
     const res = await fetchWithTimeout(url, {}, 8000);
     if (!res.ok) throw new Error(`Binance HTTP ${res.status}`);
     const rawArray: any[][] = await res.json();
@@ -314,7 +315,7 @@ export async function fetchMempoolFees(): Promise<MempoolFees> {
   if (cached) return cached;
 
   try {
-    const url = 'https://mempool.space/api/v1/fees/recommended';
+    const url = `${EDGE_WORKER_BASE}/api/v1/network/mempool`;
     const res = await fetchWithTimeout(url, {}, 4000);
     if (!res.ok) throw new Error(`Mempool HTTP ${res.status}`);
     const data: MempoolFees = await res.json();

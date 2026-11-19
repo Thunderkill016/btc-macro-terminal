@@ -321,7 +321,8 @@ export function getDefaultOrderbookMetrics(
 
 /**
  * Fetches live BTCUSDT orderbook depth (limit=1000) AND 500 hourly klines (30D VPVR)
- * from Binance Public API with automatic failover to data-api.binance.vision.
+ * from Binance's globally CORS-enabled market-data CDN (`data-api.binance.vision`)
+ * avoiding HTTP 451 geo-blocks on `api.binance.com`.
  */
 export async function fetchLiveBinanceOrderbook(
   spotPrice: number,
@@ -329,12 +330,10 @@ export async function fetchLiveBinanceOrderbook(
   fallbackCandles: CandlestickData[] = []
 ): Promise<OrderbookLiquidityMetrics> {
   const depthEndpoints = [
-    'https://api.binance.com/api/v3/depth?symbol=BTCUSDT&limit=1000',
     'https://data-api.binance.vision/api/v3/depth?symbol=BTCUSDT&limit=1000',
   ];
 
   const klineEndpoints = [
-    'https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=500',
     'https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=500',
   ];
 

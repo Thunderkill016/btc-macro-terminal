@@ -57,6 +57,10 @@ import {
   type OtsAnchorRecord,
 } from './services/otsAnchorService';
 import { fetchLiveStablecoinLiquidity } from './services/stablecoinLiquidityService';
+import {
+  fetchLiveDerivativesMicrostructureSnapshot,
+  fetchLiveMempoolNetworkSnapshot,
+} from './services/networkMicrostructureService';
 import type {
   AlertSubscriberRow,
   DailyMetricRow,
@@ -1041,6 +1045,34 @@ export default {
         corsHeaders,
         browserCacheMaxAgeSec: 30,
         producer: () => fetchWatchOnlyAddressStats(validation.normalized),
+      });
+    }
+    if (url.pathname === '/api/v1/network/mempool' && request.method === 'GET') {
+      return serveJsonWithSWR({
+        db: env.DB,
+        ctx,
+        cacheKey: 'network_mempool_v1',
+        freshTtlMs: 60_000,
+        maxStaleMs: 3600_000,
+        bypassCache: bypassSwr,
+        corsHeaders,
+        browserCacheMaxAgeSec: 30,
+        shouldCache: (data) => data?.source === 'mempool_edge_live',
+        producer: () => fetchLiveMempoolNetworkSnapshot(),
+      });
+    }
+    if (url.pathname === '/api/v1/derivatives/microstructure' && request.method === 'GET') {
+      return serveJsonWithSWR({
+        db: env.DB,
+        ctx,
+        cacheKey: 'derivatives_microstructure_v1',
+        freshTtlMs: 120_000,
+        maxStaleMs: 3600_000,
+        bypassCache: bypassSwr,
+        corsHeaders,
+        browserCacheMaxAgeSec: 60,
+        shouldCache: (data) => data?.source !== 'fallback_model',
+        producer: () => fetchLiveDerivativesMicrostructureSnapshot(),
       });
     }
     if (url.pathname === '/api/v1/candles/history' && request.method === 'GET') {

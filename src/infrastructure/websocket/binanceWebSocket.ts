@@ -1,5 +1,6 @@
 import { LiquidationOrder, MempoolData, TickerData } from '../../types';
 import { VIETNAM_FINANCIAL_BENCHMARKS } from '../../data/historicalSeed';
+import { EDGE_WORKER_BASE } from '../../lib/edgeConfig';
 
 interface WebSocketCallbacks {
   onSpotTicker: (ticker: Partial<TickerData>) => void;
@@ -151,7 +152,7 @@ export class CryptoWebSocketManager {
   private connectSpotTicker(): void {
     this.cleanupSpotSocket();
     try {
-      this.spotWs = new WebSocket('wss://stream.binance.com:9443/ws/btcusdt@ticker');
+      this.spotWs = new WebSocket('wss://data-stream.binance.vision/ws/btcusdt@ticker');
 
       this.spotWs.onopen = () => {
         this.retryCounts.set('spot', 0);
@@ -199,7 +200,7 @@ export class CryptoWebSocketManager {
     const pollRestTicker = async () => {
       if (this.isDestroyed) return;
       try {
-        const res = await fetch('https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT');
+        const res = await fetch('https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT');
         if (res.ok) {
           const data = await res.json();
           this.lastMessageTime = Date.now();
@@ -373,7 +374,7 @@ export class CryptoWebSocketManager {
     const fetchFees = async () => {
       if (this.isDestroyed) return;
       try {
-        const res = await fetch('https://mempool.space/api/v1/fees/recommended');
+        const res = await fetch(`${EDGE_WORKER_BASE}/api/v1/network/mempool`);
         if (res.ok) {
           const data = await res.json();
           this.callbacks.onMempoolUpdate({
