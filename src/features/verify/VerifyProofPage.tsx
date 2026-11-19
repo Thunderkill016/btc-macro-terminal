@@ -14,6 +14,7 @@ import { useTerminalStore } from '../../store/useTerminalStore';
 import {
   EDGE_WORKER_BASE,
   fetchVerifyProofBundle,
+  triggerOtsUpgradeCheck,
   type VerifyProofBundleResponse,
 } from '../../infrastructure/api/edgeQuantClient';
 import {
@@ -52,6 +53,7 @@ export const VerifyProofPage: React.FC = () => {
   const [localResult, setLocalResult] = useState<LocalCryptoVerificationResult | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [upgradingOts, setUpgradingOts] = useState<boolean>(false);
 
   const loadProofBundle = async () => {
     setLoading(true);
@@ -60,6 +62,19 @@ export const VerifyProofPage: React.FC = () => {
       setBundle(data);
     }
     setLoading(false);
+  };
+
+  const handleCheckOtsUpgrade = async () => {
+    if (upgradingOts) return;
+    setUpgradingOts(true);
+    try {
+      const res = await triggerOtsUpgradeCheck(bundle?.otsAnchor?.merkleRoot || activeMerkleRoot);
+      if (res.otsAnchor) {
+        setBundle((prev) => (prev ? { ...prev, otsAnchor: res.otsAnchor ?? prev.otsAnchor } : prev));
+      }
+    } finally {
+      setUpgradingOts(false);
+    }
   };
 
   useEffect(() => {
@@ -397,16 +412,104 @@ export const VerifyProofPage: React.FC = () => {
           </div>
 
           {bundle?.otsAnchor && (
-            <div className="rounded-lg border border-[#16865C]/30 bg-[#16865C]/5 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-[#16865C] dark:text-emerald-400">
-                ✓{' '}
-                {isVi
-                  ? `Đã gửi neo Bitcoin OpenTimestamps (${bundle.otsAnchor.anchoredDateUtc} · ${bundle.otsAnchor.leafCount} phiên)`
-                  : `Anchored to OpenTimestamps Bitcoin Calendar (${bundle.otsAnchor.anchoredDateUtc} · ${bundle.otsAnchor.leafCount} leaves)`}
-              </span>
-              <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                {bundle.otsAnchor.calendarUrl} · {bundle.otsAnchor.status}
-              </span>
+            <div
+              data-testid="ots-bitcoin-status-banner"
+              className={`rounded-xl border px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${
+                bundle.otsAnchor.bitcoinHeaderVerified
+                  ? 'border-[#16865C]/40 bg-[#16865C]/10'
+                  : bundle.otsAnchor.bitcoinTxid
+                  ? 'border-[#2563EB]/35 bg-[#2563EB]/[0.06]'
+                  : 'border-[#16865C]/30 bg-[#16865C]/5'
+              }`}
+            >
+              <div className="space-y-1 min-w-0">
+                <div className="font-bold text-[#16865C] dark:text-emerald-400 flex flex-wrap items-center gap-1.5">
+                  {bundle.otsAnchor.bitcoinHeaderVerified && bundle.otsAnchor.bitcoinBlockHeight ? (
+                    <>
+                      <span>
+                        ✓{' '}
+                        {isVi
+                          ? `Đã Khắc Vĩnh Viễn Tại Bitcoin Block #${bundle.otsAnchor.bitcoinBlockHeight.toLocaleString('en-US')}`
+                          : `Permanently Confirmed in Bitcoin Block #${bundle.otsAnchor.bitcoinBlockHeight.toLocaleString('en-US')}`}
+                      </span>
+                      <TrafficLightBadge tone="positive">
+                        {isVi ? 'Khớp Block Header Mempool.space' : 'Mempool Header Verified'}
+                      </TrafficLightBadge>
+                    </>
+                  ) : bundle.otsAnchor.bitcoinTxid ? (
+                    <>
+                      <span className="text-[#2563EB] dark:text-blue-400">
+                        ⛓{' '}
+                        {isVi
+                          ? `Đã ghi vào giao dịch Bitcoin (${bundle.otsAnchor.bitcoinTxid.slice(0, 12)}…) — Đang chờ 6 xác nhận để nâng cấp .ots`
+                          : `Broadcast in Bitcoin Tx (${bundle.otsAnchor.bitcoinTxid.slice(0, 12)}…) — Awaiting 6 confirmations for full .ots upgrade`}
+                      </span>
+                      {bundle.otsAnchor.bitcoinBlockHeight ? (
+                        <TrafficLightBadge tone="info">
+                          Block #{bundle.otsAnchor.bitcoinBlockHeight.toLocaleString('en-US')}
+                        </TrafficLightBadge>
+                      ) : null}
+                    </>
+                  ) : (
+                    <span>
+                      ✓{' '}
+                      {isVi
+                        ? `Đã gửi neo Bitcoin OpenTimestamps (${bundle.otsAnchor.anchoredDateUtc} · ${bundle.otsAnchor.leafCount} phiên)`
+                        : `Anchored to OpenTimestamps Bitcoin Calendar (${bundle.otsAnchor.anchoredDateUtc} · ${bundle.otsAnchor.leafCount} leaves)`}
+                    </span>
+                  )}
+                </div>
+                <div className="font-mono text-[10.5px] text-[var(--text-muted)] break-all">
+                  {bundle.otsAnchor.calendarUrl} · {bundle.otsAnchor.status}
+                  {bundle.otsAnchor.bitcoinBlockTimeUtc
+                    ? ` · ${bundle.otsAnchor.bitcoinBlockTimeUtc.slice(0, 16).replace('T', ' ')} UTC`
+                    : ''}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {bundle.otsAnchor.mempoolBlockUrl && (
+                  <a
+                    href={bundle.otsAnchor.mempoolBlockUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded-lg border border-[#16865C]/40 bg-[var(--bg-surface)] text-[11px] font-semibold text-[#16865C] dark:text-emerald-400 inline-flex items-center gap-1"
+                  >
+                    <span>Mempool Block</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+                {bundle.otsAnchor.mempoolTxUrl && (
+                  <a
+                    href={bundle.otsAnchor.mempoolTxUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded-lg border border-[#2563EB]/35 bg-[var(--bg-surface)] text-[11px] font-semibold text-[#2563EB] dark:text-blue-400 inline-flex items-center gap-1"
+                  >
+                    <span>Mempool Tx</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+                {!bundle.otsAnchor.bitcoinHeaderVerified && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCheckOtsUpgrade()}
+                    disabled={upgradingOts}
+                    className="px-2.5 py-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] hover:border-[#2563EB]/40 text-[11px] font-semibold text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${upgradingOts ? 'animate-spin' : ''}`} />
+                    <span>
+                      {upgradingOts
+                        ? isVi
+                          ? 'Đang kiểm tra…'
+                          : 'Checking…'
+                        : isVi
+                        ? 'Kiểm tra xác nhận Block'
+                        : 'Check Block Upgrade'}
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
 

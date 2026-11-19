@@ -248,10 +248,11 @@ describe('Phase 12: BTC Quant Analytics v3.0 Cross-Domain Engine, PiT Features &
     expect(tailReport.empiricalCoverage80Pct).toBeLessThanOrEqual(86);
 
     const ablation = runV3AblationStudy(HISTORICAL_DAILY_CANDLES);
-    expect(ablation.rows).toHaveLength(5);
+    expect(ablation.rows).toHaveLength(6);
     expect(ablation.markdownTable).toContain('Baseline_0');
     expect(ablation.markdownTable).toContain('V3_B');
     expect(ablation.markdownTable).toContain('V3_C');
+    expect(ablation.markdownTable).toContain('V3_C_Exogenous');
     // P1-04: Stationary Block Bootstrap CI must have genuine non-zero width (fixes swapped args bug)
     expect(ablation.bootstrap95CiAlpha.ciUpper95).toBeGreaterThan(ablation.bootstrap95CiAlpha.ciLower95);
     console.log('\n[V3 ABLATION STUDY EMPIRICAL TABLE]\n' + ablation.markdownTable);

@@ -23,6 +23,13 @@ export interface LiveFredMacroSnapshot {
   dxyBroadIndex: number;
   dxy30dChangePct: number;
   dxyDate: string;
+  /** v4.2: ICE BofA US High-Yield OAS Credit Spread (%) — systemic tail-risk predictor */
+  hyCreditSpreadPct?: number | null;
+  hyCreditSpread30dDeltaBps?: number | null;
+  hyCreditSpreadDate?: string | null;
+  /** v4.2: CBOE VIX Equity Volatility Index — cross-asset risk-off regime gauge */
+  vixIndex?: number | null;
+  vixDate?: string | null;
   m2History24M: FredObservation[];
   source: 'fred_live_api' | 'fed_board_live_ddp' | 'fred_live_csv' | 'fallback_model';
   apiStatus?: string;
@@ -127,6 +134,8 @@ export async function fetchLiveFredMacroSeries(
   let dxyRows: FredObservation[] = [];
   let wtregenRows: FredObservation[] = [];
   let rrpRows: FredObservation[] = [];
+  let hyOasRows: FredObservation[] = [];
+  let vixRows: FredObservation[] = [];
   let source: 'fred_live_api' | 'fed_board_live_ddp' | 'fred_live_csv' | 'fallback_model' = 'fallback_model';
   let apiStatus = cleanKey.length > 0 ? `key_len_${cleanKey.length}` : 'no_key';
 
@@ -210,33 +219,44 @@ export async function fetchLiveFredMacroSeries(
     }
   }
 
-  // Batch 2 (<= 2 sockets): Fetch Treasury General Account (WTREGEN, millions) & ON RRP (RRPONTSYD, billions)
-  // to compute true Fed Net Liquidity = WALCL - WTREGEN - RRPONTSYD
+  // Batch 2 (<= 4 sockets): Fetch TGA (WTREGEN), ON RRP (RRPONTSYD), HY Credit Spread (BAMLH0A0HYM2), & CBOE VIX (VIXCLS)
   try {
     if (cleanKey.length >= 8) {
       const apiBase = 'https://api.stlouisfed.org/fred/series/observations';
       const qKey = encodeURIComponent(cleanKey);
-      const [tgaRes, rrpRes] = await Promise.all([
+      const [tgaRes, rrpRes, hyRes, vixRes] = await Promise.all([
         fetchFredJsonWithStatus(`${apiBase}?series_id=WTREGEN&api_key=${qKey}&file_type=json&sort_order=desc&limit=12`, 4000),
         fetchFredJsonWithStatus(`${apiBase}?series_id=RRPONTSYD&api_key=${qKey}&file_type=json&sort_order=desc&limit=35`, 4000),
+        fetchFredJsonWithStatus(`${apiBase}?series_id=BAMLH0A0HYM2&api_key=${qKey}&file_type=json&sort_order=desc&limit=35`, 4000),
+        fetchFredJsonWithStatus(`${apiBase}?series_id=VIXCLS&api_key=${qKey}&file_type=json&sort_order=desc&limit=20`, 4000),
       ]);
       wtregenRows = parseFredJsonObservations(tgaRes.data).reverse();
       rrpRows = parseFredJsonObservations(rrpRes.data).reverse();
+      hyOasRows = parseFredJsonObservations(hyRes.data).reverse();
+      vixRows = parseFredJsonObservations(vixRes.data).reverse();
     }
-    if (wtregenRows.length === 0 || rrpRows.length === 0) {
-      const [tgaCsv, rrpCsv] = await Promise.all([
+    if (wtregenRows.length === 0 || rrpRows.length === 0 || hyOasRows.length === 0 || vixRows.length === 0) {
+      const [tgaCsv, rrpCsv, hyCsv, vixCsv] = await Promise.all([
         wtregenRows.length === 0
           ? fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=WTREGEN&cosd=2025-01-01', 4000)
           : Promise.resolve(null),
         rrpRows.length === 0
           ? fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=RRPONTSYD&cosd=2025-01-01', 4000)
           : Promise.resolve(null),
+        hyOasRows.length === 0
+          ? fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLH0A0HYM2&cosd=2025-06-01', 4000)
+          : Promise.resolve(null),
+        vixRows.length === 0
+          ? fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=VIXCLS&cosd=2025-06-01', 4000)
+          : Promise.resolve(null),
       ]);
       if (tgaCsv) wtregenRows = parseFredCsvSeries(tgaCsv);
       if (rrpCsv) rrpRows = parseFredCsvSeries(rrpCsv);
+      if (hyCsv) hyOasRows = parseFredCsvSeries(hyCsv);
+      if (vixCsv) vixRows = parseFredCsvSeries(vixCsv);
     }
   } catch {
-    // Non-fatal; Net Liquidity falls back cleanly to unavailable
+    // Non-fatal; Net Liquidity / Credit Stress fall back cleanly to null
   }
 
   let usM2Billions = 23413.9;
@@ -328,6 +348,27 @@ export async function fetchLiveFredMacroSeries(
     }
   }
 
+  let hyCreditSpreadPct: number | null = null;
+  let hyCreditSpread30dDeltaBps: number | null = null;
+  let hyCreditSpreadDate: string | null = null;
+  if (hyOasRows.length > 0) {
+    const latest = hyOasRows[hyOasRows.length - 1];
+    hyCreditSpreadPct = Number(latest.value.toFixed(2));
+    hyCreditSpreadDate = latest.date;
+    if (hyOasRows.length >= 21) {
+      const prev = hyOasRows[hyOasRows.length - 21].value;
+      hyCreditSpread30dDeltaBps = Math.round((latest.value - prev) * 100);
+    }
+  }
+
+  let vixIndex: number | null = null;
+  let vixDate: string | null = null;
+  if (vixRows.length > 0) {
+    const latest = vixRows[vixRows.length - 1];
+    vixIndex = Number(latest.value.toFixed(2));
+    vixDate = latest.date;
+  }
+
   return {
     usM2Billions,
     usM2YoYPct,
@@ -346,6 +387,11 @@ export async function fetchLiveFredMacroSeries(
     dxyBroadIndex,
     dxy30dChangePct,
     dxyDate,
+    hyCreditSpreadPct,
+    hyCreditSpread30dDeltaBps,
+    hyCreditSpreadDate,
+    vixIndex,
+    vixDate,
     m2History24M,
     source,
     apiStatus,

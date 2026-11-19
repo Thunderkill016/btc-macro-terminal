@@ -23,7 +23,12 @@ import { DEFAULT_CORS_HEADERS, runInBatches } from '../core/security';
 import type { AlertSubscriberRow, Env, Locale } from '../core/types';
 import { fetchLiveUsSpotEtfFlows } from '../services/etfFlowsService';
 import { getOrRefreshCointimeUtxo } from '../services/cointimeUtxoService';
-import { anchorAndPersistOtsMerkleRoot, readOtsAnchor } from '../services/otsAnchorService';
+import {
+  anchorAndPersistOtsMerkleRoot,
+  readOtsAnchor,
+  upgradePendingOtsAnchors,
+} from '../services/otsAnchorService';
+import { fetchLiveStablecoinLiquidity } from '../services/stablecoinLiquidityService';
 import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from '../services/marketSnapshot';
 import { getUserProfile } from '../telegram/userRepo';
 import {
@@ -45,7 +50,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       : Promise.resolve(null),
     readD1EdgeCache<{ fred?: { usM2YoYPct?: number; dxy30dChangePct?: number } }>(
       env.DB,
-      'macro_live_v6'
+      'macro_live_v7'
     ).catch(() => null),
     readD1EdgeCache<{ rolling7dNetFlowMillionsUSD?: number }>(
       env.DB,
@@ -243,7 +248,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     if (latestSealedDate !== todayIso && live.price > 1000) {
       const cachedMacro = await readD1EdgeCache<{ deribitOptions?: { dvolIndex?: number } }>(
         env.DB,
-        'macro_live_v6'
+        'macro_live_v7'
       ).catch(() => null);
       const ledgerDvol =
         cachedMacro?.data?.deribitOptions?.dvolIndex ?? activeSnap.realizedVolPct ?? 44.5;
@@ -273,12 +278,13 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       if (cronSlot === 0) {
         try {
           const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY);
-          const [deribitOptions, p2pQuote, fxJson] = await Promise.all([
+          const [deribitOptions, p2pQuote, fxJson, stablecoinLiquidity] = await Promise.all([
             fetchLiveDeribitOptionsSurface(live.price),
             fetchLiveVietnamP2PQuote(25603),
             fetch('https://open.er-api.com/v6/latest/USD')
               .then((r) => (r.ok ? r.json() : null))
               .catch(() => null),
+            fetchLiveStablecoinLiquidity(5000),
           ]);
           const fxVnd = Number((fxJson as any)?.rates?.VND);
           const officialUsdVnd = Number.isFinite(fxVnd) && fxVnd > 20000 ? Math.round(fxVnd) : 25450;
@@ -288,8 +294,9 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
           );
           if (fred.source !== 'fallback_model') {
             const nowUtc = new Date().toISOString();
-            await writeD1EdgeCache(env.DB, 'macro_live_v6', {
+            await writeD1EdgeCache(env.DB, 'macro_live_v7', {
               fred,
+              stablecoinLiquidity,
               deribitOptions,
               vietnamFx: {
                 p2pUsdtVnd,
@@ -316,11 +323,22 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
                 us10yYieldPct: fred.us10yYieldPct,
                 dxyBroadIndex: fred.dxyBroadIndex,
                 dxy30dChangePct: fred.dxy30dChangePct,
+                hyCreditSpreadPct: fred.hyCreditSpreadPct ?? null,
+                hyCreditSpread30dDeltaBps: fred.hyCreditSpread30dDeltaBps ?? null,
+                vixIndex: fred.vixIndex ?? null,
+                stablecoinSupplyBillionsUsd:
+                  stablecoinLiquidity.source === 'defillama_live'
+                    ? stablecoinLiquidity.totalSupplyBillionsUsd
+                    : null,
+                stablecoin30dRocPct:
+                  stablecoinLiquidity.source === 'defillama_live'
+                    ? stablecoinLiquidity.change30dPct
+                    : null,
               },
             });
           }
         } catch (e) {
-          console.error('Pre-warm macro_live_v6 failed:', e);
+          console.error('Pre-warm macro_live_v7 failed:', e);
         }
 
         try {
@@ -489,6 +507,9 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         } catch (e) {
           console.error('Pre-warm derivatives_inst_live_v4 failed:', e);
         }
+
+        // Auto-upgrade any pending OpenTimestamps proofs to confirmed Bitcoin Block Headers (<= 2 sockets, no-op when confirmed)
+        await upgradePendingOtsAnchors(env.DB).catch(() => null);
       }
     })()
   );
@@ -551,6 +572,7 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
           new Date().toISOString().slice(0, 10)
         );
       }
+      await upgradePendingOtsAnchors(env.DB);
     } catch {
       // Non-fatal if external OTS calendar pool is temporarily unreachable
     }

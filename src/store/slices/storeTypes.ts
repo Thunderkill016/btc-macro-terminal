@@ -15,6 +15,7 @@ import type {
   LiquidationOrder,
   LiveDeribitOptionsSnapshot,
   LiveFredMacroSnapshot,
+  LiveStablecoinLiquiditySnapshot,
   Locale,
   MacroData,
   MarketScenarioPreset,
@@ -73,6 +74,7 @@ export interface QuantTerminalState {
   realPrices: RealFxCryptoPrices | null;
   realNews: RealNewsItem[];
   fredMacro: LiveFredMacroSnapshot | null;
+  stablecoinLiquidity: LiveStablecoinLiquiditySnapshot | null;
   deribitOptions: LiveDeribitOptionsSnapshot | null;
   institutionalDerivatives: InstitutionalDerivativesResponse | null;
   setInstitutionalDerivatives: (data: InstitutionalDerivativesResponse | null) => void;

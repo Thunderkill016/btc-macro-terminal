@@ -1,9 +1,24 @@
-# BTC Macro Terminal — Institutional Quant Integration Status (`v4.1 Full Audit Closure & Modular Edge`)
+# BTC Macro Terminal — Institutional Quant Integration Status (`v4.2.0 Cross-Asset PiT, GARCH-EVT & Bitcoin Block Confirmed OTS`)
 
 ## Architecture
 - **Frontend:** React + TypeScript + Vite + Tailwind CSS + Zustand + TradingView Lightweight Charts + Dedicated Web Worker (`src/workers/quantWorker.ts`), deployed via Cloudflare Workers Static Assets at `https://btc.thunderkill016.workers.dev`
-- **Backend Edge BFF:** Modular Cloudflare Worker (`worker/src/index.ts`, `worker/src/services/*` — split from legacy monoliths into 10 clean domain services) + Cloudflare D1 (`btc-macro-db`, `15` tables) + Cloudflare Workers AI, deployed at `https://btc-macro-edge-worker.thunderkill016.workers.dev`
+- **Backend Edge BFF:** Modular Cloudflare Worker (`worker/src/index.ts`, `worker/src/services/*` — `18` modular domain services) + Cloudflare D1 (`btc-macro-db`, `15` tables) + Cloudflare Workers AI, deployed at `https://btc-macro-edge-worker.thunderkill016.workers.dev`
 - **Telegram Bot:** `@AtorynBot` Institutional v7.1 (Zero-Knowledge hardened, single-query SQL `JOIN`, all-regime alerts including `Score < 30` overheat & Capitulation Gate transitions)
+
+---
+
+## v4.2.0 Release — Cross-Asset Historical Exogenous PiT (2021–2026), GARCH-EVT Expected Shortfall & Auto-Upgraded OpenTimestamps Bitcoin Block Proofs
+
+- **OpenTimestamps (`.ots`) Full Binary VM & Auto-Upgrade to Confirmed Bitcoin Block Header (`worker/src/services/otsAnchorService.ts`, `worker/migrations/v42_ots_upgrade.sql`, `VerifyProofPage.tsx`):**
+  - Implemented zero-dependency pure-WebCrypto OpenTimestamps v1 binary VM (`parseOtsProof`, `spliceUpgradedOtsProof`) executing `OP_APPEND`, `OP_PREPEND`, `OP_SHA256`, `OP_SHA1`, `OP_REVERSE`, `OP_HEXLIFY`, and DAG forks (`0xff`).
+  - Automated calendar upgrade (`GET <calendar>/timestamp/<commitment_hex>`) via Cron and `POST /api/v1/verify/ots/upgrade` verifying the reversed Bitcoin block header Merkle root directly against `mempool.space/api/block-height/<H>`.
+  - **Live Verified on Bitcoin Mainnet:** Forecast Ledger Merkle Root `d3de0fab...` upgraded from `272 B` pending receipt to **`1,146 B` self-contained `BITCOIN_BLOCK_CONFIRMED` proof** verified inside **Bitcoin Block `#976,596`** (`bitcoinHeaderVerified: true`).
+- **Real 5.5-Year Cross-Asset Exogenous PiT Pipeline (`scripts/backfill_exogenous_history.ts`, `src/data/historicalExogenousPit.ts`, `exogenousTailRiskModel.ts`, `scripts/run_v3_ablation.ts`):**
+  - Backfilled `2,149` daily zero-lookahead PiT bars (`2021-01-01` → `2026-11-19`) from 4 free keyless sources: Deribit daily DVOL (`2,067` bars), FRED `BAMLH0A0HYM2` (US HY OAS) & `VIXCLS` & True Fed Net Liquidity (`WALCL − WTREGEN − RRPONTSYD`), DefiLlama Global Stablecoin Liquidity (`30D RoC %`), and CoinMetrics daily MVRV.
+  - Upgraded `evaluateExogenousTailRiskWalkForward` with exponential recency weighting (`365D` half-life), Campbell & Thompson (2008, *RFS*) economic sign priors on directional stress covariates (`VRP`, `VIX`, `Stablecoin Contraction`, `Fed NetLiq Drain`), and causal **GARCH-EVT Peaks-Over-Threshold GPD** Expected Shortfall (`30D 95% VaR = 26.7%`, `95% CVaR = 33.5%`).
+  - **Empirical Out-of-Sample Result (`1,988` windows, `2021-05-01 → 2026-11-08`):** 30D Tail BSS improved **9.3×** from `+0.003` → **`+0.028`**, while Conformal PID Anti-Windup achieved **`80.2%`** empirical coverage (target `80.0%`).
+- **Live Macro Credit Stress & Crypto Dry-Powder Feeds (`fredMacroService.ts`, `stablecoinLiquidityService.ts`, `GlobalM2LiquidityTracker.tsx`):**
+  - Added live `BAMLH0A0HYM2` (US High-Yield OAS + 30D delta bps), `VIXCLS`, and DefiLlama Global Stablecoin Liquidity (`$285.2B`, 7D/30D/90D RoC) to `/api/macro-live` (`macro_live_v7`), D1 `pit_feature_snapshots` (`MACRO` domain), and the `/research` Macro Liquidity UI.
 
 ---
 

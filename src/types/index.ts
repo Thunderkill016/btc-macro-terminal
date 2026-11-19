@@ -713,8 +713,26 @@ export interface LiveFredMacroSnapshot {
   dxyBroadIndex: number;
   dxy30dChangePct: number;
   dxyDate: string;
+  /** v4.2: ICE BofA US High-Yield OAS Credit Spread (%) */
+  hyCreditSpreadPct?: number | null;
+  hyCreditSpread30dDeltaBps?: number | null;
+  hyCreditSpreadDate?: string | null;
+  /** v4.2: CBOE VIX Equity Volatility Index */
+  vixIndex?: number | null;
+  vixDate?: string | null;
   m2History24M: { date: string; value: number }[];
   source: 'fred_live_api' | 'fed_board_live_ddp' | 'fred_live_csv' | 'fallback_model';
+  fetchedAtUtc: string;
+}
+
+export interface LiveStablecoinLiquiditySnapshot {
+  totalSupplyBillionsUsd: number;
+  change7dPct: number;
+  change30dPct: number;
+  change90dPct: number;
+  observedDateUtc: string;
+  regime: 'EXPANSION' | 'NEUTRAL' | 'CONTRACTION';
+  source: 'defillama_live' | 'unavailable';
   fetchedAtUtc: string;
 }
 

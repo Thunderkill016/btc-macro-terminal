@@ -1,6 +1,7 @@
 import type {
   LiveDeribitOptionsSnapshot,
   LiveFredMacroSnapshot,
+  LiveStablecoinLiquiditySnapshot,
   WatchOnlyColdWalletStats,
 } from '../../types';
 import type { VerifiedForecastLedgerEntry } from '../../domain/quant/modernForecastModels';
@@ -10,6 +11,7 @@ export { EDGE_WORKER_BASE };
 
 export interface EdgeMacroAndOptionsPayload {
   fred: LiveFredMacroSnapshot;
+  stablecoinLiquidity?: LiveStablecoinLiquiditySnapshot | null;
   deribitOptions: LiveDeribitOptionsSnapshot;
   vietnamFx?: {
     p2pUsdtVnd: number;
@@ -55,17 +57,27 @@ export interface EdgeForecastLedgerResponse {
   walkForwardAudit?: WalkForwardBrierAudit | null;
 }
 
+export interface OtsAnchorSummary {
+  merkleRoot: string;
+  anchoredDateUtc: string;
+  leafCount: number;
+  calendarUrl: string;
+  status: string;
+  downloadUrl: string;
+  createdAtUtc: string;
+  bitcoinTxid?: string | null;
+  bitcoinBlockHeight?: number | null;
+  bitcoinBlockHash?: string | null;
+  bitcoinBlockTimeUtc?: string | null;
+  upgradedAtUtc?: string | null;
+  bitcoinHeaderVerified?: boolean;
+  mempoolTxUrl?: string | null;
+  mempoolBlockUrl?: string | null;
+}
+
 export interface VerifyProofBundleResponse extends EdgeForecastLedgerResponse {
   matchedEntry?: VerifiedForecastLedgerEntry | null;
-  otsAnchor?: {
-    merkleRoot: string;
-    anchoredDateUtc: string;
-    leafCount: number;
-    calendarUrl: string;
-    status: string;
-    downloadUrl: string;
-    createdAtUtc: string;
-  } | null;
+  otsAnchor?: OtsAnchorSummary | null;
   anchorProtocol?: {
     standard: string;
     cadence: string;
@@ -273,6 +285,36 @@ export async function fetchVerifyProofBundle(
   }
   // Fallback to /api/forecast-ledger if /verify/proof is temporarily cold
   return fetchEdgeForecastLedger();
+}
+
+/**
+ * Triggers a live server-side OpenTimestamps calendar upgrade check (`PENDING` -> `IN_BITCOIN_TX_CONFIRMING`
+ * -> `BITCOIN_BLOCK_CONFIRMED` with Mempool.space block header Merkle root verification).
+ */
+export async function triggerOtsUpgradeCheck(
+  merkleRoot?: string
+): Promise<{ otsAnchor?: OtsAnchorSummary | null; error?: string }> {
+  const qs = merkleRoot ? `?root=${encodeURIComponent(merkleRoot.trim())}` : '';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(`${EDGE_WORKER_BASE}/api/v1/verify/ots/upgrade${qs}`, {
+      method: 'POST',
+      signal: controller.signal,
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      otsAnchor?: OtsAnchorSummary | null;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { error: json?.error || `HTTP ${res.status}` };
+    }
+    return { otsAnchor: json.otsAnchor ?? null };
+  } catch (err: any) {
+    return { error: err?.message || 'Network timeout checking OpenTimestamps calendar' };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

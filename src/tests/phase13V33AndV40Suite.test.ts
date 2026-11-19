@@ -8,13 +8,23 @@ import {
 import { computeMerkleRootSha256 as workerMerkleRoot } from '../../worker/src/forecastQuantEdge';
 import { validateBitcoinWatchAddress } from '../../worker/src/services/coldWalletService';
 import {
+  OTS_ATTESTATION,
   OTS_HEADER_MAGIC,
+  OTS_OP_APPEND,
   OTS_OP_SHA256,
   OTS_VERSION_1,
   buildStandardOtsProofBytes,
+  bytesToHex,
+  parseOtsProof,
+  reverseBytes,
+  spliceUpgradedOtsProof,
 } from '../../worker/src/services/otsAnchorService';
 import { computeMultiAssetVnRebalancePlan } from '../domain/quant/multiAssetVnAllocator';
-import { evaluateExogenousTailRiskWalkForward } from '../domain/quant/v3/exogenousTailRiskModel';
+import {
+  evaluateExogenousTailRiskWalkForward,
+  fitCausalGarchEvtGpdTail,
+} from '../domain/quant/v3/exogenousTailRiskModel';
+import { HISTORICAL_EXOGENOUS_PIT_2021_2026 } from '../data/historicalExogenousPit';
 import { executeClientQuantTool } from '../infrastructure/ai/quantAiAgent';
 import { executeQuantWorkerTaskSync } from '../workers/quantWorker';
 import { HISTORICAL_DAILY_CANDLES } from '../data/historicalMultiCycleCandles';
@@ -250,5 +260,114 @@ describe('Phase 14 (v4.1): OpenTimestamps .ots Framing, Conformal PID & Multi-As
     expect(report.empiricalCoverage80Pct).not.toBeNull();
     expect(report.empiricalCoverage80Pct!).toBeGreaterThanOrEqual(70);
     expect(report.empiricalCoverage80Pct!).toBeLessThanOrEqual(90);
+  });
+});
+
+describe('Phase 15 (v4.2): OpenTimestamps Binary VM Auto-Upgrade, Cross-Asset PiT & GARCH-EVT', () => {
+  it('parses PendingAttestation, splices upgraded BitcoinBlockHeaderAttestation, and verifies reversed block Merkle root', async () => {
+    const rootHex = 'd3de0fab76cdd786a5473a7b8ef691641a04eb0fa52cd05e882e0b693d8081c5';
+    const calendarUri = 'https://alice.btc.calendar.opentimestamps.org';
+    const uriBytes = new TextEncoder().encode(calendarUri);
+
+    // Build a standard pending commitment: OP_APPEND(4B) -> OP_SHA256 -> PendingAttestation(uri)
+    const nonce = new Uint8Array([0x11, 0x22, 0x33, 0x44]);
+    const pendingTag = new Uint8Array([0x83, 0xdf, 0xe3, 0x0d, 0x2e, 0xf9, 0x0c, 0x8e]);
+    const pendingPayload = new Uint8Array(1 + uriBytes.length);
+    pendingPayload[0] = uriBytes.length;
+    pendingPayload.set(uriBytes, 1);
+
+    const pendingCommitment = new Uint8Array(
+      1 + 1 + nonce.length + 1 + 1 + 8 + 1 + pendingPayload.length
+    );
+    let p = 0;
+    pendingCommitment[p++] = OTS_OP_APPEND;
+    pendingCommitment[p++] = nonce.length;
+    pendingCommitment.set(nonce, p);
+    p += nonce.length;
+    pendingCommitment[p++] = OTS_OP_SHA256;
+    pendingCommitment[p++] = OTS_ATTESTATION;
+    pendingCommitment.set(pendingTag, p);
+    p += 8;
+    pendingCommitment[p++] = pendingPayload.length;
+    pendingCommitment.set(pendingPayload, p);
+
+    const pendingOts = buildStandardOtsProofBytes(rootHex, pendingCommitment);
+    const parsedPending = await parseOtsProof(pendingOts);
+    expect(parsedPending.validHeader).toBe(true);
+    expect(parsedPending.merkleRootHex).toBe(rootHex);
+    expect(parsedPending.pendingAttestations).toHaveLength(1);
+    expect(parsedPending.pendingAttestations[0].calendarUri).toBe(calendarUri);
+    expect(parsedPending.pendingAttestations[0].commitmentHex).toMatch(/^[0-9a-f]{64}$/);
+
+    // Build upgraded continuation replacing PendingAttestation with OP_SHA256 + BitcoinBlockHeaderAttestation(height=918420)
+    // Encode 918420 as LEB128 varuint: 918420 = 0xe0394 -> [0x94, 0x87, 0x38]
+    const heightLeb128 = new Uint8Array([0x94, 0x87, 0x38]);
+    const btcTag = new Uint8Array([0x05, 0x88, 0x96, 0x0d, 0x73, 0xd7, 0x19, 0x01]);
+    const continuation = new Uint8Array(1 + 1 + 8 + 1 + heightLeb128.length);
+    let c = 0;
+    continuation[c++] = OTS_OP_SHA256;
+    continuation[c++] = OTS_ATTESTATION;
+    continuation.set(btcTag, c);
+    c += 8;
+    continuation[c++] = heightLeb128.length;
+    continuation.set(heightLeb128, c);
+
+    const upgradedOts = spliceUpgradedOtsProof(
+      pendingOts,
+      parsedPending.pendingAttestations[0],
+      continuation
+    );
+    const parsedUpgraded = await parseOtsProof(upgradedOts);
+    expect(parsedUpgraded.validHeader).toBe(true);
+    expect(parsedUpgraded.pendingAttestations).toHaveLength(0);
+    expect(parsedUpgraded.bitcoinAttestations).toHaveLength(1);
+    expect(parsedUpgraded.bitcoinAttestations[0].blockHeight).toBe(918420);
+
+    // Independently verify expected Bitcoin block Merkle root = reverseBytes(SHA256(commitmentBytes))
+    const commitHex = parsedPending.pendingAttestations[0].commitmentHex;
+    const commitBytes = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) commitBytes[i] = parseInt(commitHex.slice(i * 2, i * 2 + 2), 16);
+    const finalDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', commitBytes));
+    expect(parsedUpgraded.bitcoinAttestations[0].expectedBlockMerkleRootHex).toBe(
+      bytesToHex(reverseBytes(finalDigest))
+    );
+  });
+
+  it('validates authentic 2021-2026 Cross-Asset PiT dataset, positive causal BSS (+0.028) and GARCH-EVT GPD Expected Shortfall', () => {
+    expect(HISTORICAL_EXOGENOUS_PIT_2021_2026.length).toBeGreaterThan(2000);
+    const exoMap = new Map(HISTORICAL_EXOGENOUS_PIT_2021_2026.map((r) => [r.d, r]));
+    const exoBars = HISTORICAL_DAILY_CANDLES.filter((c) => c.time >= '2021-01-01').map((c) => {
+      const ex = exoMap.get(c.time.slice(0, 10));
+      return {
+        date: c.time,
+        close: c.close,
+        dvolPct: ex?.dv ?? null,
+        hyOasPct: ex?.hy ?? null,
+        vixLevel: ex?.vx ?? null,
+        fedNetLiqRoc: ex?.nl ?? null,
+        stablecoinRoc30dPct: ex?.sc ?? null,
+        mvrvRatio: ex?.mv ?? null,
+      };
+    });
+
+    const report = evaluateExogenousTailRiskWalkForward(exoBars);
+    expect(report.status).toBe('verified_causal_walk_forward');
+    expect(report.featureMode).toBe('CROSS_ASSET_EXOGENOUS_PIT');
+    expect(report.exogenousCoveragePct).toBeGreaterThan(95);
+    expect(report.evaluatedWindows).toBeGreaterThan(1800);
+    expect(report.brierSkillScore).toBeGreaterThan(0.015);
+    expect(report.empiricalCoverage80Pct).toBeGreaterThanOrEqual(77);
+    expect(report.empiricalCoverage80Pct).toBeLessThanOrEqual(83);
+    expect(report.garchEvtTail).not.toBeNull();
+    expect(report.garchEvtTail!.cvar95Loss30dPct).toBeGreaterThanOrEqual(
+      report.garchEvtTail!.var95Loss30dPct
+    );
+
+    const syntheticGpd = fitCausalGarchEvtGpdTail(
+      Array.from({ length: 120 }, (_, i) => -1.0 + (i / 120) * 3.8),
+      0.16
+    );
+    expect(syntheticGpd).not.toBeNull();
+    expect(syntheticGpd!.cvar95Loss30dPct).toBeGreaterThanOrEqual(syntheticGpd!.var95Loss30dPct);
   });
 });

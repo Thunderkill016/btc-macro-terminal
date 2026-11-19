@@ -53,7 +53,10 @@ import {
   anchorAndPersistOtsMerkleRoot,
   base64ToBytes,
   readOtsAnchor,
+  upgradeOtsAnchorRecord,
+  type OtsAnchorRecord,
 } from './services/otsAnchorService';
+import { fetchLiveStablecoinLiquidity } from './services/stablecoinLiquidityService';
 import type {
   AlertSubscriberRow,
   DailyMetricRow,
@@ -154,7 +157,7 @@ export default {
                 : Promise.resolve(null),
               readD1EdgeCache<{ fred?: { usM2YoYPct?: number; dxy30dChangePct?: number } }>(
                 env.DB,
-                'macro_live_v6'
+                'macro_live_v7'
               ).catch(() => null),
               readD1EdgeCache<{ rolling7dNetFlowMillionsUSD?: number }>(
                 env.DB,
@@ -488,7 +491,7 @@ export default {
       return serveJsonWithSWR({
         db: env.DB,
         ctx,
-        cacheKey: 'macro_live_v6',
+        cacheKey: 'macro_live_v7',
         freshTtlMs: 300_000,
         maxStaleMs: 12 * 3600_000,
         bypassCache: bypassSwr,
@@ -496,14 +499,15 @@ export default {
         browserCacheMaxAgeSec: 120,
         shouldCache: (data) => data?.fred?.source !== 'fallback_model',
         producer: async () => {
-          // Fetch Fed data first (4 connections) so it never competes with Deribit/OKX for Cloudflare's 6-connection limit
+          // Fetch Fed data first (<= 4 sockets/batch), then Deribit + P2P + FX + Stablecoins (4 sockets)
           const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY);
-          const [deribitOptions, p2pQuote, fxJson] = await Promise.all([
+          const [deribitOptions, p2pQuote, fxJson, stablecoinLiquidity] = await Promise.all([
             fetchLiveDeribitOptionsSurface(Number(url.searchParams.get('spot')) || 65000),
             fetchLiveVietnamP2PQuote(25603),
             fetch('https://open.er-api.com/v6/latest/USD')
               .then((r) => (r.ok ? r.json() : null))
               .catch(() => null),
+            fetchLiveStablecoinLiquidity(5000),
           ]);
           const fxVnd = Number((fxJson as any)?.rates?.VND);
           const officialUsdVnd = Number.isFinite(fxVnd) && fxVnd > 20000 ? Math.round(fxVnd) : 25450;
@@ -513,6 +517,7 @@ export default {
           );
           return {
             fred,
+            stablecoinLiquidity,
             deribitOptions,
             vietnamFx: {
               p2pUsdtVnd,
@@ -627,7 +632,7 @@ export default {
               : Promise.resolve(null),
             readD1EdgeCache<{ fred?: { usM2YoYPct?: number; dxy30dChangePct?: number } }>(
               env.DB,
-              'macro_live_v6'
+              'macro_live_v7'
             ).catch(() => null),
             readD1EdgeCache<{ rolling7dNetFlowMillionsUSD?: number }>(
               env.DB,
@@ -829,24 +834,47 @@ export default {
         const matchedEntry = targetDate
           ? ledger.entries.find((e) => e.dateUtc === targetDate) ?? null
           : ledger.entries[0] ?? null;
-        const otsAnchor = await readOtsAnchor(env.DB, ledger.merkleRoot).catch(() => null);
+        const formatOtsAnchor = (a: OtsAnchorRecord | null) =>
+          a
+            ? {
+                merkleRoot: a.merkle_root,
+                anchoredDateUtc: a.anchored_date_utc,
+                leafCount: a.leaf_count,
+                calendarUrl: a.calendar_url,
+                status: a.status,
+                downloadUrl: `/api/v1/verify/ots?root=${a.merkle_root}`,
+                createdAtUtc: new Date(a.created_at).toISOString(),
+                bitcoinTxid: a.bitcoin_txid ?? null,
+                bitcoinBlockHeight: a.bitcoin_block_height ?? null,
+                bitcoinBlockHash: a.bitcoin_block_hash ?? null,
+                bitcoinBlockTimeUtc: a.bitcoin_block_time_utc ?? null,
+                upgradedAtUtc: a.upgraded_at ? new Date(a.upgraded_at).toISOString() : null,
+                bitcoinHeaderVerified: a.status === 'BITCOIN_BLOCK_CONFIRMED',
+                mempoolTxUrl: a.bitcoin_txid ? `https://mempool.space/tx/${a.bitcoin_txid}` : null,
+                mempoolBlockUrl: a.bitcoin_block_hash
+                  ? `https://mempool.space/block/${a.bitcoin_block_hash}`
+                  : a.bitcoin_block_height
+                  ? `https://mempool.space/block/${a.bitcoin_block_height}`
+                  : null,
+              }
+            : null;
+
+        let otsAnchor = await readOtsAnchor(env.DB, ledger.merkleRoot).catch(() => null);
+        // Opportunistically check OTS calendar upgrade in background if still unconfirmed & > 5 min since last check
+        if (
+          otsAnchor &&
+          otsAnchor.status !== 'BITCOIN_BLOCK_CONFIRMED' &&
+          Date.now() - (otsAnchor.upgraded_at || otsAnchor.created_at) > 5 * 60_000
+        ) {
+          ctx.waitUntil(upgradeOtsAnchorRecord(env.DB, otsAnchor).catch(() => null));
+        }
 
         return new Response(
           JSON.stringify({
             ...ledger,
             walkForwardAudit: wfCached?.data ?? null,
             matchedEntry,
-            otsAnchor: otsAnchor
-              ? {
-                  merkleRoot: otsAnchor.merkle_root,
-                  anchoredDateUtc: otsAnchor.anchored_date_utc,
-                  leafCount: otsAnchor.leaf_count,
-                  calendarUrl: otsAnchor.calendar_url,
-                  status: otsAnchor.status,
-                  downloadUrl: `/api/v1/verify/ots?root=${otsAnchor.merkle_root}`,
-                  createdAtUtc: new Date(otsAnchor.created_at).toISOString(),
-                }
-              : null,
+            otsAnchor: formatOtsAnchor(otsAnchor),
             anchorProtocol: {
               standard: 'OpenTimestamps / Bitcoin Merkle Root Anchor',
               cadence: 'weekly_sunday_0005_utc',
@@ -923,6 +951,61 @@ export default {
         });
       } catch (err: any) {
         return new Response(JSON.stringify({ error: err?.message || 'OTS proof error' }), {
+          status: 500,
+          headers: corsHeaders,
+        });
+      }
+    }
+    if (url.pathname === '/api/v1/verify/ots/upgrade' && request.method === 'POST') {
+      const ip = getClientIp(request);
+      const rl = await checkEdgeRateLimit(env.DB, env, `verify_ots_upgrade:${ip}`, 10, 60_000);
+      if (!rl.allowed) {
+        return new Response(JSON.stringify({ error: 'Rate limit reached for OTS upgrade check.' }), {
+          status: 429,
+          headers: { ...corsHeaders, 'Retry-After': String(rl.retryAfterSec) },
+        });
+      }
+      try {
+        const reqRoot = (url.searchParams.get('root') || '').trim().toLowerCase();
+        const existing = await readOtsAnchor(env.DB, reqRoot || undefined);
+        if (!existing) {
+          return new Response(JSON.stringify({ error: 'No OpenTimestamps anchor found yet.' }), {
+            status: 404,
+            headers: corsHeaders,
+          });
+        }
+        const upgraded = await upgradeOtsAnchorRecord(env.DB, existing);
+        return new Response(
+          JSON.stringify({
+            otsAnchor: {
+              merkleRoot: upgraded.merkle_root,
+              anchoredDateUtc: upgraded.anchored_date_utc,
+              leafCount: upgraded.leaf_count,
+              calendarUrl: upgraded.calendar_url,
+              status: upgraded.status,
+              downloadUrl: `/api/v1/verify/ots?root=${upgraded.merkle_root}`,
+              createdAtUtc: new Date(upgraded.created_at).toISOString(),
+              bitcoinTxid: upgraded.bitcoin_txid ?? null,
+              bitcoinBlockHeight: upgraded.bitcoin_block_height ?? null,
+              bitcoinBlockHash: upgraded.bitcoin_block_hash ?? null,
+              bitcoinBlockTimeUtc: upgraded.bitcoin_block_time_utc ?? null,
+              upgradedAtUtc: upgraded.upgraded_at ? new Date(upgraded.upgraded_at).toISOString() : null,
+              bitcoinHeaderVerified: upgraded.status === 'BITCOIN_BLOCK_CONFIRMED',
+              mempoolTxUrl: upgraded.bitcoin_txid
+                ? `https://mempool.space/tx/${upgraded.bitcoin_txid}`
+                : null,
+              mempoolBlockUrl: upgraded.bitcoin_block_hash
+                ? `https://mempool.space/block/${upgraded.bitcoin_block_hash}`
+                : upgraded.bitcoin_block_height
+                ? `https://mempool.space/block/${upgraded.bitcoin_block_height}`
+                : null,
+            },
+            checkedAtUtc: new Date().toISOString(),
+          }),
+          { headers: { ...corsHeaders, 'Cache-Control': 'no-store' } }
+        );
+      } catch (err: any) {
+        return new Response(JSON.stringify({ error: err?.message || 'OTS upgrade failed' }), {
           status: 500,
           headers: corsHeaders,
         });

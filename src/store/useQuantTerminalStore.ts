@@ -256,6 +256,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     realPrices: null,
     realNews: INITIAL_REAL_NEWS,
     fredMacro: null,
+    stablecoinLiquidity: null,
     deribitOptions: null,
     institutionalDerivatives: null,
     setInstitutionalDerivatives: (data) => set({ institutionalDerivatives: data }),
@@ -573,6 +574,8 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
             ? edgeMacroResult.value
             : null;
         const nextFredMacro = edgeMacro?.fred ?? state.fredMacro;
+        const nextStablecoinLiquidity =
+          edgeMacro?.stablecoinLiquidity ?? state.stablecoinLiquidity;
         const nextDeribitOptions = edgeMacro?.deribitOptions ?? state.deribitOptions;
 
         const currentPrice =
@@ -829,6 +832,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           realPrices: prices,
           realNews: news,
           fredMacro: nextFredMacro,
+          stablecoinLiquidity: nextStablecoinLiquidity,
           deribitOptions: nextDeribitOptions,
           institutionalDerivatives: nextInstDeriv,
           modernForecastSuite,

@@ -23,6 +23,7 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
   const fetchRealData = useTerminalStore((s) => s.fetchRealData);
   const isLoadingRealData = useTerminalStore((s) => s.isLoadingRealData);
   const fredMacro = useTerminalStore((s) => s.fredMacro);
+  const stablecoinLiquidity = useTerminalStore((s) => s.stablecoinLiquidity);
   const candles = useTerminalStore((s) => s.candles);
   const livePrice = useTerminalStore((s) => s.ticker.price);
   const isVi = locale === 'vi';
@@ -287,6 +288,68 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
               {fredMacro.dxyBroadIndex.toFixed(1)} ({fredMacro.dxy30dChangePct >= 0 ? '+' : ''}{fredMacro.dxy30dChangePct.toFixed(1)}%)
             </strong>
           </div>
+          {fredMacro.hyCreditSpreadPct != null && (
+            <div
+              title={isVi ? 'Chênh lệch trái phiếu doanh nghiệp rủi ro cao Mỹ (FRED BAMLH0A0HYM2) — thước đo căng thẳng tín dụng hệ thống' : 'ICE BofA US High-Yield OAS Credit Spread (FRED BAMLH0A0HYM2) — systemic credit stress gauge'}
+              className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex items-center justify-between gap-2"
+            >
+              <span className="text-[11px] font-sans text-[var(--text-muted)]">US HY OAS (Credit)</span>
+              <strong
+                className={`tabular-nums ${
+                  fredMacro.hyCreditSpreadPct >= 4.5
+                    ? 'text-[#DC5757] dark:text-rose-400'
+                    : 'text-[var(--text-primary)]'
+                }`}
+              >
+                {fredMacro.hyCreditSpreadPct.toFixed(2)}%
+                {fredMacro.hyCreditSpread30dDeltaBps != null
+                  ? ` (${fredMacro.hyCreditSpread30dDeltaBps >= 0 ? '+' : ''}${fredMacro.hyCreditSpread30dDeltaBps}bp)`
+                  : ''}
+              </strong>
+            </div>
+          )}
+          {fredMacro.vixIndex != null && (
+            <div
+              title={isVi ? 'Chỉ số biến động S&P 500 CBOE VIX (FRED VIXCLS) — biến dự báo tail-risk liên thị trường' : 'CBOE S&P 500 Volatility Index (FRED VIXCLS) — cross-asset tail-risk predictor'}
+              className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex items-center justify-between gap-2"
+            >
+              <span className="text-[11px] font-sans text-[var(--text-muted)]">CBOE VIX (VIXCLS)</span>
+              <strong
+                className={`tabular-nums ${
+                  fredMacro.vixIndex >= 24
+                    ? 'text-[#DC5757] dark:text-rose-400'
+                    : fredMacro.vixIndex >= 19
+                    ? 'text-amber-700 dark:text-amber-300'
+                    : 'text-[#16865C] dark:text-emerald-400'
+                }`}
+              >
+                {fredMacro.vixIndex.toFixed(1)}
+              </strong>
+            </div>
+          )}
+          {stablecoinLiquidity && stablecoinLiquidity.source === 'defillama_live' && (
+            <div
+              title={isVi ? 'Tổng cung Stablecoin toàn cầu (DefiLlama) & đà mở rộng thanh khoản 30 ngày' : 'Global Stablecoin Circulating Supply (DefiLlama) & 30-day crypto liquidity momentum'}
+              className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex items-center justify-between gap-2 col-span-2 lg:col-span-2"
+            >
+              <span className="text-[11px] font-sans text-[var(--text-muted)]">
+                {isVi ? 'Thanh khoản Stablecoin (DefiLlama)' : 'Global Stablecoin Liquidity (DefiLlama)'}
+              </span>
+              <strong
+                className={`tabular-nums ${
+                  stablecoinLiquidity.change30dPct >= 1.5
+                    ? 'text-[#16865C] dark:text-emerald-400'
+                    : stablecoinLiquidity.change30dPct <= -1
+                    ? 'text-[#DC5757] dark:text-rose-400'
+                    : 'text-[var(--text-primary)]'
+                }`}
+              >
+                ${stablecoinLiquidity.totalSupplyBillionsUsd.toFixed(1)}B (
+                {stablecoinLiquidity.change30dPct >= 0 ? '+' : ''}
+                {stablecoinLiquidity.change30dPct.toFixed(2)}% 30D)
+              </strong>
+            </div>
+          )}
         </div>
       )}
 

@@ -183,7 +183,7 @@ CREATE TABLE IF NOT EXISTS edge_rate_limits (
   hit_count INTEGER NOT NULL
 );
 
--- 15. OpenTimestamps (.ots) Bitcoin Mainnet Merkle Root Anchors
+-- 15. OpenTimestamps (.ots) Bitcoin Mainnet Merkle Root Anchors (with Auto-Upgrade to Confirmed Block Header)
 CREATE TABLE IF NOT EXISTS ots_anchors (
   merkle_root TEXT PRIMARY KEY,
   anchored_date_utc TEXT NOT NULL,
@@ -191,7 +191,12 @@ CREATE TABLE IF NOT EXISTS ots_anchors (
   calendar_url TEXT NOT NULL,
   ots_proof_b64 TEXT NOT NULL,
   status TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  bitcoin_txid TEXT,
+  bitcoin_block_height INTEGER,
+  bitcoin_block_hash TEXT,
+  bitcoin_block_time_utc TEXT,
+  upgraded_at INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_ots_anchors_created ON ots_anchors(created_at DESC);

@@ -13,17 +13,19 @@
  */
 
 import { HISTORICAL_DAILY_CANDLES } from '../src/data/historicalMultiCycleCandles';
+import { HISTORICAL_EXOGENOUS_PIT_2021_2026 } from '../src/data/historicalExogenousPit';
 import { runBacktest } from '../src/domain/quant/backtester';
 import { runBlockBootstrap } from '../src/domain/quant/leakageAudit';
 import {
   evaluateExogenousTailRiskWalkForward,
   type ExogenousTailRiskWalkForwardReport,
+  type TailRiskDailyBar,
 } from '../src/domain/quant/v3/exogenousTailRiskModel';
 import { computeCausalWalkForwardBrierAudit } from '../worker/src/forecastQuantEdge';
 import type { BacktestParams, CandlestickData } from '../src/types';
 
 export interface AblationVariantRow {
-  variant: 'Baseline_0' | 'Baseline_1' | 'V3_A' | 'V3_B' | 'V3_C';
+  variant: 'Baseline_0' | 'Baseline_1' | 'V3_A' | 'V3_B' | 'V3_C' | 'V3_C_Exogenous';
   description: string;
   avgBuyPriceUsd: number | null;
   roiPct: number | null;
@@ -43,6 +45,7 @@ export interface V3AblationStudyReport {
   bootstrap95CiAlpha: { pointEstimate: number; ciLower95: number; ciUpper95: number };
   rows: AblationVariantRow[];
   v3TailModelReport: ExogenousTailRiskWalkForwardReport;
+  v3ExogenousPitTailReport: ExogenousTailRiskWalkForwardReport;
   v2LegacyTailReport: ReturnType<typeof computeCausalWalkForwardBrierAudit>;
   markdownTable: string;
 }
@@ -77,10 +80,28 @@ export function runV3AblationStudy(
   // Stationary Block Bootstrap (4-month = 120-day blocks, 120 rounds — fixes swapped args bug!)
   const bootstrap = runBlockBootstrap(candles.slice(-1100), 4, 120);
 
-  // V3_C: Exogenous Regularized 30D Tail-Risk Classifier vs Legacy Walk-Forward Audit on last 1,160 daily bars
+  // V3_C: Price-Only baseline vs V3_C_Exogenous (v4.2 Real 2021-2026 Cross-Asset PiT Dataset)
   const tailBars = candles.slice(-1160).map((c) => ({ date: c.time, close: c.close }));
   const v3Tail = evaluateExogenousTailRiskWalkForward(tailBars);
   const v2Tail = computeCausalWalkForwardBrierAudit(tailBars, 'HISTORICAL_DAILY_CANDLES (3Y Multi-Regime)');
+
+  const exoMap = new Map(HISTORICAL_EXOGENOUS_PIT_2021_2026.map((row) => [row.d, row]));
+  const exoTailBars: TailRiskDailyBar[] = candles
+    .filter((c) => c.time >= '2021-01-01')
+    .map((c) => {
+      const ex = exoMap.get(c.time.slice(0, 10));
+      return {
+        date: c.time,
+        close: c.close,
+        dvolPct: ex?.dv ?? null,
+        hyOasPct: ex?.hy ?? null,
+        vixLevel: ex?.vx ?? null,
+        fedNetLiqRoc: ex?.nl ?? null,
+        stablecoinRoc30dPct: ex?.sc ?? null,
+        mvrvRatio: ex?.mv ?? null,
+      };
+    });
+  const v3ExoTail = evaluateExogenousTailRiskWalkForward(exoTailBars);
 
   const v3AGatePass = resV3A.btcPortfolio.avgBuyPrice <= resFixed.btcPortfolio.avgBuyPrice;
   const v3BGatePass =
@@ -90,6 +111,10 @@ export function runV3AblationStudy(
     (v3Tail.brierSkillScore ?? -1) > 0.03 &&
     (v3Tail.empiricalCoverage80Pct ?? 0) >= 78.0 &&
     (v3Tail.empiricalCoverage80Pct ?? 0) <= 82.0;
+  const v3CExoGatePass =
+    (v3ExoTail.brierSkillScore ?? -1) > 0.03 &&
+    (v3ExoTail.empiricalCoverage80Pct ?? 0) >= 78.0 &&
+    (v3ExoTail.empiricalCoverage80Pct ?? 0) <= 82.0;
 
   const rows: AblationVariantRow[] = [
     {
@@ -162,6 +187,21 @@ export function runV3AblationStudy(
       aciCoverage80Pct: v3Tail.empiricalCoverage80Pct,
       gateStatus: v3CGatePass ? 'PASS' : 'OBSERVED_BELOW_TARGET',
     },
+    {
+      variant: 'V3_C_Exogenous',
+      description:
+        'v4.2 Real 2021-2026 Cross-Asset PiT (DVOL VRP + HY OAS + VIX + Fed NetLiq + Stablecoins + MVRV + GARCH-EVT)',
+      avgBuyPriceUsd: null,
+      roiPct: null,
+      cagrPct: null,
+      maxDrawdownPct: null,
+      sortino: null,
+      deflatedSharpePct: null,
+      alphaVsFixedPct: null,
+      tailRiskBss: v3ExoTail.brierSkillScore,
+      aciCoverage80Pct: v3ExoTail.empiricalCoverage80Pct,
+      gateStatus: v3CExoGatePass ? 'PASS' : 'OBSERVED_BELOW_TARGET',
+    },
   ];
 
   const mdLines = [
@@ -187,6 +227,7 @@ export function runV3AblationStudy(
     },
     rows,
     v3TailModelReport: v3Tail,
+    v3ExogenousPitTailReport: v3ExoTail,
     v2LegacyTailReport: v2Tail,
     markdownTable: mdLines.join('\n'),
   };
@@ -201,9 +242,10 @@ const isMain =
 
 if (isMain) {
   const report = runV3AblationStudy();
-  console.log('\n=== BTC QUANT ANALYTICS v3.0 — ZERO-LOOKAHEAD ABLATION STUDY ===');
+  console.log('\n=== BTC QUANT ANALYTICS v4.2 — ZERO-LOOKAHEAD ABLATION STUDY ===');
   console.log(`Sample: ${report.sampleRange.start} -> ${report.sampleRange.end} (${report.sampleRange.dailyBars} daily bars)`);
   console.log(`Stationary Block Bootstrap 95% CI Alpha: ${report.bootstrap95CiAlpha.pointEstimate}% [${report.bootstrap95CiAlpha.ciLower95}%, ${report.bootstrap95CiAlpha.ciUpper95}%]\n`);
   console.log(report.markdownTable);
-  console.log('\nV3_C Exogenous Tail Model Detail:', JSON.stringify(report.v3TailModelReport, null, 2));
+  console.log('\nV3_C (Price-Only) Detail:', JSON.stringify(report.v3TailModelReport, null, 2));
+  console.log('\nV3_C_Exogenous (v4.2 Real Cross-Asset PiT 2021-2026) Detail:', JSON.stringify(report.v3ExogenousPitTailReport, null, 2));
 }
