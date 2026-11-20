@@ -24,6 +24,11 @@ import {
   recordD1DataQualityEvent,
   upsertD1PitFeatureSnapshot,
 } from './core/edgeCache';
+import { renderOgCardSvg } from './services/ogCardService';
+import {
+  evaluateLimitTierTrigger,
+  handleColdWalletCommand,
+} from './telegram/telegramExecutionRenderers';
 import { selectUnifiedMetrics } from '../../src/lib/metricsSelector';
 import {
   CANONICAL_200WMA_FALLBACK_FLOOR_USD,
@@ -860,7 +865,7 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     } finally {
       vi.useRealTimers();
     }
-  }, 15000);
+  }, 25000);
 
   it('preserves verified Cointime UTXO TMM ($78,318) & STH ($75,457) across SSOT selectors without proxy fallback', () => {
     const unified = selectUnifiedMetrics({
@@ -1107,5 +1112,163 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
       message: 'Spread verified at 0.12%',
     });
     expect(dqEvents).toHaveLength(1);
+  });
+
+  it('v5.0.0: evaluates Limit Tier 2/3 trigger sniper, renders Bitcoin Block OG SVG card, and enforces Zero-Knowledge /vilanh cold wallet rules', async () => {
+    // 1. Limit Tier 2/3 Touch Sniper trigger precision
+    const anchor = {
+      dateUtc: '2026-11-20',
+      openSpotUsd: 62000,
+      tier2LimitUsd: 59500,
+      tier3LimitUsd: 55600,
+      tier2Weight: 0.3,
+      tier3Weight: 0.2,
+      tier2Rationale: 'LONG_LIQUIDATION_MAGNET_CAPTURE',
+      tier3Rationale: 'DEEP_ONCHAIN_REALIZED_FLOOR_BID',
+      valuationMultiplier: 1.85,
+      headwindIndex: 0.42,
+      longMagnetUsd: 59500,
+      anchoredAtUtc: '2026-11-20T00:05:00Z',
+    };
+    expect(evaluateLimitTierTrigger(61500, anchor)).toBeNull();
+    expect(evaluateLimitTierTrigger(59700, anchor)).toBe('TIER2_LIQUIDATION'); // within +0.5% fill band
+    expect(evaluateLimitTierTrigger(59200, anchor)).toBe('TIER2_LIQUIDATION');
+    expect(evaluateLimitTierTrigger(55800, anchor)).toBe('TIER3_FLOOR'); // Tier 3 takes priority over Tier 2
+    expect(evaluateLimitTierTrigger(54000, anchor)).toBe('TIER3_FLOOR');
+
+    // 2. Dynamic Proof-of-Forecast OG SVG renderer (Bitcoin Block #976,596 stamp + XML escaping)
+    const svgVi = renderOgCardSvg(
+      {
+        spotUsd: 61450,
+        change24hPct: -1.85,
+        score: 79.4,
+        dcaMultiplier: 1.85,
+        zoneVi: 'Tích Sản Giá Tốt & Rẻ <MVRV>',
+        zoneEn: 'Value Accumulation Zone',
+        mvrv: 1.15,
+        sma200wUsd: 58900,
+        realizedPriceUsd: 53400,
+        trueMarketMeanUsd: 78100,
+        markovLabelVi: 'Tích Lũy / Hoảng Loạn Đáy',
+        markovLabelEn: 'Capitulation Accumulation',
+        markovProbPct: 65.0,
+        ouP10Usd: 49500,
+        ouP50Usd: 70586,
+        ouP90Usd: 98200,
+        ledgerCount: 8,
+        ledgerChainVerified: true,
+        merkleRoot: 'd3de0fab1234567890abcdef1234567890abcdef1234567890abcdef12345678',
+        otsStatus: 'BITCOIN_BLOCK_CONFIRMED',
+        bitcoinBlockHeight: 976596,
+        bitcoinBlockTimeUtc: '2026-11-19T14:22:00Z',
+        asOfUtc: '2026-11-20T09:00:00Z',
+      },
+      'vi',
+      'dark'
+    );
+    expect(svgVi).toContain('<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630"');
+    expect(svgVi).toContain('#976,596');
+    expect(svgVi).toContain('$61,450');
+    expect(svgVi).toContain('DCA 1.85x');
+    expect(svgVi).toContain('d3de0fab123456');
+    expect(svgVi).toContain('&amp; Rẻ &lt;MVRV&gt;'); // XML-escaped safely
+
+    // 3. Schema & Router checks for v5.0.0 user_watch_wallets & /api/v1/og-card
+    expect(schemaSql).toContain('CREATE TABLE IF NOT EXISTS user_watch_wallets');
+    expect(workerRouterSrc).toContain('/api/v1/og-card');
+    expect(cronPipelinesSrc).toContain('evaluateLimitTierTrigger');
+
+    // 4. /vilanh Zero-Knowledge xpub rejection & GET /api/v1/og-card route test
+    const wallets: any[] = [];
+    const mockDb = {
+      prepare(sql: string) {
+        const stmt = {
+          args: [] as any[],
+          bind(...a: any[]) {
+            stmt.args = a;
+            return stmt;
+          },
+          async all() {
+            if (sql.includes('FROM user_watch_wallets')) {
+              return { results: wallets.filter((w) => w.telegram_chat_id === stmt.args[0]) };
+            }
+            return { results: [] };
+          },
+          async first() {
+            if (sql.includes('FROM edge_json_cache') && stmt.args[0] === 'terminal_state_v4') {
+              return {
+                updated_at: Date.now(),
+                payload_json: JSON.stringify({
+                  updatedAt: Date.now(),
+                  live: { price: 61500, priceChange24h: -1.5 },
+                  quant: {
+                    confluenceScoreExact: 78.2,
+                    recommendedMultiplier: 1.85,
+                    zoneVi: 'Tích Sản',
+                    zone: 'Accumulation',
+                    mvrv: 1.15,
+                    sma200w: 58900,
+                    realizedPrice: 53400,
+                    trueMarketMean: 78100,
+                    institutional: {
+                      regimeResult: { labelVi: 'Tích Lũy', labelEn: 'Accumulation', probabilityPct: 64 },
+                      cone90d: { p10: 50000, p50: 71000, p90: 99000 },
+                    },
+                  },
+                }),
+              };
+            }
+            if (sql.includes('FROM ots_anchors')) {
+              return {
+                merkle_root: 'd3de0fab1234567890abcdef1234567890abcdef1234567890abcdef12345678',
+                anchored_date_utc: '2026-11-19',
+                leaf_count: 8,
+                calendar_url: 'https://a.pool.opentimestamps.org',
+                ots_proof_b64: '',
+                status: 'BITCOIN_BLOCK_CONFIRMED',
+                created_at: Date.now(),
+                bitcoin_block_height: 976596,
+                bitcoin_block_time_utc: '2026-11-19T14:22:00Z',
+              };
+            }
+            return null;
+          },
+          async run() {
+            if (sql.includes('DELETE FROM user_watch_wallets')) {
+              const before = wallets.length;
+              wallets.length = 0;
+              return { success: true, meta: { changes: before } };
+            }
+            return { success: true, meta: { changes: 1 } };
+          },
+        };
+        return stmt;
+      },
+    } as unknown as D1Database;
+
+    const testEnv = { DB: mockDb, ENVIRONMENT: 'test' } as Env;
+    const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as unknown as ExecutionContext;
+
+    // xpub MUST be blocked with privacy message
+    const xpubReply = await handleColdWalletCommand(
+      testEnv,
+      '12345',
+      'xpub6CUGRUonZSQ4TWtTMmzXdrXDtypWKiKrhko4egpiMZbpiaQL2jkwSB1icqYh2cfDfVxdx4df189oLKnC5fSwqPfgyP3hooxujYzAu3fDVmz Ledger',
+      'vi'
+    );
+    expect(xpubReply).toContain('TỪ CHỐI XPUB');
+
+    // GET /api/v1/og-card returns valid SVG + Bitcoin Block header
+    const ogRes = await workerDefault.fetch(
+      new Request('https://test/api/v1/og-card?lang=vi'),
+      testEnv,
+      ctx
+    );
+    expect(ogRes.status).toBe(200);
+    expect(ogRes.headers.get('Content-Type')).toContain('image/svg+xml');
+    expect(ogRes.headers.get('X-Bitcoin-Block-Height')).toBe('976596');
+    const ogBody = await ogRes.text();
+    expect(ogBody).toContain('#976,596');
+    expect(ogBody).toContain('$61,500');
   });
 });

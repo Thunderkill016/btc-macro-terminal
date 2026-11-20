@@ -1,9 +1,23 @@
-# BTC Macro Terminal — Institutional Quant Integration Status (`v4.5.0 Frontend Modular Architecture Refactor`)
+# BTC Macro Terminal — Institutional Quant Integration Status (`v5.0.0 Execution-Ready @AtorynBot v8.0 & Dynamic Proof-of-Forecast OG Card`)
 
 ## Architecture
 - **Frontend:** React + TypeScript + Vite + Tailwind CSS + Zustand + TradingView Lightweight Charts + Dedicated Web Worker (`src/workers/quantWorker.ts`), deployed via Cloudflare Workers Static Assets at `https://btc.thunderkill016.workers.dev`
-- **Backend Edge BFF:** Modular Cloudflare Worker (`worker/src/index.ts`, `worker/src/services/*` — `19` modular domain services) + Cloudflare D1 (`btc-macro-db`, `15` tables) + Cloudflare Workers AI, deployed at `https://btc-macro-edge-worker.thunderkill016.workers.dev`
-- **Telegram Bot:** `@AtorynBot` Institutional v7.1 (Zero-Knowledge hardened, single-query SQL `JOIN`, all-regime alerts including `Score < 30` overheat & Capitulation Gate transitions)
+- **Backend Edge BFF:** Modular Cloudflare Worker (`worker/src/index.ts`, `worker/src/services/*` — `20` modular domain services) + Cloudflare D1 (`btc-macro-db`, `16` tables) + Cloudflare Workers AI, deployed at `https://btc-macro-edge-worker.thunderkill016.workers.dev`
+- **Telegram Bot:** `@AtorynBot` Execution v8.0 (Zero-Knowledge hardened, 3-Tier Limit Execution Plan `/kehoach`, Automated Limit Tier 2/3 Touch Sniper, Watch-Only Cold Wallet `/vilanh` + UTXO consolidation fee estimator, and `/share` Proof-of-Forecast Card)
+
+---
+
+## v5.0.0 Release — Execution-Ready `@AtorynBot v8.0` & Dynamic Bitcoin Block OG Share Card
+
+- **Telegram Limit Tier 2/3 Touch Sniper & `/kehoach` (`worker/src/telegram/telegramExecutionRenderers.ts`, `worker/src/cron/pipelines.ts`):**
+  - Wired `computeSharedAllocation()` 1:1 on the Edge Worker for `/kehoach` (`/plan`, `cb:plan`) displaying exact Market Spot (T1), Long Liquidation Magnet / `-4%` Limit (T2), and Deep On-Chain Floor Limit (T3) tranches in USD & VND.
+  - Added daily `00:05 UTC` canonical Limit Anchor (`v3_limit_targets_v1`) and 15-min Cron push alerts (`evaluateLimitTierTrigger`) with persistent 12h D1 cooldowns and personalized budget sizing via single-query `LEFT JOIN user_profiles`.
+- **Zero-Knowledge Watch-Only Cold Wallet Tracker `/vilanh` (`worker/migrations/v50_watch_wallets.sql`, `userRepo.ts`, `telegramExecutionRenderers.ts`):**
+  - Added D1 table #16 `user_watch_wallets` (max 5 public mainnet addresses per chat; strictly rejects `xpub/ypub/zpub` for on-chain privacy).
+  - Supports `/vilanh <bc1q.../bc1p.../1.../3...> [Label]`, `/vilanh xoa <Label|all>`, live 60s SWR Mempool.space balance checks, and exact SegWit P2WPKH UTXO consolidation fee estimation (`N×68 + 42 vB × halfHourFee`).
+- **Dynamic Proof-of-Forecast OG Share Card (`worker/src/services/ogCardService.ts`, `GET /api/v1/og-card`, `index.html`, `ShareCardModal.tsx`, Telegram `/share`):**
+  - Built zero-dependency `1200×630` institutional SVG card endpoint (`?lang=vi|en&theme=dark|light&format=svg|json`) stamped with live Spot, 6-Pillar Score, Markov 4-State, 90D OU Cone, SHA-256 Merkle Root, and confirmed **Bitcoin Mainnet Block** (`OpenTimestamps`).
+  - Added Open Graph / Twitter Card meta tags to `index.html`, Bitcoin Block stamp + Live OG Card copy/open buttons to `ShareCardModal.tsx`, and upgraded `TelegramAlertModal.tsx` to `@AtorynBot v8.0`.
 
 ---
 

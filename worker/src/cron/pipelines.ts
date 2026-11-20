@@ -20,7 +20,7 @@ import {
   writeD1EdgeCache,
 } from '../core/edgeCache';
 import { DEFAULT_CORS_HEADERS, runInBatches } from '../core/security';
-import type { AlertSubscriberRow, Env, Locale } from '../core/types';
+import type { AlertSubscriberRow, Env, Locale, V3DailyLimitAnchor } from '../core/types';
 import { fetchLiveUsSpotEtfFlows } from '../services/etfFlowsService';
 import { getOrRefreshCointimeUtxo } from '../services/cointimeUtxoService';
 import {
@@ -32,15 +32,21 @@ import { fetchLiveStablecoinLiquidity } from '../services/stablecoinLiquiditySer
 import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from '../services/marketSnapshot';
 import { getUserProfile } from '../telegram/userRepo';
 import {
+  buildDailyLimitAnchor,
+  computeEdgeV3AllocationPlan,
+  evaluateLimitTierTrigger,
   getFeesKeyboard,
   getInlineDashboardKeyboard,
   isValidTelegramSubscriberChatId,
+  renderLimitTierTouchAlert,
   renderLiveBearTrapAlert,
   sendTelegramMessage,
+  V3_LIMIT_ANCHOR_CACHE_KEY,
 } from '../telegram/botService';
 
 const BEAR_TRAP_COOLDOWN_MS = 12 * 3600 * 1000;
 const FEE_SNIPER_D1_COOLDOWN_MS = 24 * 3600 * 1000;
+const LIMIT_TIER_COOLDOWN_MS = 12 * 3600 * 1000;
 
 export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<void> {
   const live = await getLiveMarketSnapshot();
@@ -165,6 +171,75 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       }
     } catch (e) {
       console.error('Fee sniper alert error', e);
+    }
+  }
+
+  // V3 Limit Tier 2 & Tier 3 Execution Touch Sniper (checks live Spot vs daily anchored Tier 2/3 limits)
+  if (live.price > 1000) {
+    try {
+      const todayUtc = new Date().toISOString().slice(0, 10);
+      const cachedAnchor = await readD1EdgeCache<V3DailyLimitAnchor>(
+        env.DB,
+        V3_LIMIT_ANCHOR_CACHE_KEY
+      ).catch(() => null);
+      let activeAnchor = cachedAnchor?.data ?? null;
+
+      // Lazily anchor today's V3 Limit Tier 2/3 targets on first cron tick of the UTC day
+      if (!activeAnchor || activeAnchor.dateUtc !== todayUtc) {
+        const v3Ctx = await computeEdgeV3AllocationPlan(env, live, activeSnap, 500);
+        activeAnchor = buildDailyLimitAnchor(live, v3Ctx);
+        await writeD1EdgeCache(env.DB, V3_LIMIT_ANCHOR_CACHE_KEY, activeAnchor).catch(() => {});
+      }
+
+      const hitTier = evaluateLimitTierTrigger(live.price, activeAnchor);
+      if (hitTier && env.TELEGRAM_BOT_TOKEN) {
+        const cooldownKey =
+          hitTier === 'TIER3_FLOOR' ? 'LIMIT_TIER3:global' : 'LIMIT_TIER2:global';
+        const canFireLimitAlert = await claimD1AlertCooldown(
+          env.DB,
+          cooldownKey,
+          LIMIT_TIER_COOLDOWN_MS,
+          live.price
+        );
+        if (canFireLimitAlert) {
+          const joinedSubs = await env.DB.prepare(
+            `SELECT s.telegram_chat_id, COALESCE(p.lang, 'vi') AS lang, COALESCE(p.monthly_budget, 500) AS monthly_budget
+             FROM alert_subscribers s
+             LEFT JOIN user_profiles p ON p.telegram_chat_id = s.telegram_chat_id
+             LIMIT 250`
+          ).all<{ telegram_chat_id: string; lang?: string; monthly_budget?: number }>();
+
+          const validSubs = (joinedSubs.results || []).filter((s) =>
+            isValidTelegramSubscriberChatId(s.telegram_chat_id)
+          );
+          if (validSubs.length > 0) {
+            const anchorForPush = activeAnchor;
+            ctx.waitUntil(
+              runInBatches(
+                validSubs.map((sub) => async () => {
+                  const lang: Locale = sub.lang === 'en' ? 'en' : 'vi';
+                  const budgetUsd =
+                    Number.isFinite(sub.monthly_budget) && (sub.monthly_budget || 0) > 0
+                      ? Number(sub.monthly_budget)
+                      : 500;
+                  const { text, markup } = renderLimitTierTouchAlert({
+                    hitTier,
+                    live,
+                    snap: activeSnap,
+                    anchor: anchorForPush,
+                    lang,
+                    monthlyBudgetUsd: budgetUsd,
+                  });
+                  await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, sub.telegram_chat_id, text, markup);
+                }),
+                3
+              )
+            );
+          }
+        }
+      }
+    } catch (e) {
+      console.error('Limit Tier 2/3 sniper alert error', e);
     }
   }
 
@@ -531,15 +606,28 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
       'etf_flows_live_v2'
     ).catch(() => null);
 
+    const dailySnap = buildEdgeQuantSnapshot(live, false, {
+      trueMarketMeanUsd: cointime?.trueMarketMeanUtxoUsd,
+      sthRealizedPriceUsd: cointime?.sthRealizedPriceUtxoUsd,
+      realizedPriceUtxoUsd: cointime?.realizedPriceUtxoUsd,
+      m2MomentumYoYPct: fred?.usM2YoYPct ?? null,
+      dxyChangePct: fred?.dxy30dChangePct ?? null,
+      etfNetFlow7dUsdM: cachedEtf?.data?.rolling7dNetFlowMillionsUSD ?? null,
+    });
     const { sma200d, geom200d, sma200w, rsi14, ahr999, mayer, conf, institutional, realizedVolPct } =
-      buildEdgeQuantSnapshot(live, false, {
-        trueMarketMeanUsd: cointime?.trueMarketMeanUtxoUsd,
-        sthRealizedPriceUsd: cointime?.sthRealizedPriceUtxoUsd,
-        realizedPriceUtxoUsd: cointime?.realizedPriceUtxoUsd,
-        m2MomentumYoYPct: fred?.usM2YoYPct ?? null,
-        dxyChangePct: fred?.dxy30dChangePct ?? null,
-        etfNetFlow7dUsdM: cachedEtf?.data?.rolling7dNetFlowMillionsUSD ?? null,
-      });
+      dailySnap;
+
+    // Lock today's canonical V3 Limit Tier 2 & Tier 3 alert anchor at 00:05 UTC
+    try {
+      const dailyV3Ctx = await computeEdgeV3AllocationPlan(env, live, dailySnap, 500);
+      await writeD1EdgeCache(
+        env.DB,
+        V3_LIMIT_ANCHOR_CACHE_KEY,
+        buildDailyLimitAnchor(live, dailyV3Ctx)
+      );
+    } catch {
+      // Non-fatal; 15-min cron will lazily initialize if skipped
+    }
 
     // Priority 1: Seal today's SHA-256 Forecast Ledger immediately (trusted server write path)
     const ledgerDvol = deribitOpt?.dvolIndex ?? realizedVolPct ?? 44.5;

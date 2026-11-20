@@ -31,6 +31,12 @@ import {
   renderStartDashboard,
   renderTelegramStressTest,
 } from './telegramRenderers';
+import {
+  handleColdWalletCommand,
+  renderColdWalletDashboard,
+  renderProofShareCardMessage,
+  renderV3ExecutionPlan,
+} from './telegramExecutionRenderers';
 
 
 export async function handleTelegramWebhook(request: Request, env: Env): Promise<Response> {
@@ -99,6 +105,25 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
       if (data === 'cb:score') {
         const html = await renderScoreAndDca(env, chatId, lang);
         await editTelegramMessage(botToken, chatId, messageId, html, getInlineDashboardKeyboard(lang, 'score'));
+      } else if (data === 'cb:plan') {
+        const html = await renderV3ExecutionPlan(env, chatId, lang);
+        await editTelegramMessage(botToken, chatId, messageId, html, getInlineDashboardKeyboard(lang, 'plan'));
+      } else if (data === 'cb:coldwallet') {
+        const html = await renderColdWalletDashboard(env, chatId, lang);
+        await editTelegramMessage(botToken, chatId, messageId, html, getInlineDashboardKeyboard(lang, 'coldwallet'));
+      } else if (data === 'cb:share') {
+        const { text: shareHtml, ogCardUrl, verifyUrl } = await renderProofShareCardMessage(env, lang);
+        const isVi = lang === 'vi';
+        const shareMarkup = {
+          inline_keyboard: [
+            [
+              { text: isVi ? '🖼️ Mở Thẻ OG Live' : '🖼️ Open Live OG Card', url: ogCardUrl },
+              { text: isVi ? '🔐 Kiểm Chứng /verify' : '🔐 Verify /verify', url: verifyUrl },
+            ],
+            ...getInlineDashboardKeyboard(lang, 'share').inline_keyboard,
+          ],
+        };
+        await editTelegramMessage(botToken, chatId, messageId, shareHtml, shareMarkup);
       } else if (data === 'cb:radar') {
         const live = await getLiveMarketSnapshot();
         const snap = buildEdgeQuantSnapshot(live, false);
@@ -177,6 +202,38 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
     if (text.startsWith('/score')) {
       const scoreHtml = await renderScoreAndDca(env, chatId, lang);
       await sendTelegramMessage(botToken, chatId, scoreHtml, getInlineDashboardKeyboard(lang, 'score'));
+      return new Response('OK', { status: 200 });
+    }
+
+    // Command: /kehoach or /plan (1:1 V3 3-Tier Limit Execution Ladder)
+    if (text.startsWith('/kehoach') || text.startsWith('/plan')) {
+      const planHtml = await renderV3ExecutionPlan(env, chatId, lang);
+      await sendTelegramMessage(botToken, chatId, planHtml, getInlineDashboardKeyboard(lang, 'plan'));
+      return new Response('OK', { status: 200 });
+    }
+
+    // Command: /vilanh or /coldwallet (Zero-Knowledge Watch-Only Cold Wallet & UTXO Fee Estimator)
+    // MUST stay above /vi so '/vilanh' never collides with '/vi' prefix match
+    if (text.startsWith('/vilanh') || text.startsWith('/coldwallet')) {
+      const argsText = text.replace(/^\/(vilanh|coldwallet)(@\w+)?\s*/i, '').trim();
+      const coldHtml = await handleColdWalletCommand(env, chatId, argsText, lang);
+      await sendTelegramMessage(botToken, chatId, coldHtml, getInlineDashboardKeyboard(lang, 'coldwallet'));
+      return new Response('OK', { status: 200 });
+    }
+
+    // Command: /share (Proof-of-Forecast Viral Card + Bitcoin Block Stamp + Dynamic OG SVG)
+    if (text.startsWith('/share')) {
+      const { text: shareHtml, ogCardUrl, verifyUrl } = await renderProofShareCardMessage(env, lang);
+      const shareMarkup = {
+        inline_keyboard: [
+          [
+            { text: isVi ? '🖼️ Mở Thẻ OG Live' : '🖼️ Open Live OG Card', url: ogCardUrl },
+            { text: isVi ? '🔐 Kiểm Chứng /verify' : '🔐 Verify /verify', url: verifyUrl },
+          ],
+          ...getInlineDashboardKeyboard(lang, 'share').inline_keyboard,
+        ],
+      };
+      await sendTelegramMessage(botToken, chatId, shareHtml, shareMarkup);
       return new Response('OK', { status: 200 });
     }
 

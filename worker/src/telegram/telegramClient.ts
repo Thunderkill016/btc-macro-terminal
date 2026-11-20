@@ -15,12 +15,15 @@ export function isValidTelegramSubscriberChatId(chatId: string | undefined | nul
 export type TelegramDashboardView =
   | 'menu'
   | 'score'
+  | 'plan'
   | 'radar'
   | 'exit'
   | 'stress'
   | 'macro'
   | 'fees'
-  | 'portfolio';
+  | 'coldwallet'
+  | 'portfolio'
+  | 'share';
 
 export function getInlineDashboardRows(lang: Locale, activeView?: TelegramDashboardView) {
   const isVi = lang === 'vi';
@@ -34,15 +37,19 @@ export function getInlineDashboardRows(lang: Locale, activeView?: TelegramDashbo
         callback_data: 'cb:score',
       },
       {
+        text: mark('plan', isVi ? '📋 Lệnh 3 Tầng' : '📋 3-Tier Plan'),
+        callback_data: 'cb:plan',
+      },
+      {
         text: mark('radar', isVi ? '🔮 Radar OU' : '🔮 Markov OU'),
         callback_data: 'cb:radar',
       },
+    ],
+    [
       {
         text: mark('exit', isVi ? '🎯 Chốt Lời' : '🎯 Scale-Out'),
         callback_data: 'cb:exit',
       },
-    ],
-    [
       {
         text: mark('stress', isVi ? '🛡️ Stress' : '🛡️ Stress'),
         callback_data: 'cb:stress',
@@ -51,15 +58,25 @@ export function getInlineDashboardRows(lang: Locale, activeView?: TelegramDashbo
         text: mark('macro', isVi ? '🌍 Vĩ Mô' : '🌍 Macro'),
         callback_data: 'cb:macro',
       },
+    ],
+    [
+      {
+        text: mark('coldwallet', isVi ? '🧊 Ví Lạnh' : '🧊 Cold Vault'),
+        callback_data: 'cb:coldwallet',
+      },
       {
         text: mark('fees', isVi ? '⛽ Phí & P2P' : '⛽ Fees & FX'),
         callback_data: 'cb:fees',
       },
-    ],
-    [
       {
         text: mark('portfolio', isVi ? '💼 Ví Spot' : '💼 Wallet'),
         callback_data: 'cb:portfolio',
+      },
+    ],
+    [
+      {
+        text: mark('share', isVi ? '🖼️ Proof Card' : '🖼️ Proof Card'),
+        callback_data: 'cb:share',
       },
       {
         text: mark('menu', isVi ? '🔄 Tổng Quan' : '🔄 Overview'),
@@ -211,18 +228,20 @@ export async function registerTelegramCommands(token: string | undefined): Promi
   if (!token) return false;
   try {
     const commandsVi = [
-      { command: 'start', description: '⚡ Bảng Chỉ Huy Bitcoin Institutional v7.0' },
+      { command: 'start', description: '⚡ Bảng Chỉ Huy Bitcoin Institutional v8.0' },
+      { command: 'kehoach', description: '📋 Kế Hoạch 3 Tầng Limit & Canh Khớp T2/T3' },
       { command: 'score', description: '📊 Điểm Hợp Lưu, Kelly Vol & Sàn 3 Lớp' },
+      { command: 'vilanh', description: '🧊 Ví Lạnh Watch-Only & Phí Gộp UTXO' },
       { command: 'radar', description: '🔮 Radar Markov 4 Pha & Nón OU 90 Ngày' },
       { command: 'stress', description: '🛡️ Stress-Test Sập Giá (VD: /stress -30)' },
       { command: 'exit', description: '🎯 Thang Chốt Lời Lai & Chặn STH 155D' },
       { command: 'macro', description: '🌍 Vĩ Mô FRED M2, Fed & Deribit Options' },
       { command: 'fees', description: '⛽ Canh Phí Rút Ví Lạnh & Spread P2P' },
+      { command: 'share', description: '🖼️ Thẻ Proof-of-Forecast & Block Bitcoin' },
       { command: 'vi', description: '💼 Danh Mục Spot, Sổ Tay & Lãi/Lỗ' },
       { command: 'mua', description: '➕ Ghi Lệnh Mua Spot (/mua <USD> [Giá])' },
       { command: 'von', description: '💰 Cài Ngân Sách DCA Tháng (/von 500)' },
       { command: 'sniper', description: '🎯 Cảnh Báo Phí Rút Ví (/sniper 5)' },
-      { command: 'ketnoi', description: '🔗 Liên Kết Binance Read-Only API' },
       { command: 'ai', description: '🤖 Hỏi AI Copilot (hoặc nhắn trực tiếp)' },
       { command: 'lang', description: '🌐 Đổi Ngôn Ngữ Tiếng Việt / English' },
     ];
@@ -238,7 +257,7 @@ export async function registerTelegramCommands(token: string | undefined): Promi
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           short_description:
-            'BTC Macro Quant Terminal v7.0 — 4-State Markov, 90D OU Cone, Kelly Sizing & Hybrid Scale-Out Copilot.',
+            'BTC Quant Terminal v8.0 — 3-Tier Limit Alerts, Watch-Only Cold Vault (/vilanh), Bitcoin Block Proof & AI Copilot.',
         }),
       }),
       fetch(`https://api.telegram.org/bot${token}/setMyDescription`, {
@@ -246,7 +265,7 @@ export async function registerTelegramCommands(token: string | undefined): Promi
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           description:
-            'Trạm định lượng Bitcoin Spot & Vĩ mô v7.0: Markov 4 pha, Nón xác suất Ornstein-Uhlenbeck 90D, Sàn giá vốn 3 lớp (200W MA / True Market Mean / Realized Price), Stress-Test và Chat AI trực tiếp.',
+            'Trạm định lượng Bitcoin Spot & Vĩ mô v8.0: Kế hoạch 3 tầng Limit & báo chạm T2/T3 tự động, Ví lạnh Watch-Only (/vilanh), Nón OU 90D, Proof-of-Forecast khắc Bitcoin Block và Chat AI trực tiếp.',
         }),
       }),
     ]);

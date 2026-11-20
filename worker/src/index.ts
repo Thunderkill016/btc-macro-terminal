@@ -80,6 +80,10 @@ import {
 } from './services/marketSnapshot';
 import { handleNewsFeedRequest } from './services/newsFeed';
 import {
+  collectOgCardSnapshot,
+  renderOgCardSvg,
+} from './services/ogCardService';
+import {
   getInlineDashboardKeyboard,
   handleTelegramWebhook,
   isValidTelegramSubscriberChatId,
@@ -1077,6 +1081,44 @@ export default {
     }
     if (url.pathname === '/api/v1/candles/history' && request.method === 'GET') {
       return handleHistoricalCandlesEndpoint(url, corsHeaders, ctx);
+    }
+    if (url.pathname === '/api/v1/og-card' && request.method === 'GET') {
+      try {
+        const lang: Locale = url.searchParams.get('lang') === 'en' ? 'en' : 'vi';
+        const theme: 'dark' | 'light' =
+          url.searchParams.get('theme') === 'light' ? 'light' : 'dark';
+        const format = url.searchParams.get('format') === 'json' ? 'json' : 'svg';
+        const snapshot = await collectOgCardSnapshot(env);
+
+        if (format === 'json') {
+          return new Response(JSON.stringify(snapshot), {
+            status: 200,
+            headers: {
+              ...corsHeaders,
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'public, max-age=120, stale-while-revalidate=600',
+            },
+          });
+        }
+
+        const svg = renderOgCardSvg(snapshot, lang, theme);
+        return new Response(svg, {
+          status: 200,
+          headers: {
+            ...corsHeaders,
+            'Content-Type': 'image/svg+xml; charset=utf-8',
+            'Cache-Control': 'public, max-age=120, stale-while-revalidate=600',
+            'X-Bitcoin-Block-Height': snapshot.bitcoinBlockHeight
+              ? String(snapshot.bitcoinBlockHeight)
+              : 'pending',
+          },
+        });
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ error: err?.message || 'Failed to render dynamic OG card' }),
+          { status: 500, headers: corsHeaders }
+        );
+      }
     }
     if (url.pathname === '/api/health') {
       return new Response(JSON.stringify({ status: 'ok', time: Date.now() }), {

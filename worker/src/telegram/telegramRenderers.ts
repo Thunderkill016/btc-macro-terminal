@@ -51,7 +51,7 @@ export async function renderStartDashboard(_env: Env, _chatId: string, lang: Loc
     ].join('\n');
 
     return (
-      `⚡ <b>@AtorynBot • BTC QUANT v7.0</b>\n` +
+      `⚡ <b>@AtorynBot • BTC QUANT v8.0</b>\n` +
       `━━━━━━━━━━━━━━━━━━\n` +
       `• <b>Spot BTC:</b> <code>$${priceUsd}</code> (${sign}${live.priceChange24h.toFixed(2)}% | ~${priceVndMillions}M ₫)\n` +
       `• <b>Hợp Lưu:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> → <b>DCA ${conf.multiplier.toFixed(2)}x</b> (${gateTextVi})\n` +
@@ -76,7 +76,7 @@ export async function renderStartDashboard(_env: Env, _chatId: string, lang: Loc
   ].join('\n');
 
   return (
-    `⚡ <b>@AtorynBot • BTC QUANT v7.0</b>\n` +
+    `⚡ <b>@AtorynBot • BTC QUANT v8.0</b>\n` +
     `━━━━━━━━━━━━━━━━━━\n` +
     `• <b>Spot BTC:</b> <code>$${priceUsd}</code> (${sign}${live.priceChange24h.toFixed(2)}% | ~${priceVndMillions}M VND)\n` +
     `• <b>Confluence:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> → <b>DCA ${conf.multiplier.toFixed(2)}x</b> (${gateTextEn})\n` +

@@ -15,8 +15,10 @@ interface TelegramCommandSpec {
 }
 
 const BOT_COMMANDS: TelegramCommandSpec[] = [
-  { cmd: '/start', labelVi: 'Bảng chỉ huy Markov + OU', labelEn: 'Markov & OU Desk' },
+  { cmd: '/kehoach', labelVi: 'Kế hoạch 3 tầng Limit T1–T3', labelEn: 'V3 3-Tier Limit Plan' },
+  { cmd: '/vilanh', labelVi: 'Ví lạnh Watch-Only & UTXO', labelEn: 'Cold Vault & UTXO Fee' },
   { cmd: '/score', labelVi: 'Kelly Vol & Sàn 3 Lớp', labelEn: 'Kelly & 3-Floor Score' },
+  { cmd: '/share', labelVi: 'Thẻ Proof & Bitcoin Block', labelEn: 'Bitcoin Proof OG Card' },
   { cmd: '/radar', labelVi: 'Radar 4 Pha & Nón OU 90D', labelEn: '4-State Markov & OU' },
   { cmd: '/stress -30', labelVi: 'Stress-Test sập -30%', labelEn: '-30% Tail Stress Test' },
   { cmd: '/exit', labelVi: 'Thang Chốt Lời Lai (STH)', labelEn: 'Hybrid Scale-Out Plan' },
@@ -162,12 +164,12 @@ export const TelegramAlertModal: React.FC = () => {
           </div>
           <div>
             <h3 id="telegram-modal-title" className="text-base font-extrabold text-[var(--text-primary)] tracking-tight">
-              {isVi ? 'Báo Động Định Lượng & Bot @AtorynBot v7.0' : 'Institutional Telegram Bot & Alerts v7.0'}
+              {isVi ? 'Báo Động Thực Thi & Bot @AtorynBot v8.0' : 'Execution Telegram Bot & Alerts v8.0'}
             </h3>
             <span className="text-xs text-[var(--text-muted)] font-medium">
               {isVi
-                ? 'Đồng bộ 1:1 Markov 4 Pha, Nón OU 90D, Kelly & Sàn Giá Vốn 3 Lớp từ Edge Worker'
-                : '1:1 SSOT Sync for 4-State Markov, 90D OU Cone, Kelly & 3-Layer Cost-Basis Floors'}
+                ? 'Cảnh báo chạm Limit Tier 2/3, Ví lạnh /vilanh, Proof Card & đồng bộ 1:1 từ Edge Worker'
+                : 'Limit Tier 2/3 Touch Alerts, Watch-Only Cold Vault (/vilanh), Proof Card & 1:1 Edge SSOT'}
             </span>
           </div>
         </div>
@@ -305,10 +307,12 @@ export const TelegramAlertModal: React.FC = () => {
                   />
                   <div className="text-xs min-w-0">
                     <div className="font-bold text-[var(--text-primary)] leading-snug">
-                      ⚡ {isVi ? 'Tín Hiệu Kelly Vol & DCA Hàng Tuần' : 'Weekly Volatility-Targeted Kelly & DCA'}
+                      ⚡ {isVi ? 'Chạm Limit Tier 2/3 & Tín Hiệu DCA 3 Tầng (15 phút)' : 'Limit Tier 2/3 Touch Sniper & 3-Tier V3 DCA'}
                     </div>
                     <div className="text-[11px] text-[var(--text-muted)] font-normal leading-snug mt-0.5">
-                      {isVi ? 'Nhận khuyến nghị hệ số nhân lệnh và nón OU 90D vào sáng thứ Hai' : 'Institutional Kelly multiplier & 90D OU Cone update'}
+                      {isVi
+                        ? 'Báo ngay khi BTC chạm vùng khớp Limit Tier 2 (Nam châm thanh lý / -4%) hoặc Limit Tier 3 (Sàn On-Chain)'
+                        : 'Instant push when Spot enters Tier 2 (Liquidation Magnet / -4%) or Tier 3 (On-Chain Floor) fill zones'}
                     </div>
                   </div>
                 </label>
@@ -348,7 +352,7 @@ export const TelegramAlertModal: React.FC = () => {
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-[#7C3AED] dark:text-[#A78BFA] font-bold uppercase tracking-wider text-[11px]">
                   <Terminal className="w-3.5 h-3.5" />
-                  <span>{isVi ? 'Bảng Lệnh & Chat AI @AtorynBot v7.0' : '@AtorynBot v7.0 Command & AI Copilot Matrix'}</span>
+                  <span>{isVi ? 'Bảng Lệnh & Chat AI @AtorynBot v8.0' : '@AtorynBot v8.0 Command & AI Copilot Matrix'}</span>
                 </div>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold">
                   {isVi ? 'Chat trực tiếp không cần /ai' : 'Direct NL Chat Enabled'}

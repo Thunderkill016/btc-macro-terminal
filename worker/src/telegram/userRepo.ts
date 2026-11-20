@@ -1,5 +1,11 @@
 
-import type { Env, Locale, SpotTransactionRow, UserProfileRow } from '../core/types';
+import type {
+  Env,
+  Locale,
+  SpotTransactionRow,
+  UserProfileRow,
+  UserWatchWalletRow,
+} from '../core/types';
 
 export async function getUserProfile(env: Env, chatId: string): Promise<UserProfileRow> {
   try {
@@ -163,6 +169,78 @@ export async function clearPortfolio(env: Env, chatId: string): Promise<number> 
     'DELETE FROM spot_portfolio_transactions WHERE telegram_chat_id = ?'
   )
     .bind(chatId)
+    .run();
+  return res.meta.changes || 0;
+}
+
+export const MAX_WATCH_WALLETS_PER_CHAT = 5;
+
+export async function listUserWatchWallets(
+  env: Env,
+  chatId: string
+): Promise<UserWatchWalletRow[]> {
+  try {
+    const res = await env.DB.prepare(
+      'SELECT * FROM user_watch_wallets WHERE telegram_chat_id = ? ORDER BY created_at ASC LIMIT ?'
+    )
+      .bind(chatId, MAX_WATCH_WALLETS_PER_CHAT)
+      .all<UserWatchWalletRow>();
+    return res.results || [];
+  } catch {
+    return [];
+  }
+}
+
+export async function upsertUserWatchWallet(
+  env: Env,
+  chatId: string,
+  address: string,
+  label: string,
+  confirmedSats: number,
+  utxoCount: number
+): Promise<{ saved: boolean; reason?: 'limit_reached' }> {
+  const existing = await listUserWatchWallets(env, chatId);
+  const alreadyExists = existing.some((w) => w.address === address);
+  if (!alreadyExists && existing.length >= MAX_WATCH_WALLETS_PER_CHAT) {
+    return { saved: false, reason: 'limit_reached' };
+  }
+
+  const now = Date.now();
+  const safeLabel = (label || 'Cold Vault').trim().slice(0, 32) || 'Cold Vault';
+  await env.DB.prepare(
+    `INSERT INTO user_watch_wallets
+       (telegram_chat_id, address, label, last_confirmed_sats, last_utxo_count, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(telegram_chat_id, address) DO UPDATE SET
+       label = excluded.label,
+       last_confirmed_sats = excluded.last_confirmed_sats,
+       last_utxo_count = excluded.last_utxo_count,
+       updated_at = excluded.updated_at`
+  )
+    .bind(chatId, address, safeLabel, Math.max(0, Math.round(confirmedSats)), Math.max(0, Math.round(utxoCount)), now, now)
+    .run();
+  return { saved: true };
+}
+
+export async function deleteUserWatchWallet(
+  env: Env,
+  chatId: string,
+  target: string
+): Promise<number> {
+  const cleaned = target.trim();
+  if (!cleaned) return 0;
+  if (cleaned.toLowerCase() === 'all' || cleaned.toLowerCase() === 'tatca') {
+    const res = await env.DB.prepare(
+      'DELETE FROM user_watch_wallets WHERE telegram_chat_id = ?'
+    )
+      .bind(chatId)
+      .run();
+    return res.meta.changes || 0;
+  }
+  const res = await env.DB.prepare(
+    'DELETE FROM user_watch_wallets WHERE telegram_chat_id = ? AND (address = ? OR lower(label) = lower(?))'
+  )
+    .bind(chatId, cleaned, cleaned)
     .run();
   return res.meta.changes || 0;
 }

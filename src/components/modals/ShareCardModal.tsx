@@ -1,13 +1,31 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { toPng } from 'html-to-image';
 import { useTerminalStore } from '../../store/useTerminalStore';
+import { EDGE_WORKER_BASE } from '../../infrastructure/api/edgeQuantClient';
 import {
   formatUSD,
   formatPercent,
   formatSats,
 } from '../../lib/formatters';
 import { t } from '../../lib/i18n';
-import { X, Download, Share2, Sparkles, Check, Copy, Zap } from 'lucide-react';
+import {
+  X,
+  Download,
+  Share2,
+  Sparkles,
+  Check,
+  Copy,
+  Zap,
+  ShieldCheck,
+  ExternalLink,
+} from 'lucide-react';
+
+interface LiveProofStamp {
+  bitcoinBlockHeight: number | null;
+  otsStatus: string | null;
+  ledgerCount: number;
+  merkleRoot: string | null;
+}
 
 export const ShareCardModal: React.FC = () => {
   const isOpen = useTerminalStore((s) => s.shareCardModalOpen);
@@ -22,6 +40,22 @@ export const ShareCardModal: React.FC = () => {
   const cardRef = useRef<HTMLDivElement>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedOg, setCopiedOg] = useState(false);
+  const [proofStamp, setProofStamp] = useState<LiveProofStamp | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    void fetch(`${EDGE_WORKER_BASE}/api/v1/og-card?format=json`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: LiveProofStamp | null) => {
+        if (!cancelled && data) setProofStamp(data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   React.useEffect(() => {
     if (!isOpen) return;
@@ -61,10 +95,18 @@ export const ShareCardModal: React.FC = () => {
     }
   };
 
+  const ogCardUrl = `${EDGE_WORKER_BASE}/api/v1/og-card?lang=${locale}&theme=dark`;
+
   const handleCopyLink = () => {
     navigator.clipboard.writeText(window.location.href);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleCopyOgCard = () => {
+    navigator.clipboard.writeText(ogCardUrl);
+    setCopiedOg(true);
+    setTimeout(() => setCopiedOg(false), 2000);
   };
 
   return (
@@ -227,22 +269,62 @@ export const ShareCardModal: React.FC = () => {
             </div>
           </div>
 
+          {/* Bitcoin Block OpenTimestamps Proof Stamp */}
+          <div className="mt-3 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2 relative z-10 text-[10px]">
+            <div className="flex items-center gap-1.5 text-emerald-800 font-bold">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span>
+                {proofStamp?.otsStatus === 'BITCOIN_BLOCK_CONFIRMED' && proofStamp.bitcoinBlockHeight
+                  ? locale === 'vi'
+                    ? `ĐÃ KHẮC BITCOIN BLOCK #${proofStamp.bitcoinBlockHeight.toLocaleString('en-US')} (OpenTimestamps)`
+                    : `BITCOIN BLOCK #${proofStamp.bitcoinBlockHeight.toLocaleString('en-US')} CONFIRMED (OTS)`
+                  : locale === 'vi'
+                    ? 'SỔ DỰ BÁO SHA-256 & OPENTIMESTAMPS (/verify)'
+                    : 'SHA-256 FORECAST LEDGER & OPENTIMESTAMPS (/verify)'}
+              </span>
+            </div>
+            <span className="text-emerald-700 font-mono font-semibold shrink-0">
+              {proofStamp?.merkleRoot
+                ? `Merkle ${proofStamp.merkleRoot.slice(0, 10)}…`
+                : 'WebCrypto SSOT'}
+            </span>
+          </div>
+
           {/* Footer Watermark */}
-          <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-between text-[10px] text-gray-400 relative z-10 font-sans">
+          <div className="mt-3 pt-3 border-t border-gray-100 flex items-center justify-between text-[10px] text-gray-400 relative z-10 font-sans">
             <span>{locale === 'vi' ? 'Thiết kế cho Nhà Tích Sản Bitcoin Thế Hệ' : 'Built for Sovereign Bitcoin Wealth Accumulators'}</span>
-            <span>{locale === 'vi' ? 'Mô Hình Toán Học Đã Kiểm Chứng' : 'Verified Mathematical Model'}</span>
+            <span>@AtorynBot • /verify</span>
           </div>
         </div>
 
         {/* Modal Buttons */}
-        <div className="flex items-center justify-end gap-3 mt-5 font-sans text-xs">
+        <div className="flex flex-wrap items-center justify-end gap-2.5 mt-5 font-sans text-xs">
+          <a
+            href={ogCardUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="px-3.5 py-2.5 min-h-[40px] rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5 transition-colors font-semibold focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:outline-none"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>{locale === 'vi' ? 'OG Card Live' : 'Live OG Card'}</span>
+          </a>
+
+          <button
+            type="button"
+            onClick={handleCopyOgCard}
+            className="px-3.5 py-2.5 min-h-[40px] rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] text-[var(--text-primary)] flex items-center gap-1.5 transition-colors font-semibold focus-visible:ring-2 focus-visible:ring-[#7C3AED] focus-visible:outline-none"
+          >
+            {copiedOg ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copiedOg ? (locale === 'vi' ? 'Đã copy OG!' : 'OG Copied!') : (locale === 'vi' ? 'Copy Link OG' : 'Copy OG URL')}</span>
+          </button>
+
           <button
             type="button"
             onClick={handleCopyLink}
-            className="px-4 py-2.5 min-h-[40px] rounded-xl bg-[#F4F6F9] hover:bg-gray-200 border border-[#EEF0F5] text-gray-700 flex items-center gap-2 transition-colors font-semibold focus-visible:ring-2 focus-visible:ring-[#7C3AED] focus-visible:outline-none"
+            className="px-3.5 py-2.5 min-h-[40px] rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] text-[var(--text-primary)] flex items-center gap-1.5 transition-colors font-semibold focus-visible:ring-2 focus-visible:ring-[#7C3AED] focus-visible:outline-none"
           >
-            {copied ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
-            <span>{copied ? (locale === 'vi' ? 'Đã sao chép link!' : 'Link Copied!') : (locale === 'vi' ? 'Sao Chép Link' : 'Copy Terminal Link')}</span>
+            {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copied ? (locale === 'vi' ? 'Đã sao chép!' : 'Copied!') : (locale === 'vi' ? 'Copy Link Web' : 'Copy Web Link')}</span>
           </button>
 
           <button
@@ -252,7 +334,7 @@ export const ShareCardModal: React.FC = () => {
             className="px-5 py-2.5 min-h-[40px] rounded-xl bg-[#7C3AED] hover:bg-purple-700 text-white font-bold flex items-center gap-2 shadow-lg shadow-purple-500/20 transition-all focus-visible:ring-2 focus-visible:ring-[#7C3AED] focus-visible:outline-none disabled:opacity-50"
           >
             <Download className="w-4 h-4" />
-            <span>{isExporting ? (locale === 'vi' ? 'Đang tạo PNG...' : 'Generating PNG...') : (locale === 'vi' ? 'Tải Ảnh Xuất Bản (PNG)' : 'Download Image (PNG)')}</span>
+            <span>{isExporting ? (locale === 'vi' ? 'Đang tạo PNG...' : 'Generating PNG...') : (locale === 'vi' ? 'Tải Ảnh PNG' : 'Download PNG')}</span>
           </button>
         </div>
       </div>

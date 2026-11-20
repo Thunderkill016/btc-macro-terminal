@@ -80,6 +80,32 @@ export interface SpotTransactionRow {
   created_at: number;
 }
 
+export interface UserWatchWalletRow {
+  id: number;
+  telegram_chat_id: string;
+  address: string;
+  label: string;
+  last_confirmed_sats: number;
+  last_utxo_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface V3DailyLimitAnchor {
+  dateUtc: string;
+  openSpotUsd: number;
+  tier2LimitUsd: number;
+  tier3LimitUsd: number;
+  tier2Weight: number;
+  tier3Weight: number;
+  tier2Rationale: string;
+  tier3Rationale: string;
+  valuationMultiplier: number;
+  headwindIndex: number;
+  longMagnetUsd: number | null;
+  anchoredAtUtc: string;
+}
+
 export type ConfluenceResult = WorkerConfluenceResult;
 
 export interface LiveMarketSnapshot {
