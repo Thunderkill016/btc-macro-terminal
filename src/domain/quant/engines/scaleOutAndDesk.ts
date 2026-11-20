@@ -1,5 +1,5 @@
 import { clamp } from './valuationAndVol';
-import type { ScaleOutTranche } from './masterCycleEngine';
+import type { ScaleOutTranche } from './masterCycleTypes';
 
 export interface MarketSnapshot {
   spotPrice: number;

@@ -1,9 +1,21 @@
-# BTC Macro Terminal — Institutional Quant Integration Status (`v4.4.0 Plain-Language Metric Glossary & 1-Tap KPI Explainers`)
+# BTC Macro Terminal — Institutional Quant Integration Status (`v4.5.0 Frontend Modular Architecture Refactor`)
 
 ## Architecture
 - **Frontend:** React + TypeScript + Vite + Tailwind CSS + Zustand + TradingView Lightweight Charts + Dedicated Web Worker (`src/workers/quantWorker.ts`), deployed via Cloudflare Workers Static Assets at `https://btc.thunderkill016.workers.dev`
 - **Backend Edge BFF:** Modular Cloudflare Worker (`worker/src/index.ts`, `worker/src/services/*` — `19` modular domain services) + Cloudflare D1 (`btc-macro-db`, `15` tables) + Cloudflare Workers AI, deployed at `https://btc-macro-edge-worker.thunderkill016.workers.dev`
 - **Telegram Bot:** `@AtorynBot` Institutional v7.1 (Zero-Knowledge hardened, single-query SQL `JOIN`, all-regime alerts including `Score < 30` overheat & Capitulation Gate transitions)
+
+---
+
+## v4.5.0 Release — Frontend Monolith Modularization (`quantAiAgent`, `masterCycleEngine`, `InteractiveCycleChart`)
+
+- **Modularized AI Quant Agent (`src/infrastructure/ai/quantAiAgent.ts`: `1,603` → `465` LOC):**
+  - Split cleanly into acyclic modules: `aiTypesAndSession.ts` (`151` LOC), `aiTelemetryBuilder.ts` (`320` LOC), `aiToolExecutor.ts` (`704` LOC), and `quantAiAgent.ts` (`465` LOC ReAct/SSE orchestrator + WebMCP + 100% backward-compatible barrel).
+- **Modularized Master Cycle Engine (`src/domain/quant/engines/masterCycleEngine.ts`: `1,377` → `304` LOC):**
+  - Split cleanly into `masterCycleTypes.ts` (`304` LOC), `cyclePillarCalculators.ts` (`489` LOC), `cycleSignalsAndScaleOut.ts` (`320` LOC), and `masterCycleEngine.ts` (`304` LOC `computeQuantMetrics` + backward-compatible barrel), eliminating type-level circular reference from `scaleOutAndDesk.ts`.
+- **Modularized Interactive Cycle Chart (`src/features/market/InteractiveCycleChart.tsx`: `1,476` → `557` LOC):**
+  - Extracted pure chart series factory & datasets under `src/features/market/chart/`: `cycleChartTypes.ts` (`63` LOC), `cycleChartSeriesFactory.ts` (`337` LOC), `cycleChartDataBuilder.ts` (`572` LOC), and `useOscillatorSubChart.ts` (`253` LOC two-way synced sub-pane hook), strictly preserving the `P0-06` O(1) 1Hz live-tick `.update()` invariant and fixing Candle-mode crosshair HUD synchronization.
+- **Verification:** `0` TypeScript errors, `19/19` Vitest suites (`141/141` tests) PASS, `0` Vite/Rollup circular chunk warnings, and `dist/assets/index-*.js` entry bundle remains `116.9 kB` gzip (`<= 140 kB` CI budget).
 
 ---
 
