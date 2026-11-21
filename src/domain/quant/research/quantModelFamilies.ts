@@ -540,9 +540,20 @@ export function evaluateQuantModelRegistry(candles: CandlestickData[]): QuantMod
           for (let b = 0; b < 3; b++) {
             rowSum += transCounts[oldA][perm[b]];
           }
+          // Dirichlet prior smoothing (alpha=0.25) prevents absorbing-state collapse to exact 0% probabilities
+          const smoothAlpha = 0.25;
           for (let b = 0; b < 3; b++) {
-            nextTrans[a][b] = transCounts[oldA][perm[b]] / Math.max(1e-9, rowSum);
+            const rawProb =
+              (transCounts[oldA][perm[b]] + smoothAlpha) /
+              Math.max(1e-9, rowSum + 3 * smoothAlpha);
+            nextTrans[a][b] = Math.max(0.015, rawProb);
           }
+          const transNorm = nextTrans[a][0] + nextTrans[a][1] + nextTrans[a][2];
+          nextTrans[a] = [
+            nextTrans[a][0] / transNorm,
+            nextTrans[a][1] / transNorm,
+            nextTrans[a][2] / transNorm,
+          ];
         }
         trans = nextTrans;
         const piSum = nextPi[0] + nextPi[1] + nextPi[2] || 1;
@@ -562,10 +573,10 @@ export function evaluateQuantModelRegistry(candles: CandlestickData[]): QuantMod
       for (let s = 0; s < 3; s++) {
         let pred = 0;
         for (let prev = 0; prev < 3; prev++) pred += alphaState[prev] * trans[prev][s];
-        const zD = (o.drift - means[s][0]) / Math.max(1e-4, stateSdD[s]);
-        const zV = (o.vol - means[s][1]) / Math.max(1e-3, stateSdV[s]);
+        const zD = Math.max(-3.2, Math.min(3.2, (o.drift - means[s][0]) / Math.max(1e-4, stateSdD[s])));
+        const zV = Math.max(-3.2, Math.min(3.2, (o.vol - means[s][1]) / Math.max(1e-3, stateSdV[s])));
         const emit = Math.exp(-0.5 * (zD * zD + zV * zV)) / (stateSdD[s] * stateSdV[s]);
-        next[s] = pred * Math.max(1e-12, emit);
+        next[s] = pred * Math.max(1e-6, emit);
       }
       const norm = next[0] + next[1] + next[2] || 1;
       alphaState = [next[0] / norm, next[1] / norm, next[2] / norm];

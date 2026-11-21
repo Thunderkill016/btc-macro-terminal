@@ -37,34 +37,43 @@ CREATE TABLE IF NOT EXISTS macro_shock_events (
 CREATE INDEX IF NOT EXISTS idx_shock_events_timestamp ON macro_shock_events(timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_shock_events_bear_trap ON macro_shock_events(is_bear_trap, timestamp DESC);
 
--- 3. Telegram Alert Subscribers & Whitelist Registry
+-- 3. Telegram Alert Subscribers & Whitelist Registry (v9.0 Per-Channel Controls)
 CREATE TABLE IF NOT EXISTS alert_subscribers (
   telegram_chat_id TEXT PRIMARY KEY,
   min_confluence_score INTEGER NOT NULL DEFAULT 75, -- Triggers when score >= 75
   max_mempool_fee INTEGER NOT NULL DEFAULT 10,       -- Triggers when mempool <= 10 sat/vB
   exchange_uid TEXT,                                -- Optional affiliate UID
+  alert_limit_tier INTEGER NOT NULL DEFAULT 1,      -- ON by default: Limit Tier 2 / Tier 3 touch
+  alert_bear_trap INTEGER NOT NULL DEFAULT 1,       -- ON by default: Bear-Trap negative funding flush
+  alert_daily_briefing INTEGER NOT NULL DEFAULT 0,  -- OFF by default: Daily morning briefing
+  alert_fee_sniper INTEGER NOT NULL DEFAULT 0,      -- OFF by default: Low mempool fee sniper
+  alert_cycle_exit INTEGER NOT NULL DEFAULT 0,      -- OFF by default: Overheat / Capitulation gate exit
+  last_fee_above_threshold INTEGER NOT NULL DEFAULT 1, -- Hysteresis edge-trigger state
   created_at INTEGER NOT NULL                       -- Epoch ms
 );
 
 CREATE INDEX IF NOT EXISTS idx_subscribers_fee ON alert_subscribers(max_mempool_fee);
 CREATE INDEX IF NOT EXISTS idx_subscribers_score ON alert_subscribers(min_confluence_score);
 
--- 4. Telegram User Profiles & Language Settings
+-- 4. Telegram User Profiles & Mode Settings
 CREATE TABLE IF NOT EXISTS user_profiles (
   telegram_chat_id TEXT PRIMARY KEY,
   lang TEXT NOT NULL DEFAULT 'vi',                  -- 'vi' or 'en'
+  mode TEXT NOT NULL DEFAULT 'simple',              -- 'simple' or 'pro' (1:1 with Web)
+  dca_frequency TEXT NOT NULL DEFAULT 'monthly',    -- 'daily' | 'weekly' | 'monthly'
   monthly_budget REAL NOT NULL DEFAULT 500,         -- Monthly DCA budget in USD
   min_confluence_score INTEGER NOT NULL DEFAULT 75, -- Alert threshold
   max_mempool_fee INTEGER NOT NULL DEFAULT 10,       -- Fee alert threshold in sat/vB
-  binance_api_key TEXT DEFAULT '',                  -- Read-only API key
-  binance_api_secret TEXT DEFAULT '',               -- API secret
+  binance_api_key TEXT DEFAULT '',                  -- Deprecated/scrubbed (zero-knowledge web only)
+  binance_api_secret TEXT DEFAULT '',               -- Deprecated/scrubbed
   updated_at INTEGER NOT NULL                       -- Epoch ms
 );
 
--- 5. Spot Portfolio Ledger Transactions
+-- 5. Spot Portfolio Ledger Transactions (BUY / SELL WAC Ledger)
 CREATE TABLE IF NOT EXISTS spot_portfolio_transactions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   telegram_chat_id TEXT NOT NULL,
+  side TEXT NOT NULL DEFAULT 'BUY',                 -- 'BUY' or 'SELL'
   usd_amount REAL NOT NULL,
   btc_price REAL NOT NULL,
   btc_amount REAL NOT NULL,

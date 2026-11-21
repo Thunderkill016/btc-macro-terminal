@@ -93,7 +93,7 @@ export const SelfCustodySwapModal: React.FC = () => {
   if (!isOpen) return null;
 
   const isVi = locale === 'vi';
-  const feeSat = quantMempoolFees?.halfHourFee || mempool?.halfHourFee || 5;
+  const feeSat = mempool?.halfHourFee ?? quantMempoolFees?.halfHourFee ?? 5;
   const feePlain = describeMempoolPlain(feeSat, livePrice, isVi);
   const completedCount = checkedIds.length;
   const progressPct = Math.round((completedCount / CUSTODY_STEPS.length) * 100);

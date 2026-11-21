@@ -1,14 +1,15 @@
 import React, { useState } from 'react';
 import { useTerminalStore } from '../../store/useTerminalStore';
+import { useLiveV3Allocation } from '../../lib/useLiveV3Allocation';
 import { t } from '../../lib/i18n';
 import { ShieldAlert, CheckCircle2, X } from 'lucide-react';
 
 export const BearTrapBanner: React.FC = () => {
   const [dismissed, setDismissed] = useState(false);
   const confluence = useTerminalStore((s) => s.confluenceResult);
-  const quantMaster = useTerminalStore((s) => s.quantMaster);
   const locale = useTerminalStore((s) => s.locale);
   const experienceMode = useTerminalStore((s) => s.experienceMode);
+  const { v3Allocation } = useLiveV3Allocation();
   const isPro = experienceMode === 'pro';
   const alert = confluence.bearTrapAlert;
 
@@ -19,7 +20,7 @@ export const BearTrapBanner: React.FC = () => {
   const headline = isVi ? alert.headlineVi : alert.headlineEn;
   const description = isVi ? alert.descriptionVi : alert.descriptionEn;
   const factors = isVi ? alert.triggerFactorsVi : alert.triggerFactorsEn;
-  const multiplierText = quantMaster?.multiplierLabel ?? '2.0X';
+  const multiplierText = `${v3Allocation.valuationMultiplier.toFixed(2)}X`;
 
   return (
     <div className="w-full bg-purple-50 dark:bg-purple-950/55 border-b border-purple-200 dark:border-purple-800/70 py-2.5 shadow-sm relative z-20 text-xs font-sans">

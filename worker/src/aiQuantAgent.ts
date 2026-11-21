@@ -1002,7 +1002,8 @@ export async function handleAiChatRequest(
 function buildTelegramDeterministicQuantReply(
   question: string,
   locale: 'vi' | 'en',
-  telemetry: Record<string, unknown>
+  telemetry: Record<string, unknown>,
+  mode: 'simple' | 'pro' = 'simple'
 ): string {
   const spot = Number(telemetry.spotPrice) || 75925;
   const score = Number(telemetry.confluenceScore) || 71;
@@ -1022,20 +1023,54 @@ function buildTelegramDeterministicQuantReply(
   const kelly = Number(iq.kellyMultiplier) || 1.35;
   const payoff = Number(iq.payoffRatio) || 1.65;
 
+  if (mode === 'simple') {
+    const verdictVi =
+      score >= 75
+        ? 'Vùng giá rất hấp dẫn để mua gom từng phần kỷ luật.'
+        : score >= 50
+          ? 'Vùng giá hợp lý để tích sản đều kỳ.'
+          : score >= 30
+            ? 'Thị trường không còn rẻ, nên chậm lại và giữ tiền mặt.'
+            : 'Vùng quá nóng, ưu tiên chốt lời từng phần thay vì mua thêm.';
+    const verdictEn =
+      score >= 75
+        ? 'Strong value zone — accumulate patiently in tranches.'
+        : score >= 50
+          ? 'Balanced zone — keep steady DCA sizing.'
+          : score >= 30
+            ? 'Warming up — slow down buys and hold cash.'
+            : 'Overheated zone — focus on scaling out instead of buying.';
+
+    if (locale === 'vi') {
+      return (
+        `**Atoryn AI (Chế độ Dễ hiểu)** — câu hỏi: "${question.slice(0, 75)}"\n` +
+        `- **Kết luận nhanh:** BTC quanh **$${Math.round(spot).toLocaleString()}** (${score.toFixed(0)}/100 điểm). ${verdictVi}\n` +
+        `- **Mốc an toàn dài hạn:** Trung bình 200 tuần ở **$${Math.round(sma200w).toLocaleString()}**, giá vốn toàn mạng (Realized Price) quanh **$${Math.round(realized).toLocaleString()}**.\n` +
+        `- **Hành động gợi ý:** Chia 3 bước mua theo \`/kehoach\` (hệ số ~**${kelly.toFixed(2)}x**). Phí rút ví lạnh hiện ${fee <= 10 ? 'rẻ' : 'bình thường'} (**${fee} sat/vB**).`
+      );
+    }
+    return (
+      `**Atoryn AI (Simple Mode)** — question: "${question.slice(0, 75)}"\n` +
+      `- **Quick take:** BTC sits near **$${Math.round(spot).toLocaleString()}** (Score **${score.toFixed(0)}/100**). ${verdictEn}\n` +
+      `- **Key safety floors:** 200-week average at **$${Math.round(sma200w).toLocaleString()}** and network Realized Price near **$${Math.round(realized).toLocaleString()}**.\n` +
+      `- **Next step:** Split entries across 3 limits in \`/kehoach\` (~**${kelly.toFixed(2)}x** sizing). Cold-wallet fee is **${fee} sat/vB**.`
+    );
+  }
+
   if (locale === 'vi') {
     return (
-      `📌 Chế độ Edge SSOT Offline (câu hỏi: "${question.slice(0, 80)}"):\n` +
-      `• Chế độ Markov & Định giá: ${markovVi} (${markovProb.toFixed(1)}%) | Spot $${spot.toLocaleString()} | Hợp lưu ${score}/100 | Mod-AHR999 ${modAhr.toFixed(2)}\n` +
-      `• Sàn 3 Lớp & Nón OU 90D (μ* $${muStar.toLocaleString()}): 200W MA $${sma200w.toLocaleString()} • TMM $${tmm.toLocaleString()} • RP $${realized.toLocaleString()} | P10 $${p10.toLocaleString()} – P50 $${p50.toLocaleString()} – P90 $${p90.toLocaleString()}\n` +
-      `• Hành động Volatility-Targeted Kelly: Payoff ${payoff.toFixed(2)}x → Hệ số gom ${kelly.toFixed(2)}x | Phí Mempool ${fee} sat/vB.`
+      `**Atoryn AI (Edge SSOT • Chuyên sâu)** — "${question.slice(0, 75)}"\n` +
+      `- **Markov & Định giá:** ${markovVi} (${markovProb.toFixed(1)}%) | Spot **$${Math.round(spot).toLocaleString()}** | Hợp lưu **${score.toFixed(1)}/100** | Mod-AHR999 \`${modAhr.toFixed(2)}\`\n` +
+      `- **Sàn 3 Lớp & Nón OU 90D (μ* $${Math.round(muStar).toLocaleString()}):** 200W MA \`$${Math.round(sma200w).toLocaleString()}\` • TMM \`$${Math.round(tmm).toLocaleString()}\` • RP \`$${Math.round(realized).toLocaleString()}\` | P10 \`$${Math.round(p10).toLocaleString()}\` – P50 \`$${Math.round(p50).toLocaleString()}\` – P90 \`$${Math.round(p90).toLocaleString()}\`\n` +
+      `- **Volatility-Targeted Kelly:** Payoff \`${payoff.toFixed(2)}x\` → Sizing \`${kelly.toFixed(2)}x\` | Phí Mempool \`${fee} sat/vB\`.`
     );
   }
 
   return (
-    `📌 Edge SSOT Offline Synthesis (query: "${question.slice(0, 80)}"):\n` +
-    `• Markov Regime & Valuation: ${markovEn} (${markovProb.toFixed(1)}%) | Spot $${spot.toLocaleString()} | Confluence ${score}/100 | Mod-AHR999 ${modAhr.toFixed(2)}\n` +
-    `• 3-Layer Floors & 90D OU Cone (μ* $${muStar.toLocaleString()}): 200W MA $${sma200w.toLocaleString()} • TMM $${tmm.toLocaleString()} • RP $${realized.toLocaleString()} | P10 $${p10.toLocaleString()} – P50 $${p50.toLocaleString()} – P90 $${p90.toLocaleString()}\n` +
-    `• Volatility-Targeted Kelly Action: Payoff ${payoff.toFixed(2)}x → Recommended DCA ${kelly.toFixed(2)}x | Mempool ${fee} sat/vB.`
+    `**Atoryn AI (Edge SSOT • Pro Mode)** — "${question.slice(0, 75)}"\n` +
+    `- **Markov & Valuation:** ${markovEn} (${markovProb.toFixed(1)}%) | Spot **$${Math.round(spot).toLocaleString()}** | Confluence **${score.toFixed(1)}/100** | Mod-AHR999 \`${modAhr.toFixed(2)}\`\n` +
+    `- **3-Layer Floors & 90D OU Cone (μ* $${Math.round(muStar).toLocaleString()}):** 200W MA \`$${Math.round(sma200w).toLocaleString()}\` • TMM \`$${Math.round(tmm).toLocaleString()}\` • RP \`$${Math.round(realized).toLocaleString()}\` | P10 \`$${Math.round(p10).toLocaleString()}\` – P50 \`$${Math.round(p50).toLocaleString()}\` – P90 \`$${Math.round(p90).toLocaleString()}\`\n` +
+    `- **Volatility-Targeted Kelly:** Payoff \`${payoff.toFixed(2)}x\` → Sizing \`${kelly.toFixed(2)}x\` | Mempool \`${fee} sat/vB\`.`
   );
 }
 
@@ -1046,19 +1081,24 @@ export async function runTelegramQuantAiQuestion(
   aiBinding: WorkersAiBinding | undefined,
   question: string,
   locale: 'vi' | 'en',
-  telemetry: Record<string, unknown>
+  telemetry: Record<string, unknown>,
+  mode: 'simple' | 'pro' = 'simple'
 ): Promise<{ text: string; model: string }> {
   if (!aiBinding) {
     return {
-      text: buildTelegramDeterministicQuantReply(question, locale, telemetry),
+      text: buildTelegramDeterministicQuantReply(question, locale, telemetry, mode),
       model: 'ssot-offline-engine',
     };
   }
 
   const sysPrompt =
-    locale === 'vi'
-      ? `Bạn là trợ lý định lượng quỹ Bitcoin Institutional trên Telegram (@AtorynBot). Chỉ dùng số liệu thực trong TELEMETRY dưới đây (bao gồm 4-State Markov Regime, Nón Ornstein-Uhlenbeck 90D μ*/P10/P50/P90, Sàn Giá Vốn 3 Lớp 200W MA/TMM/Realized Price, và Volatility-Targeted Kelly Multiplier). Trả lời súc tích (< 1100 ký tự), đúng 3 gạch đầu dòng rõ ràng bằng plain text + con số USD/VND chính xác.\nTELEMETRY=${JSON.stringify(telemetry)}`
-      : `You are the Institutional Telegram Bitcoin Quant Copilot (@AtorynBot). Cite only exact metrics from TELEMETRY below (4-State Markov Regime, 90D OU Cone μ*/P10/P50/P90, 3-Layer Cost-Basis Floors 200W MA/TMM/Realized Price, and Volatility-Targeted Kelly Multiplier). Be crisp (< 1100 chars), 3 structured bullets in plain text with exact numbers.\nTELEMETRY=${JSON.stringify(telemetry)}`;
+    mode === 'simple'
+      ? locale === 'vi'
+        ? `Bạn là trợ lý Bitcoin thân thiện @AtorynBot ở chế độ Dễ hiểu cho nhà đầu tư cá nhân. Chỉ dùng số liệu thực trong TELEMETRY. Giải thích dễ hiểu, không dùng biệt ngữ học thuật khó hiểu (tránh nói Markov, Ornstein-Uhlenbeck, Kelly trừ khi người dùng hỏi). Trả lời súc tích (< 950 ký tự) gồm 3 gạch đầu dòng ngắn: 1) Nhận định giá & vùng an toàn hiện tại, 2) Rủi ro ngắn hạn cần chú ý, 3) Bước hành động chia vốn cụ thể.\nTELEMETRY=${JSON.stringify(telemetry)}`
+        : `You are @AtorynBot, a clear, plain-English Bitcoin accumulation assistant in Simple Mode. Cite only exact numbers from TELEMETRY. Avoid academic quant jargon unless asked. Keep reply crisp (< 950 chars) with 3 bullets: 1) Current value verdict & safety floors, 2) Key near-term risk, 3) Practical split-buy next step.\nTELEMETRY=${JSON.stringify(telemetry)}`
+      : locale === 'vi'
+        ? `Bạn là trợ lý định lượng Bitcoin chuẩn tổ chức (@AtorynBot) ở chế độ Chuyên sâu. Chỉ dùng số liệu thực trong TELEMETRY (4-State Markov Regime, Nón OU 90D μ*/P10/P50/P90, Sàn Giá Vốn 3 Lớp 200W MA/TMM/Realized Price, Volatility-Targeted Kelly). Trả lời súc tích (< 1100 ký tự), đúng 3 gạch đầu dòng Markdown gọn với con số chính xác.\nTELEMETRY=${JSON.stringify(telemetry)}`
+        : `You are the Institutional Telegram Bitcoin Quant Copilot (@AtorynBot) in Pro Mode. Cite only exact metrics from TELEMETRY (4-State Markov Regime, 90D OU Cone μ*/P10/P50/P90, 3-Layer Floors 200W MA/TMM/Realized Price, Volatility-Targeted Kelly). Crisp (< 1100 chars), 3 clean Markdown bullets with exact figures.\nTELEMETRY=${JSON.stringify(telemetry)}`;
 
   for (const model of WORKERS_AI_MODEL_TIERS.fast) {
     try {
@@ -1083,7 +1123,7 @@ export async function runTelegramQuantAiQuestion(
   }
 
   return {
-    text: buildTelegramDeterministicQuantReply(question, locale, telemetry),
+    text: buildTelegramDeterministicQuantReply(question, locale, telemetry, mode),
     model: 'ssot-offline-fallback',
   };
 }

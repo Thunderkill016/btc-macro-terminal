@@ -563,8 +563,26 @@ export function runStatisticalLabExperiment(
       durbin_watson: Number(dw.toFixed(3)),
     },
     scatter,
-    assumptionsVi: [`Sai số chuẩn Newey-West HAC (trễ=${nwLags}) kháng phương sai thay đổi & tự tương quan phần dư.`, `Durbin-Watson = ${dw.toFixed(2)} (gần 2.0 cho thấy ít tự tương quan bậc 1).`],
-    assumptionsEn: [`Newey-West HAC robust standard errors (lags=${nwLags}) correct for heteroskedasticity and overlapping return autocorrelation.`, `Durbin-Watson = ${dw.toFixed(2)}.`],
+    assumptionsVi: [
+      `Sai số chuẩn Newey-West HAC (trễ=${nwLags}) kháng phương sai thay đổi & tự tương quan phần dư.`,
+      `Durbin-Watson = ${dw.toFixed(2)} (${
+        dw < 1.5
+          ? 'có tự tương quan dương bậc 1 — đã hiệu chỉnh bằng sai số chuẩn Newey-West HAC'
+          : dw > 2.5
+            ? 'có tự tương quan âm bậc 1 — đã hiệu chỉnh bằng sai số chuẩn Newey-West HAC'
+            : 'nằm quanh 2.0 cho thấy ít tự tương quan bậc 1'
+      }).`,
+    ],
+    assumptionsEn: [
+      `Newey-West HAC robust standard errors (lags=${nwLags}) correct for heteroskedasticity and overlapping return autocorrelation.`,
+      `Durbin-Watson = ${dw.toFixed(2)} (${
+        dw < 1.5
+          ? 'positive first-order residual autocorrelation detected — mitigated via Newey-West HAC'
+          : dw > 2.5
+            ? 'negative first-order residual autocorrelation detected — mitigated via Newey-West HAC'
+            : 'near 2.0, consistent with minimal first-order autocorrelation'
+      }).`,
+    ],
   };
 }
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { toPng } from 'html-to-image';
 import { useTerminalStore } from '../../store/useTerminalStore';
+import { useLiveV3Allocation } from '../../lib/useLiveV3Allocation';
 import { EDGE_WORKER_BASE } from '../../infrastructure/api/edgeQuantClient';
 import {
   formatUSD,
@@ -36,6 +37,8 @@ export const ShareCardModal: React.FC = () => {
   const quantMaster = useTerminalStore((s) => s.quantMaster);
   const params = useTerminalStore((s) => s.backtestParams);
   const locale = useTerminalStore((s) => s.locale);
+  const resolvedTheme = useTerminalStore((s) => s.resolvedTheme);
+  const { v3Allocation } = useLiveV3Allocation();
 
   const cardRef = useRef<HTMLDivElement>(null);
   const [isExporting, setIsExporting] = useState(false);
@@ -95,7 +98,7 @@ export const ShareCardModal: React.FC = () => {
     }
   };
 
-  const ogCardUrl = `${EDGE_WORKER_BASE}/api/v1/og-card?lang=${locale}&theme=dark`;
+  const ogCardUrl = `${EDGE_WORKER_BASE}/api/v1/og-card?lang=${locale}&theme=${resolvedTheme}`;
 
   const handleCopyLink = () => {
     navigator.clipboard.writeText(window.location.href);
@@ -183,9 +186,25 @@ export const ShareCardModal: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-3 gap-3 text-center my-3">
-              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
-                <div className="text-[10px] text-emerald-800 uppercase font-bold">{t('btcCardTitle', locale)}</div>
-                <div className="text-xl font-black text-emerald-700 mt-1">
+              <div
+                className={`p-2.5 rounded-xl border ${
+                  btc.roiPercent >= 0
+                    ? 'bg-emerald-50 border-emerald-200'
+                    : 'bg-rose-50 border-rose-200'
+                }`}
+              >
+                <div
+                  className={`text-[10px] uppercase font-bold ${
+                    btc.roiPercent >= 0 ? 'text-emerald-800' : 'text-rose-800'
+                  }`}
+                >
+                  {t('btcCardTitle', locale)}
+                </div>
+                <div
+                  className={`text-xl font-black mt-1 ${
+                    btc.roiPercent >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                  }`}
+                >
                   {formatPercent(btc.roiPercent)}
                 </div>
                 <div className="text-[10px] text-gray-700 mt-0.5 font-bold">
@@ -252,6 +271,9 @@ export const ShareCardModal: React.FC = () => {
               >
                 {Math.round(quantMaster?.masterScore ?? confluence.totalScore)}/100
               </span>
+              <div className="text-[10px] font-mono font-bold text-[#2563EB]">
+                Kernel v3.0: {v3Allocation.valuationMultiplier.toFixed(2)}×
+              </div>
               <div
                 className="text-[10px] font-bold"
                 style={{ color: confluence.zoneColor }}

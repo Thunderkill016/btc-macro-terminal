@@ -322,7 +322,7 @@ export const PortfolioCustodyPage: React.FC = () => {
               ? `Mốc hỗ trợ lịch sử 200 tuần hiện ở $${Math.round(sma200w).toLocaleString()} (${
                   distTo200wPct >= 0
                     ? `+${distTo200wPct.toFixed(1)}% trên 200W MA`
-                    : `${distTo200wPct.toFixed(1)}% dưới 200W MA — theo dõi hỗ trợ $62k & Realized Price`
+                    : `${distTo200wPct.toFixed(1)}% dưới 200W MA — theo dõi Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()})`
                 }).`
               : `Historical 200W MA support sits at $${Math.round(sma200w).toLocaleString()} (${
                   distTo200wPct >= 0
@@ -336,12 +336,28 @@ export const PortfolioCustodyPage: React.FC = () => {
           label={isVi ? 'Lãi / Lỗ Tạm Tính' : 'Unrealized PnL'}
           value={totalBtc > 0 ? `${pnlUsd >= 0 ? '+' : ''}${fmtMoney(pnlUsd)}` : '$0'}
           delta={totalBtc > 0 ? `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%` : '0.00%'}
-          tone={pnlUsd >= 0 ? 'positive' : 'negative'}
-          badgeText={pnlUsd >= 0 ? (isVi ? 'Đang có lãi' : 'Profit') : isVi ? 'Tạm lỗ ngắn hạn' : 'Drawdown'}
+          tone={totalBtc <= 0 ? 'neutral' : pnlUsd >= 0 ? 'positive' : 'negative'}
+          badgeText={
+            totalBtc <= 0
+              ? isVi
+                ? 'Chưa có vị thế'
+                : 'No Position'
+              : pnlUsd >= 0
+                ? isVi
+                  ? 'Đang có lãi'
+                  : 'Profit'
+                : isVi
+                  ? 'Tạm lỗ ngắn hạn'
+                  : 'Drawdown'
+          }
           plainExplanation={
-            isVi
-              ? `Tổng vốn đã giải ngân: ${fmtMoney(investedUsd)}. Mục tiêu nhân đôi (2× giá vốn): $${Math.round(avgCostUsd * 2).toLocaleString()}.`
-              : `Total capital deployed: ${fmtMoney(investedUsd)}. 2× cost target: $${Math.round(avgCostUsd * 2).toLocaleString()}.`
+            totalBtc <= 0
+              ? isVi
+                ? 'Chưa ghi nhận giao dịch mua Spot nào. Hãy bấm "+ Ghi nhận giao dịch" để theo dõi giá vốn và lãi/lỗ thực tế.'
+                : 'No Spot purchases logged yet. Click "+ Log Transaction" to track your cost basis and live unrealized PnL.'
+              : isVi
+                ? `Tổng vốn đã giải ngân: ${fmtMoney(investedUsd)}. Mục tiêu nhân đôi (2× giá vốn): $${Math.round(avgCostUsd * 2).toLocaleString()}.`
+                : `Total capital deployed: ${fmtMoney(investedUsd)}. 2× cost target: $${Math.round(avgCostUsd * 2).toLocaleString()}.`
           }
         />
 
@@ -352,7 +368,7 @@ export const PortfolioCustodyPage: React.FC = () => {
           badgeText={isVi ? 'Sẵn sàng bắt đáy' : 'Ready Reserve'}
           plainExplanation={
             isVi
-              ? 'Khoản USDT dự trữ để giải ngân từng phần khi thị trường điều chỉnh về các mốc hỗ trợ $62k hoặc Realized Price.'
+              ? `Khoản USDT dự trữ để giải ngân từng phần khi thị trường điều chỉnh về vùng Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}) hoặc đáy chu kỳ Power-Law ($${Math.round(unified.powerLawFloorSupport).toLocaleString()}).`
               : 'Liquid stablecoin reserve ready for high-confluence limit orders during market flushes.'
           }
         />
@@ -914,10 +930,7 @@ export const PortfolioCustodyPage: React.FC = () => {
             }
           >
             <div className="space-y-4">
-              <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-3.5 space-y-1">
-                <div className="text-xs font-bold text-[var(--text-primary)]">
-                  {feeCopy.status}
-                </div>
+              <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-3.5">
                 <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
                   {feeCopy.detail}
                 </p>

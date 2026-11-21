@@ -200,13 +200,21 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
         className="institutional-sidebar hidden lg:flex flex-col select-none"
       >
         {/* Brand Header (64px) */}
-        <div className="h-16 px-4 border-b border-[var(--border-card)] flex items-center justify-between gap-2 shrink-0">
+        <div
+          className={`h-16 border-b border-[var(--border-card)] flex items-center shrink-0 ${
+            sidebarCollapsed ? 'px-2 justify-between gap-1' : 'px-4 justify-between gap-2'
+          }`}
+        >
           <a
             href="/"
             onClick={(e) => handleNavClick(e, 'valuation')}
             className="flex items-center gap-2.5 min-w-0"
           >
-            <span className="w-8 h-8 rounded-lg bg-[#172B45] dark:bg-[#2563EB] text-white font-extrabold text-sm flex items-center justify-center shrink-0">
+            <span
+              className={`${
+                sidebarCollapsed ? 'w-7 h-7 text-xs' : 'w-8 h-8 text-sm'
+              } rounded-lg bg-[#172B45] dark:bg-[#2563EB] text-white font-extrabold flex items-center justify-center shrink-0`}
+            >
               ₿
             </span>
             {!sidebarCollapsed && (
@@ -405,10 +413,10 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
       {/* RIGHT MAIN COLUMN (64px Sticky Header + Main Workspace Canvas)    */}
       {/* ================================================================ */}
       <div className="min-w-0 flex flex-col">
-        <header className="terminal-persistent-header sticky top-0 z-30 h-16 bg-[var(--bg-surface)]/95 backdrop-blur-sm border-b border-[var(--border-card)]">
-          <div className="h-full max-w-[1440px] mx-auto px-4 sm:px-6 flex items-center justify-between gap-3">
+        <header className="terminal-persistent-header sticky top-0 z-30 bg-[var(--bg-surface)]/95 backdrop-blur-sm border-b border-[var(--border-card)]">
+          <div className="h-14 sm:h-16 max-w-[1440px] mx-auto px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3">
             {/* Left: Mobile Menu Button + Page Heading */}
-            <div className="flex items-center gap-3 min-w-0">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
               <button
                 type="button"
                 onClick={openMobileDrawer}
@@ -423,7 +431,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                 <div className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] tracking-tight truncate">
                   {isVi ? currentRoute.labelVi : currentRoute.labelEn}
                 </div>
-                <div className="hidden md:block text-[11px] text-[var(--text-muted)] truncate">
+                <div className="hidden lg:block text-[11px] text-[var(--text-muted)] leading-snug">
                   {isVi ? currentRoute.descriptionVi : currentRoute.descriptionEn}
                 </div>
               </div>
@@ -431,7 +439,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
 
             {/* Right: Live Spot + Mode Toggle + Compact Controls + Ask AI */}
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {/* Live BTC Price Indicator */}
+              {/* Live BTC Price Indicator (Desktop/Tablet inline; Mobile shown cleanly in sub-bar below) */}
               <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)]">
                 <Activity
                   className={`w-3.5 h-3.5 shrink-0 ${
@@ -494,7 +502,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                 type="button"
                 onClick={() => setCurrency(currency === 'USD' ? 'VND' : 'USD')}
                 aria-label={isVi ? `Đổi tiền tệ (${currency})` : `Toggle currency (${currency})`}
-                className="hidden md:inline-flex h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[var(--border-accent-hover)] text-[11px] font-mono font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] items-center justify-center transition-colors cursor-pointer"
+                className="hidden sm:inline-flex h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[var(--border-accent-hover)] text-[11px] font-mono font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] items-center justify-center transition-colors cursor-pointer"
               >
                 {currency}
               </button>
@@ -502,7 +510,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                 type="button"
                 onClick={() => setLocale(isVi ? 'en' : 'vi')}
                 aria-label={isVi ? 'Switch to English' : 'Chuyển sang Tiếng Việt'}
-                className="hidden md:inline-flex h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[var(--border-accent-hover)] text-[11px] font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] items-center justify-center transition-colors cursor-pointer"
+                className="hidden sm:inline-flex h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[var(--border-accent-hover)] text-[11px] font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] items-center justify-center transition-colors cursor-pointer"
               >
                 {isVi ? 'VI' : 'EN'}
               </button>
@@ -547,13 +555,56 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                 type="button"
                 onClick={() => setCommandPaletteOpen(true)}
                 data-testid="open-ai-copilot-btn"
-                className="h-8 px-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                className="h-8 px-2.5 sm:px-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>{isVi ? 'Hỏi AI' : 'Ask AI'}</span>
                 <kbd className="hidden xl:inline-block px-1 py-0.5 rounded bg-white/15 text-[9.5px] font-mono">
                   ⌘K
                 </kbd>
+              </button>
+            </div>
+          </div>
+
+          {/* Mobile Compact Ticker & Currency/Locale Strip (<640px) */}
+          <div className="sm:hidden border-t border-[var(--border-card)] bg-[var(--bg-elevated)]/70 px-3 py-1.5 flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1.5 min-w-0">
+              <Activity
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  isPriceUp ? 'text-[#16865C]' : 'text-[#DC5757]'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="text-xs font-extrabold font-mono text-[var(--text-primary)] tabular-nums truncate">
+                {formattedSpot}
+              </span>
+              <span
+                className={`text-[11px] font-mono font-bold tabular-nums shrink-0 ${
+                  isPriceUp
+                    ? 'text-[#16865C] dark:text-emerald-400'
+                    : 'text-[#DC5757] dark:text-rose-400'
+                }`}
+              >
+                {isPriceUp ? '+' : ''}
+                {change24h.toFixed(2)}%
+              </span>
+            </div>
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setCurrency(currency === 'USD' ? 'VND' : 'USD')}
+                aria-label={isVi ? `Đổi tiền tệ (${currency})` : `Toggle currency (${currency})`}
+                className="h-6 px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-card)] text-[10.5px] font-mono font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                {currency}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLocale(isVi ? 'en' : 'vi')}
+                aria-label={isVi ? 'Switch to English' : 'Chuyển sang Tiếng Việt'}
+                className="h-6 px-2 rounded-md bg-[var(--bg-surface)] border border-[var(--border-card)] text-[10.5px] font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                {isVi ? 'VI' : 'EN'}
               </button>
             </div>
           </div>

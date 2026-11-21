@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -7,12 +7,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
-import {
-  calculateInstitutionalCommandDesk,
-  useQuantTerminalData,
-} from '../../domain/quant/quantEngine';
-import { computeSharedAllocation } from '../../domain/quant/v3/sharedAllocationKernel';
-import { selectUnifiedMetrics } from '../../lib/metricsSelector';
+import { useLiveV3Allocation } from '../../lib/useLiveV3Allocation';
 import { formatSignedPct } from '../../lib/formatters';
 import {
   describeCycleScore,
@@ -36,18 +31,10 @@ export const OverviewPage: React.FC = () => {
   const currency = useTerminalStore((s) => s.currency);
   const experienceMode = useTerminalStore((s) => s.experienceMode);
   const ticker = useTerminalStore((s) => s.ticker);
-  const userBaseBudget = useTerminalStore((s) => s.userBaseBudget);
-  const dcaFrequency = useTerminalStore((s) => s.dcaFrequency);
-  const realCyclePoints = useTerminalStore((s) => s.realCyclePoints);
-  const liveCoinMetrics = useTerminalStore((s) => s.liveCoinMetrics);
-  const confluenceResult = useTerminalStore((s) => s.confluenceResult);
   const realFutures = useTerminalStore((s) => s.realFutures);
   const derivatives = useTerminalStore((s) => s.derivatives);
   const macro = useTerminalStore((s) => s.macro);
   const quantMaster = useTerminalStore((s) => s.quantMaster);
-  const deribitOptions = useTerminalStore((s) => s.deribitOptions);
-  const institutionalDerivatives = useTerminalStore((s) => s.institutionalDerivatives);
-  const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
   const mempool = useTerminalStore((s) => s.mempool);
   const setAddTransactionModalOpen = useTerminalStore((s) => s.setAddTransactionModalOpen);
   const setBudgetModalOpen = useTerminalStore((s) => s.setBudgetModalOpen);
@@ -55,51 +42,18 @@ export const OverviewPage: React.FC = () => {
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
-  const quantData = useQuantTerminalData(userBaseBudget);
-
-  const unified = useMemo(
-    () =>
-      selectUnifiedMetrics({
-        ticker,
-        realCyclePoints,
-        liveCoinMetrics,
-        confluenceResult,
-        realFutures,
-        derivatives,
-        macro,
-        quantMaster,
-        deribitOptions,
-        modernForecastSuite,
-      }),
-    [
-      ticker,
-      realCyclePoints,
-      liveCoinMetrics,
-      confluenceResult,
-      realFutures,
-      derivatives,
-      macro,
-      quantMaster,
-      deribitOptions,
-      modernForecastSuite,
-    ]
-  );
-
-  const instDesk = useMemo(
-    () => calculateInstitutionalCommandDesk(unified.institutionalInput),
-    [unified.institutionalInput]
-  );
-
-  const livePrice = unified.livePrice;
-  const p2pRate = unified.p2pRate;
+  const {
+    userBaseBudget,
+    dcaFrequency,
+    periodBaseBudget,
+    livePrice,
+    p2pRate,
+    quantData,
+    unified,
+    instDesk,
+    v3Allocation,
+  } = useLiveV3Allocation();
   const score = Math.round(quantData.masterScore);
-
-  const periodBaseBudget =
-    dcaFrequency === 'daily'
-      ? Math.max(10, Math.round(userBaseBudget / 30))
-      : dcaFrequency === 'weekly'
-      ? Math.max(25, Math.round(userBaseBudget / 4.33))
-      : Math.max(50, Math.round(userBaseBudget));
 
   const periodLabelVi =
     dcaFrequency === 'daily'
@@ -113,65 +67,6 @@ export const OverviewPage: React.FC = () => {
       : dcaFrequency === 'weekly'
       ? 'This Week'
       : 'This Month';
-
-  // Shared Allocation Kernel v3.0 (LIVE ENGINE == BACKTEST ENGINE)
-  const v3Allocation = useMemo(() => {
-    const etf7dUsdM = macro?.etfNetInflow7dUsd ?? null;
-    const etfAbsorb7dRatio =
-      etf7dUsdM !== null && livePrice > 1000
-        ? Number(((etf7dUsdM * 1_000_000) / livePrice / (7 * 450)).toFixed(2))
-        : null;
-    const distBearProb = instDesk.regimeResult.probabilities?.DISTRIBUTION_BEAR;
-    const hmmBearishProb =
-      typeof distBearProb === 'number' && Number.isFinite(distBearProb)
-        ? Number((distBearProb > 1 ? distBearProb / 100 : distBearProb).toFixed(3))
-        : instDesk.regimeResult.regime === 'DISTRIBUTION_BEAR'
-          ? Number((instDesk.regimeResult.probabilityPct / 100).toFixed(3))
-          : 0.25;
-
-    const liveLongMagnetUsd =
-      institutionalDerivatives?.liquidation_heatmap?.top_long_magnet?.priceUsd ?? null;
-    const liveSkew25dPct =
-      institutionalDerivatives?.options_surface?.put_call_25d_skew_pct ??
-      deribitOptions?.putCall25DeltaSkewPct ??
-      null;
-
-    return computeSharedAllocation(
-      {
-        dateUtc: new Date().toISOString().slice(0, 10),
-        spotPrice: livePrice,
-        realizedPrice: unified.realizedPrice,
-        trueMarketMeanPrice: unified.trueMarketMeanPrice,
-        sthRealizedPrice: unified.sthCostBasis,
-        sma200w: unified.floorSma200w,
-        mvrvRatio: unified.mvrv,
-        rsi14w: quantData.rsi14w || 38,
-        pillarMultiplier: Number(quantData.dcaMultiplier.toFixed(2)),
-        kellyMultiplier: Number(instDesk.kellyMultiplier.toFixed(2)),
-        hmmBearishProb,
-        etfAbsorb7dRatio,
-        longMagnetPrice: liveLongMagnetUsd,
-        skew25dPct: liveSkew25dPct,
-      },
-      periodBaseBudget
-    );
-  }, [
-    livePrice,
-    unified.realizedPrice,
-    unified.trueMarketMeanPrice,
-    unified.sthCostBasis,
-    unified.floorSma200w,
-    unified.mvrv,
-    quantData.rsi14w,
-    quantData.dcaMultiplier,
-    instDesk.kellyMultiplier,
-    instDesk.regimeResult.regime,
-    instDesk.regimeResult.probabilityPct,
-    macro?.etfNetInflow7dUsd,
-    deribitOptions?.putCall25DeltaSkewPct,
-    institutionalDerivatives,
-    periodBaseBudget,
-  ]);
 
   const mult = v3Allocation.valuationMultiplier;
   const suggestedUsd = Math.round(v3Allocation.totalBudgetUsd);
@@ -379,8 +274,8 @@ export const OverviewPage: React.FC = () => {
                 <div className="text-[10.5px] text-[var(--text-muted)] mt-0.5 leading-snug">
                   {livePrice < unified.floorSma200w
                     ? isVi
-                      ? `Thấp hơn 200W ${Math.abs(dist200wPct).toFixed(1)}% · Hỗ trợ kế: $62k → $${(unified.realizedPrice / 1000).toFixed(1)}k`
-                      : `${Math.abs(dist200wPct).toFixed(1)}% below 200W · Next support: $62k → $${(unified.realizedPrice / 1000).toFixed(1)}k`
+                      ? `Thấp hơn 200W ${Math.abs(dist200wPct).toFixed(1)}% · Hỗ trợ kế: Realized $${(unified.realizedPrice / 1000).toFixed(1)}k`
+                      : `${Math.abs(dist200wPct).toFixed(1)}% below 200W · Support: Realized $${(unified.realizedPrice / 1000).toFixed(1)}k`
                     : isVi
                     ? `Cao hơn 200W ${formatSignedPct(dist200wPct, 1)}`
                     : `${formatSignedPct(dist200wPct, 1)} above 200W MA`}
@@ -453,9 +348,9 @@ export const OverviewPage: React.FC = () => {
                       key={tr.tier}
                       className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5 space-y-1"
                     >
-                      <div className="flex items-center justify-between gap-1 text-[10.5px] font-bold text-[var(--text-secondary)]">
-                        <span className="truncate">{titleLabel}</span>
-                        <span className="font-mono text-[#2563EB] dark:text-blue-300">
+                      <div className="flex items-start justify-between gap-1.5 text-[10.5px] font-bold text-[var(--text-secondary)] leading-snug">
+                        <span>{titleLabel}</span>
+                        <span className="font-mono text-[#2563EB] dark:text-blue-300 shrink-0">
                           {Math.round(tr.weight * 100)}%
                         </span>
                       </div>
@@ -492,10 +387,14 @@ export const OverviewPage: React.FC = () => {
                 </span>
               </div>
               <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
-                {livePrice < unified.floorSma200w
+                {livePrice < unified.realizedPrice
                   ? isVi
-                    ? `Giá hiện nằm dưới 200W MA (${dist200wPct.toFixed(1)}%) và nhóm mua ngắn hạn STH (~$${Math.round(unified.sthCostBasis).toLocaleString()}) đang ${unified.sthDiscountPct < 0 ? `lỗ ${Math.abs(unified.sthDiscountPct).toFixed(1)}%` : `lãi +${unified.sthDiscountPct.toFixed(1)}%`}. Năm 2022 giá từng nằm dưới 200W MA nhiều tháng; nếu thủng vùng hỗ trợ $62,000 do áp lực rút vốn ETF, giá có thể lùi về $58,500 rồi Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}).`
-                    : `Spot trades below the 200W MA (${dist200wPct.toFixed(1)}%) while Short-Term Holders (~$${Math.round(unified.sthCostBasis).toLocaleString()}) sit at ${unified.sthDiscountPct.toFixed(1)}%. In 2022 price stayed below 200W MA for months; losing $62k support on ETF outflows risks retesting $58.5k and Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}).`
+                    ? `Giá hiện nằm dưới cả 200W MA (${dist200wPct.toFixed(1)}%) và Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}) — vùng chiết khấu sâu hiếm gặp trong lịch sử; hỗ trợ dài hạn kế tiếp tại Đáy Power-Law ($${Math.round(unified.powerLawFloorSupport).toLocaleString()}).`
+                    : `Spot trades below both the 200W MA (${dist200wPct.toFixed(1)}%) and Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}) — a rare deep-value regime with structural Power-Law support near $${Math.round(unified.powerLawFloorSupport).toLocaleString()}.`
+                  : livePrice < unified.floorSma200w
+                  ? isVi
+                    ? `Giá hiện nằm dưới 200W MA (${dist200wPct.toFixed(1)}%) và nhóm mua ngắn hạn STH (~$${Math.round(unified.sthCostBasis).toLocaleString()}) đang ${unified.sthDiscountPct < 0 ? `lỗ ${Math.abs(unified.sthDiscountPct).toFixed(1)}%` : `lãi +${unified.sthDiscountPct.toFixed(1)}%`}. Nếu áp lực bán tiếp diễn, vùng hỗ trợ cấu trúc kế tiếp nằm tại Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}) và đáy chu kỳ Power-Law ($${Math.round(unified.powerLawFloorSupport).toLocaleString()}).`
+                    : `Spot trades below the 200W MA (${dist200wPct.toFixed(1)}%) while Short-Term Holders (~$${Math.round(unified.sthCostBasis).toLocaleString()}) sit at ${unified.sthDiscountPct.toFixed(1)}%. Continued ETF outflows put focus on Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}) and Power-Law Floor ($${Math.round(unified.powerLawFloorSupport).toLocaleString()}).`
                   : isVi
                   ? `Giá đang cao hơn 200W MA (+${dist200wPct.toFixed(1)}%) với mốc giá vốn ngắn hạn STH tại ~$${Math.round(unified.sthCostBasis).toLocaleString()} (${unified.sthDiscountPct >= 0 ? '+' : ''}${unified.sthDiscountPct.toFixed(1)}%). Nếu dòng tiền ETF đảo chiều rút ròng hoặc vĩ mô thắt chặt, giá luôn có thể kiểm định lại 200W MA ($${Math.round(unified.floorSma200w).toLocaleString()}) và Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}).`
                   : `Spot trades +${dist200wPct.toFixed(1)}% above the 200W MA with STH cost basis at ~$${Math.round(unified.sthCostBasis).toLocaleString()} (${unified.sthDiscountPct >= 0 ? '+' : ''}${unified.sthDiscountPct.toFixed(1)}%). ETF outflow reversals or macro tightening can trigger retests of the 200W MA ($${Math.round(unified.floorSma200w).toLocaleString()}) and Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}).`}
@@ -561,12 +460,12 @@ export const OverviewPage: React.FC = () => {
                 onClick={() => navigateToTab(item.targetTab)}
                 className="w-full py-2.5 flex items-center justify-between gap-3 text-left group hover:bg-[var(--bg-elevated)] -mx-2 px-2 rounded-lg transition-colors cursor-pointer"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-mono font-bold text-[var(--text-muted)]">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start gap-2">
+                    <span className="text-[10px] font-mono font-bold text-[var(--text-muted)] shrink-0 mt-0.5">
                       {item.num}
                     </span>
-                    <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                    <span className="text-xs font-semibold text-[var(--text-primary)] leading-snug">
                       {isVi ? item.qVi : item.qEn}
                     </span>
                   </div>

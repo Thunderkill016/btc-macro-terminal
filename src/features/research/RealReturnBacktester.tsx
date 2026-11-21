@@ -371,9 +371,19 @@ export const RealReturnBacktester: React.FC = () => {
       {/* 3-Asset Comparison Scoreboard */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
         {/* BTC Spot Card */}
-        <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex flex-col justify-between">
+        <div
+          className={`p-4 rounded-xl border flex flex-col justify-between ${
+            btc.roiPercent >= 0
+              ? 'bg-emerald-500/10 border-emerald-500/25'
+              : 'bg-rose-500/10 border-rose-500/25'
+          }`}
+        >
           <div>
-            <div className="flex items-center justify-between pb-2 mb-2.5 border-b border-emerald-500/20">
+            <div
+              className={`flex items-center justify-between pb-2 mb-2.5 border-b ${
+                btc.roiPercent >= 0 ? 'border-emerald-500/20' : 'border-rose-500/20'
+              }`}
+            >
               <div className="flex items-center gap-1.5">
                 <span className="w-5 h-5 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 flex items-center justify-center font-bold text-xs">
                   ₿
@@ -382,7 +392,13 @@ export const RealReturnBacktester: React.FC = () => {
                   {t('btcCardTitle', locale)}
                 </span>
               </div>
-              <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded font-bold border border-emerald-500/25">
+              <span
+                className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold border ${
+                  btc.roiPercent >= 0
+                    ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border-emerald-500/25'
+                    : 'text-rose-700 dark:text-rose-300 bg-rose-500/15 border-rose-500/25'
+                }`}
+              >
                 {formatPercent(btc.roiPercent)}
               </span>
             </div>
@@ -392,7 +408,13 @@ export const RealReturnBacktester: React.FC = () => {
                 <span className="text-[var(--text-muted)] text-[11px]">
                   {isVi ? 'Giá trị hiện tại:' : 'Current Value:'}
                 </span>
-                <span className="text-base font-black text-emerald-700 dark:text-emerald-300 tabular-nums">
+                <span
+                  className={`text-base font-black tabular-nums ${
+                    btc.roiPercent >= 0
+                      ? 'text-emerald-700 dark:text-emerald-300'
+                      : 'text-rose-700 dark:text-rose-300'
+                  }`}
+                >
                   {formatUSD(btc.currentValueUsd)}
                 </span>
               </div>
@@ -406,7 +428,13 @@ export const RealReturnBacktester: React.FC = () => {
               </div>
               <div className="flex justify-between items-baseline text-[11px]">
                 <span className="text-[var(--text-muted)]">CAGR:</span>
-                <span className="text-emerald-700 dark:text-emerald-300 font-bold">
+                <span
+                  className={`font-bold ${
+                    btc.cagrPercent >= 0
+                      ? 'text-emerald-700 dark:text-emerald-300'
+                      : 'text-rose-700 dark:text-rose-300'
+                  }`}
+                >
                   {formatPercent(btc.cagrPercent)}/{isVi ? 'năm' : 'yr'}
                 </span>
               </div>

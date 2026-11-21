@@ -5,6 +5,24 @@ import { runInBatches } from '../core/security';
 const NEWS_CACHE_KEY = 'news_feed_v2';
 const NEWS_TTL_MS = 10 * 60_000;
 
+export function classifyNewsSentiment(rawText: string): 'BULLISH' | 'BEARISH' | 'NEUTRAL' {
+  const fullText = String(rawText || '').toLowerCase();
+  let sentimentScore = 0;
+  if (/\b(record outflow|largest outflow|heavy outflow|net outflow|flash crash|market crash|sell-off|selloff|price drop)\b/i.test(fullText)) {
+    sentimentScore -= 3;
+  }
+  if (/\b(record inflow|net inflow|all-time high|etf approval|rate cut|institutional buying|strategic reserve)\b/i.test(fullText)) {
+    sentimentScore += 3;
+  }
+  if (/\b(surge|surges|jump|jumps|inflow|inflows|accumulat\w*|profit|gain|gains|bull|bullish|breakthrough|rally|rallies|approval|rise|rises|ath|soar|soars|breakout|boost)\b/i.test(fullText)) {
+    sentimentScore += 1;
+  }
+  if (/\b(drop|drops|crash|crashes|dump|dumps|outflow|outflows|fear|ban|bans|banned|lawsuit|hack|hacked|exploit|plunge|plunges|hike|hikes|liquidat\w*|panic|collapse|recession|decline|declines|slump|loss|losses)\b/i.test(fullText)) {
+    sentimentScore -= 1;
+  }
+  return sentimentScore >= 1 ? 'BULLISH' : sentimentScore <= -1 ? 'BEARISH' : 'NEUTRAL';
+}
+
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -87,13 +105,8 @@ export async function handleNewsFeedRequest(
                 category = 'ONCHAIN_MINING';
               }
 
-              // Sentiment Classification (CryptoPanic style)
-              let sentiment = 'NEUTRAL';
-              if (/record|surge|jump|inflow|accumulat|profit|gain|bull|breakthrough|rally|approval|rise|high|ath|soar|buy|boost/i.test(fullText)) {
-                sentiment = 'BULLISH';
-              } else if (/drop|crash|dump|outflow|fear|risk|ban|lawsuit|hack|plunge|spike|hike|liquidat|sell|down|fall|loss/i.test(fullText)) {
-                sentiment = 'BEARISH';
-              }
+              // Net-weighted Sentiment Classification (avoids false positives on e.g. "record outflow")
+              const sentiment = classifyNewsSentiment(fullText);
 
               items.push({
                 id: `${source.toLowerCase().replace(/\s+/g, '-')}-${items.length}-${pubDate ? new Date(pubDate).getTime() : Date.now()}`,

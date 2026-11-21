@@ -197,9 +197,17 @@ export const DerivativesRiskPage: React.FC = () => {
               ? `OKX Liq (${derivData.liquidations_24h.window_hours ? `~${derivData.liquidations_24h.window_hours}h` : 'sample'}): $${(derivData.liquidations_24h.total_liq_24h_usd / 1e6).toFixed(2)}M`
               : undefined
           }
-          tone="info"
+          tone={oiBillions != null ? 'info' : 'neutral'}
           badgeText={
-            derivData?.summary?.tracked_venues_count
+            oiBillions == null
+              ? derivData == null
+                ? isVi
+                  ? 'Đang Tải'
+                  : 'Loading'
+                : isVi
+                  ? 'Tạm Khuyết Dữ Liệu'
+                  : 'Unavailable'
+              : derivData?.summary?.tracked_venues_count
               ? isVi
                 ? `${derivData.summary.tracked_venues_count} Sàn Live`
                 : `${derivData.summary.tracked_venues_count} Venues Live`

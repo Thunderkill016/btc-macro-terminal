@@ -471,9 +471,11 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
             get().derivatives.fundingRate || 0.000085
           ),
           fetchEdgeMacroAndOptions(
-            useTickerStore.getState().ticker.price ||
-              get().candles[get().candles.length - 1]?.close ||
-              75925
+            useTickerStore.getState().isLiveConnected &&
+              useTickerStore.getState().ticker.price > 1000 &&
+              Math.round(useTickerStore.getState().ticker.price) !== 75925
+              ? useTickerStore.getState().ticker.price
+              : undefined
           ),
           fetchLiveEtfFlows(),
           fetchLiveCointimeUtxo(),

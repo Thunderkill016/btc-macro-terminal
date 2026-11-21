@@ -110,10 +110,18 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 5000): Promise<T
  * with direct client fallback to Deribit Public v2 API if Worker is unreachable.
  */
 export async function fetchEdgeMacroAndOptions(
-  spotPrice: number
+  spotPrice?: number
 ): Promise<EdgeMacroAndOptionsPayload | null> {
+  const hasValidLiveSpot =
+    typeof spotPrice === 'number' &&
+    Number.isFinite(spotPrice) &&
+    spotPrice > 1000 &&
+    Math.round(spotPrice) !== 75925;
+  const macroUrl = hasValidLiveSpot
+    ? `${EDGE_WORKER_BASE}/api/macro-live?spot=${Math.round(spotPrice)}`
+    : `${EDGE_WORKER_BASE}/api/macro-live`;
   const edgeRes = await fetchJsonWithTimeout<EdgeMacroAndOptionsPayload>(
-    `${EDGE_WORKER_BASE}/api/macro-live?spot=${Math.round(spotPrice)}`,
+    macroUrl,
     5500
   );
   if (edgeRes?.fred && edgeRes?.deribitOptions) {
@@ -141,6 +149,10 @@ export async function fetchEdgeMacroAndOptions(
 
     const books = booksJson?.result || [];
     if (books.length === 0) return null;
+    const resolvedSpot =
+      hasValidLiveSpot && typeof spotPrice === 'number'
+        ? spotPrice
+        : Number(books.find((b) => Number(b.underlying_price) > 1000)?.underlying_price) || 68500;
 
     let dvolIndex = 40.5;
     const dvolData = dvolJson?.result?.data;
@@ -180,7 +192,7 @@ export async function fetchEdgeMacroAndOptions(
       }
       strikes.set(k, bucket);
 
-      const m = k / Math.max(1000, spotPrice);
+      const m = k / Math.max(1000, resolvedSpot);
       if (iv > 5 && iv < 250 && oi >= 1) {
         if (m >= 0.96 && m <= 1.04) atmIvs.push(iv);
         else if (t === 'P' && m >= 0.82 && m < 0.96) putIvs.push(iv);
@@ -193,7 +205,7 @@ export async function fetchEdgeMacroAndOptions(
       .slice(0, 60)
       .map(([k]) => k);
 
-    let maxPain = Math.round(spotPrice / 1000) * 1000;
+    let maxPain = Math.round(resolvedSpot / 1000) * 1000;
     let minPay = Number.POSITIVE_INFINITY;
     for (const cand of topStrikes) {
       let pay = 0;
@@ -233,7 +245,7 @@ export async function fetchEdgeMacroAndOptions(
         dvolIndex: Number(dvolIndex.toFixed(2)),
         totalContracts: books.length,
         totalOpenInterestBtc: totalOiBtc,
-        totalOpenInterestUsd: Math.round(totalOiBtc * spotPrice),
+        totalOpenInterestUsd: Math.round(totalOiBtc * resolvedSpot),
         callOpenInterestBtc: Number(callOi.toFixed(1)),
         putOpenInterestBtc: Number(putOi.toFixed(1)),
         putCallOiRatio: callOi > 0 ? Number((putOi / callOi).toFixed(3)) : 0.62,

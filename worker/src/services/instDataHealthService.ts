@@ -34,7 +34,22 @@ export async function handleDataHealthEndpoint(
   const okxPrice = Number(okxTicker?.data?.[0]?.last);
   const deribitIndex = Number(deribitProbe?.result?.index_price);
 
-  const referenceSpot = Number.isFinite(live.price) && live.price > 1000 ? live.price : okxPrice;
+  const primarySpot = Number.isFinite(live.price) && live.price > 1000 ? live.price : okxPrice;
+  const counterSpot =
+    Number.isFinite(okxPrice) && okxPrice > 1000
+      ? okxPrice
+      : Number.isFinite(deribitIndex) && deribitIndex > 1000
+        ? deribitIndex
+        : NaN;
+  // When Binance is geo-blocked and live.price fell back to Coinbase, compare Coinbase vs OKX/Deribit
+  // instead of comparing Coinbase to itself (which produced a misleading 0.000% spread).
+  const referenceSpot =
+    Number.isFinite(coinbasePrice) &&
+    coinbasePrice > 1000 &&
+    Math.abs(primarySpot - coinbasePrice) < 0.01 &&
+    Number.isFinite(counterSpot)
+      ? counterSpot
+      : primarySpot;
   const crossExchangeSpreadPct =
     Number.isFinite(referenceSpot) && Number.isFinite(coinbasePrice) && coinbasePrice > 1000
       ? Number((((referenceSpot - coinbasePrice) / coinbasePrice) * 100).toFixed(4))

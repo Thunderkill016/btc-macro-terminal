@@ -24,6 +24,8 @@ export interface Env {
 }
 
 export type Locale = 'vi' | 'en';
+export type ExperienceMode = 'simple' | 'pro';
+export type DcaFrequency = 'daily' | 'weekly' | 'monthly';
 
 export interface DailyMetricRow {
   date: string;
@@ -57,12 +59,20 @@ export interface AlertSubscriberRow {
   min_confluence_score: number;
   max_mempool_fee: number;
   exchange_uid: string | null;
+  alert_limit_tier?: number;
+  alert_bear_trap?: number;
+  alert_daily_briefing?: number;
+  alert_fee_sniper?: number;
+  alert_cycle_exit?: number;
+  last_fee_above_threshold?: number;
   created_at: number;
 }
 
 export interface UserProfileRow {
   telegram_chat_id: string;
   lang: Locale;
+  mode?: ExperienceMode;
+  dca_frequency?: DcaFrequency;
   monthly_budget: number;
   min_confluence_score: number;
   max_mempool_fee: number;
@@ -74,6 +84,7 @@ export interface UserProfileRow {
 export interface SpotTransactionRow {
   id: number;
   telegram_chat_id: string;
+  side?: 'BUY' | 'SELL';
   usd_amount: number;
   btc_price: number;
   btc_amount: number;

@@ -3,6 +3,71 @@ import { fetchLiveEstimatedLiquidationHeatmap } from './liquidationHeatmapServic
 import { upsertD1TelemetrySnapshot } from './instResearchStorageService';
 import { fetchJsonTimed, postJsonTimed, type FreshnessStatus, type InstitutionalEnv, type LiveSnapshotSummary } from './instSharedHelpers';
 
+export function classifyDerivativesDivergence(params: {
+  priceChange24hPct: number;
+  avgFunding8hPct: number;
+  avgBasisBps: number;
+}): {
+  divergenceCode:
+    | 'NEW_LONGS_BUILDUP'
+    | 'SHORT_COVERING_SQUEEZE'
+    | 'NEW_SHORTS_PRESSURE'
+    | 'LONG_LIQUIDATION_FLUSH';
+  divergenceLabelVi: string;
+  divergenceLabelEn: string;
+  divergenceDetailVi: string;
+  divergenceDetailEn: string;
+} {
+  const priceUp = params.priceChange24hPct >= 0;
+  // Require positive perpetual funding (or non-negative funding with elevated futures basis >8 bps)
+  // so mildly positive quarterly basis during negative-funding selloffs never masquerades as long crowding.
+  const leverageBuilding =
+    params.avgFunding8hPct > 0.005 || (params.avgFunding8hPct >= 0 && params.avgBasisBps > 8);
+
+  if (priceUp && leverageBuilding) {
+    return {
+      divergenceCode: 'NEW_LONGS_BUILDUP',
+      divergenceLabelVi: 'Giá Tăng + Đòn Bẩy Long Mở Mới (Trend Build-up)',
+      divergenceLabelEn: 'Price Up + Fresh Long Build-up',
+      divergenceDetailVi:
+        'Giá đi lên cùng Funding dương & Basis mở rộng: dòng tiền phái sinh thuận xu hướng tăng, cần theo dõi ngưỡng quá nóng > 30%/năm.',
+      divergenceDetailEn:
+        'Rising price paired with positive funding and expanding basis indicates trend-aligned long positioning.',
+    };
+  }
+  if (priceUp && !leverageBuilding) {
+    return {
+      divergenceCode: 'SHORT_COVERING_SQUEEZE',
+      divergenceLabelVi: 'Giá Tăng + Funding Nén/Âm (Spot-Led / Short Squeeze)',
+      divergenceLabelEn: 'Price Up + Compressed Funding (Spot-Led / Short Squeeze)',
+      divergenceDetailVi:
+        'Giá tăng nhưng đòn bẩy Long chưa phình to — cấu trúc tăng lành mạnh do Spot dẫn dắt hoặc Short đóng lệnh.',
+      divergenceDetailEn:
+        'Spot-driven rally or short-covering squeeze with restrained perpetual crowding — structurally healthy.',
+    };
+  }
+  if (!priceUp && leverageBuilding) {
+    return {
+      divergenceCode: 'NEW_SHORTS_PRESSURE',
+      divergenceLabelVi: 'Giá Giảm + Đòn Bẩy Chưa Xả Hết (Long Crowding Risk)',
+      divergenceLabelEn: 'Price Down + Residual Leverage (Crowded Long Risk)',
+      divergenceDetailVi:
+        'Giá điều chỉnh nhưng Funding vẫn dương — cẩn trọng rủi ro quét thanh lý Long trước khi tạo đáy bền.',
+      divergenceDetailEn:
+        'Declining price while funding remains positive leaves residual long liquidation risk.',
+    };
+  }
+  return {
+    divergenceCode: 'LONG_LIQUIDATION_FLUSH',
+    divergenceLabelVi: 'Giá Giảm + Xả Đòn Bẩy / Funding Nén (Deleveraging Flush)',
+    divergenceLabelEn: 'Price Down + Leverage Flush (Deleveraging)',
+    divergenceDetailVi:
+      'Đòn bẩy phái sinh được làm sạch khi giá giảm — thường xuất hiện gần vùng đáy cục bộ cho tích sản Spot.',
+    divergenceDetailEn:
+      'Speculative leverage flushed during drawdown — historically constructive for spot accumulation.',
+  };
+}
+
 export async function handleInstitutionalDerivativesEndpoint(
   env: InstitutionalEnv,
   url: URL,
@@ -465,43 +530,17 @@ export async function handleInstitutionalDerivativesEndpoint(
       : null;
 
   // Price vs OI & Funding Divergence Scanner (4 Institutional Regimes)
-  const priceUp = live.priceChange24h >= 0;
-  const leverageBuilding = avgFunding8hPct > 0.005 || avgBasisBps > 2;
-  let divergenceCode:
-    | 'NEW_LONGS_BUILDUP'
-    | 'SHORT_COVERING_SQUEEZE'
-    | 'NEW_SHORTS_PRESSURE'
-    | 'LONG_LIQUIDATION_FLUSH';
-  let divergenceLabelVi: string;
-  let divergenceLabelEn: string;
-  let divergenceDetailVi: string;
-  let divergenceDetailEn: string;
-
-  if (priceUp && leverageBuilding) {
-    divergenceCode = 'NEW_LONGS_BUILDUP';
-    divergenceLabelVi = 'Giá Tăng + Đòn Bẩy Long Mở Mới (Trend Build-up)';
-    divergenceLabelEn = 'Price Up + Fresh Long Build-up';
-    divergenceDetailVi = 'Giá đi lên cùng Funding dương & Basis mở rộng: dòng tiền phái sinh thuận xu hướng tăng, cần theo dõi ngưỡng quá nóng > 30%/năm.';
-    divergenceDetailEn = 'Rising price paired with positive funding and expanding basis indicates trend-aligned long positioning.';
-  } else if (priceUp && !leverageBuilding) {
-    divergenceCode = 'SHORT_COVERING_SQUEEZE';
-    divergenceLabelVi = 'Giá Tăng + Funding Nén/Âm (Spot-Led / Short Squeeze)';
-    divergenceLabelEn = 'Price Up + Compressed Funding (Spot-Led / Short Squeeze)';
-    divergenceDetailVi = 'Giá tăng nhưng đòn bẩy Long chưa phình to — cấu trúc tăng lành mạnh do Spot dẫn dắt hoặc Short đóng lệnh.';
-    divergenceDetailEn = 'Spot-driven rally or short-covering squeeze with restrained perpetual crowding — structurally healthy.';
-  } else if (!priceUp && leverageBuilding) {
-    divergenceCode = 'NEW_SHORTS_PRESSURE';
-    divergenceLabelVi = 'Giá Giảm + Đòn Bẩy Chưa Xả Hết (Long Crowding Risk)';
-    divergenceLabelEn = 'Price Down + Residual Leverage (Crowded Long Risk)';
-    divergenceDetailVi = 'Giá điều chỉnh nhưng Funding vẫn dương — cẩn trọng rủi ro quét thanh lý Long trước khi tạo đáy bền.';
-    divergenceDetailEn = 'Declining price while funding remains positive leaves residual long liquidation risk.';
-  } else {
-    divergenceCode = 'LONG_LIQUIDATION_FLUSH';
-    divergenceLabelVi = 'Giá Giảm + Xả Đòn Bẩy / Funding Nén (Deleveraging Flush)';
-    divergenceLabelEn = 'Price Down + Leverage Flush (Deleveraging)';
-    divergenceDetailVi = 'Đòn bẩy phái sinh được làm sạch khi giá giảm — thường xuất hiện gần vùng đáy cục bộ cho tích sản Spot.';
-    divergenceDetailEn = 'Speculative leverage flushed during drawdown — historically constructive for spot accumulation.';
-  }
+  const {
+    divergenceCode,
+    divergenceLabelVi,
+    divergenceLabelEn,
+    divergenceDetailVi,
+    divergenceDetailEn,
+  } = classifyDerivativesDivergence({
+    priceChange24hPct: live.priceChange24h,
+    avgFunding8hPct,
+    avgBasisBps,
+  });
 
   // Normalized derivatives Z-score for Composite Quant Score Q(t) (bounded [-3, 3])
   // Contrarian-friendly: moderate/low funding + balanced put/call yields neutral-positive; extreme funding negative

@@ -102,7 +102,8 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
       aumMillionsUSD: Math.round((fund.btcHoldings * spotRef) / 1e6),
     }));
     if (hasPerFundLiveFlows && liveEtf) {
-      return baseList.map((fund) => ({
+      const knownTickers = new Set(baseList.map((f) => f.ticker));
+      const mappedKnown = baseList.map((fund) => ({
         ...fund,
         flow24hMillionsUSD:
           liveEtf.perFundLatestMillionsUSD[fund.ticker] !== undefined
@@ -113,6 +114,21 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
             ? liveEtf.perFund7dMillionsUSD[fund.ticker]
             : 0,
       }));
+      const extraFunds: SpotEtfFundDetail[] = Object.entries(liveEtf.perFundLatestMillionsUSD)
+        .filter(([ticker]) => !knownTickers.has(ticker))
+        .map(([ticker, flow24h]) => ({
+          ticker,
+          name: `${ticker} Spot Bitcoin ETF`,
+          issuer: ticker,
+          btcHoldings: 0,
+          aumMillionsUSD: 0,
+          flow24hMillionsUSD: flow24h ?? 0,
+          flow7dMillionsUSD: liveEtf.perFund7dMillionsUSD?.[ticker] ?? 0,
+          expenseRatio: 0.25,
+          custodian: 'Farside Live',
+          sharePct: 0,
+        }));
+      return [...mappedKnown, ...extraFunds];
     }
     if (isLiveEtf) {
       // Tier-2 aggregate-only live feed (e.g. BGeometrics): never display stale static per-fund 24h flows contradicting live total

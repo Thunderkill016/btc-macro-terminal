@@ -185,27 +185,27 @@ export const AiCommandDrawer: React.FC = () => {
       },
       {
         id: 'route-portfolio',
-        categoryVi: 'Điều Hướng 8 Trang',
-        categoryEn: '8-Route Navigation',
+        categoryVi: 'Điều Hướng 9 Trang',
+        categoryEn: '9-Route Navigation',
         titleVi: 'Danh Mục Spot & Ví Lạnh (/portfolio)',
         titleEn: 'Spot Portfolio & Custody (/portfolio)',
-        subtitleVi: 'Sổ cái giá vốn WAC, đồng bộ Binance Zero-Knowledge & thang chốt lời',
-        subtitleEn: 'WAC spot cost-basis ledger, Zero-Knowledge Binance sync & scale-out',
+        subtitleVi: 'Sổ cái giá vốn WAC, theo dõi địa chỉ ví lạnh & thang chốt lời',
+        subtitleEn: 'WAC spot cost-basis ledger, cold wallet watch & scale-out plan',
         keywords: 'portfolio binance spot vi tai san so du wac custody',
-        shortcut: 'G 7',
+        shortcut: 'G 8',
         icon: <Wallet className="w-4 h-4 text-emerald-500" />,
         action: () => navigateToTab('portfolio'),
       },
       {
         id: 'route-settings',
-        categoryVi: 'Điều Hướng 8 Trang',
-        categoryEn: '8-Route Navigation',
+        categoryVi: 'Điều Hướng 9 Trang',
+        categoryEn: '9-Route Navigation',
         titleVi: 'Cài Đặt & Sức Khỏe Dữ Liệu (/settings)',
         titleEn: 'Settings & Data Health (/settings)',
         subtitleVi: 'Cấu hình vốn DCA, cảnh báo Telegram, Data Health 6 kiểm định & Báo cáo D1',
         subtitleEn: 'DCA budget config, Telegram alerts, 6-check Data Health & D1 reports',
         keywords: 'settings system data health telegram api config cai dat he thong',
-        shortcut: 'G 8',
+        shortcut: 'G 9',
         icon: <SlidersHorizontal className="w-4 h-4 text-slate-500" />,
         action: () => navigateToTab('settings'),
       },
@@ -678,8 +678,8 @@ export const AiCommandDrawer: React.FC = () => {
                     ? 'Hỏi AI về MVRV, 200W Floor, rủi ro...'
                     : 'Ask AI about MVRV, 200W floor, risk...'
                   : isVi
-                    ? 'Tìm trang (/cycles, /portfolio) hoặc lệnh...'
-                    : 'Search pages (/cycles, /portfolio) or actions...'
+                    ? 'Tìm trang (/onchain, /portfolio) hoặc lệnh...'
+                    : 'Search pages (/onchain, /portfolio) or actions...'
               }
               className="w-full min-h-[40px] pl-9 pr-3 py-2 text-sm rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--brand-accent)]"
             />

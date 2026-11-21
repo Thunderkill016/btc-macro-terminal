@@ -29,6 +29,19 @@ import {
   evaluateLimitTierTrigger,
   handleColdWalletCommand,
 } from './telegram/telegramExecutionRenderers';
+import {
+  isValidTelegramSubscriberChatId,
+  markdownToTelegramHtml,
+  splitTelegramMessage,
+} from './telegram/telegramClient';
+import {
+  deleteLastSpotTransaction,
+  getPortfolioSummary,
+  logSpotSellTransaction,
+  logSpotTransaction,
+} from './telegram/userRepo';
+import { classifyNewsSentiment } from './services/newsFeed';
+import { classifyDerivativesDivergence } from './services/instDerivativesService';
 import { selectUnifiedMetrics } from '../../src/lib/metricsSelector';
 import {
   CANONICAL_200WMA_FALLBACK_FLOOR_USD,
@@ -230,10 +243,21 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
       ctx
     );
     expect(subRes.status).toBe(200);
-    expect(bindSpy).toHaveBeenCalledWith('123456', 0, 5, null, expect.any(Number));
+    expect(bindSpy).toHaveBeenCalledWith('123456', 0, 5, null, 1, 1, 0, 0, 0, expect.any(Number));
+
+    const badSubRes = await workerDefault.fetch(
+      new Request('https://btc-macro-edge-worker.example/api/alerts/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chatId: '@myhandle', minConfluenceScore: 75, maxMempoolFee: 10 }),
+      }),
+      env,
+      ctx
+    );
+    expect(badSubRes.status).toBe(400);
   });
 
-  it('handles Telegram Institutional v7.0 slash commands, callbacks & direct natural-language AI chat', async () => {
+  it('handles @AtorynBot v9.0 commands, compact keyboards, WAC BUY/SELL/DELETE, callbacks & Markdown-to-HTML AI chat', async () => {
     const dispatchedPayloads: Array<{ url: string; body: any }> = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -286,16 +310,135 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
+    let txAutoId = 1;
+    const spotTxs: any[] = [];
+    const profileStore = new Map<string, any>([
+      [
+        '77777',
+        {
+          telegram_chat_id: '77777',
+          lang: 'vi',
+          mode: 'simple',
+          dca_frequency: 'monthly',
+          monthly_budget: 1000,
+          min_confluence_score: 75,
+          max_mempool_fee: 10,
+          binance_api_key: 'legacy-key-should-be-scrubbed',
+          binance_api_secret: 'legacy-secret',
+          updated_at: Date.now(),
+        },
+      ],
+    ]);
+    const subStore = new Map<string, any>([
+      [
+        '77777',
+        {
+          telegram_chat_id: '77777',
+          min_confluence_score: 75,
+          max_mempool_fee: 10,
+          exchange_uid: null,
+          alert_limit_tier: 1,
+          alert_bear_trap: 1,
+          alert_daily_briefing: 0,
+          alert_fee_sniper: 0,
+          alert_cycle_exit: 0,
+          last_fee_above_threshold: 1,
+          created_at: Date.now(),
+        },
+      ],
+    ]);
+
+    const runSql = (sql: string, args: any[]) => {
+      if (sql.includes('UPDATE user_profiles') && sql.includes("binance_api_key = ''")) {
+        for (const p of profileStore.values()) {
+          p.binance_api_key = '';
+          p.binance_api_secret = '';
+        }
+        return { success: true, meta: { changes: 1 } };
+      }
+      if (sql.includes('INSERT INTO spot_portfolio_transactions')) {
+        const hasSide = sql.includes('side');
+        const side = hasSide ? (sql.includes("'SELL'") ? 'SELL' : 'BUY') : 'BUY';
+        const chat = args[0];
+        const usd = args[1];
+        const px = args[2];
+        const btc = args[3];
+        const created = args[4];
+        spotTxs.push({
+          id: txAutoId++,
+          telegram_chat_id: chat,
+          side,
+          usd_amount: usd,
+          btc_price: px,
+          btc_amount: btc,
+          created_at: created,
+        });
+        return { success: true, meta: { changes: 1 } };
+      }
+      if (sql.includes('DELETE FROM spot_portfolio_transactions WHERE id = ?')) {
+        const idx = spotTxs.findIndex((t) => t.id === args[0] && t.telegram_chat_id === args[1]);
+        if (idx >= 0) spotTxs.splice(idx, 1);
+        return { success: true, meta: { changes: idx >= 0 ? 1 : 0 } };
+      }
+      if (sql.includes('INSERT INTO alert_subscribers')) {
+        const chatId = args[0];
+        const prev = subStore.get(chatId) || { telegram_chat_id: chatId };
+        if (args.length >= 10) {
+          subStore.set(chatId, {
+            ...prev,
+            min_confluence_score: args[1],
+            max_mempool_fee: args[2],
+            exchange_uid: args[3],
+            alert_limit_tier: args[4],
+            alert_bear_trap: args[5],
+            alert_daily_briefing: args[6],
+            alert_fee_sniper: args[7],
+            alert_cycle_exit: args[8],
+            created_at: args[9],
+          });
+        }
+        return { success: true, meta: { changes: 1 } };
+      }
+      if (sql.includes('UPDATE user_profiles') && sql.includes('SET mode = ?')) {
+        const p = profileStore.get(args[2]);
+        if (p) p.mode = args[0];
+        return { success: true, meta: { changes: 1 } };
+      }
+      return { success: true, meta: { changes: 1 } };
+    };
+
+    const firstSql = (sql: string, args: any[]) => {
+      if (sql.includes('FROM user_profiles')) return profileStore.get(args[0]) ?? null;
+      if (sql.includes('FROM alert_subscribers')) return subStore.get(args[0]) ?? null;
+      if (sql.includes('FROM spot_portfolio_transactions') && sql.includes('LIMIT 1')) {
+        return [...spotTxs]
+          .filter((t) => t.telegram_chat_id === args[0])
+          .sort((a, b) => b.created_at - a.created_at || b.id - a.id)[0] ?? null;
+      }
+      return null;
+    };
+
+    const allSql = (sql: string, args: any[]) => {
+      if (sql.includes('FROM spot_portfolio_transactions')) {
+        return {
+          results: spotTxs
+            .filter((t) => t.telegram_chat_id === args[0])
+            .sort((a, b) => a.created_at - b.created_at || a.id - b.id),
+        };
+      }
+      return { results: [] };
+    };
+
     const mockDb = {
-      prepare: vi.fn(() => ({
-        bind: vi.fn(() => ({
-          run: async () => ({ meta: { changes: 1 } }),
-          first: async () => ({ telegram_chat_id: '777', lang: 'vi', monthly_budget: 1000 }),
-          all: async () => ({ results: [] }),
+      prepare: vi.fn((sql: string) => ({
+        bind: vi.fn((...args: any[]) => ({
+          run: async () => runSql(sql, args),
+          first: async () => firstSql(sql, args),
+          all: async () => allSql(sql, args),
         })),
-        all: async () => ({ results: [] }),
-        run: async () => ({ meta: { changes: 1 } }),
-        first: async () => null,
+        all: async () => allSql(sql, []),
+        run: async () => runSql(sql, []),
+        first: async () => firstSql(sql, []),
       })),
     };
 
@@ -311,7 +454,7 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
         new Request('https://btc-macro-edge-worker.example/api/telegram-webhook', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: { chat: { id: 777 }, text } }),
+          body: JSON.stringify({ message: { chat: { id: 77777 }, text } }),
         }),
         env,
         ctx
@@ -326,7 +469,7 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
             callback_query: {
               id: 'cb-1',
               data,
-              message: { message_id: 42, chat: { id: 777 } },
+              message: { message_id: 42, chat: { id: 77777 } },
             },
           }),
         }),
@@ -334,41 +477,149 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
         ctx
       );
 
+    expect((await sendMsgUpdate('/start')).status).toBe(200);
+    // /start scrubs any legacy Binance API credentials immediately
+    expect(profileStore.get('77777')?.binance_api_key).toBe('');
+
+    expect((await sendMsgUpdate('/kehoach')).status).toBe(200);
+    expect((await sendMsgUpdate('/mua 200 50000')).status).toBe(200);
+    expect((await sendMsgUpdate('/mua 300 60000')).status).toBe(200);
+    expect((await sendMsgUpdate('/ban 110 55000')).status).toBe(200);
+    expect((await sendMsgUpdate('/vi')).status).toBe(200);
+    expect((await sendMsgUpdate('/xoa')).status).toBe(200);
+    expect((await sendMsgUpdate('/caidat')).status).toBe(200);
+    expect((await sendCbUpdate('tog:daily')).status).toBe(200);
+    expect(subStore.get('77777')?.alert_daily_briefing).toBe(1);
     expect((await sendMsgUpdate('/radar')).status).toBe(200);
     expect((await sendMsgUpdate('/stress -30')).status).toBe(200);
     expect((await sendMsgUpdate('/exit')).status).toBe(200);
     expect((await sendMsgUpdate('/macro')).status).toBe(200);
-    expect((await sendMsgUpdate('/help')).status).toBe(200);
-    expect((await sendMsgUpdate('Phân tích vùng bắt đáy hiện tại giúp tôi')).status).toBe(200);
-    expect((await sendCbUpdate('cb:radar')).status).toBe(200);
-    expect((await sendCbUpdate('cb:stress')).status).toBe(200);
-    expect((await sendCbUpdate('cb:stress:-40')).status).toBe(200);
-    expect((await sendCbUpdate('cb:exit')).status).toBe(200);
-    expect((await sendCbUpdate('cb:macro')).status).toBe(200);
+    expect((await sendMsgUpdate('/ketnoi')).status).toBe(200);
+    expect((await sendMsgUpdate('Hôm nay có nên mua Bitcoin không?')).status).toBe(200);
+    expect((await sendCbUpdate('set:mode')).status).toBe(200);
+    expect(profileStore.get('77777')?.mode).toBe('pro');
 
     const sentTexts = dispatchedPayloads
       .filter((p) => p.url.includes('sendMessage') || p.url.includes('editMessageText'))
       .map((p) => String(p.body?.text || ''));
 
-    expect(sentTexts.some((t) => t.includes('RADAR MARKOV 4 TRẠNG THÁI'))).toBe(true);
-    expect(sentTexts.some((t) => t.includes('STRESS-TEST ĐUÔI RỦI RO (-30%)'))).toBe(true);
-    expect(sentTexts.some((t) => t.includes('STRESS-TEST ĐUÔI RỦI RO (-40%)'))).toBe(true);
-    expect(sentTexts.some((t) => t.includes('THANG CHỐT LỜI LAI'))).toBe(true);
+    expect(sentTexts.some((t) => t.includes('TRẠM ĐỊNH LƯỢNG @AtorynBot'))).toBe(true);
+    expect(sentTexts.some((t) => t.includes('KẾ HOẠCH CHIA 3 BƯỚC'))).toBe(true);
+    expect(sentTexts.some((t) => t.includes('VÍ SPOT & SỔ LỆNH TỔNG HỢP'))).toBe(true);
+    expect(sentTexts.some((t) => t.includes('CÀI ĐẶT BOT & CẢNH BÁO ĐẨY'))).toBe(true);
+    expect(sentTexts.some((t) => t.includes('RADAR CHU KỲ'))).toBe(true);
+    expect(sentTexts.some((t) => t.includes('STRESS-TEST RỦI RO (-30%)'))).toBe(true);
+    expect(sentTexts.some((t) => t.includes('THANG CHỐT LỜI CHU KỲ'))).toBe(true);
     expect(sentTexts.some((t) => t.includes('VĨ MÔ THANH KHOẢN FRED'))).toBe(true);
-    expect(sentTexts.some((t) => t.includes('Atoryn AI Copilot') && t.includes('Sàn 3 Lớp'))).toBe(true);
+    expect(sentTexts.some((t) => t.includes('ZERO-KNOWLEDGE'))).toBe(true);
+    // AI reply is sanitized to Telegram HTML (no raw **markdown**) and typing action dispatched
+    expect(dispatchedPayloads.some((p) => p.url.includes('sendChatAction'))).toBe(true);
+    expect(sentTexts.some((t) => t.includes('Atoryn AI') && !t.includes('**'))).toBe(true);
     expect(sentTexts.some((t) => t.includes('ref=TERMINAL20'))).toBe(false);
 
-    // Inline dashboard keyboard exposes institutional 1-tap buttons including cb:macro
-    const radarPayload = dispatchedPayloads.find((p) =>
-      String(p.body?.text || '').includes('RADAR MARKOV')
+    // Home inline keyboard stays clean & compact (6 buttons across 3 rows)
+    const homePayload = dispatchedPayloads.find((p) =>
+      String(p.body?.text || '').includes('TRẠM ĐỊNH LƯỢNG')
     );
-    const flatButtons = (radarPayload?.body?.reply_markup?.inline_keyboard || [])
-      .flat()
-      .map((b: any) => b.callback_data);
-    expect(flatButtons).toContain('cb:radar');
-    expect(flatButtons).toContain('cb:stress');
-    expect(flatButtons).toContain('cb:exit');
-    expect(flatButtons).toContain('cb:macro');
+    const flatHomeButtons = (homePayload?.body?.reply_markup?.inline_keyboard || []).flat();
+    expect(flatHomeButtons.length).toBe(6);
+    expect(flatHomeButtons.map((b: any) => b.callback_data)).toContain('nav:plan');
+    expect(flatHomeButtons.map((b: any) => b.callback_data)).toContain('nav:wallet');
+    expect(flatHomeButtons.map((b: any) => b.callback_data)).toContain('nav:settings');
+  });
+
+  it('validates Telegram numeric Chat ID, safe Markdown->HTML chunking, news sentiment, divergence & WAC math', async () => {
+    // 1. Numeric Chat ID guard
+    expect(isValidTelegramSubscriberChatId('1962417775')).toBe(true);
+    expect(isValidTelegramSubscriberChatId('-1001234567890')).toBe(true);
+    expect(isValidTelegramSubscriberChatId('@AtorynUser')).toBe(false);
+    expect(isValidTelegramSubscriberChatId('123')).toBe(false);
+
+    // 2. Markdown to Telegram HTML & Chunking
+    const converted = markdownToTelegramHtml(
+      '# Summary\n- **BTC Spot:** `<script>alert(1)</script>`\n- Keep *calm* & DCA.'
+    );
+    expect(converted).toContain('<b>Summary</b>');
+    expect(converted).toContain('<b>BTC Spot:</b>');
+    expect(converted).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(converted).toContain('<i>calm</i>');
+    expect(converted).not.toContain('**');
+
+    const longBody = Array.from({ length: 120 }, (_, i) => `Line ${i}: Bitcoin accumulation metric`).join('\n');
+    const chunks = splitTelegramMessage(longBody, 1000);
+    expect(chunks.length).toBeGreaterThan(2);
+    expect(chunks.every((c) => c.length <= 1000)).toBe(true);
+
+    // 3. Net-weighted News Sentiment Classifier
+    expect(classifyNewsSentiment('BlackRock IBIT posts record outflow of $520M in single day')).toBe('BEARISH');
+    expect(classifyNewsSentiment('US Spot Bitcoin ETFs log record inflow as institutions accumulate')).toBe('BULLISH');
+    expect(classifyNewsSentiment('Federal Reserve holds policy rate steady ahead of Friday data')).toBe('NEUTRAL');
+
+    // 4. Derivatives Divergence Negative Funding Guard
+    const div = classifyDerivativesDivergence({
+      priceChange24hPct: 1.4,
+      avgFunding8hPct: -0.005,
+      avgBasisBps: 5.0,
+    });
+    expect(div.divergenceCode).toBe('SHORT_COVERING_SQUEEZE');
+
+    // 5. Chronological WAC Ledger BUY -> BUY -> SELL -> UNDO
+    const txs: any[] = [];
+    let autoId = 1;
+    const wacDb = {
+      prepare(sql: string) {
+        return {
+          bind(...args: any[]) {
+            return {
+              async run() {
+                if (sql.includes('INSERT INTO spot_portfolio_transactions')) {
+                  txs.push({
+                    id: autoId++,
+                    telegram_chat_id: args[0],
+                    side: sql.includes("'SELL'") ? 'SELL' : 'BUY',
+                    usd_amount: args[1],
+                    btc_price: args[2],
+                    btc_amount: args[3],
+                    created_at: args[4],
+                  });
+                } else if (sql.includes('DELETE FROM spot_portfolio_transactions WHERE id = ?')) {
+                  const idx = txs.findIndex((t) => t.id === args[0]);
+                  if (idx >= 0) txs.splice(idx, 1);
+                }
+                return { success: true, meta: { changes: 1 } };
+              },
+              async first() {
+                if (sql.includes('ORDER BY created_at DESC')) {
+                  return [...txs].sort((a, b) => b.id - a.id)[0] ?? null;
+                }
+                return null;
+              },
+              async all() {
+                return { results: [...txs].sort((a, b) => a.id - b.id) };
+              },
+            };
+          },
+        };
+      },
+    } as unknown as D1Database;
+    const wacEnv = { DB: wacDb } as Env;
+
+    await logSpotTransaction(wacEnv, '99999', 500, 50000); // +0.01 BTC
+    await logSpotTransaction(wacEnv, '99999', 600, 60000); // +0.01 BTC -> total 0.02 BTC @ $55,000 WAC
+    const mid = await getPortfolioSummary(wacEnv, '99999', 70000);
+    expect(mid?.totalBtc).toBeCloseTo(0.02, 6);
+    expect(mid?.avgCostBasis).toBeCloseTo(55000, 1);
+
+    await logSpotSellTransaction(wacEnv, '99999', 700, 70000); // sells 0.01 BTC, leaves 0.01 BTC @ $55,000 WAC
+    const afterSell = await getPortfolioSummary(wacEnv, '99999', 70000);
+    expect(afterSell?.totalBtc).toBeCloseTo(0.01, 6);
+    expect(afterSell?.avgCostBasis).toBeCloseTo(55000, 1);
+    expect(afterSell?.realizedPnlUsd).toBeCloseTo(150, 1);
+
+    const undone = await deleteLastSpotTransaction(wacEnv, '99999');
+    expect(undone?.side).toBe('SELL');
+    const restored = await getPortfolioSummary(wacEnv, '99999', 70000);
+    expect(restored?.totalBtc).toBeCloseTo(0.02, 6);
   });
 
   it('serves /api/v1/* institutional provenance, hybrid on-chain, derivatives & D1 report/experiment endpoints', async () => {

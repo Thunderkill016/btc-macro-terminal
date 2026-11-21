@@ -910,11 +910,12 @@ h4 {
   }
 }
 
-/* Institutional Accessible Responsive Table (Sticky Column + Row Headers, Container-Query Aware) */
+/* Institutional Accessible Responsive Table (Horizontal Scroll Only — Never Clips Right Column on Mobile) */
 .quant-table-wrapper {
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: visible;
   max-inline-size: 100%;
-  max-block-size: min(500px, 75vh);
+  -webkit-overflow-scrolling: touch;
   container-type: inline-size;
   border-radius: 0.75rem;
   border: 1px solid var(--border-card);
@@ -928,9 +929,6 @@ h4 {
 }
 
 .quant-table-wrapper thead {
-  position: sticky;
-  inset-block-start: 0;
-  z-index: 2;
   background-color: var(--bg-elevated);
 }
 

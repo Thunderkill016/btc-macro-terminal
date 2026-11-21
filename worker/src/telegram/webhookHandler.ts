@@ -1,507 +1,730 @@
-import { DEFAULT_CORS_HEADERS, constantTimeEqual, escapeTelegramHtml } from '../core/security';
-import type { Env } from '../core/types';
-import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from '../services/marketSnapshot';
+/**
+ * ==============================================================================
+ * @AtorynBot v9.0 Clean Webhook Router & AI Chat Orchestrator
+ * ==============================================================================
+ */
+
+import { runTelegramQuantAiQuestion } from '../aiQuantAgent';
+import { constantTimeEqual, escapeTelegramHtml } from '../core/security';
+import type { DcaFrequency, Env, ExperienceMode, Locale } from '../core/types';
+import { loadEdgeTelegramState, type EdgeTelegramState } from './edgeStateReader';
 import {
-  clearPortfolio,
-  getUserProfile,
-  logSpotTransaction,
-  updateUserBudget,
-  updateUserFeeThreshold,
-  updateUserLang,
-} from './userRepo';
-import {
-  WEB_TERMINAL_URL,
   answerCallbackQuery,
-  deleteTelegramMessage,
   editTelegramMessage,
+  ensureTelegramCommandsV9Synced,
+  getAnalysisDetailKeyboard,
+  getAnalysisHubKeyboard,
   getFeesKeyboard,
-  getInlineDashboardKeyboard,
-  getStressTestKeyboard,
+  getHomeKeyboard,
+  getPlanKeyboard,
+  getSettingsKeyboard,
+  getWalletKeyboard,
+  isValidTelegramSubscriberChatId,
+  markdownToTelegramHtml,
+  sendChatAction,
   sendTelegramMessage,
 } from './telegramClient';
-import {
-  dispatchTelegramAiReply,
-  renderFeesAndP2P,
-  renderHybridScaleOutPlan,
-  renderLiveBearTrapAlert,
-  renderMacroAndOptions,
-  renderMarkovAndOuRadar,
-  renderPortfolioLedger,
-  renderScoreAndDca,
-  renderStartDashboard,
-  renderTelegramStressTest,
-} from './telegramRenderers';
 import {
   handleColdWalletCommand,
   renderColdWalletDashboard,
   renderProofShareCardMessage,
-  renderV3ExecutionPlan,
+  renderV3ExecutionPlanFromState,
 } from './telegramExecutionRenderers';
+import {
+  renderAnalysisHub,
+  renderChatIdConnectView,
+  renderCycleRadarView,
+  renderDerivativesStressView,
+  renderExitLadderView,
+  renderHomeDashboard,
+  renderMacroEtfView,
+  renderMempoolFeesView,
+  renderSettingsView,
+  renderUnifiedWalletView,
+} from './telegramRenderers';
+import {
+  deleteLastSpotTransaction,
+  ensureSubscriberDefaults,
+  getAlertSubscription,
+  getPortfolioSummary,
+  getUserProfile,
+  logSpotSellTransaction,
+  logSpotTransaction,
+  scrubLegacyBinanceKeys,
+  setUserDcaFrequency,
+  setUserLang,
+  setUserMode,
+  toggleAlertChannel,
+  updateUserBudget,
+  type AlertChannelKey,
+} from './userRepo';
 
+function buildTelegramAiTelemetry(state: EdgeTelegramState) {
+  const { live, snap, v3Decision, etfData } = state;
+  return {
+    spotPrice: Math.round(live.price),
+    priceChange24h: live.priceChange24h,
+    confluenceScore: Number(snap.conf.scoreExact.toFixed(1)),
+    zoneVi: snap.conf.zoneVi,
+    zoneEn: snap.conf.zoneEn,
+    modAhr999: snap.modAhr999,
+    ahr999: snap.ahr999,
+    mvrv: snap.mvrv,
+    avivRatio: snap.avivRatio,
+    sma200w: Math.round(snap.sma200w),
+    mempoolHalfHourFee: live.mempool.halfHourFee,
+    etfFlow7dMillionsUSD: etfData?.flow7dMillionsUSD ?? etfData?.rolling7dNetFlowMillionsUSD ?? null,
+    kernelV3Multiplier: Number(v3Decision.valuationMultiplier.toFixed(2)),
+    institutionalQuant: {
+      markovRegime: snap.institutional.regimeResult.labelVi,
+      markovRegimeEn: snap.institutional.regimeResult.labelEn,
+      markovProbabilityPct: snap.institutional.regimeResult.probabilityPct,
+      ouEquilibriumPrice: snap.institutional.ouModel?.equilibriumPrice ?? Math.round(snap.fairValue),
+      ou90dP10: snap.institutional.cone90d.p10,
+      ou90dP50: snap.institutional.cone90d.p50,
+      ou90dP90: snap.institutional.cone90d.p90,
+      trueMarketMean: Math.round(snap.trueMarketMean),
+      realizedPrice: Math.round(snap.realizedPrice),
+      kellyMultiplier: snap.institutional.kellyMultiplier,
+      payoffRatio: snap.institutional.payoffRatio,
+    },
+  };
+}
 
-export async function handleTelegramWebhook(request: Request, env: Env): Promise<Response> {
-  const botToken = env.TELEGRAM_BOT_TOKEN;
-  if (!botToken) {
-    return new Response('Missing TELEGRAM_BOT_TOKEN', { status: 500 });
+function parseTradeArgs(argsRaw: string, liveSpotUsd: number): { usd: number; price: number } | null {
+  const tokens = argsRaw
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((t) => Number(t.replace(/[$,_]/g, '').replace(/(usd|usdt)$/i, '')));
+
+  if (tokens.length === 0 || !Number.isFinite(tokens[0]) || tokens[0] <= 0) {
+    return null;
+  }
+  const usd = tokens[0];
+  const price =
+    tokens.length >= 2 && Number.isFinite(tokens[1]) && tokens[1] > 100
+      ? tokens[1]
+      : liveSpotUsd;
+  if (!Number.isFinite(price) || price <= 100) return null;
+  return { usd, price };
+}
+
+function parseCadenceToken(raw: string | undefined): DcaFrequency | null {
+  if (!raw) return null;
+  const c = raw.toLowerCase();
+  if (c === 'daily' || c === 'ngay' || c === 'd') return 'daily';
+  if (c === 'weekly' || c === 'tuan' || c === 'w') return 'weekly';
+  if (c === 'monthly' || c === 'thang' || c === 'm') return 'monthly';
+  return null;
+}
+
+async function renderCallbackTarget(
+  env: Env,
+  chatId: string,
+  action: string
+): Promise<{ text: string; markup: any; editInPlace: boolean }> {
+  const profile = await getUserProfile(env, chatId);
+  const lang: Locale = profile.lang === 'en' ? 'en' : 'vi';
+  const mode: ExperienceMode = profile.mode === 'pro' ? 'pro' : 'simple';
+  const freq: DcaFrequency = profile.dca_frequency || 'monthly';
+  const monthlyBudget = profile.monthly_budget || 500;
+
+  if (action === 'nav:settings' || action === 'cmd_settings') {
+    const sub = await getAlertSubscription(env, chatId);
+    return {
+      text: renderSettingsView(profile, sub),
+      markup: getSettingsKeyboard(lang, profile, sub),
+      editInPlace: true,
+    };
   }
 
-  // Strictly enforce X-Telegram-Bot-Api-Secret-Token (fail-closed: omitting header MUST return 401)
-  const expectedWebhookSecret = (env.TELEGRAM_WEBHOOK_SECRET || '').trim();
-  const providedWebhookSecret = (request.headers.get('X-Telegram-Bot-Api-Secret-Token') || '').trim();
-  if (expectedWebhookSecret) {
-    if (!providedWebhookSecret || !constantTimeEqual(providedWebhookSecret, expectedWebhookSecret)) {
-      return new Response(
-        JSON.stringify({ error: 'Unauthorized: missing or invalid Telegram webhook secret token' }),
-        {
-          status: 401,
-          headers: DEFAULT_CORS_HEADERS,
-        }
-      );
+  if (action === 'set:mode' || action === 'set:mode_plan') {
+    const nextMode: ExperienceMode = mode === 'simple' ? 'pro' : 'simple';
+    await setUserMode(env, chatId, nextMode);
+    profile.mode = nextMode;
+    if (action === 'set:mode') {
+      const sub = await getAlertSubscription(env, chatId);
+      return {
+        text: renderSettingsView(profile, sub),
+        markup: getSettingsKeyboard(lang, profile, sub),
+        editInPlace: true,
+      };
     }
-  } else if (env.ENVIRONMENT !== 'test') {
-    return new Response(
-      JSON.stringify({ error: 'Unauthorized: TELEGRAM_WEBHOOK_SECRET is not configured' }),
-      {
-        status: 401,
-        headers: DEFAULT_CORS_HEADERS,
-      }
+    const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+    return {
+      text: renderV3ExecutionPlanFromState(state, lang, nextMode, monthlyBudget, freq),
+      markup: getPlanKeyboard(lang, nextMode),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'set:lang' || action === 'cmd_lang_vi' || action === 'cmd_lang_en') {
+    const nextLang: Locale =
+      action === 'cmd_lang_vi'
+        ? 'vi'
+        : action === 'cmd_lang_en'
+          ? 'en'
+          : lang === 'vi'
+            ? 'en'
+            : 'vi';
+    await setUserLang(env, chatId, nextLang);
+    profile.lang = nextLang;
+    const sub = await getAlertSubscription(env, chatId);
+    return {
+      text: renderSettingsView(profile, sub),
+      markup: getSettingsKeyboard(nextLang, profile, sub),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'set:freq') {
+    const order: DcaFrequency[] = ['monthly', 'weekly', 'daily'];
+    const nextFreq = order[(order.indexOf(freq) + 1) % order.length];
+    await setUserDcaFrequency(env, chatId, nextFreq);
+    profile.dca_frequency = nextFreq;
+    const sub = await getAlertSubscription(env, chatId);
+    return {
+      text: renderSettingsView(profile, sub),
+      markup: getSettingsKeyboard(lang, profile, sub),
+      editInPlace: true,
+    };
+  }
+
+  if (action.startsWith('tog:')) {
+    const key = action.slice(4) as AlertChannelKey;
+    if (key === 'limit' || key === 'bear' || key === 'daily' || key === 'fee' || key === 'exit') {
+      const sub = await toggleAlertChannel(env, chatId, key);
+      return {
+        text: renderSettingsView(profile, sub),
+        markup: getSettingsKeyboard(lang, profile, sub),
+        editInPlace: true,
+      };
+    }
+  }
+
+  const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+
+  if (action === 'nav:home' || action === 'cmd_score') {
+    const portfolio = await getPortfolioSummary(env, chatId, state.live.price);
+    return {
+      text: renderHomeDashboard(state, profile, portfolio),
+      markup: getHomeKeyboard(lang, mode),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'nav:plan' || action === 'cmd_kehoach') {
+    return {
+      text: renderV3ExecutionPlanFromState(state, lang, mode, monthlyBudget, freq),
+      markup: getPlanKeyboard(lang, mode),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'nav:wallet' || action === 'cmd_vi') {
+    const portfolio = await getPortfolioSummary(env, chatId, state.live.price);
+    return {
+      text: await renderUnifiedWalletView(env, state, profile, portfolio),
+      markup: getWalletKeyboard(lang),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'nav:cold') {
+    return {
+      text: await renderColdWalletDashboard(env, chatId, lang, state),
+      markup: getWalletKeyboard(lang),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'nav:share' || action === 'cmd_share') {
+    const card = await renderProofShareCardMessage(env, lang);
+    return {
+      text: card.text,
+      markup: getWalletKeyboard(lang),
+      editInPlace: false,
+    };
+  }
+
+  if (action === 'nav:analysis') {
+    return {
+      text: renderAnalysisHub(state, profile),
+      markup: getAnalysisHubKeyboard(lang),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'an:radar' || action === 'cmd_radar' || action === 'cb:radar') {
+    return {
+      text: renderCycleRadarView(state, profile),
+      markup: getAnalysisDetailKeyboard(lang, 'radar'),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'an:stress' || action === 'cmd_stress' || action === 'cb:stress' || action === 'cb:stress:-40') {
+    const shockPct = action.endsWith(':-40') ? -40 : -30;
+    return {
+      text: renderDerivativesStressView(state, profile, shockPct),
+      markup: getAnalysisDetailKeyboard(lang, 'stress'),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'an:exit' || action === 'cmd_exit' || action === 'cb:exit') {
+    const portfolio = await getPortfolioSummary(env, chatId, state.live.price);
+    return {
+      text: renderExitLadderView(state, profile, portfolio),
+      markup: getAnalysisDetailKeyboard(lang, 'exit'),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'an:macro' || action === 'cmd_macro' || action === 'cb:macro') {
+    return {
+      text: renderMacroEtfView(state, profile),
+      markup: getAnalysisDetailKeyboard(lang, 'macro'),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'an:fees' || action === 'cmd_fees') {
+    return {
+      text: renderMempoolFeesView(state, profile),
+      markup: getFeesKeyboard(lang),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'ai:prompt') {
+    const q =
+      lang === 'vi'
+        ? 'Tóm tắt nhanh tình hình Bitcoin hôm nay, vùng giá an toàn và bước hành động chia vốn nên làm?'
+        : 'Summarize today’s BTC market state, key safety floors, and practical next split-buy action.';
+    const aiRes = await runTelegramQuantAiQuestion(
+      env.AI,
+      q,
+      lang,
+      buildTelegramAiTelemetry(state),
+      mode
     );
+    const html =
+      markdownToTelegramHtml(aiRes.text) +
+      `\n\n💬 <i>${
+        lang === 'vi'
+          ? 'Bạn có thể gõ bất kỳ câu hỏi nào tiếp theo để chat trực tiếp với AI.'
+          : 'Type any follow-up question below to chat directly with AI.'
+      }</i>`;
+    return {
+      text: html,
+      markup: getHomeKeyboard(lang, mode),
+      editInPlace: false,
+    };
+  }
+
+  const portfolio = await getPortfolioSummary(env, chatId, state.live.price);
+  return {
+    text: renderHomeDashboard(state, profile, portfolio),
+    markup: getHomeKeyboard(lang, mode),
+    editInPlace: true,
+  };
+}
+
+export async function handleTelegramWebhook(request: Request, env: Env): Promise<Response> {
+  if (env.TELEGRAM_WEBHOOK_SECRET) {
+    const secretHeader = request.headers.get('x-telegram-bot-api-secret-token') || '';
+    if (!constantTimeEqual(secretHeader, env.TELEGRAM_WEBHOOK_SECRET)) {
+      return new Response('Unauthorized webhook signature', { status: 401 });
+    }
   }
 
   try {
+    await ensureTelegramCommandsV9Synced(env);
     const update = (await request.json()) as any;
+    const token = env.TELEGRAM_BOT_TOKEN;
 
-    // 1. Handle Inline Keyboard Callbacks (Tap buttons without typing)
-    if (update?.callback_query) {
+    if (update.callback_query) {
       const cb = update.callback_query;
-      const cbId = cb.id;
-      const chatId = cb.message?.chat?.id?.toString();
+      const chatId = cb.message?.chat?.id?.toString() || cb.from?.id?.toString();
       const messageId = cb.message?.message_id;
-      const data = cb.data as string;
+      const data = String(cb.data || 'nav:home');
 
-      if (!chatId || !messageId) {
-        await answerCallbackQuery(botToken, cbId);
-        return new Response('OK', { status: 200 });
+      if (!chatId || !isValidTelegramSubscriberChatId(chatId)) {
+        return new Response('ok', { status: 200 });
       }
 
-      const profile = await getUserProfile(env, chatId);
-      let lang = profile.lang || 'vi';
-
-      if (data === 'cb:toggle_lang') {
-        lang = lang === 'vi' ? 'en' : 'vi';
-        await updateUserLang(env, chatId, lang);
-        await answerCallbackQuery(
-          botToken,
-          cbId,
-          lang === 'vi' ? 'Đã chuyển sang Tiếng Việt 🇻🇳' : 'Switched to English 🇺🇸'
-        );
-        const html = await renderStartDashboard(env, chatId, lang);
-        await editTelegramMessage(botToken, chatId, messageId, html, getInlineDashboardKeyboard(lang, 'menu'));
-        return new Response('OK', { status: 200 });
+      await answerCallbackQuery(token, cb.id);
+      if (data === 'ai:prompt') {
+        await sendChatAction(token, chatId, 'typing');
       }
 
-      await answerCallbackQuery(botToken, cbId);
-
-      if (data === 'cb:score') {
-        const html = await renderScoreAndDca(env, chatId, lang);
-        await editTelegramMessage(botToken, chatId, messageId, html, getInlineDashboardKeyboard(lang, 'score'));
-      } else if (data === 'cb:plan') {
-        const html = await renderV3ExecutionPlan(env, chatId, lang);
-        await editTelegramMessage(botToken, chatId, messageId, html, getInlineDashboardKeyboard(lang, 'plan'));
-      } else if (data === 'cb:coldwallet') {
-        const html = await renderColdWalletDashboard(env, chatId, lang);
-        await editTelegramMessage(botToken, chatId, messageId, html, getInlineDashboardKeyboard(lang, 'coldwallet'));
-      } else if (data === 'cb:share') {
-        const { text: shareHtml, ogCardUrl, verifyUrl } = await renderProofShareCardMessage(env, lang);
-        const isVi = lang === 'vi';
-        const shareMarkup = {
-          inline_keyboard: [
-            [
-              { text: isVi ? '🖼️ Mở Thẻ OG Live' : '🖼️ Open Live OG Card', url: ogCardUrl },
-              { text: isVi ? '🔐 Kiểm Chứng /verify' : '🔐 Verify /verify', url: verifyUrl },
-            ],
-            ...getInlineDashboardKeyboard(lang, 'share').inline_keyboard,
-          ],
-        };
-        await editTelegramMessage(botToken, chatId, messageId, shareHtml, shareMarkup);
-      } else if (data === 'cb:radar') {
-        const live = await getLiveMarketSnapshot();
-        const snap = buildEdgeQuantSnapshot(live, false);
-        const html = renderMarkovAndOuRadar(live, snap, lang);
-        await editTelegramMessage(botToken, chatId, messageId, html, getInlineDashboardKeyboard(lang, 'radar'));
-      } else if (data === 'cb:stress' || data.startsWith('cb:stress:')) {
-        const parsedShock = data.includes('cb:stress:') ? Number(data.split(':')[2]) : -30;
-        const shockPct = Number.isFinite(parsedShock) ? parsedShock : -30;
-        const live = await getLiveMarketSnapshot();
-        const snap = buildEdgeQuantSnapshot(live, false);
-        const html = await renderTelegramStressTest(env, chatId, live, snap, lang, shockPct);
-        await editTelegramMessage(botToken, chatId, messageId, html, getStressTestKeyboard(lang));
-      } else if (data === 'cb:exit') {
-        const live = await getLiveMarketSnapshot();
-        const snap = buildEdgeQuantSnapshot(live, false);
-        const html = await renderHybridScaleOutPlan(env, chatId, live, snap, lang);
-        await editTelegramMessage(botToken, chatId, messageId, html, getInlineDashboardKeyboard(lang, 'exit'));
-      } else if (data === 'cb:macro') {
-        const live = await getLiveMarketSnapshot();
-        const snap = buildEdgeQuantSnapshot(live, false);
-        const html = await renderMacroAndOptions(live, snap, lang, env.FRED_API_KEY);
-        await editTelegramMessage(botToken, chatId, messageId, html, getInlineDashboardKeyboard(lang, 'macro'));
-      } else if (data === 'cb:fees') {
-        const html = await renderFeesAndP2P(lang);
-        await editTelegramMessage(botToken, chatId, messageId, html, getFeesKeyboard(lang));
-      } else if (data === 'cb:portfolio') {
-        const html = await renderPortfolioLedger(env, chatId, lang);
-        await editTelegramMessage(botToken, chatId, messageId, html, getInlineDashboardKeyboard(lang, 'portfolio'));
-      } else if (data === 'cb:sim_shock') {
-        const live = await getLiveMarketSnapshot();
-        const snap = buildEdgeQuantSnapshot(live, true);
-        const { text, markup } = renderLiveBearTrapAlert(live, snap, lang);
-        await editTelegramMessage(botToken, chatId, messageId, text, markup);
-      } else if (data === 'cb:fee_5') {
-        await updateUserFeeThreshold(env, chatId, 5);
-        const msg =
-          lang === 'vi'
-            ? `🎯 <b>ĐÃ CÀI ĐẶT CANH PHÍ: &le; 5 sat/vB</b>\n\nBạn sẽ nhận được thông báo đẩy tức thời khi phí Mempool Bitcoin giảm xuống dưới 5 sat/vB.`
-            : `🎯 <b>FEE SNIPER ACTIVE: &le; 5 sat/vB</b>\n\nYou will receive an instant push notification when mempool fees drop below 5 sat/vB.`;
-        await editTelegramMessage(botToken, chatId, messageId, msg, getFeesKeyboard(lang));
-      } else if (data === 'cb:fee_10') {
-        await updateUserFeeThreshold(env, chatId, 10);
-        const msg =
-          lang === 'vi'
-            ? `🎯 <b>ĐÃ CÀI ĐẶT CANH PHÍ: &le; 10 sat/vB</b>\n\nBạn sẽ nhận được thông báo đẩy tức thời khi phí Mempool Bitcoin giảm xuống dưới 10 sat/vB.`
-            : `🎯 <b>FEE SNIPER ACTIVE: &le; 10 sat/vB</b>\n\nYou will receive an instant push notification when mempool fees drop below 10 sat/vB.`;
-        await editTelegramMessage(botToken, chatId, messageId, msg, getFeesKeyboard(lang));
-      } else if (data === 'cb:menu') {
-        const html = await renderStartDashboard(env, chatId, lang);
-        await editTelegramMessage(botToken, chatId, messageId, html, getInlineDashboardKeyboard(lang, 'menu'));
+      const rendered = await renderCallbackTarget(env, chatId, data);
+      if (rendered.editInPlace && typeof messageId === 'number') {
+        await editTelegramMessage(token, chatId, messageId, rendered.text, rendered.markup);
+      } else {
+        await sendTelegramMessage(token, chatId, rendered.text, rendered.markup);
       }
-
-      return new Response('OK', { status: 200 });
+      return new Response('ok', { status: 200 });
     }
 
-    // 2. Handle Text Messages & Slash Commands
-    const message = update?.message;
-    if (!message || !message.text) {
-      return new Response('OK', { status: 200 });
+    if (!update.message || !update.message.text) {
+      return new Response('ok', { status: 200 });
     }
 
-    const chatId = message.chat.id.toString();
-    const text = message.text.trim();
+    const msg = update.message;
+    const chatId = msg.chat?.id?.toString();
+    if (!chatId || !isValidTelegramSubscriberChatId(chatId)) {
+      return new Response('ok', { status: 200 });
+    }
+
+    const rawText = String(msg.text).trim();
     const profile = await getUserProfile(env, chatId);
-    const lang = profile.lang || 'vi';
+    const lang: Locale = profile.lang === 'en' ? 'en' : 'vi';
     const isVi = lang === 'vi';
+    const mode: ExperienceMode = profile.mode === 'pro' ? 'pro' : 'simple';
+    const freq: DcaFrequency = profile.dca_frequency || 'monthly';
+    const monthlyBudget = profile.monthly_budget || 500;
 
-    // Command: /start or /menu or /help
-    if (text.startsWith('/start') || text.startsWith('/menu') || text.startsWith('/help')) {
-      const dashboardHtml = await renderStartDashboard(env, chatId, lang);
-      await sendTelegramMessage(botToken, chatId, dashboardHtml, getInlineDashboardKeyboard(lang, 'menu'));
-      return new Response('OK', { status: 200 });
-    }
+    if (rawText.startsWith('/')) {
+      const spaceIdx = rawText.indexOf(' ');
+      const rawCmd = (spaceIdx === -1 ? rawText : rawText.slice(0, spaceIdx)).toLowerCase();
+      const cmd = rawCmd.split('@')[0];
+      const argsRaw = spaceIdx === -1 ? '' : rawText.slice(spaceIdx + 1).trim();
 
-    // Command: /score
-    if (text.startsWith('/score')) {
-      const scoreHtml = await renderScoreAndDca(env, chatId, lang);
-      await sendTelegramMessage(botToken, chatId, scoreHtml, getInlineDashboardKeyboard(lang, 'score'));
-      return new Response('OK', { status: 200 });
-    }
-
-    // Command: /kehoach or /plan (1:1 V3 3-Tier Limit Execution Ladder)
-    if (text.startsWith('/kehoach') || text.startsWith('/plan')) {
-      const planHtml = await renderV3ExecutionPlan(env, chatId, lang);
-      await sendTelegramMessage(botToken, chatId, planHtml, getInlineDashboardKeyboard(lang, 'plan'));
-      return new Response('OK', { status: 200 });
-    }
-
-    // Command: /vilanh or /coldwallet (Zero-Knowledge Watch-Only Cold Wallet & UTXO Fee Estimator)
-    // MUST stay above /vi so '/vilanh' never collides with '/vi' prefix match
-    if (text.startsWith('/vilanh') || text.startsWith('/coldwallet')) {
-      const argsText = text.replace(/^\/(vilanh|coldwallet)(@\w+)?\s*/i, '').trim();
-      const coldHtml = await handleColdWalletCommand(env, chatId, argsText, lang);
-      await sendTelegramMessage(botToken, chatId, coldHtml, getInlineDashboardKeyboard(lang, 'coldwallet'));
-      return new Response('OK', { status: 200 });
-    }
-
-    // Command: /share (Proof-of-Forecast Viral Card + Bitcoin Block Stamp + Dynamic OG SVG)
-    if (text.startsWith('/share')) {
-      const { text: shareHtml, ogCardUrl, verifyUrl } = await renderProofShareCardMessage(env, lang);
-      const shareMarkup = {
-        inline_keyboard: [
-          [
-            { text: isVi ? '🖼️ Mở Thẻ OG Live' : '🖼️ Open Live OG Card', url: ogCardUrl },
-            { text: isVi ? '🔐 Kiểm Chứng /verify' : '🔐 Verify /verify', url: verifyUrl },
-          ],
-          ...getInlineDashboardKeyboard(lang, 'share').inline_keyboard,
-        ],
-      };
-      await sendTelegramMessage(botToken, chatId, shareHtml, shareMarkup);
-      return new Response('OK', { status: 200 });
-    }
-
-    // Command: /fees
-    if (text.startsWith('/fees')) {
-      const feesHtml = await renderFeesAndP2P(lang);
-      await sendTelegramMessage(botToken, chatId, feesHtml, getFeesKeyboard(lang));
-      return new Response('OK', { status: 200 });
-    }
-
-    // Command: /macro
-    if (text.startsWith('/macro')) {
-      const live = await getLiveMarketSnapshot();
-      const snap = buildEdgeQuantSnapshot(live, false);
-      const html = await renderMacroAndOptions(live, snap, lang, env.FRED_API_KEY);
-      await sendTelegramMessage(botToken, chatId, html, getInlineDashboardKeyboard(lang, 'macro'));
-      return new Response('OK', { status: 200 });
-    }
-
-    // Command: /radar
-    if (text.startsWith('/radar')) {
-      const live = await getLiveMarketSnapshot();
-      const snap = buildEdgeQuantSnapshot(live, false);
-      const html = renderMarkovAndOuRadar(live, snap, lang);
-      await sendTelegramMessage(botToken, chatId, html, getInlineDashboardKeyboard(lang, 'radar'));
-      return new Response('OK', { status: 200 });
-    }
-
-    // Command: /stress [shockPct]
-    if (text.startsWith('/stress')) {
-      const parts = text.split(/\s+/);
-      const parsedShock = Number(parts[1]);
-      const shockPct = Number.isFinite(parsedShock) ? parsedShock : -30;
-      const live = await getLiveMarketSnapshot();
-      const snap = buildEdgeQuantSnapshot(live, false);
-      const html = await renderTelegramStressTest(env, chatId, live, snap, lang, shockPct);
-      await sendTelegramMessage(botToken, chatId, html, getStressTestKeyboard(lang));
-      return new Response('OK', { status: 200 });
-    }
-
-    // Command: /exit
-    if (text.startsWith('/exit')) {
-      const live = await getLiveMarketSnapshot();
-      const snap = buildEdgeQuantSnapshot(live, false);
-      const html = await renderHybridScaleOutPlan(env, chatId, live, snap, lang);
-      await sendTelegramMessage(botToken, chatId, html, getInlineDashboardKeyboard(lang, 'exit'));
-      return new Response('OK', { status: 200 });
-    }
-
-    // Command: /ai <question>
-    if (text.startsWith('/ai')) {
-      const question = text.replace(/^\/ai(@\w+)?\s*/i, '').trim();
-      if (!question) {
-        const promptHelp = isVi
-          ? `🤖 <b>Atoryn Quant AI Copilot</b>\n\nVui lòng kèm câu hỏi sau lệnh <code>/ai</code> (hoặc nhắn trực tiếp bất kỳ câu hỏi nào!). Ví dụ:\n<code>/ai Với giá hiện tại có nên giải ngân mạnh hay giữ USDT?</code>`
-          : `🤖 <b>Atoryn Quant AI Copilot</b>\n\nPlease include a question after <code>/ai</code> (or just type your question directly!). Example:\n<code>/ai Should I scale in aggressively at current valuation?</code>`;
-        await sendTelegramMessage(botToken, chatId, promptHelp, getInlineDashboardKeyboard(lang));
-        return new Response('OK', { status: 200 });
-      }
-      return dispatchTelegramAiReply(botToken, chatId, env, question, lang);
-    }
-
-    // Command: /von <USD> or /budget <USD>
-    if (text.startsWith('/von') || text.startsWith('/budget')) {
-      const parts = text.split(' ');
-      const amount = parseFloat(parts[1]);
-
-      if (isNaN(amount) || amount <= 0 || amount > 10_000_000) {
-        const errMsg = isVi
-          ? `⚠️ Vui lòng nhập số tiền hợp lệ (USD) mỗi tháng.\nVí dụ: <code>/von 500</code> hoặc <code>/von 1000</code>.`
-          : `⚠️ Please enter a valid monthly USD budget.\nExample: <code>/budget 500</code> or <code>/budget 1000</code>.`;
-        await sendTelegramMessage(botToken, chatId, errMsg, getInlineDashboardKeyboard(lang));
-        return new Response('OK', { status: 200 });
+      if (cmd === '/start' || cmd === '/help') {
+        await ensureSubscriberDefaults(env, chatId);
+        await scrubLegacyBinanceKeys(env, chatId);
+        if (argsRaw.toLowerCase() === 'connect' || argsRaw.toLowerCase() === 'web') {
+          await sendTelegramMessage(
+            token,
+            chatId,
+            renderChatIdConnectView(chatId, lang),
+            getHomeKeyboard(lang, mode)
+          );
+          return new Response('ok', { status: 200 });
+        }
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        const portfolio = await getPortfolioSummary(env, chatId, state.live.price);
+        await sendTelegramMessage(
+          token,
+          chatId,
+          renderHomeDashboard(state, profile, portfolio),
+          getHomeKeyboard(lang, mode)
+        );
+        return new Response('ok', { status: 200 });
       }
 
-      await updateUserBudget(env, chatId, amount);
-      const live = await getLiveMarketSnapshot();
-      const vndAmount = Math.round(amount * live.p2pUsdtVnd).toLocaleString('vi-VN');
-      const weeklyBase = (amount * 0.7) / 4.33;
-
-      const confirmMsg = isVi
-        ? `🎯 <b>ĐÃ CẬP NHẬT NGÂN SÁCH DCA HÀNG THÁNG</b>\n\n` +
-          `• <b>Ngân Sách Mới:</b> <b>$${amount.toLocaleString()} / tháng</b> (~${vndAmount} ₫)\n` +
-          `• <b>70% Vốn DCA Định Kỳ:</b> $${(amount * 0.7).toFixed(2)} (~$${weeklyBase.toFixed(2)} / tuần)\n` +
-          `• <b>30% Quỹ USDT Bắt Đáy:</b> $${(amount * 0.3).toFixed(2)} (Dành riêng kích hoạt khi có Bẫy Chiến Sự)\n\n` +
-          `👉 <i>Bấm nút bên dưới để xem khuyến nghị giải ngân tuần này.</i>`
-        : `🎯 <b>MONTHLY DCA BUDGET UPDATED</b>\n\n` +
-          `• <b>New Budget:</b> <b>$${amount.toLocaleString()} / month</b> (~${vndAmount} VND)\n` +
-          `• <b>70% Base Scheduled DCA:</b> $${(amount * 0.7).toFixed(2)} (~$${weeklyBase.toFixed(2)} / week)\n` +
-          `• <b>30% Dry Powder Reserve:</b> $${(amount * 0.3).toFixed(2)} (Reserved for Bear-Trap flashes)\n\n` +
-          `👉 <i>Tap the button below to view your updated weekly order.</i>`;
-
-      await sendTelegramMessage(botToken, chatId, confirmMsg, getInlineDashboardKeyboard(lang));
-      return new Response('OK', { status: 200 });
-    }
-
-    // Command: /mua <USD> [Giá_BTC] or /buy <USD> [BTC_Price]
-    if (text.startsWith('/mua') || text.startsWith('/buy')) {
-      const parts = text.split(/\s+/);
-      const usdAmount = parseFloat(parts[1]);
-      let btcPrice = parseFloat(parts[2]);
-
-      if (isNaN(usdAmount) || usdAmount <= 0) {
-        const errMsg = isVi
-          ? `⚠️ Cú pháp: <code>/mua &lt;Số_USD&gt; [Giá_BTC]</code>\n\n` +
-            `• Ghi theo giá cụ thể: <code>/mua 250 75900</code>\n` +
-            `• Ghi theo giá live Binance hiện tại: <code>/mua 250</code>`
-          : `⚠️ Syntax: <code>/buy &lt;USD_Amount&gt; [BTC_Price]</code>\n\n` +
-            `• With price: <code>/buy 250 75900</code>\n` +
-            `• With live Binance price: <code>/buy 250</code>`;
-        await sendTelegramMessage(botToken, chatId, errMsg, getInlineDashboardKeyboard(lang));
-        return new Response('OK', { status: 200 });
+      if (cmd === '/chatid' || cmd === '/connect') {
+        await ensureSubscriberDefaults(env, chatId);
+        await sendTelegramMessage(
+          token,
+          chatId,
+          renderChatIdConnectView(chatId, lang),
+          getHomeKeyboard(lang, mode)
+        );
+        return new Response('ok', { status: 200 });
       }
 
-      const live = await getLiveMarketSnapshot();
-      if (isNaN(btcPrice) || btcPrice <= 0) {
-        btcPrice = live.price;
+      if (cmd === '/kehoach' || cmd === '/plan' || cmd === '/score') {
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        await sendTelegramMessage(
+          token,
+          chatId,
+          renderV3ExecutionPlanFromState(state, lang, mode, monthlyBudget, freq),
+          getPlanKeyboard(lang, mode)
+        );
+        return new Response('ok', { status: 200 });
       }
 
-      const { btcAmount, sats } = await logSpotTransaction(env, chatId, usdAmount, btcPrice);
-
-      const successMsg = isVi
-        ? `✅ <b>ĐÃ GHI SỔ LỆNH MUA SPOT THÀNH CÔNG</b>\n\n` +
-          `• <b>Số Tiền Đã Mua:</b> <code>$${usdAmount.toLocaleString()}</code>\n` +
-          `• <b>Giá Khớp Lệnh:</b> <code>$${btcPrice.toLocaleString()} / BTC</code>\n` +
-          `• <b>Tích Lũy Thêm:</b> <code>+${btcAmount.toFixed(8)} BTC</code> (<b>+${sats.toLocaleString()} sats</b>)\n\n` +
-          `👉 <i>Bấm <b>Sổ Tay Giá Vốn</b> để xem tổng tài sản & lãi/lỗ trung bình.</i>`
-        : `✅ <b>SPOT PURCHASE LOGGED SUCCESSFULLY</b>\n\n` +
-          `• <b>Amount Invested:</b> <code>$${usdAmount.toLocaleString()}</code>\n` +
-          `• <b>Execution Price:</b> <code>$${btcPrice.toLocaleString()} / BTC</code>\n` +
-          `• <b>Accumulated:</b> <code>+${btcAmount.toFixed(8)} BTC</code> (<b>+${sats.toLocaleString()} sats</b>)\n\n` +
-          `👉 <i>Tap <b>Portfolio Ledger</b> below to see updated cost basis & PnL.</i>`;
-
-      await sendTelegramMessage(botToken, chatId, successMsg, getInlineDashboardKeyboard(lang));
-      return new Response('OK', { status: 200 });
-    }
-
-    // Command: /ketnoi, /api, /connect — Disabled on Telegram to enforce strict Zero-Knowledge (no plaintext secrets in D1 or chat logs)
-    if (
-      text.startsWith('/ketnoi') ||
-      text.startsWith('/api') ||
-      text.startsWith('/connect')
-    ) {
-      // Immediately attempt to delete the user's message if they pasted credentials into Telegram chat
-      if (text.split(/\s+/).length >= 3 && update?.message?.message_id) {
-        await deleteTelegramMessage(botToken, chatId, update.message.message_id);
+      if (cmd === '/vi' || cmd === '/portfolio') {
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        const portfolio = await getPortfolioSummary(env, chatId, state.live.price);
+        await sendTelegramMessage(
+          token,
+          chatId,
+          await renderUnifiedWalletView(env, state, profile, portfolio),
+          getWalletKeyboard(lang)
+        );
+        return new Response('ok', { status: 200 });
       }
 
-      // Proactively scrub any legacy plaintext Binance keys stored in D1 for this user
-      try {
-        await env.DB.prepare(
-          `UPDATE user_profiles SET binance_api_key = '', binance_api_secret = '', updated_at = ? WHERE telegram_chat_id = ?`
-        )
-          .bind(Date.now(), chatId)
-          .run();
-      } catch {
-        // Non-fatal if profile row does not yet exist
+      if (cmd === '/mua' || cmd === '/buy') {
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        const parsed = parseTradeArgs(argsRaw, state.live.price);
+        if (!parsed) {
+          await sendTelegramMessage(
+            token,
+            chatId,
+            isVi
+              ? `⚠️ Cú pháp chưa đúng.\nVí dụ: <code>/mua 200</code> (dùng giá hiện tại) hoặc <code>/mua 200 58000</code>`
+              : `⚠️ Invalid syntax.\nExample: <code>/mua 200</code> or <code>/mua 200 58000</code>`,
+            getWalletKeyboard(lang)
+          );
+          return new Response('ok', { status: 200 });
+        }
+        const { btcAmount, sats } = await logSpotTransaction(env, chatId, parsed.usd, parsed.price);
+        const portfolio = await getPortfolioSummary(env, chatId, state.live.price);
+        const header = isVi
+          ? `✅ <b>Đã ghi lệnh MUA:</b> <code>$${parsed.usd.toLocaleString()}</code> @ <code>$${Math.round(parsed.price).toLocaleString()}</code> (+<code>${btcAmount.toFixed(6)} BTC</code> ≈ ${sats.toLocaleString()} sats)\n\n`
+          : `✅ <b>Logged BUY:</b> <code>$${parsed.usd.toLocaleString()}</code> @ <code>$${Math.round(parsed.price).toLocaleString()}</code> (+<code>${btcAmount.toFixed(6)} BTC</code>)\n\n`;
+        await sendTelegramMessage(
+          token,
+          chatId,
+          header + (await renderUnifiedWalletView(env, state, profile, portfolio)),
+          getWalletKeyboard(lang)
+        );
+        return new Response('ok', { status: 200 });
       }
 
-      const zkMsg = isVi
-        ? `🔒 <b>CHÍNH SÁCH ZERO-KNOWLEDGE (ĐÃ NGỪNG LƯU API TRÊN TELEGRAM)</b>\n\n` +
-          `Để bảo vệ tuyệt đối tài sản của bạn, hệ thống <b>không còn lưu Binance API Key/Secret trên máy chủ D1 hay lịch sử chat Telegram</b>.\n\n` +
-          `✅ <b>2 Cách theo dõi danh mục an toàn 100%:</b>\n` +
-          `1. <b>Đồng bộ Binance Zero-Knowledge:</b> Mở <a href="${WEB_TERMINAL_URL}/portfolio">Web Terminal → Portfolio</a> — khóa được mã hóa AES-256-GCM (PBKDF2 600,000 vòng) ngay trên trình duyệt của bạn.\n` +
-          `2. <b>Sổ tay Watch-Only trên Telegram:</b> Ghi lệnh mua thủ công bằng <code>/mua &lt;USD&gt; [Giá]</code> và xem P&amp;L bằng <code>/vi</code>.\n\n` +
-          `⚠️ <i>Nếu bạn vừa dán API Key/Secret vào khung chat, hãy xóa tin nhắn và xoay (revoke) key đó trên Binance ngay lập tức.</i>`
-        : `🔒 <b>ZERO-KNOWLEDGE POLICY (TELEGRAM API STORAGE DISABLED)</b>\n\n` +
-          `To protect your keys, this bot <b>no longer stores plaintext Binance API credentials in D1 or Telegram chat history</b>.\n\n` +
-          `✅ <b>Use either secure workflow:</b>\n` +
-          `1. <b>Zero-Knowledge Web Vault:</b> Connect Binance Read-Only inside <a href="${WEB_TERMINAL_URL}/portfolio">Web Terminal → Portfolio</a> (browser-only AES-256-GCM, 600k PBKDF2).\n` +
-          `2. <b>Watch-Only Telegram Ledger:</b> Track Spot buys manually with <code>/buy &lt;USD&gt; [Price]</code> and view <code>/portfolio</code>.\n\n` +
-          `⚠️ <i>If you pasted credentials into chat, please delete the message and revoke that key on Binance immediately.</i>`;
-
-      await sendTelegramMessage(botToken, chatId, zkMsg, getInlineDashboardKeyboard(lang));
-      return new Response('OK', { status: 200 });
-    }
-
-    // Command: /xoa_api or /unlink_api
-    if (text.startsWith('/xoa_api') || text.startsWith('/unlink_api')) {
-      await env.DB.prepare(
-        `UPDATE user_profiles SET binance_api_key = '', binance_api_secret = '', updated_at = ? WHERE telegram_chat_id = ?`
-      )
-        .bind(Date.now(), chatId)
-        .run();
-
-      const msg = isVi
-        ? `🗑️ <b>ĐÃ XÓA KHÓA API BINANCE</b>\n\nAPI Key và Secret đã được gỡ bỏ khỏi tài khoản Telegram của bạn.`
-        : `🗑️ <b>BINANCE API UNLINKED</b>\n\nAPI credentials have been removed.`;
-      await sendTelegramMessage(botToken, chatId, msg, getInlineDashboardKeyboard(lang));
-      return new Response('OK', { status: 200 });
-    }
-
-    // Command: /vi or /portfolio
-    if (text.startsWith('/vi') || text.startsWith('/portfolio')) {
-      const html = await renderPortfolioLedger(env, chatId, lang);
-      await sendTelegramMessage(botToken, chatId, html, getInlineDashboardKeyboard(lang, 'portfolio'));
-      return new Response('OK', { status: 200 });
-    }
-
-    // Command: /xoa_vi or /reset_portfolio
-    if (text.startsWith('/xoa_vi') || text.startsWith('/reset_portfolio')) {
-      const count = await clearPortfolio(env, chatId);
-      const msg = isVi
-        ? `🗑️ <b>ĐÃ XÓA SẠCH DỮ LIỆU SỔ TAY</b>\n\nĐã xóa <code>${count}</code> lệnh mua. Bạn có thể bắt đầu ghi sổ lại bằng lệnh <code>/mua &lt;USD&gt; [Giá]</code>.`
-        : `🗑️ <b>PORTFOLIO CLEARED</b>\n\nDeleted <code>${count}</code> transactions. Start fresh with <code>/buy &lt;USD&gt; [Price]</code>.`;
-      await sendTelegramMessage(botToken, chatId, msg, getInlineDashboardKeyboard(lang));
-      return new Response('OK', { status: 200 });
-    }
-
-    // Command: /sniper <sat/vB>
-    if (text.startsWith('/sniper')) {
-      const parts = text.split(' ');
-      const customFee = parseInt(parts[1], 10);
-
-      if (isNaN(customFee) || customFee <= 0 || customFee > 150) {
-        const errMsg = isVi
-          ? `⚠️ Vui lòng nhập mức phí hợp lệ (sat/vB). Ví dụ: <code>/sniper 8</code>`
-          : `⚠️ Please specify a valid fee in sat/vB. Example: <code>/sniper 8</code>`;
-        await sendTelegramMessage(botToken, chatId, errMsg, getInlineDashboardKeyboard(lang));
-        return new Response('OK', { status: 200 });
+      if (cmd === '/ban' || cmd === '/sell') {
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        const parsed = parseTradeArgs(argsRaw, state.live.price);
+        if (!parsed) {
+          await sendTelegramMessage(
+            token,
+            chatId,
+            isVi
+              ? `⚠️ Cú pháp chưa đúng.\nVí dụ: <code>/ban 200</code> hoặc <code>/ban 200 95000</code>`
+              : `⚠️ Invalid syntax.\nExample: <code>/ban 200</code> or <code>/ban 200 95000</code>`,
+            getWalletKeyboard(lang)
+          );
+          return new Response('ok', { status: 200 });
+        }
+        const res = await logSpotSellTransaction(env, chatId, parsed.usd, parsed.price);
+        if (res.btcSold <= 0) {
+          await sendTelegramMessage(
+            token,
+            chatId,
+            isVi
+              ? `ℹ️ Sổ lệnh Spot chưa có BTC để ghi bán. Hãy dùng <code>/mua 200</code> trước.`
+              : `ℹ️ Your Spot ledger holds 0 BTC. Log a buy first via <code>/mua 200</code>.`,
+            getWalletKeyboard(lang)
+          );
+          return new Response('ok', { status: 200 });
+        }
+        const portfolio = await getPortfolioSummary(env, chatId, state.live.price);
+        const header = isVi
+          ? `📉 <b>Đã ghi lệnh BÁN:</b> <code>-${res.btcSold.toFixed(6)} BTC</code> @ <code>$${Math.round(parsed.price).toLocaleString()}</code>${res.capped ? ' <i>(đã giới hạn bằng toàn bộ số dư hiện có)</i>' : ''}\n\n`
+          : `📉 <b>Logged SELL:</b> <code>-${res.btcSold.toFixed(6)} BTC</code> @ <code>$${Math.round(parsed.price).toLocaleString()}</code>${res.capped ? ' <i>(capped at held balance)</i>' : ''}\n\n`;
+        await sendTelegramMessage(
+          token,
+          chatId,
+          header + (await renderUnifiedWalletView(env, state, profile, portfolio)),
+          getWalletKeyboard(lang)
+        );
+        return new Response('ok', { status: 200 });
       }
 
-      await updateUserFeeThreshold(env, chatId, customFee);
+      if (cmd === '/xoa' || cmd === '/undo') {
+        const removed = await deleteLastSpotTransaction(env, chatId);
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        const portfolio = await getPortfolioSummary(env, chatId, state.live.price);
+        const prefix = removed
+          ? isVi
+            ? `🗑️ <b>Đã hoàn tác lệnh gần nhất:</b> ${(removed.side || 'BUY').toUpperCase()} <code>$${Math.round(removed.usd_amount).toLocaleString()}</code> @ <code>$${Math.round(removed.btc_price).toLocaleString()}</code>.\n\n`
+            : `🗑️ <b>Undid latest entry:</b> ${(removed.side || 'BUY').toUpperCase()} <code>$${Math.round(removed.usd_amount).toLocaleString()}</code> @ <code>$${Math.round(removed.btc_price).toLocaleString()}</code>.\n\n`
+          : isVi
+            ? `ℹ️ Sổ lệnh Spot hiện đang trống.\n\n`
+            : `ℹ️ Spot ledger is already empty.\n\n`;
+        await sendTelegramMessage(
+          token,
+          chatId,
+          prefix + (await renderUnifiedWalletView(env, state, profile, portfolio)),
+          getWalletKeyboard(lang)
+        );
+        return new Response('ok', { status: 200 });
+      }
 
-      const confirmMsg = isVi
-        ? `🎯 <b>ĐÃ CẬP NHẬT CANH PHÍ RÚT VÍ: &le; ${customFee} sat/vB</b>\n\nBạn sẽ nhận thông báo đẩy khi mạng Bitcoin hạ nhiệt dưới ngưỡng này.`
-        : `🎯 <b>FEE SNIPER UPDATED: &le; ${customFee} sat/vB</b>\n\nYou will receive a push notification when Bitcoin mempool drops below this threshold.`;
+      if (cmd === '/vilanh' || cmd === '/coldwallet') {
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        const body = await handleColdWalletCommand(env, chatId, argsRaw, lang, state);
+        await sendTelegramMessage(token, chatId, body, getWalletKeyboard(lang));
+        return new Response('ok', { status: 200 });
+      }
 
-      await sendTelegramMessage(botToken, chatId, confirmMsg, getInlineDashboardKeyboard(lang));
-      return new Response('OK', { status: 200 });
+      if (cmd === '/von' || cmd === '/budget') {
+        const parts = argsRaw.split(/\s+/).filter(Boolean);
+        const amount = parts[0] ? Number(parts[0].replace(/[$,_]/g, '')) : NaN;
+        const nextFreq = parseCadenceToken(parts[1]) ?? parseCadenceToken(parts[0]);
+        if ((!Number.isFinite(amount) || amount < 10) && !nextFreq) {
+          await sendTelegramMessage(
+            token,
+            chatId,
+            isVi
+              ? `⚠️ Cú pháp: <code>/von 500</code> hoặc <code>/von 1000 weekly</code> (daily / weekly / monthly)`
+              : `⚠️ Syntax: <code>/von 500</code> or <code>/von 1000 weekly</code> (daily / weekly / monthly)`,
+            getHomeKeyboard(lang, mode)
+          );
+          return new Response('ok', { status: 200 });
+        }
+        const finalBudget = Number.isFinite(amount) && amount >= 10 ? Math.round(amount) : monthlyBudget;
+        const finalFreq = nextFreq ?? freq;
+        if (Number.isFinite(amount) && amount >= 10) await updateUserBudget(env, chatId, finalBudget);
+        if (nextFreq) await setUserDcaFrequency(env, chatId, finalFreq);
+
+        const state = await loadEdgeTelegramState(env, finalBudget, finalFreq);
+        await sendTelegramMessage(
+          token,
+          chatId,
+          renderV3ExecutionPlanFromState(state, lang, mode, finalBudget, finalFreq),
+          getPlanKeyboard(lang, mode)
+        );
+        return new Response('ok', { status: 200 });
+      }
+
+      if (cmd === '/caidat' || cmd === '/settings') {
+        const sub = await getAlertSubscription(env, chatId);
+        await sendTelegramMessage(
+          token,
+          chatId,
+          renderSettingsView(profile, sub),
+          getSettingsKeyboard(lang, profile, sub)
+        );
+        return new Response('ok', { status: 200 });
+      }
+
+      if (cmd === '/radar') {
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        await sendTelegramMessage(
+          token,
+          chatId,
+          renderCycleRadarView(state, profile),
+          getAnalysisDetailKeyboard(lang, 'radar')
+        );
+        return new Response('ok', { status: 200 });
+      }
+
+      if (cmd === '/stress') {
+        const shockNum = Number(argsRaw);
+        const shockPct =
+          Number.isFinite(shockNum) && shockNum < 0 && shockNum >= -85 ? shockNum : -30;
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        await sendTelegramMessage(
+          token,
+          chatId,
+          renderDerivativesStressView(state, profile, shockPct),
+          getAnalysisDetailKeyboard(lang, 'stress')
+        );
+        return new Response('ok', { status: 200 });
+      }
+
+      if (cmd === '/exit') {
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        const portfolio = await getPortfolioSummary(env, chatId, state.live.price);
+        await sendTelegramMessage(
+          token,
+          chatId,
+          renderExitLadderView(state, profile, portfolio),
+          getAnalysisDetailKeyboard(lang, 'exit')
+        );
+        return new Response('ok', { status: 200 });
+      }
+
+      if (cmd === '/macro') {
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        await sendTelegramMessage(
+          token,
+          chatId,
+          renderMacroEtfView(state, profile),
+          getAnalysisDetailKeyboard(lang, 'macro')
+        );
+        return new Response('ok', { status: 200 });
+      }
+
+      if (cmd === '/fees' || cmd === '/fee') {
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        await sendTelegramMessage(
+          token,
+          chatId,
+          renderMempoolFeesView(state, profile),
+          getFeesKeyboard(lang)
+        );
+        return new Response('ok', { status: 200 });
+      }
+
+      if (cmd === '/share') {
+        const card = await renderProofShareCardMessage(env, lang);
+        await sendTelegramMessage(token, chatId, card.text, getWalletKeyboard(lang));
+        return new Response('ok', { status: 200 });
+      }
+
+      if (cmd === '/ketnoi') {
+        await scrubLegacyBinanceKeys(env, chatId);
+        await sendTelegramMessage(
+          token,
+          chatId,
+          isVi
+            ? `🔒 <b>BẢO MẬT ZERO-KNOWLEDGE ĐÃ NÂNG CẤP</b>\n` +
+              `━━━━━━━━━━━━━━━━━━\n` +
+              `Bot Telegram <b>không còn lưu trữ Binance API Key/Secret</b> trên máy chủ để đảm bảo an toàn tuyệt đối cho tài khoản của bạn (mọi khóa cũ nếu có đã được xóa sạch).\n\n` +
+              `• Ghi sổ lệnh Spot trực tiếp: <code>/mua 200</code> · <code>/ban 200</code> · <code>/vi</code>\n` +
+              `• Theo dõi ví lạnh công khai: <code>/vilanh bc1q... Ledger</code>\n` +
+              `• Lấy Chat ID kết nối Web: <code>/chatid</code>`
+            : `🔒 <b>ZERO-KNOWLEDGE SECURITY UPGRADE</b>\n` +
+              `━━━━━━━━━━━━━━━━━━\n` +
+              `The Telegram bot <b>no longer stores Binance API Keys/Secrets</b> on server infrastructure (any legacy credentials have been wiped).\n\n` +
+              `• Log Spot fills locally: <code>/mua 200</code> · <code>/ban 200</code> · <code>/vi</code>\n` +
+              `• Track cold addresses: <code>/vilanh bc1q... Ledger</code>\n` +
+              `• Sync Web alerts: <code>/chatid</code>`,
+          getWalletKeyboard(lang)
+        );
+        return new Response('ok', { status: 200 });
+      }
+
+      if (cmd === '/ai') {
+        if (!argsRaw) {
+          await sendTelegramMessage(
+            token,
+            chatId,
+            isVi
+              ? `🤖 Hãy gõ câu hỏi sau <code>/ai</code> hoặc nhắn trực tiếp câu hỏi bất kỳ!\nVí dụ: <code>/ai Hôm nay nên mua hay chờ?</code>`
+              : `🤖 Add your question after <code>/ai</code> or simply type naturally!\nExample: <code>/ai Should I accumulate today?</code>`,
+            getHomeKeyboard(lang, mode)
+          );
+          return new Response('ok', { status: 200 });
+        }
+        await sendChatAction(token, chatId, 'typing');
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        const aiRes = await runTelegramQuantAiQuestion(
+          env.AI,
+          argsRaw,
+          lang,
+          buildTelegramAiTelemetry(state),
+          mode
+        );
+        await sendTelegramMessage(
+          token,
+          chatId,
+          markdownToTelegramHtml(aiRes.text) +
+            `\n\n<i>🤖 ${escapeTelegramHtml(aiRes.model)} · /start</i>`,
+          getHomeKeyboard(lang, mode)
+        );
+        return new Response('ok', { status: 200 });
+      }
     }
 
-    // Command: /shock
-    if (text.startsWith('/shock')) {
-      const live = await getLiveMarketSnapshot();
-      const snap = buildEdgeQuantSnapshot(live, true);
-      const { text: shockText, markup } = renderLiveBearTrapAlert(live, snap, lang);
-      await sendTelegramMessage(botToken, chatId, shockText, markup);
-      return new Response('OK', { status: 200 });
-    }
-
-    // Command: /lang
-    if (text.startsWith('/lang')) {
-      const newLang = lang === 'vi' ? 'en' : 'vi';
-      await updateUserLang(env, chatId, newLang);
-      const switchedMsg =
-        newLang === 'vi'
-          ? `🇻🇳 <b>ĐÃ CHUYỂN SANG TIẾNG VIỆT</b>\n\nNgôn ngữ mặc định của bạn đã được cập nhật.`
-          : `🇺🇸 <b>SWITCHED TO ENGLISH</b>\n\nYour language preference has been updated.`;
-      await sendTelegramMessage(botToken, chatId, switchedMsg, getInlineDashboardKeyboard(newLang));
-      return new Response('OK', { status: 200 });
-    }
-
-    // Direct Natural-Language Chat -> Route non-slash messages straight to AI Copilot
-    if (!text.startsWith('/') && text.length >= 2) {
-      return dispatchTelegramAiReply(botToken, chatId, env, text, lang);
-    }
-
-    // Fallback: Show dashboard
-    const fallbackHtml = await renderStartDashboard(env, chatId, lang);
-    await sendTelegramMessage(botToken, chatId, fallbackHtml, getInlineDashboardKeyboard(lang, 'menu'));
-    return new Response('OK', { status: 200 });
-  } catch (err: any) {
-    console.error('Webhook processing error', err);
-    return new Response(
-      JSON.stringify({ error: err?.message || String(err) }),
-      { status: 500, headers: DEFAULT_CORS_HEADERS }
+    // Natural-language AI Q&A
+    await sendChatAction(token, chatId, 'typing');
+    const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+    const aiRes = await runTelegramQuantAiQuestion(
+      env.AI,
+      rawText,
+      lang,
+      buildTelegramAiTelemetry(state),
+      mode
     );
+    await sendTelegramMessage(
+      token,
+      chatId,
+      markdownToTelegramHtml(aiRes.text) +
+        `\n\n<i>🤖 ${escapeTelegramHtml(aiRes.model)} · ${isVi ? 'Gõ /start để về bảng điều khiển' : 'Type /start for Home'}</i>`,
+      getHomeKeyboard(lang, mode)
+    );
+    return new Response('ok', { status: 200 });
+  } catch (err) {
+    console.error('Telegram webhook error:', err);
+    return new Response('ok', { status: 200 });
   }
 }
-

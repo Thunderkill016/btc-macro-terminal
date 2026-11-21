@@ -297,7 +297,8 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
 
     // Parse Spot Ticker (Binance -> OKX Spot -> Coinbase Spot -> Deribit Index -> last good cache)
     let price = prevGood?.price ?? 75925;
-    let priceChange24h = prevGood?.priceChange24h ?? 1.85;
+    let priceChange24h = prevGood?.priceChange24h ?? 0;
+    let hasTicker24hChange = false;
     let high24h = prevGood?.high24h ?? 76800;
     let low24h = prevGood?.low24h ?? 74500;
     let volume24h = prevGood?.volume24h ?? 32500;
@@ -309,7 +310,11 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
 
     if (tickerVal?.lastPrice) {
       price = parseFloat(tickerVal.lastPrice);
-      priceChange24h = parseFloat(tickerVal.priceChangePercent);
+      const binanceChg = parseFloat(tickerVal.priceChangePercent);
+      if (Number.isFinite(binanceChg)) {
+        priceChange24h = binanceChg;
+        hasTicker24hChange = true;
+      }
       high24h = parseFloat(tickerVal.highPrice);
       low24h = parseFloat(tickerVal.lowPrice);
       volume24h = parseFloat(tickerVal.volume);
@@ -320,6 +325,7 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         price = okxPrice;
         if (Number.isFinite(okxOpen) && okxOpen > 0) {
           priceChange24h = Number((((okxPrice - okxOpen) / okxOpen) * 100).toFixed(2));
+          hasTicker24hChange = true;
         }
         high24h = parseFloat(okxTickerVal.high24h) || high24h;
         low24h = parseFloat(okxTickerVal.low24h) || low24h;
@@ -329,6 +335,11 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       const cbPrice = parseFloat(cbTickerVal.price);
       if (Number.isFinite(cbPrice) && cbPrice > 0) {
         price = cbPrice;
+        const cbOpen = parseFloat(cbTickerVal.open_24h ?? cbTickerVal.open);
+        if (Number.isFinite(cbOpen) && cbOpen > 0) {
+          priceChange24h = Number((((cbPrice - cbOpen) / cbOpen) * 100).toFixed(2));
+          hasTicker24hChange = true;
+        }
         volume24h = parseFloat(cbTickerVal.volume) || volume24h;
       }
     } else if (deribitVal?.result?.index_price || deribitVal?.result?.last_price) {
@@ -337,6 +348,7 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         price = derPrice;
         if (Number.isFinite(Number(deribitVal?.result?.stats?.price_change))) {
           priceChange24h = Number(Number(deribitVal.result.stats.price_change).toFixed(2));
+          hasTicker24hChange = true;
         }
         high24h = Number(deribitVal?.result?.stats?.high) || high24h;
         low24h = Number(deribitVal?.result?.stats?.low) || low24h;
@@ -423,6 +435,18 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
           : parsedDailyCloses;
     if (price === 75925 && dailyCloses.length > 0) {
       price = dailyCloses[dailyCloses.length - 1];
+    }
+    if (!hasTicker24hChange) {
+      if (dailyCloses.length >= 2) {
+        const prevClose = dailyCloses[dailyCloses.length - 2];
+        if (Number.isFinite(prevClose) && prevClose > 0) {
+          priceChange24h = Number((((price - prevClose) / prevClose) * 100).toFixed(2));
+        } else if (prevGood?.priceChange24h === undefined) {
+          priceChange24h = 0;
+        }
+      } else if (prevGood?.priceChange24h === undefined) {
+        priceChange24h = 0;
+      }
     }
 
     // Compute 155D Volume-Weighted STH Cost Basis & 30D Annualized Realized Volatility

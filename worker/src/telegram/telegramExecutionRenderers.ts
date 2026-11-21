@@ -1,9 +1,11 @@
 /**
  * ==============================================================================
- * @AtorynBot v8.0 Execution-Ready Renderers & Cold Wallet / Limit Tier Sniper
+ * @AtorynBot v9.0 Execution Plan, Limit Tier Sniper & Watch-Only Cold Vault
  * ==============================================================================
- * - 1:1 SSOT V3 Shared Allocation Kernel (/kehoach, /plan, Tier 2/3 alerts)
- * - Zero-Knowledge Watch-Only Cold Wallet tracker (/vilanh, /coldwallet)
+ * - 1:1 SSOT V3 Shared Allocation Kernel (/kehoach, /plan, Limit Tier T2/T3 alerts)
+ * - Supports Simple vs Pro mode and daily/weekly/monthly DCA cadence
+ * - Mobile-first HTML formatting (zero wide <pre> tables)
+ * - Zero-Knowledge Watch-Only Cold Vault (/vilanh, /coldwallet)
  * - Proof-of-Forecast Share Card & Bitcoin Block Stamp (/share)
  */
 
@@ -11,11 +13,13 @@ import {
   computeSharedAllocation,
   type SharedAllocationDecision,
 } from '../../../src/domain/quant/v3/sharedAllocationKernel';
-import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
+import { readD1EdgeCache } from '../core/edgeCache';
 import { escapeTelegramHtml } from '../core/security';
 import type {
+  DcaFrequency,
   EdgeQuantSnapshot,
   Env,
+  ExperienceMode,
   LiveMarketSnapshot,
   Locale,
   V3DailyLimitAnchor,
@@ -25,8 +29,9 @@ import {
   validateBitcoinWatchAddress,
   type WatchOnlyWalletSnapshot,
 } from '../services/coldWalletService';
-import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from '../services/marketSnapshot';
 import { collectOgCardSnapshot } from '../services/ogCardService';
+import { computePeriodBaseBudget, type EdgeTelegramState } from './edgeStateReader';
+import { WEB_TERMINAL_URL } from './telegramClient';
 import {
   deleteUserWatchWallet,
   getUserProfile,
@@ -34,18 +39,9 @@ import {
   MAX_WATCH_WALLETS_PER_CHAT,
   upsertUserWatchWallet,
 } from './userRepo';
-import {
-  getInlineDashboardKeyboard,
-  WEB_TERMINAL_URL,
-} from './telegramClient';
 
 const EDGE_OG_CARD_URL = 'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/og-card';
 export const V3_LIMIT_ANCHOR_CACHE_KEY = 'v3_limit_targets_v1';
-
-function formatRow(label: string, value: string, width = 30): string {
-  const gap = Math.max(1, width - label.length - value.length);
-  return `${label}${' '.repeat(gap)}${value}`;
-}
 
 export interface EdgeV3ExecutionContext {
   decision: SharedAllocationDecision;
@@ -54,10 +50,6 @@ export interface EdgeV3ExecutionContext {
   etfAbsorb7dRatio: number | null;
 }
 
-/**
- * Computes exact 1:1 V3 Shared Allocation Kernel plan on the Edge Worker
- * using live snapshot + cached D1 derivatives & ETF feeds (0 extra sockets).
- */
 export async function computeEdgeV3AllocationPlan(
   env: Env,
   live: LiveMarketSnapshot,
@@ -69,7 +61,7 @@ export async function computeEdgeV3AllocationPlan(
       liquidation_heatmap?: { top_long_magnet?: { priceUsd?: number | null } | null };
       options_surface?: { put_call_25d_skew_pct?: number | null };
     }>(env.DB, 'derivatives_inst_live_v4').catch(() => null),
-    readD1EdgeCache<{ rolling7dNetFlowMillionsUSD?: number | null }>(
+    readD1EdgeCache<{ flow7dMillionsUSD?: number | null; rolling7dNetFlowMillionsUSD?: number | null }>(
       env.DB,
       'etf_flows_live_v2'
     ).catch(() => null),
@@ -78,7 +70,10 @@ export async function computeEdgeV3AllocationPlan(
   const longMagnetUsd =
     cachedDeriv?.data?.liquidation_heatmap?.top_long_magnet?.priceUsd ?? null;
   const skew25dPct = cachedDeriv?.data?.options_surface?.put_call_25d_skew_pct ?? null;
-  const etf7dUsdM = cachedEtf?.data?.rolling7dNetFlowMillionsUSD ?? null;
+  const etf7dUsdM =
+    cachedEtf?.data?.flow7dMillionsUSD ??
+    cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
+    null;
   const etfAbsorb7dRatio =
     etf7dUsdM !== null && live.price > 1000
       ? Number(((etf7dUsdM * 1_000_000) / live.price / (7 * 450)).toFixed(2))
@@ -137,11 +132,6 @@ export function buildDailyLimitAnchor(
 
 export type LimitTierHitKind = 'TIER3_FLOOR' | 'TIER2_LIQUIDATION' | null;
 
-/**
- * Pure deterministic trigger detector comparing live Spot against today's anchored
- * Tier 2 (Long Magnet / -4% Tactical) and Tier 3 (Deep On-Chain Floor) Limit bids.
- * Uses a +0.5% front-run tolerance so users receive the alert right as price enters the fill zone.
- */
 export function evaluateLimitTierTrigger(
   spotUsd: number,
   anchor: V3DailyLimitAnchor | null | undefined
@@ -156,97 +146,119 @@ export function evaluateLimitTierTrigger(
   return null;
 }
 
+function fmtFreqVi(freq: DcaFrequency): string {
+  if (freq === 'daily') return 'Hàng ngày';
+  if (freq === 'weekly') return 'Hàng tuần';
+  return 'Hàng tháng';
+}
+
+function fmtFreqEn(freq: DcaFrequency): string {
+  if (freq === 'daily') return 'Daily';
+  if (freq === 'weekly') return 'Weekly';
+  return 'Monthly';
+}
+
 /**
- * Renders `/kehoach` (or `/plan`) — Exact 1:1 V3 3-Tier Limit Execution Ladder.
+ * Renders `/kehoach` (or `nav:plan`) — Mobile-first 3-Step Execution Plan synced 1:1 with Web Kernel v3.0.
  */
-export async function renderV3ExecutionPlan(
-  env: Env,
-  chatId: string,
-  lang: Locale
-): Promise<string> {
+export function renderV3ExecutionPlanFromState(
+  state: EdgeTelegramState,
+  lang: Locale,
+  mode: ExperienceMode = 'simple',
+  monthlyBudgetUsd = 500,
+  dcaFrequency: DcaFrequency = 'monthly'
+): string {
   const isVi = lang === 'vi';
-  const [live, profile, anchorCache] = await Promise.all([
-    getLiveMarketSnapshot(),
-    getUserProfile(env, chatId),
-    readD1EdgeCache<V3DailyLimitAnchor>(env.DB, V3_LIMIT_ANCHOR_CACHE_KEY).catch(() => null),
-  ]);
-  const snap = buildEdgeQuantSnapshot(live, false);
-  const monthlyBudget = profile.monthly_budget || 500;
-  const v3Ctx = await computeEdgeV3AllocationPlan(env, live, snap, monthlyBudget);
-  const { decision } = v3Ctx;
-  const [t1, t2, t3] = decision.tranches;
-  const anchor = anchorCache?.data ?? null;
+  const isPro = mode === 'pro';
+  const { live, snap, v3Decision, anchor, periodBaseBudget } = state;
+  const [t1, t2, t3] = v3Decision.tranches;
 
   const pctDiff = (px: number) => {
     const pct = ((px - live.price) / Math.max(1, live.price)) * 100;
     return `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`;
   };
-  const vndK = (usd: number) => `${Math.round((usd * live.p2pUsdtVnd) / 1_000_000 * 10) / 10}M₫`;
+  const fmtVnd = (usd: number) => `${Math.round(usd * live.p2pUsdtVnd).toLocaleString('vi-VN')} ₫`;
+  const totalVnd = fmtVnd(v3Decision.totalBudgetUsd);
+  const totalSats = Math.round((v3Decision.totalBudgetUsd / Math.max(1, live.price)) * 1e8).toLocaleString();
+  const headwindPct = Math.round(v3Decision.headwindIndex * 100);
 
-  const totalVnd = Math.round(decision.totalBudgetUsd * live.p2pUsdtVnd).toLocaleString('vi-VN');
-  const headwindPct = Math.round(decision.headwindIndex * 100);
-  const gateTextVi = decision.isGateLocked ? 'Khóa trần 1.85x' : 'Mở khóa 2.50x';
-  const gateTextEn = decision.isGateLocked ? 'Capped 1.85x' : 'Unlocked 2.50x';
-
-  if (isVi) {
-    const ladder = [
-      `Tầng │ Tỷ% │ Giá Limit │ Số Tiền`,
-      `─────┼─────┼───────────┼─────────`,
-      `T1   │ ${Math.round(t1.weight * 100)}% │ $${t1.limitPriceUsd.toLocaleString().padEnd(8)} │ $${Math.round(t1.amountUsd)}`,
-      `T2   │ ${Math.round(t2.weight * 100)}% │ $${t2.limitPriceUsd.toLocaleString().padEnd(8)} │ $${Math.round(t2.amountUsd)}`,
-      `T3   │ ${Math.round(t3.weight * 100)}% │ $${t3.limitPriceUsd.toLocaleString().padEnd(8)} │ $${Math.round(t3.amountUsd)}`,
-    ].join('\n');
-
-    const anchorLine = anchor
-      ? `• <b>Mốc Canh Báo Động Hôm Nay (${anchor.dateUtc}):</b>\n` +
-        `  ↳ Limit T2: <code>$${anchor.tier2LimitUsd.toLocaleString()}</code> (${pctDiff(anchor.tier2LimitUsd)}) • Limit T3: <code>$${anchor.tier3LimitUsd.toLocaleString()}</code> (${pctDiff(anchor.tier3LimitUsd)})\n`
-      : '';
-
+  if (!isPro) {
+    if (isVi) {
+      return (
+        `🎯 <b>KẾ HOẠCH CHIA 3 BƯỚC MUA AN TOÀN</b>\n` +
+        `<i>Chế độ Dễ hiểu · Không mua đuổi một lần</i>\n` +
+        `━━━━━━━━━━━━━━━━━━\n` +
+        `• <b>Giá BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
+        `• <b>Điểm mua chu kỳ:</b> <b>${snap.conf.scoreExact.toFixed(1)}/100</b> — <i>${snap.conf.zoneVi}</i>\n` +
+        `• <b>Vốn chu kỳ (${fmtFreqVi(dcaFrequency)}):</b> Gốc <code>$${periodBaseBudget}</code> × <b>${v3Decision.valuationMultiplier.toFixed(2)}x</b> = <b>$${Math.round(v3Decision.totalBudgetUsd).toLocaleString()}</b> (~${totalVnd} ≈ ${totalSats} sats)\n\n` +
+        `<b>1️⃣ Bước 1 — Mua ngay giá hiện tại (${Math.round(t1.weight * 100)}%)</b>\n` +
+        `   ↳ <b>$${Math.round(t1.amountUsd).toLocaleString()}</b> (~${fmtVnd(t1.amountUsd)}) quanh <code>$${t1.limitPriceUsd.toLocaleString()}</code>\n\n` +
+        `<b>2️⃣ Bước 2 — Đặt Limit chờ rung lắc (${Math.round(t2.weight * 100)}%)</b>\n` +
+        `   ↳ <b>$${Math.round(t2.amountUsd).toLocaleString()}</b> (~${fmtVnd(t2.amountUsd)}) tại <code>$${t2.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t2.limitPriceUsd)})\n\n` +
+        `<b>3️⃣ Bước 3 — Dự phòng bắt đáy sâu (${Math.round(t3.weight * 100)}%)</b>\n` +
+        `   ↳ <b>$${Math.round(t3.amountUsd).toLocaleString()}</b> (~${fmtVnd(t3.amountUsd)}) tại <code>$${t3.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t3.limitPriceUsd)})\n\n` +
+        `💡 <i>Khớp xong hãy gõ <code>/mua ${Math.round(t1.amountUsd)}</code> để ghi sổ giá vốn. Đổi ngân sách: <code>/von ${monthlyBudgetUsd} weekly</code></i>`
+      );
+    }
     return (
-      `📋 <b>KẾ HOẠCH GIẢI NGÂN 3 TẦNG V3 (SSOT 1:1)</b>\n` +
+      `🎯 <b>3-STEP SAFE ACCUMULATION PLAN</b>\n` +
+      `<i>Simple Mode · Avoid Buying All at Once</i>\n` +
       `━━━━━━━━━━━━━━━━━━\n` +
-      `• <b>Spot BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> • <b>Hệ số M_val:</b> <b>${decision.valuationMultiplier.toFixed(2)}x</b> (${gateTextVi})\n` +
-      `• <b>Tổng Ngân Sách Kỳ:</b> <b>$${decision.totalBudgetUsd.toLocaleString()}</b> (~${totalVnd} ₫ | Gốc $${monthlyBudget})\n` +
-      `• <b>Áp Lực Ngắn Hạn H(t):</b> <code>${headwindPct}%</code> ${headwindPct >= 55 ? '⚠️ Rải Limit nhiều hơn' : '🟢 Thuận lợi mua Spot'}\n` +
-      `<pre>${ladder}</pre>\n` +
-      `• <b>T1 Spot Ngay:</b> $${Math.round(t1.amountUsd)} (~${vndK(t1.amountUsd)})\n` +
-      `• <b>T2 Limit 14D (${t2.rationaleKey === 'LONG_LIQUIDATION_MAGNET_CAPTURE' ? 'Nam Châm Thanh Lý' : 'Hồi -4%'}):</b> $${Math.round(t2.amountUsd)} @ <code>$${t2.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t2.limitPriceUsd)})\n` +
-      `• <b>T3 Limit 14D (Sàn On-Chain):</b> $${Math.round(t3.amountUsd)} @ <code>$${t3.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t3.limitPriceUsd)})\n` +
-      anchorLine +
-      `\n<i>🔔 Cron 15 phút sẽ tự động báo đẩy khi giá chạm vùng khớp T2 hoặc T3! Đổi vốn: <code>/von &lt;USD&gt;</code>.</i>`
+      `• <b>BTC Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
+      `• <b>Cycle Score:</b> <b>${snap.conf.scoreExact.toFixed(1)}/100</b> — <i>${snap.conf.zoneEn}</i>\n` +
+      `• <b>${fmtFreqEn(dcaFrequency)} Allocation:</b> Base <code>$${periodBaseBudget}</code> × <b>${v3Decision.valuationMultiplier.toFixed(2)}x</b> = <b>$${Math.round(v3Decision.totalBudgetUsd).toLocaleString()}</b> (≈ ${totalSats} sats)\n\n` +
+      `<b>1️⃣ Step 1 — Buy Now at Spot (${Math.round(t1.weight * 100)}%)</b>\n` +
+      `   ↳ <b>$${Math.round(t1.amountUsd).toLocaleString()}</b> near <code>$${t1.limitPriceUsd.toLocaleString()}</code>\n\n` +
+      `<b>2️⃣ Step 2 — Tactical Dip Limit (${Math.round(t2.weight * 100)}%)</b>\n` +
+      `   ↳ <b>$${Math.round(t2.amountUsd).toLocaleString()}</b> @ <code>$${t2.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t2.limitPriceUsd)})\n\n` +
+      `<b>3️⃣ Step 3 — Deep Floor Reserve (${Math.round(t3.weight * 100)}%)</b>\n` +
+      `   ↳ <b>$${Math.round(t3.amountUsd).toLocaleString()}</b> @ <code>$${t3.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t3.limitPriceUsd)})\n\n` +
+      `💡 <i>Log fills anytime via <code>/mua ${Math.round(t1.amountUsd)}</code> · Adjust budget: <code>/von ${monthlyBudgetUsd} weekly</code></i>`
     );
   }
 
-  const ladderEn = [
-    `Tier │ Wt% │ Limit Px  │ Alloc`,
-    `─────┼─────┼───────────┼─────────`,
-    `T1   │ ${Math.round(t1.weight * 100)}% │ $${t1.limitPriceUsd.toLocaleString().padEnd(8)} │ $${Math.round(t1.amountUsd)}`,
-    `T2   │ ${Math.round(t2.weight * 100)}% │ $${t2.limitPriceUsd.toLocaleString().padEnd(8)} │ $${Math.round(t2.amountUsd)}`,
-    `T3   │ ${Math.round(t3.weight * 100)}% │ $${t3.limitPriceUsd.toLocaleString().padEnd(8)} │ $${Math.round(t3.amountUsd)}`,
-  ].join('\n');
-
+  const gateTextVi = v3Decision.isGateLocked ? 'Khóa trần 1.85x' : 'Mở khóa 2.50x';
+  const gateTextEn = v3Decision.isGateLocked ? 'Capped 1.85x' : 'Unlocked 2.50x';
+  const anchorLineVi = anchor
+    ? `\n• <b>Anchor 00:05 UTC (${anchor.dateUtc}):</b> T2 <code>$${anchor.tier2LimitUsd.toLocaleString()}</code> • T3 <code>$${anchor.tier3LimitUsd.toLocaleString()}</code>`
+    : '';
   const anchorLineEn = anchor
-    ? `• <b>Active Alert Anchors (${anchor.dateUtc}):</b>\n` +
-      `  ↳ Limit T2: <code>$${anchor.tier2LimitUsd.toLocaleString()}</code> (${pctDiff(anchor.tier2LimitUsd)}) • Limit T3: <code>$${anchor.tier3LimitUsd.toLocaleString()}</code> (${pctDiff(anchor.tier3LimitUsd)})\n`
+    ? `\n• <b>00:05 UTC Anchor (${anchor.dateUtc}):</b> T2 <code>$${anchor.tier2LimitUsd.toLocaleString()}</code> • T3 <code>$${anchor.tier3LimitUsd.toLocaleString()}</code>`
     : '';
 
+  if (isVi) {
+    return (
+      `🎯 <b>KẾ HOẠCH CHIA LỆNH KERNEL v3.0 (PRO)</b>\n` +
+      `━━━━━━━━━━━━━━━━━━\n` +
+      `• <b>Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> | <b>Confluence:</b> <code>${snap.conf.scoreExact.toFixed(1)}/100</code>\n` +
+      `• <b>Kernel Sizing:</b> Gốc <code>$${periodBaseBudget}</code> (${fmtFreqVi(dcaFrequency)}) × <b>${v3Decision.valuationMultiplier.toFixed(2)}x</b> = <b>$${Math.round(v3Decision.totalBudgetUsd).toLocaleString()}</b> (~${totalVnd})\n` +
+      `• <b>Headwind H(t):</b> <code>${headwindPct}%</code> | <b>Cap Gate:</b> ${gateTextVi}\n` +
+      `• <b>Sàn 3 Lớp:</b> 200W MA <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · TMM <code>$${Math.round(snap.trueMarketMean).toLocaleString()}</code> · RP <code>$${Math.round(snap.realizedPrice).toLocaleString()}</code>\n\n` +
+      `<b>Thang Chia Lệnh 3 Tầng (Hiệu lực 14D):</b>\n` +
+      `• <b>T1 Market (${Math.round(t1.weight * 100)}%):</b> <b>$${Math.round(t1.amountUsd).toLocaleString()}</b> @ <code>$${t1.limitPriceUsd.toLocaleString()}</code>\n` +
+      `• <b>T2 Limit Nhịp Rũ (${Math.round(t2.weight * 100)}%):</b> <b>$${Math.round(t2.amountUsd).toLocaleString()}</b> @ <code>$${t2.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t2.limitPriceUsd)})\n` +
+      `• <b>T3 Limit Sàn On-Chain (${Math.round(t3.weight * 100)}%):</b> <b>$${Math.round(t3.amountUsd).toLocaleString()}</b> @ <code>$${t3.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t3.limitPriceUsd)})` +
+      anchorLineVi
+    );
+  }
+
   return (
-    `📋 <b>V3 3-TIER EXECUTION LADDER (1:1 SSOT)</b>\n` +
+    `🎯 <b>KERNEL v3.0 EXECUTION PLAN (PRO)</b>\n` +
     `━━━━━━━━━━━━━━━━━━\n` +
-    `• <b>Spot BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> • <b>M_val:</b> <b>${decision.valuationMultiplier.toFixed(2)}x</b> (${gateTextEn})\n` +
-    `• <b>Period Budget:</b> <b>$${decision.totalBudgetUsd.toLocaleString()}</b> (~${totalVnd} VND | Base $${monthlyBudget})\n` +
-    `• <b>Headwind Index H(t):</b> <code>${headwindPct}%</code> ${headwindPct >= 55 ? '⚠️ Tilt toward Limits' : '🟢 Favorable Spot pace'}\n` +
-    `<pre>${ladderEn}</pre>\n` +
-    `• <b>T1 Market Spot:</b> $${Math.round(t1.amountUsd)} (~${vndK(t1.amountUsd)})\n` +
-    `• <b>T2 14D Limit (${t2.rationaleKey === 'LONG_LIQUIDATION_MAGNET_CAPTURE' ? 'Long Liq Magnet' : '-4% Tactical'}):</b> $${Math.round(t2.amountUsd)} @ <code>$${t2.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t2.limitPriceUsd)})\n` +
-    `• <b>T3 14D Limit (On-Chain Floor):</b> $${Math.round(t3.amountUsd)} @ <code>$${t3.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t3.limitPriceUsd)})\n` +
-    anchorLineEn +
-    `\n<i>🔔 15-min Cron alerts you automatically when Spot enters T2 or T3 fill zones! Set budget: <code>/budget &lt;USD&gt;</code>.</i>`
+    `• <b>Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> | <b>Confluence:</b> <code>${snap.conf.scoreExact.toFixed(1)}/100</code>\n` +
+    `• <b>Kernel Sizing:</b> Base <code>$${periodBaseBudget}</code> (${fmtFreqEn(dcaFrequency)}) × <b>${v3Decision.valuationMultiplier.toFixed(2)}x</b> = <b>$${Math.round(v3Decision.totalBudgetUsd).toLocaleString()}</b>\n` +
+    `• <b>Headwind H(t):</b> <code>${headwindPct}%</code> | <b>Cap Gate:</b> ${gateTextEn}\n` +
+    `• <b>3-Layer Floors:</b> 200W MA <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · TMM <code>$${Math.round(snap.trueMarketMean).toLocaleString()}</code> · RP <code>$${Math.round(snap.realizedPrice).toLocaleString()}</code>\n\n` +
+    `<b>3-Tier Order Ladder (14D GTC):</b>\n` +
+    `• <b>T1 Market (${Math.round(t1.weight * 100)}%):</b> <b>$${Math.round(t1.amountUsd).toLocaleString()}</b> @ <code>$${t1.limitPriceUsd.toLocaleString()}</code>\n` +
+    `• <b>T2 Tactical Dip (${Math.round(t2.weight * 100)}%):</b> <b>$${Math.round(t2.amountUsd).toLocaleString()}</b> @ <code>$${t2.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t2.limitPriceUsd)})\n` +
+    `• <b>T3 On-Chain Floor (${Math.round(t3.weight * 100)}%):</b> <b>$${Math.round(t3.amountUsd).toLocaleString()}</b> @ <code>$${t3.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t3.limitPriceUsd)})` +
+    anchorLineEn
   );
 }
 
 /**
- * Renders personalized push alert when Spot touches anchored Tier 2 or Tier 3 Limit.
+ * Push notification sent ONLY when live Spot enters anchored Tier 2 or Tier 3 fill zone.
  */
 export function renderLimitTierTouchAlert(params: {
   hitTier: Exclude<LimitTierHitKind, null>;
@@ -255,259 +267,190 @@ export function renderLimitTierTouchAlert(params: {
   anchor: V3DailyLimitAnchor;
   lang: Locale;
   monthlyBudgetUsd: number;
-}): { text: string; markup: ReturnType<typeof getInlineDashboardKeyboard> } {
-  const { hitTier, live, snap, anchor, lang, monthlyBudgetUsd } = params;
+  mode?: ExperienceMode;
+  dcaFrequency?: DcaFrequency;
+}): { text: string; markup: any } {
+  const { hitTier, live, snap, anchor, lang, monthlyBudgetUsd, dcaFrequency = 'monthly' } = params;
   const isVi = lang === 'vi';
+  const periodBase = computePeriodBaseBudget(monthlyBudgetUsd, dcaFrequency);
+  const totalBudget = periodBase * anchor.valuationMultiplier;
   const isTier3 = hitTier === 'TIER3_FLOOR';
-
-  const triggerPx = isTier3 ? anchor.tier3LimitUsd : anchor.tier2LimitUsd;
   const weight = isTier3 ? anchor.tier3Weight : anchor.tier2Weight;
-  const totalBudget = monthlyBudgetUsd * anchor.valuationMultiplier;
-  const trancheUsd = Math.round(totalBudget * weight);
-  const trancheVnd = Math.round(trancheUsd * live.p2pUsdtVnd).toLocaleString('vi-VN');
-  const estBtc = (trancheUsd / Math.max(1, live.price)).toFixed(6);
-
-  const table = [
-    formatRow('Spot BTC', `$${Math.round(live.price).toLocaleString()}`),
-    formatRow(isTier3 ? 'Limit T3 (Sàn)' : 'Limit T2 (Magnet)', `$${triggerPx.toLocaleString()}`),
-    formatRow('Điểm Hợp Lưu', `${snap.conf.scoreExact.toFixed(1)}/100 (${anchor.valuationMultiplier.toFixed(2)}x)`),
-    formatRow('MVRV / 200W MA', `${snap.mvrv.toFixed(2)}x / $${snap.sma200w.toLocaleString()}`),
-    '──────────────────────────────',
-    formatRow(`Giải Ngân (${Math.round(weight * 100)}%)`, `$${trancheUsd.toLocaleString()}`),
-    formatRow('Quy Đổi P2P', `~${trancheVnd} ₫`),
-    formatRow('Ước Tính BTC', `~${estBtc} BTC`),
-  ].join('\n');
+  const limitUsd = isTier3 ? anchor.tier3LimitUsd : anchor.tier2LimitUsd;
+  const amountUsd = Math.round(totalBudget * weight);
+  const amountVnd = Math.round(amountUsd * live.p2pUsdtVnd).toLocaleString('vi-VN');
 
   const text = isVi
-    ? (isTier3
-        ? `🏛️ <b>CHẠM SÀN LIMIT TIER 3 — VÙNG GIÁ VỐN ON-CHAIN!</b>\n`
-        : `🎯 <b>CHẠM VÙNG KHỚP LIMIT TIER 2 — NAM CHÂM THANH LÝ!</b>\n`) +
+    ? `🎯 <b>TÍN HIỆU KHỚP LỆNH CHỜ ${isTier3 ? 'TẦNG 3 (SÀN DÀI HẠN)' : 'TẦNG 2 (NHỊP RŨ)'}</b>\n` +
       `━━━━━━━━━━━━━━━━━━\n` +
-      `Giá BTC vừa chạm vùng đặt lệnh <b>${isTier3 ? 'Tier 3 (Sàn Sâu On-Chain)' : 'Tier 2 (Tactical / Liquidation Magnet)'}</b> đã neo ngày <code>${anchor.dateUtc}</code>.\n` +
-      `<pre>${table}</pre>\n` +
-      `<i>💡 Sau khi khớp lệnh trên sàn, ghi sổ nhanh bằng <code>/mua ${trancheUsd} ${Math.round(live.price)}</code>.</i>`
-    : (isTier3
-        ? `🏛️ <b>LIMIT TIER 3 HIT — DEEP ON-CHAIN FLOOR ZONE!</b>\n`
-        : `🎯 <b>LIMIT TIER 2 HIT — LIQUIDATION MAGNET FILL ZONE!</b>\n`) +
+      `• <b>Spot BTC vừa chạm:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (Mục tiêu chờ: <code>$${limitUsd.toLocaleString()}</code>)\n` +
+      `• <b>Điểm Chu Kỳ:</b> <b>${snap.conf.scoreExact.toFixed(1)}/100</b> (${snap.conf.zoneVi})\n` +
+      `• <b>Phần vốn tầng này (${Math.round(weight * 100)}%):</b> <b>$${amountUsd.toLocaleString()}</b> (~${amountVnd} ₫)\n\n` +
+      `💡 <i>Nếu lệnh Limit đã khớp, hãy ghi sổ bằng <code>/mua ${amountUsd}</code></i>`
+    : `🎯 <b>LIMIT FILL TRIGGER: ${isTier3 ? 'TIER 3 (DEEP FLOOR)' : 'TIER 2 (TACTICAL DIP)'}</b>\n` +
       `━━━━━━━━━━━━━━━━━━\n` +
-      `BTC Spot just reached your anchored <code>${anchor.dateUtc}</code> <b>${isTier3 ? 'Tier 3 (On-Chain Floor)' : 'Tier 2 (Liquidation Magnet)'}</b> fill zone.\n` +
-      `<pre>${table}</pre>\n` +
-      `<i>💡 Log your fill immediately with <code>/buy ${trancheUsd} ${Math.round(live.price)}</code>.</i>`;
+      `• <b>Live Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (Limit target: <code>$${limitUsd.toLocaleString()}</code>)\n` +
+      `• <b>Confluence Score:</b> <b>${snap.conf.scoreExact.toFixed(1)}/100</b> (${snap.conf.zoneEn})\n` +
+      `• <b>Tranche Allocation (${Math.round(weight * 100)}%):</b> <b>$${amountUsd.toLocaleString()}</b>\n\n` +
+      `💡 <i>Once filled, log it to your ledger with <code>/mua ${amountUsd}</code></i>`;
 
-  return {
-    text,
-    markup: getInlineDashboardKeyboard(lang, 'plan'),
+  const markup = {
+    inline_keyboard: [
+      [
+        { text: isVi ? '🎯 Xem kế hoạch mua' : '🎯 Buy Plan', callback_data: 'nav:plan' },
+        { text: isVi ? '💼 Sổ lệnh & Ví' : '💼 Wallet', callback_data: 'nav:wallet' },
+      ],
+      [{ text: '🌐 Web Terminal', url: WEB_TERMINAL_URL }],
+    ],
   };
+
+  return { text, markup };
 }
 
-function shortBtcAddr(addr: string): string {
-  if (addr.length <= 16) return addr;
-  return `${addr.slice(0, 8)}…${addr.slice(-6)}`;
-}
-
-async function fetchColdWalletWithCache(
+export async function fetchColdWalletWithCache(
   env: Env,
   address: string
 ): Promise<WatchOnlyWalletSnapshot | null> {
-  const cacheKey = `watch_wallet_v1:${address}`;
+  const clean = address.trim();
+  const cacheKey = `cold_addr:${clean}`;
   const cached = await readD1EdgeCache<WatchOnlyWalletSnapshot>(env.DB, cacheKey).catch(() => null);
-  if (cached && Date.now() - cached.updatedAt < 60_000) {
+  if (cached && Date.now() - cached.updatedAt < 10 * 60_000) {
     return cached.data;
   }
-  try {
-    const fresh = await fetchWatchOnlyAddressStats(address, 5000);
+  const fresh = await fetchWatchOnlyAddressStats(clean).catch(() => null);
+  if (fresh) {
+    const { writeD1EdgeCache } = await import('../core/edgeCache');
     await writeD1EdgeCache(env.DB, cacheKey, fresh).catch(() => {});
     return fresh;
-  } catch {
-    return cached?.data ?? null;
   }
+  return cached?.data ?? null;
 }
 
-/**
- * Renders `/vilanh` (Zero-Knowledge Watch-Only Cold Wallet balances + UTXO consolidation fee estimator).
- */
 export async function renderColdWalletDashboard(
   env: Env,
   chatId: string,
-  lang: Locale
+  lang: Locale,
+  state?: EdgeTelegramState
 ): Promise<string> {
   const isVi = lang === 'vi';
-  const [wallets, live] = await Promise.all([
+  const [wallets, livePriceUsd, p2pRate, feeSat] = await Promise.all([
     listUserWatchWallets(env, chatId),
-    getLiveMarketSnapshot(),
+    state ? Promise.resolve(state.live.price) : readD1EdgeCache<{ live?: { price?: number } }>(env.DB, 'terminal_state_v4').then((c) => c?.data?.live?.price ?? 0).catch(() => 0),
+    state ? Promise.resolve(state.live.p2pUsdtVnd) : Promise.resolve(25800),
+    state ? Promise.resolve(state.live.mempool.halfHourFee) : Promise.resolve(2),
   ]);
 
+  const spotRef = livePriceUsd > 1000 ? livePriceUsd : 68500;
   if (wallets.length === 0) {
     return isVi
       ? `🧊 <b>VÍ LẠNH WATCH-ONLY (ZERO-KNOWLEDGE)</b>\n` +
         `━━━━━━━━━━━━━━━━━━\n` +
-        `Bạn chưa lưu địa chỉ ví lạnh nào. Hệ thống chỉ đọc số dư công khai từ <code>mempool.space</code> — <b>không bao giờ yêu cầu Seed Phrase hay xpub</b>.\n\n` +
-        `➕ <b>Thêm ví lạnh:</b>\n` +
-        `<code>/vilanh bc1q... [Tên_Ví]</code>\n` +
-        `<i>VD: <code>/vilanh bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh Ledger</code></i>\n\n` +
-        `🔒 <i>Chấp nhận: <code>bc1q</code>, <code>bc1p</code>, <code>1...</code>, <code>3...</code> (tối đa ${MAX_WATCH_WALLETS_PER_CHAT} địa chỉ). Từ chối xpub/ypub/zpub để bảo vệ quyền riêng tư on-chain.</i>`
-      : `🧊 <b>WATCH-ONLY COLD WALLET (ZERO-KNOWLEDGE)</b>\n` +
+        `Chưa có địa chỉ ví lạnh nào được theo dõi.\n\n` +
+        `• <b>Cách thêm:</b> <code>/vilanh bc1q... Ledger</code>\n` +
+        `• <b>Bảo mật:</b> Chỉ đọc số dư công khai trên blockchain, <b>chặn tuyệt đối</b> <code>xpub/ypub/zpub</code> & seed phrase.`
+      : `🧊 <b>WATCH-ONLY COLD VAULT (ZERO-KNOWLEDGE)</b>\n` +
         `━━━━━━━━━━━━━━━━━━\n` +
-        `No watch-only cold wallet addresses saved yet. Reads public UTXOs via <code>mempool.space</code> — <b>never asks for seed phrases or xpubs</b>.\n\n` +
-        `➕ <b>Track a cold vault:</b>\n` +
-        `<code>/coldwallet bc1q... [Label]</code>\n` +
-        `<i>Supports mainnet <code>bc1q</code>, <code>bc1p</code>, <code>1...</code>, <code>3...</code> (up to ${MAX_WATCH_WALLETS_PER_CHAT} addresses; blocks xpub/ypub/zpub for privacy).</i>`;
+        `No watch-only Bitcoin address linked yet.\n\n` +
+        `• <b>Add:</b> <code>/vilanh bc1q... Ledger</code>\n` +
+        `• <b>Privacy:</b> Reads only public UTXO balances and blocks extended public keys (<code>xpub/ypub/zpub</code>).`;
   }
 
-  // Fetch up to 5 wallets sequentially in tiny batches (<= 2 concurrent) to stay well inside socket cap
-  const liveStats: {
-    label: string;
-    address: string;
-    btc: number;
-    sats: number;
-    utxos: number;
-    unconfirmedSats: number;
-    isLive: boolean;
-  }[] = [];
+  let totalSats = 0;
+  let totalUtxos = 0;
+  const rows: string[] = [];
 
   for (const w of wallets) {
-    const stat = await fetchColdWalletWithCache(env, w.address);
-    if (stat) {
-      liveStats.push({
-        label: w.label,
-        address: w.address,
-        btc: stat.totalBtc,
-        sats: stat.totalSats,
-        utxos: stat.utxoCount,
-        unconfirmedSats: stat.unconfirmedSats,
-        isLive: true,
-      });
-      if (
-        stat.confirmedSats !== w.last_confirmed_sats ||
-        stat.utxoCount !== w.last_utxo_count
-      ) {
-        await upsertUserWatchWallet(
-          env,
-          chatId,
-          w.address,
-          w.label,
-          stat.confirmedSats,
-          stat.utxoCount
-        ).catch(() => {});
-      }
-    } else {
-      liveStats.push({
-        label: w.label,
-        address: w.address,
-        btc: Number((w.last_confirmed_sats / 1e8).toFixed(8)),
-        sats: w.last_confirmed_sats,
-        utxos: w.last_utxo_count,
-        unconfirmedSats: 0,
-        isLive: false,
-      });
+    const fresh = await fetchColdWalletWithCache(env, w.address).catch(() => null);
+    const sats = fresh?.confirmedSats ?? w.last_confirmed_sats ?? 0;
+    const utxos = fresh?.utxoCount ?? w.last_utxo_count ?? 0;
+    if (fresh && fresh.confirmedSats !== w.last_confirmed_sats) {
+      await upsertUserWatchWallet(env, chatId, w.address, w.label, fresh.confirmedSats, fresh.utxoCount).catch(() => {});
     }
+    totalSats += sats;
+    totalUtxos += utxos;
+    const shortAddr = `${w.address.slice(0, 6)}…${w.address.slice(-4)}`;
+    rows.push(
+      `• <b>${escapeTelegramHtml(w.label)}</b> (<code>${escapeTelegramHtml(shortAddr)}</code>): ` +
+        `<code>${(sats / 1e8).toFixed(5)} BTC</code> (${utxos} UTXO)`
+    );
   }
 
-  const totalSats = liveStats.reduce((s, x) => s + x.sats, 0);
   const totalBtc = totalSats / 1e8;
-  const totalUtxos = liveStats.reduce((s, x) => s + x.utxos, 0);
-  const totalUsd = Math.round(totalBtc * live.price);
-  const totalVnd = Math.round(totalUsd * live.p2pUsdtVnd).toLocaleString('vi-VN');
-
-  // Exact SegWit P2WPKH UTXO consolidation cost estimate: N*68 + 31 + 11 vBytes
-  const consolVbytes = totalUtxos > 1 ? totalUtxos * 68 + 42 : 110;
-  const feeRate = Math.max(1, live.mempool.halfHourFee);
-  const consolSats = consolVbytes * feeRate;
-  const consolUsd = (consolSats / 1e8) * live.price;
-  const consolGoodWindow = feeRate <= 10;
-
-  const vaultLines = liveStats
-    .map(
-      (x) =>
-        `• <b>${escapeTelegramHtml(x.label)}</b> (<code>${shortBtcAddr(x.address)}</code>)\n` +
-        `  ↳ <code>${x.btc.toFixed(6)} BTC</code> • ${x.utxos} UTXO${x.unconfirmedSats !== 0 ? ` • Pending ${x.unconfirmedSats > 0 ? '+' : ''}${x.unconfirmedSats.toLocaleString()} sats` : ''}`
-    )
-    .join('\n');
-
-  const summaryTable = [
-    formatRow(isVi ? 'Tổng Cold BTC' : 'Total Cold BTC', `${totalBtc.toFixed(6)} BTC`),
-    formatRow(isVi ? 'Tổng Sats' : 'Total Sats', `${totalSats.toLocaleString()}`),
-    formatRow(isVi ? 'Giá Trị USD' : 'Value (USD)', `$${totalUsd.toLocaleString()}`),
-    formatRow(isVi ? 'Quy Đổi P2P' : 'Est. VND', `~${totalVnd} ₫`),
-    '──────────────────────────────',
-    formatRow(isVi ? 'Tổng UTXO' : 'Total UTXOs', `${totalUtxos} (${consolVbytes} vB)`),
-    formatRow(
-      isVi ? `Phí Gộp (${feeRate} sat/vB)` : `Consolidate (${feeRate} sat)`,
-      `${consolSats.toLocaleString()} sats ($${consolUsd.toFixed(2)})`
-    ),
-  ].join('\n');
+  const totalUsd = Math.round(totalBtc * spotRef);
+  const totalVnd = Math.round(totalUsd * p2pRate).toLocaleString('vi-VN');
+  const consolidationCostUsd = (
+    ((Math.max(1, totalUtxos) * 68 + 43) * Math.max(1, feeSat)) /
+    1e8
+  ) * spotRef;
 
   if (isVi) {
     return (
-      `🧊 <b>VÍ LẠNH WATCH-ONLY (${liveStats.length}/${MAX_WATCH_WALLETS_PER_CHAT} ĐỊA CHỈ)</b>\n` +
+      `🧊 <b>VÍ LẠNH WATCH-ONLY (${wallets.length}/${MAX_WATCH_WALLETS_PER_CHAT})</b>\n` +
       `━━━━━━━━━━━━━━━━━━\n` +
-      `<pre>${summaryTable}</pre>\n` +
-      `${vaultLines}\n\n` +
-      `• <b>Gộp UTXO:</b> ${consolGoodWindow ? `🟢 Phí thấp (${feeRate} sat/vB) — Rất tốt để gộp UTXO` : `⚪ Phí ${feeRate} sat/vB — Chờ ≤ 10 sat/vB`}\n` +
-      `<i>➕ Thêm: <code>/vilanh &lt;Địa_chỉ&gt; [Nhãn]</code> • 🗑️ Xóa: <code>/vilanh xoa &lt;Nhãn|all&gt;</code></i>`
+      `${rows.join('\n')}\n\n` +
+      `• <b>Tổng tài sản ví lạnh:</b> <code>${totalBtc.toFixed(6)} BTC</code> (~<b>$${totalUsd.toLocaleString()}</b> ≈ ${totalVnd} ₫)\n` +
+      `• <b>Chi phí gộp ${totalUtxos} UTXO (@ ${feeSat} sat/vB):</b> ~$${consolidationCostUsd.toFixed(2)}\n` +
+      `💡 <i>Xóa địa chỉ: <code>/vilanh xoa Nhãn</code></i>`
     );
   }
 
   return (
-    `🧊 <b>WATCH-ONLY COLD VAULTS (${liveStats.length}/${MAX_WATCH_WALLETS_PER_CHAT})</b>\n` +
+    `🧊 <b>WATCH-ONLY COLD VAULT (${wallets.length}/${MAX_WATCH_WALLETS_PER_CHAT})</b>\n` +
     `━━━━━━━━━━━━━━━━━━\n` +
-    `<pre>${summaryTable}</pre>\n` +
-    `${vaultLines}\n\n` +
-    `• <b>UTXO Window:</b> ${consolGoodWindow ? `🟢 Low fee (${feeRate} sat/vB) — Ideal to consolidate` : `⚪ ${feeRate} sat/vB — Wait for ≤ 10 sat/vB`}\n` +
-    `<i>➕ Add: <code>/coldwallet &lt;Address&gt; [Label]</code> • 🗑️ Delete: <code>/coldwallet remove &lt;Label|all&gt;</code></i>`
+    `${rows.join('\n')}\n\n` +
+    `• <b>Combined Cold Stack:</b> <code>${totalBtc.toFixed(6)} BTC</code> (~<b>$${totalUsd.toLocaleString()}</b>)\n` +
+    `• <b>Consolidate ${totalUtxos} UTXOs (@ ${feeSat} sat/vB):</b> ~$${consolidationCostUsd.toFixed(2)}\n` +
+    `💡 <i>Remove entry: <code>/vilanh remove Label</code></i>`
   );
 }
 
-/**
- * Handles `/vilanh` / `/coldwallet` subcommands (list, add, remove).
- */
 export async function handleColdWalletCommand(
   env: Env,
   chatId: string,
-  rawArgs: string,
-  lang: Locale
+  argsRaw: string,
+  lang: Locale,
+  state?: EdgeTelegramState
 ): Promise<string> {
   const isVi = lang === 'vi';
-  const trimmed = rawArgs.trim();
+  const trimmed = argsRaw.trim();
   if (!trimmed) {
-    return renderColdWalletDashboard(env, chatId, lang);
+    return renderColdWalletDashboard(env, chatId, lang, state);
+  }
+
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('xoa ') || lower.startsWith('remove ') || lower.startsWith('del ')) {
+    const target = trimmed.replace(/^(xoa|remove|del)\s+/i, '').trim();
+    const deleted = await deleteUserWatchWallet(env, chatId, target);
+    if (deleted === 0) {
+      return isVi
+        ? `⚠️ Không tìm thấy địa chỉ hoặc nhãn <code>${escapeTelegramHtml(target)}</code>.`
+        : `⚠️ No watch wallet found matching <code>${escapeTelegramHtml(target)}</code>.`;
+    }
+    return (
+      (isVi
+        ? `🗑️ Đã gỡ <b>${deleted}</b> địa chỉ ví lạnh khỏi danh sách.\n\n`
+        : `🗑️ Removed <b>${deleted}</b> watch-only entry.\n\n`) +
+      (await renderColdWalletDashboard(env, chatId, lang, state))
+    );
   }
 
   const parts = trimmed.split(/\s+/);
-  const firstLower = parts[0].toLowerCase();
-
-  // Remove flow: /vilanh xoa <addr|label|all>
-  if (firstLower === 'xoa' || firstLower === 'remove' || firstLower === 'del' || firstLower === 'delete') {
-    const target = parts.slice(1).join(' ').trim();
-    if (!target) {
-      return isVi
-        ? `⚠️ Cú pháp xóa: <code>/vilanh xoa &lt;Địa_chỉ | Nhãn | all&gt;</code>`
-        : `⚠️ Syntax: <code>/coldwallet remove &lt;Address | Label | all&gt;</code>`;
-    }
-    const deleted = await deleteUserWatchWallet(env, chatId, target);
-    return isVi
-      ? `🗑️ Đã gỡ <code>${deleted}</code> địa chỉ ví lạnh khỏi danh sách theo dõi.`
-      : `🗑️ Removed <code>${deleted}</code> watch-only cold wallet(s).`;
-  }
-
-  // Add/update flow: /vilanh <address> [label...]
-  const candidateAddress = parts[0];
-  const label = parts.slice(1).join(' ').trim() || 'Cold Vault';
-  const validation = validateBitcoinWatchAddress(candidateAddress);
-
+  const rawAddr = parts[0];
+  const label = parts.slice(1).join(' ') || `Cold Vault #${parts[0].slice(-4)}`;
+  const validation = validateBitcoinWatchAddress(rawAddr);
   if (!validation.valid) {
     if (validation.kind === 'xpub') {
       return isVi
         ? `🔒 <b>TỪ CHỐI XPUB/YPUB/ZPUB ĐỂ BẢO VỆ QUYỀN RIÊNG TƯ</b>\n\n` +
-          `Hệ thống chặn gửi khóa mở rộng (<code>xpub/ypub/zpub</code>) lên máy chủ để tránh lộ toàn bộ nhánh ví của bạn.\n` +
+          `Hệ thống chặn gửi khóa mở rộng (<code>xpub/ypub/zpub</code>) lên máy chủ.\n` +
           `👉 Vui lòng chỉ dùng địa chỉ công khai đơn lẻ (<code>bc1q...</code>, <code>bc1p...</code>, <code>1...</code>, <code>3...</code>).`
         : `🔒 <b>XPUB/YPUB/ZPUB BLOCKED FOR PRIVACY</b>\n\n` +
-          `Extended public keys are never accepted on server relays to protect your derivation tree.\n` +
-          `👉 Track individual mainnet addresses (<code>bc1q...</code>, <code>bc1p...</code>, <code>1...</code>, <code>3...</code>) instead.`;
+          `Extended public keys are never accepted on server relays.\n` +
+          `👉 Track individual mainnet addresses (<code>bc1q...</code>, <code>bc1p...</code>, <code>1...</code>, <code>3...</code>).`;
     }
     return isVi
-      ? `⚠️ <b>Địa chỉ Bitcoin không hợp lệ</b>\n\nChỉ hỗ trợ địa chỉ Bitcoin mainnet chuẩn (<code>bc1q...</code>, <code>bc1p...</code>, <code>1...</code>, <code>3...</code>).\nVí dụ: <code>/vilanh bc1q... Ledger</code>`
-      : `⚠️ <b>Invalid Bitcoin Mainnet Address</b>\n\nExpected <code>bc1q...</code>, <code>bc1p...</code>, <code>1...</code>, or <code>3...</code>.\nExample: <code>/coldwallet bc1q... Ledger</code>`;
+      ? `⚠️ <b>Địa chỉ Bitcoin không hợp lệ</b>\n\nChỉ hỗ trợ địa chỉ mainnet chuẩn (<code>bc1q...</code>, <code>bc1p...</code>, <code>1...</code>, <code>3...</code>).\nVí dụ: <code>/vilanh bc1q... Ledger</code>`
+      : `⚠️ <b>Invalid Bitcoin Mainnet Address</b>\n\nExpected <code>bc1q...</code>, <code>bc1p...</code>, <code>1...</code>, or <code>3...</code>.`;
   }
 
   const stat = await fetchColdWalletWithCache(env, validation.normalized);
@@ -522,16 +465,13 @@ export async function handleColdWalletCommand(
 
   if (!saveRes.saved && saveRes.reason === 'limit_reached') {
     return isVi
-      ? `⚠️ Bạn đã đạt giới hạn tối đa <b>${MAX_WATCH_WALLETS_PER_CHAT} địa chỉ ví lạnh</b>. Hãy xóa bớt bằng <code>/vilanh xoa &lt;Nhãn&gt;</code> trước khi thêm mới.`
-      : `⚠️ Maximum of <b>${MAX_WATCH_WALLETS_PER_CHAT} watch-only addresses</b> reached. Remove one with <code>/coldwallet remove &lt;Label&gt;</code> first.`;
+      ? `⚠️ Đã đạt giới hạn <b>${MAX_WATCH_WALLETS_PER_CHAT} địa chỉ ví lạnh</b>. Hãy xóa bớt bằng <code>/vilanh xoa Nhãn</code> trước khi thêm mới.`
+      : `⚠️ Maximum of <b>${MAX_WATCH_WALLETS_PER_CHAT} watch-only addresses</b> reached. Remove one with <code>/vilanh remove Label</code>.`;
   }
 
-  return renderColdWalletDashboard(env, chatId, lang);
+  return renderColdWalletDashboard(env, chatId, lang, state);
 }
 
-/**
- * Renders `/share` — Proof-of-Forecast Viral Card with confirmed Bitcoin Block Stamp & Dynamic OG URL.
- */
 export async function renderProofShareCardMessage(
   env: Env,
   lang: Locale
@@ -542,40 +482,39 @@ export async function renderProofShareCardMessage(
   const verifyUrl = `${WEB_TERMINAL_URL}/verify`;
 
   const blockConfirmed = og.otsStatus === 'BITCOIN_BLOCK_CONFIRMED' && og.bitcoinBlockHeight != null;
-  const blockLineVi = blockConfirmed
-    ? `✅ <b>Dấu Mộc Bitcoin:</b> <a href="https://mempool.space/block/${og.bitcoinBlockHeight}">Block #${og.bitcoinBlockHeight!.toLocaleString('en-US')}</a> (OpenTimestamps Xác Nhận)`
-    : `⏳ <b>OpenTimestamps:</b> Đang chờ xác nhận Bitcoin Block`;
-  const blockLineEn = blockConfirmed
-    ? `✅ <b>Bitcoin Proof:</b> <a href="https://mempool.space/block/${og.bitcoinBlockHeight}">Block #${og.bitcoinBlockHeight!.toLocaleString('en-US')}</a> (OpenTimestamps Confirmed)`
-    : `⏳ <b>OpenTimestamps:</b> Pending Bitcoin Block confirmation`;
+  const blockLine = blockConfirmed
+    ? isVi
+      ? `✅ <b>Dấu Mộc Bitcoin:</b> <a href="https://mempool.space/block/${og.bitcoinBlockHeight}">Block #${og.bitcoinBlockHeight!.toLocaleString('en-US')}</a> (OpenTimestamps)`
+      : `✅ <b>Bitcoin Proof:</b> <a href="https://mempool.space/block/${og.bitcoinBlockHeight}">Block #${og.bitcoinBlockHeight!.toLocaleString('en-US')}</a> (OpenTimestamps)`
+    : isVi
+      ? `⏳ <b>OpenTimestamps:</b> Đang chờ xác nhận Bitcoin Block`
+      : `⏳ <b>OpenTimestamps:</b> Pending Bitcoin Block confirmation`;
 
   const merkleShort = og.merkleRoot
-    ? `${og.merkleRoot.slice(0, 14)}…${og.merkleRoot.slice(-8)}`
+    ? `${og.merkleRoot.slice(0, 12)}…${og.merkleRoot.slice(-8)}`
     : 'N/A';
-
-  const cardBlock = [
-    formatRow('Spot BTC', `$${Math.round(og.spotUsd).toLocaleString()} (${og.change24hPct >= 0 ? '+' : ''}${og.change24hPct.toFixed(1)}%)`),
-    formatRow(isVi ? 'Điểm 6 Trụ' : '6-Pillar Score', `${og.score.toFixed(1)}/100 → ${og.dcaMultiplier.toFixed(2)}x`),
-    formatRow('MVRV / 200W MA', `${og.mvrv.toFixed(2)}x / $${og.sma200wUsd.toLocaleString()}`),
-    formatRow('OU 90D Cone', `$${og.ouP10Usd.toLocaleString()}–$${og.ouP90Usd.toLocaleString()}`),
-    formatRow('SHA-256 Ledger', `#${og.ledgerCount} (${og.ledgerChainVerified ? 'VERIFIED' : 'CHECK'})`),
-  ].join('\n');
 
   const text = isVi
     ? `🖼️ <b>THẺ CHỨNG NHẬN PROOF-OF-FORECAST</b>\n` +
       `━━━━━━━━━━━━━━━━━━\n` +
-      `<pre>${cardBlock}</pre>\n` +
-      `${blockLineVi}\n` +
+      `• <b>Spot BTC:</b> <code>$${Math.round(og.spotUsd).toLocaleString()}</code> (${og.change24hPct >= 0 ? '+' : ''}${og.change24hPct.toFixed(1)}%)\n` +
+      `• <b>Điểm 6 Trụ:</b> <b>${og.score.toFixed(1)}/100</b> → DCA <code>${og.dcaMultiplier.toFixed(2)}x</code>\n` +
+      `• <b>MVRV / 200W MA:</b> <code>${og.mvrv.toFixed(2)}x</code> / <code>$${og.sma200wUsd.toLocaleString()}</code>\n` +
+      `• <b>OU 90D Cone:</b> <code>$${og.ouP10Usd.toLocaleString()} – $${og.ouP90Usd.toLocaleString()}</code>\n` +
+      `• <b>SHA-256 Ledger:</b> #${og.ledgerCount} (${og.ledgerChainVerified ? 'VERIFIED' : 'CHECK'})\n` +
+      `${blockLine}\n` +
       `• <b>Merkle Root:</b> <code>${merkleShort}</code>\n` +
-      `• <b>Dynamic OG Card (1200×630):</b> <a href="${ogCardUrl}">Mở Thẻ Live SVG</a>\n` +
-      `• <b>Kiểm Chứng Công Khai:</b> <a href="${verifyUrl}">btc.thunderkill016.workers.dev/verify</a>`
+      `🔗 <a href="${ogCardUrl}">Mở Thẻ Live SVG (1200×630)</a> · <a href="${verifyUrl}">Kiểm Chứng /verify</a>`
     : `🖼️ <b>PROOF-OF-FORECAST SHARE CARD</b>\n` +
       `━━━━━━━━━━━━━━━━━━\n` +
-      `<pre>${cardBlock}</pre>\n` +
-      `${blockLineEn}\n` +
+      `• <b>BTC Spot:</b> <code>$${Math.round(og.spotUsd).toLocaleString()}</code> (${og.change24hPct >= 0 ? '+' : ''}${og.change24hPct.toFixed(1)}%)\n` +
+      `• <b>6-Pillar Score:</b> <b>${og.score.toFixed(1)}/100</b> → DCA <code>${og.dcaMultiplier.toFixed(2)}x</code>\n` +
+      `• <b>MVRV / 200W MA:</b> <code>${og.mvrv.toFixed(2)}x</code> / <code>$${og.sma200wUsd.toLocaleString()}</code>\n` +
+      `• <b>OU 90D Cone:</b> <code>$${og.ouP10Usd.toLocaleString()} – $${og.ouP90Usd.toLocaleString()}</code>\n` +
+      `• <b>SHA-256 Ledger:</b> #${og.ledgerCount} (${og.ledgerChainVerified ? 'VERIFIED' : 'CHECK'})\n` +
+      `${blockLine}\n` +
       `• <b>Merkle Root:</b> <code>${merkleShort}</code>\n` +
-      `• <b>Live Dynamic OG Card (1200×630):</b> <a href="${ogCardUrl}">Open Live SVG Card</a>\n` +
-      `• <b>Public Verification:</b> <a href="${verifyUrl}">btc.thunderkill016.workers.dev/verify</a>`;
+      `🔗 <a href="${ogCardUrl}">Open Live SVG Card</a> · <a href="${verifyUrl}">Public Audit /verify</a>`;
 
   return { text, ogCardUrl, verifyUrl };
 }

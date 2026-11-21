@@ -702,53 +702,78 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
       </div>
 
       {/* Central Bank Breakdown Grid */}
-      <div className="mt-5">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)] mb-3 flex items-center gap-2">
-          <Building2 className="w-4 h-4 text-[#7C3AED] dark:text-[#C4B5FD]" aria-hidden="true" />
-          <span>
-            {isVi
-              ? 'Phân rã cung tiền M2 toàn cầu ($108.6T)'
-              : 'Global M2 Breakdown ($108.6T Total)'}
-          </span>
-        </h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-2.5">
-          {CURRENT_GLOBAL_M2_STATS.centralBankBreakdown.map((cb) => {
-            const pct = (
-              (cb.m2EqUSDTrillions / CURRENT_GLOBAL_M2_STATS.totalM2Trillions) *
-              100
-            ).toFixed(1);
-            return (
-              <div
-                key={cb.bank}
-                className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-purple-500/35 transition-colors"
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-xs font-bold text-[var(--text-primary)]">{cb.bank}</span>
-                  <span
-                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
-                      cb.trend === 'UP'
-                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
-                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-card)]'
-                    }`}
+      {(() => {
+        const liveUsM2T =
+          isFredLive &&
+          fredMacro &&
+          Number.isFinite(fredMacro.usM2Billions) &&
+          fredMacro.usM2Billions > 1000
+            ? Number((fredMacro.usM2Billions / 1000).toFixed(2))
+            : null;
+        const dynamicBreakdown = CURRENT_GLOBAL_M2_STATS.centralBankBreakdown.map((cb) => {
+          if (cb.bank.includes('US Fed') && liveUsM2T !== null) {
+            return {
+              ...cb,
+              m2EqUSDTrillions: liveUsM2T,
+              trend: fredMacro && fredMacro.usM2YoYPct >= 1.5 ? ('UP' as const) : ('FLAT' as const),
+              status:
+                fredMacro && fredMacro.usM2YoYPct >= 0
+                  ? `FRED Live: YoY +${fredMacro.usM2YoYPct.toFixed(1)}%`
+                  : `FRED Live: YoY ${fredMacro?.usM2YoYPct.toFixed(1) ?? '0.0'}%`,
+            };
+          }
+          return cb;
+        });
+        const totalGlobalM2T = Number(
+          dynamicBreakdown.reduce((sum, cb) => sum + cb.m2EqUSDTrillions, 0).toFixed(1)
+        );
+        return (
+          <div className="mt-5">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)] mb-3 flex items-center gap-2">
+              <Building2 className="w-4 h-4 text-[#7C3AED] dark:text-[#C4B5FD]" aria-hidden="true" />
+              <span>
+                {isVi
+                  ? `Phân rã cung tiền M2 toàn cầu ($${totalGlobalM2T}T)`
+                  : `Global M2 Breakdown ($${totalGlobalM2T}T Total)`}
+              </span>
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              {dynamicBreakdown.map((cb) => {
+                const pct = ((cb.m2EqUSDTrillions / Math.max(1, totalGlobalM2T)) * 100).toFixed(1);
+                return (
+                  <div
+                    key={cb.bank}
+                    className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-purple-500/35 transition-colors"
                   >
-                    {cb.trend === 'UP' ? '↗ Nới lỏng' : '→ Ổn định'}
-                  </span>
-                </div>
-                <div className="mt-1.5 font-mono text-sm font-bold text-[var(--text-primary)] flex items-baseline justify-between tabular-nums">
-                  <span>
-                    ~${cb.m2EqUSDTrillions}T{' '}
-                    <span className="text-[10px] text-[var(--text-muted)] font-normal">USD</span>
-                  </span>
-                  <span className="text-[10px] text-[var(--text-muted)] font-medium">{pct}%</span>
-                </div>
-                <p className="mt-1 text-[11px] text-[var(--text-muted)] line-clamp-1">
-                  {cb.status}
-                </p>
-              </div>
-            );
-          })}
-        </div>
-      </div>
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-bold text-[var(--text-primary)]">{cb.bank}</span>
+                      <span
+                        className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                          cb.trend === 'UP'
+                            ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                            : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-card)]'
+                        }`}
+                      >
+                        {cb.trend === 'UP' ? '↗ Nới lỏng' : '→ Ổn định'}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 font-mono text-sm font-bold text-[var(--text-primary)] flex items-baseline justify-between tabular-nums">
+                      <span>
+                        ~${cb.m2EqUSDTrillions}T{' '}
+                        <span className="text-[10px] text-[var(--text-muted)] font-normal">USD</span>
+                      </span>
+                      <span className="text-[10px] text-[var(--text-muted)] font-medium">{pct}%</span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-[var(--text-muted)] line-clamp-1">
+                      {cb.status}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Macro Insight Box */}
       <div className="mt-5 p-4 rounded-2xl bg-purple-500/10 border border-purple-500/25 text-xs text-[var(--text-primary)] leading-relaxed flex items-start gap-3">

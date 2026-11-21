@@ -20,7 +20,14 @@ import {
   writeD1EdgeCache,
 } from '../core/edgeCache';
 import { DEFAULT_CORS_HEADERS, runInBatches } from '../core/security';
-import type { AlertSubscriberRow, Env, Locale, V3DailyLimitAnchor } from '../core/types';
+import type {
+  AlertSubscriberRow,
+  DcaFrequency,
+  Env,
+  ExperienceMode,
+  Locale,
+  V3DailyLimitAnchor,
+} from '../core/types';
 import { fetchLiveUsSpotEtfFlows } from '../services/etfFlowsService';
 import { getOrRefreshCointimeUtxo } from '../services/cointimeUtxoService';
 import {
@@ -34,6 +41,7 @@ import { getUserProfile } from '../telegram/userRepo';
 import {
   buildDailyLimitAnchor,
   computeEdgeV3AllocationPlan,
+  ensureTelegramCommandsV9Synced,
   evaluateLimitTierTrigger,
   getFeesKeyboard,
   getInlineDashboardKeyboard,
@@ -49,6 +57,7 @@ const FEE_SNIPER_D1_COOLDOWN_MS = 24 * 3600 * 1000;
 const LIMIT_TIER_COOLDOWN_MS = 12 * 3600 * 1000;
 
 export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<void> {
+  ctx.waitUntil(ensureTelegramCommandsV9Synced(env));
   const live = await getLiveMarketSnapshot();
   const [cointime, cachedMacro, cachedEtf] = await Promise.all([
     env.ENVIRONMENT !== 'test'
@@ -58,7 +67,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       env.DB,
       'macro_live_v7'
     ).catch(() => null),
-    readD1EdgeCache<{ rolling7dNetFlowMillionsUSD?: number }>(
+    readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
       env.DB,
       'etf_flows_live_v2'
     ).catch(() => null),
@@ -69,7 +78,10 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     realizedPriceUtxoUsd: cointime?.realizedPriceUtxoUsd,
     m2MomentumYoYPct: cachedMacro?.data?.fred?.usM2YoYPct ?? null,
     dxyChangePct: cachedMacro?.data?.fred?.dxy30dChangePct ?? null,
-    etfNetFlow7dUsdM: cachedEtf?.data?.rolling7dNetFlowMillionsUSD ?? null,
+    etfNetFlow7dUsdM:
+      cachedEtf?.data?.flow7dMillionsUSD ??
+      cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
+      null,
   };
   const baseQuant = buildEdgeQuantSnapshot(live, false, ctOverrides);
 
@@ -100,7 +112,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
           .run();
 
         const subscribers = await env.DB.prepare(
-          'SELECT * FROM alert_subscribers LIMIT 250'
+          'SELECT * FROM alert_subscribers WHERE COALESCE(alert_bear_trap, 1) = 1 LIMIT 250'
         ).all<AlertSubscriberRow>();
         const validSubs = (subscribers.results || []).filter((s) =>
           isValidTelegramSubscriberChatId(s.telegram_chat_id)
@@ -121,11 +133,30 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     }
   }
 
-  // Low Mempool Fee Alert (<= 10 sat/vB) with persistent 24-hour per-user D1 cooldown
-  if (live.mempool.halfHourFee <= 10 && env.TELEGRAM_BOT_TOKEN) {
+  // Re-arm Fee Sniper hysteresis once congestion rises >= (threshold + 3 sat/vB)
+  if (live.mempool.halfHourFee > 0) {
+    await env.DB.prepare(
+      `UPDATE alert_subscribers
+       SET last_fee_above_threshold = 1
+       WHERE COALESCE(alert_fee_sniper, 0) = 1
+         AND COALESCE(last_fee_above_threshold, 1) = 0
+         AND ? >= (max_mempool_fee + 3)`
+    )
+      .bind(live.mempool.halfHourFee)
+      .run()
+      .catch(() => {});
+  }
+
+  // Low Mempool Fee Alert (Edge-triggered on falling crossing; OFF by default unless enabled)
+  if (live.mempool.halfHourFee <= 15 && env.TELEGRAM_BOT_TOKEN) {
     try {
       const eligible = await env.DB.prepare(
-        'SELECT telegram_chat_id FROM alert_subscribers WHERE max_mempool_fee >= ? LIMIT 250'
+        `SELECT telegram_chat_id, max_mempool_fee
+         FROM alert_subscribers
+         WHERE COALESCE(alert_fee_sniper, 0) = 1
+           AND COALESCE(last_fee_above_threshold, 1) = 1
+           AND max_mempool_fee >= ?
+         LIMIT 250`
       )
         .bind(live.mempool.halfHourFee)
         .all<AlertSubscriberRow>();
@@ -139,7 +170,15 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
           FEE_SNIPER_D1_COOLDOWN_MS,
           live.mempool.halfHourFee
         );
-        if (canSend) toNotify.push(sub);
+        if (canSend) {
+          toNotify.push(sub);
+          await env.DB.prepare(
+            'UPDATE alert_subscribers SET last_fee_above_threshold = 0 WHERE telegram_chat_id = ?'
+          )
+            .bind(sub.telegram_chat_id)
+            .run()
+            .catch(() => {});
+        }
       }
 
       if (toNotify.length > 0) {
@@ -149,14 +188,14 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
               const userProf = await getUserProfile(env, sub.telegram_chat_id);
               const isVi = (userProf.lang || 'vi') === 'vi';
               const feeAlertHtml = isVi
-                ? `🟢 <b>CANH PHÍ RÚT VÍ LẠNH: PHÍ MẠNG CHẠM ĐÁY</b>\n\n` +
-                  `• Phí 30 Phút: <code>${live.mempool.halfHourFee} sat/vB</code>\n` +
-                  `• Phí Nhanh Nhất: <code>${live.mempool.fastestFee} sat/vB</code>\n\n` +
-                  `💡 <i>Thời điểm vàng để gộp các UTXO lẻ và rút Spot khỏi sàn về ví lạnh an toàn với chi phí tối thiểu!</i>`
-                : `🟢 <b>COLD-WALLET UTXO SNIPER: CYCLE LOW FEES</b>\n\n` +
-                  `• 30-Min Fee: <code>${live.mempool.halfHourFee} sat/vB</code>\n` +
-                  `• Fastest Fee: <code>${live.mempool.fastestFee} sat/vB</code>\n\n` +
-                  `💡 <i>Network congestion is at cycle lows. Ideal time to consolidate dust UTXOs and withdraw to cold storage!</i>`;
+                ? `🟢 <b>CANH PHÍ RÚT VÍ LẠNH: PHÍ MẠNG ĐÃ HẠ</b>\n\n` +
+                  `• <b>Phí 30 Phút:</b> <code>${live.mempool.halfHourFee} sat/vB</code> (Ngưỡng của bạn: ≤ ${sub.max_mempool_fee} sat/vB)\n` +
+                  `• <b>Phí Nhanh Nhất:</b> <code>${live.mempool.fastestFee} sat/vB</code>\n\n` +
+                  `💡 <i>Thời điểm thuận lợi để gộp UTXO lẻ và rút BTC từ sàn về ví lạnh với chi phí tối thiểu.</i>`
+                : `🟢 <b>COLD-WALLET FEE SNIPER: FEES DROPPED BELOW THRESHOLD</b>\n\n` +
+                  `• <b>30-Min Fee:</b> <code>${live.mempool.halfHourFee} sat/vB</code> (Your cap: ≤ ${sub.max_mempool_fee} sat/vB)\n` +
+                  `• <b>Fastest Fee:</b> <code>${live.mempool.fastestFee} sat/vB</code>\n\n` +
+                  `💡 <i>Great window to consolidate UTXOs and withdraw Spot BTC to cold storage cheaply.</i>`;
 
               await sendTelegramMessage(
                 env.TELEGRAM_BOT_TOKEN,
@@ -203,11 +242,22 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         );
         if (canFireLimitAlert) {
           const joinedSubs = await env.DB.prepare(
-            `SELECT s.telegram_chat_id, COALESCE(p.lang, 'vi') AS lang, COALESCE(p.monthly_budget, 500) AS monthly_budget
+            `SELECT s.telegram_chat_id,
+                    COALESCE(p.lang, 'vi') AS lang,
+                    COALESCE(p.mode, 'simple') AS mode,
+                    COALESCE(p.dca_frequency, 'monthly') AS dca_frequency,
+                    COALESCE(p.monthly_budget, 500) AS monthly_budget
              FROM alert_subscribers s
              LEFT JOIN user_profiles p ON p.telegram_chat_id = s.telegram_chat_id
+             WHERE COALESCE(s.alert_limit_tier, 1) = 1
              LIMIT 250`
-          ).all<{ telegram_chat_id: string; lang?: string; monthly_budget?: number }>();
+          ).all<{
+            telegram_chat_id: string;
+            lang?: string;
+            mode?: string;
+            dca_frequency?: string;
+            monthly_budget?: number;
+          }>();
 
           const validSubs = (joinedSubs.results || []).filter((s) =>
             isValidTelegramSubscriberChatId(s.telegram_chat_id)
@@ -218,6 +268,11 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
               runInBatches(
                 validSubs.map((sub) => async () => {
                   const lang: Locale = sub.lang === 'en' ? 'en' : 'vi';
+                  const mode: ExperienceMode = sub.mode === 'pro' ? 'pro' : 'simple';
+                  const dcaFrequency: DcaFrequency =
+                    sub.dca_frequency === 'daily' || sub.dca_frequency === 'weekly'
+                      ? sub.dca_frequency
+                      : 'monthly';
                   const budgetUsd =
                     Number.isFinite(sub.monthly_budget) && (sub.monthly_budget || 0) > 0
                       ? Number(sub.monthly_budget)
@@ -229,6 +284,8 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
                     anchor: anchorForPush,
                     lang,
                     monthlyBudgetUsd: budgetUsd,
+                    mode,
+                    dcaFrequency,
                   });
                   await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, sub.telegram_chat_id, text, markup);
                 }),
@@ -601,7 +658,7 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
     // catching individually so an upstream blip can NEVER abort today's SHA-256 Forecast Ledger seal
     const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY).catch(() => null);
     const deribitOpt = await fetchLiveDeribitOptionsSurface(live.price).catch(() => null);
-    const cachedEtf = await readD1EdgeCache<{ rolling7dNetFlowMillionsUSD?: number }>(
+    const cachedEtf = await readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
       env.DB,
       'etf_flows_live_v2'
     ).catch(() => null);
@@ -612,7 +669,10 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
       realizedPriceUtxoUsd: cointime?.realizedPriceUtxoUsd,
       m2MomentumYoYPct: fred?.usM2YoYPct ?? null,
       dxyChangePct: fred?.dxy30dChangePct ?? null,
-      etfNetFlow7dUsdM: cachedEtf?.data?.rolling7dNetFlowMillionsUSD ?? null,
+      etfNetFlow7dUsdM:
+        cachedEtf?.data?.flow7dMillionsUSD ??
+        cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
+        null,
     });
     const { sma200d, geom200d, sma200w, rsi14, ahr999, mayer, conf, institutional, realizedVolPct } =
       dailySnap;
@@ -735,16 +795,28 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
       funding_8h_pct: Number((live.fundingRate * 100).toFixed(4)),
     });
 
-    // Broadcast Daily Morning Briefing via @AtorynBot (single-query SQL JOIN — zero N+1 queries)
-    // Covers BOTH Accumulation (score >= minScore) AND Overheated Risk Warning (score < 30), plus Capitulation Gate flips!
+    // Broadcast Daily Morning Briefing / Overheat / Gate Flip via @AtorynBot (Per-Channel D1 Opt-in)
     if (env.TELEGRAM_BOT_TOKEN) {
       try {
         const joinedSubs = await env.DB.prepare(
-          `SELECT s.telegram_chat_id, s.min_confluence_score, s.max_mempool_fee, COALESCE(p.lang, 'vi') AS lang
+          `SELECT s.telegram_chat_id,
+                  s.min_confluence_score,
+                  s.max_mempool_fee,
+                  COALESCE(s.alert_daily_briefing, 0) AS alert_daily_briefing,
+                  COALESCE(s.alert_cycle_exit, 0) AS alert_cycle_exit,
+                  COALESCE(p.lang, 'vi') AS lang,
+                  COALESCE(p.mode, 'simple') AS mode
            FROM alert_subscribers s
            LEFT JOIN user_profiles p ON p.telegram_chat_id = s.telegram_chat_id
            LIMIT 500`
-        ).all<AlertSubscriberRow & { lang?: string }>();
+        ).all<
+          AlertSubscriberRow & {
+            lang?: string;
+            mode?: string;
+            alert_daily_briefing?: number;
+            alert_cycle_exit?: number;
+          }
+        >();
 
         // Detect UTXO Capitulation Gate transition (1.85x LOCKED <-> 2.50x UNLOCKED)
         const prevGateCache = await readD1EdgeCache<{ unlocked: boolean }>(
@@ -778,50 +850,62 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
         const liqWindowTag = freeBrief.windowHours ? ` ~${freeBrief.windowHours}h` : '';
         const liqText =
           freeBrief.totalLiq24hUsd > 0
-            ? `$${(freeBrief.totalLiq24hUsd / 1e6).toFixed(2)}M (L $${Math.round(freeBrief.longLiq24hUsd / 1e3)}K / S $${Math.round(freeBrief.shortLiq24hUsd / 1e3)}K)`
+            ? `$${(freeBrief.totalLiq24hUsd / 1e6).toFixed(2)}M`
             : 'N/A';
 
         for (const sub of joinedSubs.results || []) {
           if (!isValidTelegramSubscriberChatId(sub.telegram_chat_id)) continue;
           const minScore = Number.isFinite(sub.min_confluence_score) ? sub.min_confluence_score : 75;
-          const shouldSendDaily = conf.score >= minScore || isOverheatedAlert || allowGateAlert;
-          if (!shouldSendDaily) continue;
+          const wantsExitAlert = (sub.alert_cycle_exit ?? 0) === 1 && (isOverheatedAlert || allowGateAlert);
+          const wantsDailyBriefing = (sub.alert_daily_briefing ?? 0) === 1 && conf.score >= minScore;
+          if (!wantsExitAlert && !wantsDailyBriefing) continue;
 
           const lang: Locale = sub.lang === 'en' ? 'en' : 'vi';
           const isVi = lang === 'vi';
+          const isPro = sub.mode === 'pro';
           const headerLine = allowGateAlert
             ? isVi
               ? conf.capitulationUnlocked
-                ? `🔓 <b>MỞ KHÓA CỔNG CAPITULATION GATE (1.85x → 2.50x) • @AtorynBot</b>`
-                : `🔒 <b>KHÓA CỔNG CAPITULATION GATE (Trần 1.85x) • @AtorynBot</b>`
+                ? `🔓 <b>MỞ KHÓA CỔNG CAPITULATION (1.85x → 2.50x)</b>`
+                : `🔒 <b>KHÓA CỔNG CAPITULATION (Trần 1.85x)</b>`
               : conf.capitulationUnlocked
-                ? `🔓 <b>CAPITULATION GATE UNLOCKED (1.85x → 2.50x) • @AtorynBot</b>`
-                : `🔒 <b>CAPITULATION GATE LOCKED (1.85x Cap) • @AtorynBot</b>`
+                ? `🔓 <b>CAPITULATION GATE UNLOCKED (1.85x → 2.50x)</b>`
+                : `🔒 <b>CAPITULATION GATE LOCKED (1.85x Cap)</b>`
             : isOverheatedAlert
             ? isVi
               ? `🔥 <b>CẢNH BÁO QUÁ NHIỆT CHU KỲ • HẠ TỶ TRỌNG / CHỐT LỜI</b>`
               : `🔥 <b>CYCLE OVERHEAT WARNING • REDUCE / SCALE-OUT</b>`
             : isVi
-            ? `🌅 <b>BẢN TIN ĐỊNH LƯỢNG SÁNG • @AtorynBot</b>`
-            : `🌅 <b>DAILY QUANT MORNING BRIEFING • @AtorynBot</b>`;
+            ? `🌅 <b>BẢN TIN SÁNG • @AtorynBot</b>`
+            : `🌅 <b>MORNING BRIEFING • @AtorynBot</b>`;
 
-          const briefingHtml = isVi
-            ? `${headerLine}\n` +
-              `━━━━━━━━━━━━━━━━━━\n` +
-              `• <b>Spot BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
-              `• <b>Điểm Hợp Lưu:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> → <b>DCA ${conf.multiplier.toFixed(2)}x</b> (${conf.zoneVi})\n` +
-              `• <b>Markov / Kelly:</b> ${institutional.regimeResult.labelVi} • Kelly <code>${institutional.kellyMultiplier.toFixed(2)}x</code>\n` +
-              `• <b>Exchange Netflow:</b> <code>${nfText}</code> • <b>SOPR:</b> <code>${soprText}</code>\n` +
-              `• <b>Tự Lưu Ký Ngoài Sàn:</b> <code>${offExText}</code> • <b>Puell:</b> <code>${freeBrief.puellMultiple ?? 1.0}×</code>\n` +
-              `• <b>Mẫu Thanh Lý OKX (${liqWindowTag.trim() || 'gần nhất'}):</b> <code>${liqText}</code>`
-            : `${headerLine}\n` +
-              `━━━━━━━━━━━━━━━━━━\n` +
-              `• <b>Spot BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
-              `• <b>Confluence Score:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> → <b>DCA ${conf.multiplier.toFixed(2)}x</b> (${conf.zoneEn})\n` +
-              `• <b>Markov / Kelly:</b> ${institutional.regimeResult.labelEn} • Kelly <code>${institutional.kellyMultiplier.toFixed(2)}x</code>\n` +
-              `• <b>Exchange Netflow:</b> <code>${nfText}</code> • <b>SOPR:</b> <code>${soprText}</code>\n` +
-              `• <b>Off-Exchange Supply:</b> <code>${offExText}</code> • <b>Puell:</b> <code>${freeBrief.puellMultiple ?? 1.0}×</code>\n` +
-              `• <b>OKX Liq Sample (${liqWindowTag.trim() || 'recent'}):</b> <code>${liqText}</code>`;
+          const briefingHtml = !isPro
+            ? isVi
+              ? `${headerLine}\n` +
+                `━━━━━━━━━━━━━━━━━━\n` +
+                `• <b>Giá BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
+                `• <b>Điểm chu kỳ:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> (${conf.zoneVi})\n` +
+                `• <b>Mức mua gợi ý:</b> <b>${conf.multiplier.toFixed(2)}x</b> ngân sách · Phí rút ví: <code>${live.mempool.halfHourFee} sat/vB</code>`
+              : `${headerLine}\n` +
+                `━━━━━━━━━━━━━━━━━━\n` +
+                `• <b>BTC Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
+                `• <b>Cycle Score:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> (${conf.zoneEn})\n` +
+                `• <b>Suggested Sizing:</b> <b>${conf.multiplier.toFixed(2)}x</b> · Mempool Fee: <code>${live.mempool.halfHourFee} sat/vB</code>`
+            : isVi
+              ? `${headerLine}\n` +
+                `━━━━━━━━━━━━━━━━━━\n` +
+                `• <b>Spot BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
+                `• <b>Điểm Hợp Lưu:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> → <b>DCA ${conf.multiplier.toFixed(2)}x</b> (${conf.zoneVi})\n` +
+                `• <b>Markov / Kelly:</b> ${institutional.regimeResult.labelVi} • Kelly <code>${institutional.kellyMultiplier.toFixed(2)}x</code>\n` +
+                `• <b>Netflow / SOPR / Ngoài sàn:</b> <code>${nfText}</code> · <code>${soprText}</code> · <code>${offExText}</code>\n` +
+                `• <b>Thanh lý OKX (${liqWindowTag.trim() || 'gần nhất'}):</b> <code>${liqText}</code>`
+              : `${headerLine}\n` +
+                `━━━━━━━━━━━━━━━━━━\n` +
+                `• <b>Spot BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
+                `• <b>Confluence Score:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> → <b>DCA ${conf.multiplier.toFixed(2)}x</b> (${conf.zoneEn})\n` +
+                `• <b>Markov / Kelly:</b> ${institutional.regimeResult.labelEn} • Kelly <code>${institutional.kellyMultiplier.toFixed(2)}x</code>\n` +
+                `• <b>Netflow / SOPR / Off-Ex:</b> <code>${nfText}</code> · <code>${soprText}</code> · <code>${offExText}</code>\n` +
+                `• <b>OKX Liq (${liqWindowTag.trim() || 'recent'}):</b> <code>${liqText}</code>`;
 
           await sendTelegramMessage(
             env.TELEGRAM_BOT_TOKEN,

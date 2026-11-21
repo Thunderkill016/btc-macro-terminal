@@ -1,130 +1,120 @@
-import type { Locale } from '../core/types';
+/**
+ * ==============================================================================
+ * Telegram Client, HTML Sanitizer/Chunker & Clean v9.0 Keyboards (@AtorynBot)
+ * ==============================================================================
+ * - Strict numeric Chat ID validation (rejects @username, avoids silent DM failures).
+ * - Safe Markdown -> Telegram HTML conversion + newline-aware message chunking.
+ * - Clean 4-6 button mobile-first inline keyboards matching Web Simple vs Pro modes.
+ */
 
+import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
+import { escapeTelegramHtml } from '../core/security';
+import type { DcaFrequency, Env, ExperienceMode, Locale, UserProfileRow } from '../core/types';
+import type { NormalizedAlertSubscription } from './userRepo';
+
+export const TELEGRAM_API_BASE = 'https://api.telegram.org/bot';
 export const WEB_TERMINAL_URL = 'https://btc.thunderkill016.workers.dev';
-const INVALID_SUBSCRIBER_IDS = new Set(['8479878458', 'demo_admin_chat', 'system_default', '']);
-export const lastFeeAlertSentByChatId = new Map<string, number>();
-export const FEE_ALERT_COOLDOWN_MS = 6 * 3600 * 1000;
 
-export function isValidTelegramSubscriberChatId(chatId: string | undefined | null): chatId is string {
-  if (!chatId) return false;
-  const trimmed = String(chatId).trim();
-  if (!trimmed || INVALID_SUBSCRIBER_IDS.has(trimmed)) return false;
-  return /^-?\d+$/.test(trimmed) || trimmed.startsWith('@');
+/**
+ * Only numeric Telegram user/group/channel IDs can receive Bot API push alerts.
+ */
+export function isValidTelegramSubscriberChatId(chatId: string): boolean {
+  return /^-?\d{5,20}$/.test((chatId || '').trim());
 }
 
-export type TelegramDashboardView =
-  | 'menu'
-  | 'score'
-  | 'plan'
-  | 'radar'
-  | 'exit'
-  | 'stress'
-  | 'macro'
-  | 'fees'
-  | 'coldwallet'
-  | 'portfolio'
-  | 'share';
+/**
+ * Converts Markdown (including AI replies with **bold**, *italic*, headings, lists, `code`)
+ * into safe Telegram HTML without breaking entities on `<`, `>`, or `&`.
+ */
+export function markdownToTelegramHtml(raw: string): string {
+  const normalized = String(raw || '').replace(/\r\n/g, '\n').trim();
+  if (!normalized) return '';
 
-export function getInlineDashboardRows(lang: Locale, activeView?: TelegramDashboardView) {
-  const isVi = lang === 'vi';
-  const mark = (view: TelegramDashboardView, text: string) =>
-    activeView === view ? `• ${text}` : text;
+  const codeBlocks: string[] = [];
+  let work = normalized.replace(/```(?:[a-zA-Z0-9_-]+)?\n?([\s\S]*?)```/g, (_m, inner: string) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(`<pre>${escapeTelegramHtml(inner.trim())}</pre>`);
+    return `@@CODEBLOCK_${idx}@@`;
+  });
 
-  return [
-    [
-      {
-        text: mark('score', isVi ? '📊 Điểm DCA' : '📊 Kelly DCA'),
-        callback_data: 'cb:score',
-      },
-      {
-        text: mark('plan', isVi ? '📋 Lệnh 3 Tầng' : '📋 3-Tier Plan'),
-        callback_data: 'cb:plan',
-      },
-      {
-        text: mark('radar', isVi ? '🔮 Radar OU' : '🔮 Markov OU'),
-        callback_data: 'cb:radar',
-      },
-    ],
-    [
-      {
-        text: mark('exit', isVi ? '🎯 Chốt Lời' : '🎯 Scale-Out'),
-        callback_data: 'cb:exit',
-      },
-      {
-        text: mark('stress', isVi ? '🛡️ Stress' : '🛡️ Stress'),
-        callback_data: 'cb:stress',
-      },
-      {
-        text: mark('macro', isVi ? '🌍 Vĩ Mô' : '🌍 Macro'),
-        callback_data: 'cb:macro',
-      },
-    ],
-    [
-      {
-        text: mark('coldwallet', isVi ? '🧊 Ví Lạnh' : '🧊 Cold Vault'),
-        callback_data: 'cb:coldwallet',
-      },
-      {
-        text: mark('fees', isVi ? '⛽ Phí & P2P' : '⛽ Fees & FX'),
-        callback_data: 'cb:fees',
-      },
-      {
-        text: mark('portfolio', isVi ? '💼 Ví Spot' : '💼 Wallet'),
-        callback_data: 'cb:portfolio',
-      },
-    ],
-    [
-      {
-        text: mark('share', isVi ? '🖼️ Proof Card' : '🖼️ Proof Card'),
-        callback_data: 'cb:share',
-      },
-      {
-        text: mark('menu', isVi ? '🔄 Tổng Quan' : '🔄 Overview'),
-        callback_data: 'cb:menu',
-      },
-      {
-        text: isVi ? '🌐 Mở Web' : '🌐 Web App',
-        url: WEB_TERMINAL_URL,
-      },
-    ],
-  ];
+  const inlineCodes: string[] = [];
+  work = work.replace(/`([^`\n]+)`/g, (_m, inner: string) => {
+    const idx = inlineCodes.length;
+    inlineCodes.push(`<code>${escapeTelegramHtml(inner)}</code>`);
+    return `@@INLINECODE_${idx}@@`;
+  });
+
+  // Escape all remaining raw text first
+  work = escapeTelegramHtml(work);
+
+  // Convert Markdown headings `# ...` -> bold line
+  work = work.replace(/^#{1,6}\s+(.+)$/gm, '<b>$1</b>');
+
+  // Convert bullet prefixes `- ` or `* ` -> clean `• `
+  work = work.replace(/^\s*[-*]\s+/gm, '• ');
+
+  // Convert **bold** / __bold__ and *italic*
+  work = work.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+  work = work.replace(/__(.+?)__/g, '<b>$1</b>');
+  work = work.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>');
+
+  // Restore protected code tokens
+  work = work.replace(/@@INLINECODE_(\d+)@@/g, (_m, i: string) => inlineCodes[Number(i)] || '');
+  work = work.replace(/@@CODEBLOCK_(\d+)@@/g, (_m, i: string) => codeBlocks[Number(i)] || '');
+
+  return work.trim();
 }
 
-export function getInlineDashboardKeyboard(lang: Locale, activeView?: TelegramDashboardView) {
-  return { inline_keyboard: getInlineDashboardRows(lang, activeView) };
+/**
+ * Splits long Telegram messages at clean newline boundaries under 3800 chars.
+ */
+export function splitTelegramMessage(text: string, maxLen = 3800): string[] {
+  const clean = String(text || '').trim();
+  if (!clean) return [''];
+  if (clean.length <= maxLen) return [clean];
+
+  const chunks: string[] = [];
+  const lines = clean.split('\n');
+  let buffer = '';
+
+  for (const line of lines) {
+    if (line.length > maxLen) {
+      if (buffer) {
+        chunks.push(buffer.trim());
+        buffer = '';
+      }
+      for (let i = 0; i < line.length; i += maxLen) {
+        chunks.push(line.slice(i, i + maxLen));
+      }
+      continue;
+    }
+    const candidate = buffer ? `${buffer}\n${line}` : line;
+    if (candidate.length > maxLen) {
+      chunks.push(buffer.trim());
+      buffer = line;
+    } else {
+      buffer = candidate;
+    }
+  }
+  if (buffer.trim()) chunks.push(buffer.trim());
+  return chunks.length > 0 ? chunks : [clean.slice(0, maxLen)];
 }
 
-export function getStressTestKeyboard(lang: Locale) {
-  return {
-    inline_keyboard: [
-      [
-        { text: '📉 -20%', callback_data: 'cb:stress:-20' },
-        { text: '📉 -30%', callback_data: 'cb:stress:-30' },
-        { text: '📉 -40%', callback_data: 'cb:stress:-40' },
-        { text: '📈 +30%', callback_data: 'cb:stress:30' },
-      ],
-      ...getInlineDashboardRows(lang, 'stress'),
-    ],
-  };
-}
-
-export function getFeesKeyboard(lang: Locale) {
-  const isVi = lang === 'vi';
-  return {
-    inline_keyboard: [
-      [
-        {
-          text: isVi ? '🎯 Báo ≤ 5 sat' : '🎯 Alert ≤ 5 sat',
-          callback_data: 'cb:fee_5',
-        },
-        {
-          text: isVi ? '🎯 Báo ≤ 10 sat' : '🎯 Alert ≤ 10 sat',
-          callback_data: 'cb:fee_10',
-        },
-      ],
-      ...getInlineDashboardRows(lang, 'fees'),
-    ],
-  };
+export async function sendChatAction(
+  token: string | undefined,
+  chatId: string,
+  action: 'typing' | 'upload_photo' = 'typing'
+): Promise<void> {
+  if (!token) return;
+  try {
+    await fetch(`${TELEGRAM_API_BASE}${token}/sendChatAction`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, action }),
+    });
+  } catch {
+    // Non-fatal UX indicator
+  }
 }
 
 export async function sendTelegramMessage(
@@ -134,23 +124,42 @@ export async function sendTelegramMessage(
   replyMarkup?: any
 ): Promise<boolean> {
   if (!token) return false;
-  try {
-    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+  const chunks = splitTelegramMessage(htmlText, 3800);
+
+  let allOk = true;
+  for (let i = 0; i < chunks.length; i++) {
+    const isLast = i === chunks.length - 1;
+    const payload: any = {
+      chat_id: chatId,
+      text: chunks[i],
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+    };
+    if (isLast && replyMarkup) payload.reply_markup = replyMarkup;
+
+    const res = await fetch(`${TELEGRAM_API_BASE}${token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text: htmlText,
-        parse_mode: 'HTML',
-        disable_web_page_preview: true,
-        reply_markup: replyMarkup,
-      }),
+      body: JSON.stringify(payload),
     });
-    return res.ok;
-  } catch (err) {
-    console.error('Telegram dispatch error', err);
-    return false;
+
+    if (!res.ok) {
+      // Fallback: strip HTML tags cleanly on 400 parse errors so message never drops silently
+      const plainText = chunks[i].replace(/<[^>]+>/g, '');
+      const retry = await fetch(`${TELEGRAM_API_BASE}${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: plainText,
+          disable_web_page_preview: true,
+          ...(isLast && replyMarkup ? { reply_markup: replyMarkup } : {}),
+        }),
+      });
+      if (!retry.ok) allOk = false;
+    }
   }
+  return allOk;
 }
 
 export async function editTelegramMessage(
@@ -161,121 +170,283 @@ export async function editTelegramMessage(
   replyMarkup?: any
 ): Promise<boolean> {
   if (!token) return false;
-  try {
-    const res = await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: chatId,
-        message_id: messageId,
-        text: htmlText,
-        parse_mode: 'HTML',
-        disable_web_page_preview: true,
-        reply_markup: replyMarkup,
-      }),
-    });
-    return res.ok;
-  } catch (err) {
-    console.error('Telegram edit error', err);
-    return false;
+  if (htmlText.length > 3950) {
+    return sendTelegramMessage(token, chatId, htmlText, replyMarkup);
   }
-}
+  const payload: any = {
+    chat_id: chatId,
+    message_id: messageId,
+    text: htmlText,
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+  };
+  if (replyMarkup) payload.reply_markup = replyMarkup;
 
-export async function deleteTelegramMessage(
-  token: string | undefined,
-  chatId: string,
-  messageId: number | undefined
-): Promise<boolean> {
-  if (!token || !messageId) return false;
-  try {
-    const res = await fetch(`https://api.telegram.org/bot${token}/deleteMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: chatId,
-        message_id: messageId,
-      }),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  const res = await fetch(`${TELEGRAM_API_BASE}${token}/editMessageText`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+  if (res.ok) return true;
+  const errBody = await res.text().catch(() => '');
+  if (errBody.includes('message is not modified')) return true;
+  return sendTelegramMessage(token, chatId, htmlText, replyMarkup);
 }
 
 export async function answerCallbackQuery(
   token: string | undefined,
   callbackQueryId: string,
   text?: string
-): Promise<boolean> {
-  if (!token) return false;
+): Promise<void> {
+  if (!token) return;
   try {
-    await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+    await fetch(`${TELEGRAM_API_BASE}${token}/answerCallbackQuery`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        callback_query_id: callbackQueryId,
-        text: text || '',
-        show_alert: false,
-      }),
+      body: JSON.stringify({ callback_query_id: callbackQueryId, ...(text ? { text } : {}) }),
     });
-    return true;
   } catch {
-    return false;
+    // Ignore expired callback ids
   }
+}
+
+export function getHomeKeyboard(lang: Locale, _mode: ExperienceMode = 'simple') {
+  const isVi = lang === 'vi';
+  return {
+    inline_keyboard: [
+      [
+        { text: isVi ? '🎯 Kế hoạch mua' : '🎯 Buy Plan', callback_data: 'nav:plan' },
+        { text: isVi ? '💼 Ví & Sổ lệnh' : '💼 Wallet & Ledger', callback_data: 'nav:wallet' },
+      ],
+      [
+        { text: isVi ? '📊 Phân tích sâu' : '📊 Deep Analysis', callback_data: 'nav:analysis' },
+        { text: isVi ? '🤖 Hỏi AI nhanh' : '🤖 Quick AI Brief', callback_data: 'ai:prompt' },
+      ],
+      [
+        { text: isVi ? '⚙️ Cài đặt' : '⚙️ Settings', callback_data: 'nav:settings' },
+        { text: isVi ? '🌐 Mở Web' : '🌐 Open Web', url: WEB_TERMINAL_URL },
+      ],
+    ],
+  };
+}
+
+export function getPlanKeyboard(lang: Locale, mode: ExperienceMode) {
+  const isVi = lang === 'vi';
+  const toggleModeLabel =
+    mode === 'simple'
+      ? isVi
+        ? '🔬 Chế độ Chuyên sâu'
+        : '🔬 Switch to Pro'
+      : isVi
+        ? '🌱 Chế độ Dễ hiểu'
+        : '🌱 Switch to Simple';
+  return {
+    inline_keyboard: [
+      [
+        { text: toggleModeLabel, callback_data: 'set:mode_plan' },
+        { text: isVi ? '🔄 Làm mới' : '🔄 Refresh', callback_data: 'nav:plan' },
+      ],
+      [
+        { text: isVi ? '💼 Ví & Sổ lệnh' : '💼 Wallet', callback_data: 'nav:wallet' },
+        { text: isVi ? '🏠 Trang chủ' : '🏠 Home', callback_data: 'nav:home' },
+      ],
+    ],
+  };
+}
+
+export function getAnalysisHubKeyboard(lang: Locale) {
+  const isVi = lang === 'vi';
+  return {
+    inline_keyboard: [
+      [
+        { text: isVi ? '🧭 Radar Chu Kỳ' : '🧭 Cycle Radar', callback_data: 'an:radar' },
+        { text: isVi ? '⚡ Phái Sinh & Rủi Ro' : '⚡ Derivatives', callback_data: 'an:stress' },
+      ],
+      [
+        { text: isVi ? '📈 Thang Chốt Lời' : '📈 Exit Ladder', callback_data: 'an:exit' },
+        { text: isVi ? '🏦 Vĩ Mô & ETF' : '🏦 Macro & ETF', callback_data: 'an:macro' },
+      ],
+      [
+        { text: isVi ? '⛓️ Phí Mạng Mempool' : '⛓️ Mempool Fees', callback_data: 'an:fees' },
+        { text: isVi ? '🏠 Trang chủ' : '🏠 Home', callback_data: 'nav:home' },
+      ],
+    ],
+  };
+}
+
+export function getAnalysisDetailKeyboard(lang: Locale, section: string) {
+  const isVi = lang === 'vi';
+  return {
+    inline_keyboard: [
+      [
+        { text: isVi ? '🔄 Cập nhật' : '🔄 Refresh', callback_data: `an:${section}` },
+        { text: isVi ? '🎯 Kế hoạch mua' : '🎯 Buy Plan', callback_data: 'nav:plan' },
+      ],
+      [
+        { text: isVi ? '◀️ Phân tích sâu' : '◀️ All Analysis', callback_data: 'nav:analysis' },
+        { text: isVi ? '🏠 Trang chủ' : '🏠 Home', callback_data: 'nav:home' },
+      ],
+    ],
+  };
+}
+
+export function getWalletKeyboard(lang: Locale) {
+  const isVi = lang === 'vi';
+  return {
+    inline_keyboard: [
+      [
+        { text: isVi ? '🧊 Xem Ví Lạnh' : '🧊 Cold Vault', callback_data: 'nav:cold' },
+        { text: isVi ? '🎯 Kế hoạch mua' : '🎯 Buy Plan', callback_data: 'nav:plan' },
+      ],
+      [
+        { text: isVi ? '🖼️ Thẻ Proof Card' : '🖼️ Share Card', callback_data: 'nav:share' },
+        { text: isVi ? '🏠 Trang chủ' : '🏠 Home', callback_data: 'nav:home' },
+      ],
+    ],
+  };
+}
+
+export function getFeesKeyboard(lang: Locale) {
+  const isVi = lang === 'vi';
+  return {
+    inline_keyboard: [
+      [
+        { text: isVi ? '🔄 Kiểm tra lại phí' : '🔄 Refresh Fees', callback_data: 'an:fees' },
+        { text: isVi ? '🧊 Ví Lạnh' : '🧊 Cold Vault', callback_data: 'nav:cold' },
+      ],
+      [
+        { text: isVi ? '⚙️ Bật/Tắt Báo Phí' : '⚙️ Fee Alert Toggle', callback_data: 'nav:settings' },
+        { text: isVi ? '🏠 Trang chủ' : '🏠 Home', callback_data: 'nav:home' },
+      ],
+    ],
+  };
+}
+
+export function getSettingsKeyboard(
+  lang: Locale,
+  profile: UserProfileRow,
+  sub: NormalizedAlertSubscription
+) {
+  const isVi = lang === 'vi';
+  const mode: ExperienceMode = profile.mode === 'pro' ? 'pro' : 'simple';
+  const freq: DcaFrequency = profile.dca_frequency || 'monthly';
+  const mark = (on: number | boolean) => (on ? '✅' : '⬜');
+  const freqLabel =
+    freq === 'daily'
+      ? isVi
+        ? 'Hàng ngày'
+        : 'Daily'
+      : freq === 'weekly'
+        ? isVi
+          ? 'Hàng tuần'
+          : 'Weekly'
+        : isVi
+          ? 'Hàng tháng'
+          : 'Monthly';
+
+  return {
+    inline_keyboard: [
+      [
+        {
+          text:
+            mode === 'simple'
+              ? isVi
+                ? 'Chế độ: 🌱 Dễ hiểu'
+                : 'Mode: 🌱 Simple'
+              : isVi
+                ? 'Chế độ: 🔬 Chuyên sâu'
+                : 'Mode: 🔬 Pro',
+          callback_data: 'set:mode',
+        },
+        {
+          text: isVi ? 'Ngôn ngữ: 🇻🇳 VI' : 'Lang: 🇬🇧 EN',
+          callback_data: 'set:lang',
+        },
+      ],
+      [
+        {
+          text: isVi ? `Chu kỳ DCA: ${freqLabel}` : `Cadence: ${freqLabel}`,
+          callback_data: 'set:freq',
+        },
+        {
+          text: `${mark(sub.alert_limit_tier)} ${isVi ? 'Chạm Limit T2/T3' : 'Limit T2/T3'}`,
+          callback_data: 'tog:limit',
+        },
+      ],
+      [
+        {
+          text: `${mark(sub.alert_bear_trap)} ${isVi ? 'Bẫy Giảm Bear-Trap' : 'Bear-Trap Flush'}`,
+          callback_data: 'tog:bear',
+        },
+        {
+          text: `${mark(sub.alert_daily_briefing)} ${isVi ? 'Bản Tin Sáng' : 'Morning Brief'}`,
+          callback_data: 'tog:daily',
+        },
+      ],
+      [
+        {
+          text: `${mark(sub.alert_fee_sniper)} ${isVi ? 'Canh Phí Rút' : 'Fee Sniper'}`,
+          callback_data: 'tog:fee',
+        },
+        {
+          text: `${mark(sub.alert_cycle_exit)} ${isVi ? 'Quá Nhiệt / Exit' : 'Overheat / Exit'}`,
+          callback_data: 'tog:exit',
+        },
+      ],
+      [
+        { text: isVi ? '🏠 Về Trang Chủ' : '🏠 Back Home', callback_data: 'nav:home' },
+        { text: '🌐 Web Terminal', url: WEB_TERMINAL_URL },
+      ],
+    ],
+  };
+}
+
+export function getInlineDashboardKeyboard(lang: Locale) {
+  return getHomeKeyboard(lang, 'simple');
 }
 
 export async function registerTelegramCommands(token: string | undefined): Promise<boolean> {
   if (!token) return false;
   try {
-    const commandsVi = [
-      { command: 'start', description: '⚡ Bảng Chỉ Huy Bitcoin Institutional v8.0' },
-      { command: 'kehoach', description: '📋 Kế Hoạch 3 Tầng Limit & Canh Khớp T2/T3' },
-      { command: 'score', description: '📊 Điểm Hợp Lưu, Kelly Vol & Sàn 3 Lớp' },
-      { command: 'vilanh', description: '🧊 Ví Lạnh Watch-Only & Phí Gộp UTXO' },
-      { command: 'radar', description: '🔮 Radar Markov 4 Pha & Nón OU 90 Ngày' },
-      { command: 'stress', description: '🛡️ Stress-Test Sập Giá (VD: /stress -30)' },
-      { command: 'exit', description: '🎯 Thang Chốt Lời Lai & Chặn STH 155D' },
-      { command: 'macro', description: '🌍 Vĩ Mô FRED M2, Fed & Deribit Options' },
-      { command: 'fees', description: '⛽ Canh Phí Rút Ví Lạnh & Spread P2P' },
-      { command: 'share', description: '🖼️ Thẻ Proof-of-Forecast & Block Bitcoin' },
-      { command: 'vi', description: '💼 Danh Mục Spot, Sổ Tay & Lãi/Lỗ' },
-      { command: 'mua', description: '➕ Ghi Lệnh Mua Spot (/mua <USD> [Giá])' },
-      { command: 'von', description: '💰 Cài Ngân Sách DCA Tháng (/von 500)' },
-      { command: 'sniper', description: '🎯 Cảnh Báo Phí Rút Ví (/sniper 5)' },
-      { command: 'ai', description: '🤖 Hỏi AI Copilot (hoặc nhắn trực tiếp)' },
-      { command: 'lang', description: '🌐 Đổi Ngôn Ngữ Tiếng Việt / English' },
+    const commands = [
+      { command: 'start', description: 'Bảng điều khiển nhanh & trạng thái thị trường' },
+      { command: 'kehoach', description: 'Kế hoạch chia 3 tầng mua Bitcoin (Kernel v3.0)' },
+      { command: 'vi', description: 'Sổ cái giá vốn Spot (WAC) & Ví lạnh tổng hợp' },
+      { command: 'mua', description: 'Ghi lệnh mua Spot (/mua 200 hoặc /mua 200 58000)' },
+      { command: 'ban', description: 'Ghi chốt lời / bán Spot (/ban 200)' },
+      { command: 'xoa', description: 'Xóa lệnh mua/bán ghi nhầm gần nhất' },
+      { command: 'vilanh', description: 'Theo dõi địa chỉ ví lạnh công khai (Watch-Only)' },
+      { command: 'von', description: 'Đặt ngân sách & chu kỳ (/von 500 weekly)' },
+      { command: 'caidat', description: 'Chế độ Dễ hiểu/Chuyên sâu & bật/tắt 5 cảnh báo' },
+      { command: 'radar', description: 'Radar chu kỳ 6 trụ cột, Phái sinh & Vĩ mô' },
+      { command: 'ai', description: 'Hỏi trợ lý định lượng AI bằng tiếng Việt/Anh' },
+      { command: 'chatid', description: 'Lấy Chat ID số để đồng bộ cảnh báo lên Web' },
     ];
-
-    const [cmdRes] = await Promise.all([
-      fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ commands: commandsVi }),
-      }),
-      fetch(`https://api.telegram.org/bot${token}/setMyShortDescription`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          short_description:
-            'BTC Quant Terminal v8.0 — 3-Tier Limit Alerts, Watch-Only Cold Vault (/vilanh), Bitcoin Block Proof & AI Copilot.',
-        }),
-      }),
-      fetch(`https://api.telegram.org/bot${token}/setMyDescription`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          description:
-            'Trạm định lượng Bitcoin Spot & Vĩ mô v8.0: Kế hoạch 3 tầng Limit & báo chạm T2/T3 tự động, Ví lạnh Watch-Only (/vilanh), Nón OU 90D, Proof-of-Forecast khắc Bitcoin Block và Chat AI trực tiếp.',
-        }),
-      }),
-    ]);
-    return cmdRes.ok;
-  } catch (err) {
-    console.error('Failed to set Telegram commands', err);
+    const res = await fetch(`${TELEGRAM_API_BASE}${token}/setMyCommands`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ commands }),
+    });
+    return res.ok;
+  } catch {
     return false;
   }
 }
 
-// ==============================================================================
-// 5. BOT MESSAGE TEMPLATES (VIETNAMESE & ENGLISH — MOBILE-ALIGNED V7.0)
-// ==============================================================================
+export async function ensureTelegramCommandsV9Synced(env: Env): Promise<void> {
+  if (env.ENVIRONMENT === 'test' || !env.TELEGRAM_BOT_TOKEN) return;
+  try {
+    const cached = await readD1EdgeCache<{ version: string }>(env.DB, 'tg_commands_ver_v9').catch(() => null);
+    if (cached?.data?.version === 'v9.0') return;
+    const ok = await registerTelegramCommands(env.TELEGRAM_BOT_TOKEN);
+    if (ok) {
+      await writeD1EdgeCache(env.DB, 'tg_commands_ver_v9', {
+        version: 'v9.0',
+        syncedAt: Date.now(),
+      }).catch(() => {});
+    }
+  } catch {
+    // Non-fatal command menu auto-sync
+  }
+}

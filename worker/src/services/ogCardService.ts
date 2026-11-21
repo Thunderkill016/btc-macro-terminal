@@ -12,6 +12,7 @@
 
 import { readD1EdgeCache } from '../core/edgeCache';
 import type { Env, Locale } from '../core/types';
+import { getOrRefreshCointimeUtxo } from './cointimeUtxoService';
 import { readOtsAnchor } from './otsAnchorService';
 import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from './marketSnapshot';
 import { syncAndVerifyForecastLedger } from '../forecastQuantEdge';
@@ -99,7 +100,30 @@ export async function collectOgCardSnapshot(env: Env): Promise<OgCardSnapshot> {
 
   if (spotUsd <= 1000) {
     const live = await getLiveMarketSnapshot();
-    const snap = buildEdgeQuantSnapshot(live, false);
+    const [cointime, cachedMacro, cachedEtf] = await Promise.all([
+      env.ENVIRONMENT !== 'test'
+        ? getOrRefreshCointimeUtxo({ db: env.DB, spotPriceUsd: live.price }).catch(() => null)
+        : Promise.resolve(null),
+      readD1EdgeCache<{ fred?: { usM2YoYPct?: number; dxy30dChangePct?: number } }>(
+        env.DB,
+        'macro_live_v7'
+      ).catch(() => null),
+      readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
+        env.DB,
+        'etf_flows_live_v2'
+      ).catch(() => null),
+    ]);
+    const snap = buildEdgeQuantSnapshot(live, false, {
+      trueMarketMeanUsd: cointime?.trueMarketMeanUtxoUsd,
+      sthRealizedPriceUsd: cointime?.sthRealizedPriceUtxoUsd,
+      realizedPriceUtxoUsd: cointime?.realizedPriceUtxoUsd,
+      m2MomentumYoYPct: cachedMacro?.data?.fred?.usM2YoYPct ?? null,
+      dxyChangePct: cachedMacro?.data?.fred?.dxy30dChangePct ?? null,
+      etfNetFlow7dUsdM:
+        cachedEtf?.data?.flow7dMillionsUSD ??
+        cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
+        null,
+    });
     spotUsd = live.price;
     change24hPct = live.priceChange24h;
     score = snap.conf.scoreExact;

@@ -64,7 +64,9 @@ import {
 import type {
   AlertSubscriberRow,
   DailyMetricRow,
+  DcaFrequency,
   Env,
+  ExperienceMode,
   Locale,
   MacroShockRow,
   SpotTransactionRow,
@@ -84,13 +86,20 @@ import {
   renderOgCardSvg,
 } from './services/ogCardService';
 import {
-  getInlineDashboardKeyboard,
+  getHomeKeyboard,
   handleTelegramWebhook,
   isValidTelegramSubscriberChatId,
   registerTelegramCommands,
   sendTelegramMessage,
-  type TelegramDashboardView,
 } from './telegram/botService';
+import {
+  scrubLegacyBinanceKeys,
+  setUserDcaFrequency,
+  setUserLang,
+  setUserMode,
+  updateUserBudget,
+  upsertAlertSubscription,
+} from './telegram/userRepo';
 import { handle15MinCron, handleDaily0005Cron } from './cron/pipelines';
 
 // Public exports preserved for test parity and external imports
@@ -167,7 +176,7 @@ export default {
                 env.DB,
                 'macro_live_v7'
               ).catch(() => null),
-              readD1EdgeCache<{ rolling7dNetFlowMillionsUSD?: number }>(
+              readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
                 env.DB,
                 'etf_flows_live_v2'
               ).catch(() => null),
@@ -178,7 +187,10 @@ export default {
               realizedPriceUtxoUsd: cointime?.realizedPriceUtxoUsd,
               m2MomentumYoYPct: cachedMacro?.data?.fred?.usM2YoYPct ?? null,
               dxyChangePct: cachedMacro?.data?.fred?.dxy30dChangePct ?? null,
-              etfNetFlow7dUsdM: cachedEtf?.data?.rolling7dNetFlowMillionsUSD ?? null,
+              etfNetFlow7dUsdM:
+                cachedEtf?.data?.flow7dMillionsUSD ??
+                cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
+                null,
             });
             return {
               updatedAt: Date.now(),
@@ -410,34 +422,75 @@ export default {
         const exchangeUid = body?.exchangeUid ? String(body.exchangeUid).slice(0, 64) : null;
 
         if (!chatId || !isValidTelegramSubscriberChatId(chatId)) {
-          return new Response(JSON.stringify({ error: 'Invalid or missing telegram chat ID' }), {
-            status: 400,
-            headers: corsHeaders,
-          });
-        }
-
-        await env.DB.prepare(
-          `INSERT INTO alert_subscribers (telegram_chat_id, min_confluence_score, max_mempool_fee, exchange_uid, created_at)
-           VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(telegram_chat_id) DO UPDATE SET
-            min_confluence_score = excluded.min_confluence_score,
-            max_mempool_fee = excluded.max_mempool_fee,
-            exchange_uid = excluded.exchange_uid`
-        )
-          .bind(chatId, minScore, maxFee, exchangeUid, Date.now())
-          .run();
-
-        if (env.TELEGRAM_BOT_TOKEN) {
-          ctx.waitUntil(
-            sendTelegramMessage(
-              env.TELEGRAM_BOT_TOKEN,
-              chatId,
-              `✅ <b>Terminal Alert Subscribed:</b> You will receive alerts when Score &ge; ${minScore} or Fee &le; ${maxFee} sat/vB.`,
-              getInlineDashboardKeyboard('vi')
-            )
+          return new Response(
+            JSON.stringify({
+              error:
+                'Telegram Chat ID phải là dãy số (ví dụ 1962417775), không hỗ trợ @username. Bấm mở @AtorynBot (/chatid) để lấy số.',
+            }),
+            {
+              status: 400,
+              headers: corsHeaders,
+            }
           );
         }
-        return new Response(JSON.stringify({ success: true, chatId }), { headers: corsHeaders });
+
+        const sub = await upsertAlertSubscription(env, chatId, {
+          minConfluenceScore: minScore,
+          maxMempoolFee: maxFee,
+          exchangeUid,
+          alertLimitTier: typeof body?.alertLimitTier === 'boolean' ? body.alertLimitTier : true,
+          alertBearTrap: typeof body?.alertBearTrap === 'boolean' ? body.alertBearTrap : true,
+          alertDailyBriefing:
+            typeof body?.alertDailyBriefing === 'boolean' ? body.alertDailyBriefing : false,
+          alertFeeSniper: typeof body?.alertFeeSniper === 'boolean' ? body.alertFeeSniper : false,
+          alertCycleExit: typeof body?.alertCycleExit === 'boolean' ? body.alertCycleExit : false,
+        });
+
+        const lang: Locale = body?.lang === 'en' ? 'en' : 'vi';
+        const mode: ExperienceMode = body?.mode === 'pro' ? 'pro' : 'simple';
+        const dcaFrequency: DcaFrequency =
+          body?.dcaFrequency === 'daily' || body?.dcaFrequency === 'weekly'
+            ? body.dcaFrequency
+            : 'monthly';
+        const monthlyBudget = Number(body?.monthlyBudget);
+
+        await setUserLang(env, chatId, lang);
+        await setUserMode(env, chatId, mode);
+        await setUserDcaFrequency(env, chatId, dcaFrequency);
+        if (Number.isFinite(monthlyBudget) && monthlyBudget >= 10) {
+          await updateUserBudget(env, chatId, monthlyBudget);
+        }
+        await scrubLegacyBinanceKeys(env, chatId);
+
+        if (env.TELEGRAM_BOT_TOKEN) {
+          const isVi = lang === 'vi';
+          const enabledList = [
+            sub.alert_limit_tier ? (isVi ? 'Chạm Limit T2/T3' : 'Limit T2/T3') : null,
+            sub.alert_bear_trap ? (isVi ? 'Bẫy Giảm Bear-Trap' : 'Bear-Trap Flush') : null,
+            sub.alert_daily_briefing ? (isVi ? `Bản Tin Sáng (≥${minScore})` : `Morning Brief (≥${minScore})`) : null,
+            sub.alert_fee_sniper ? (isVi ? `Canh Phí Rút (≤${maxFee} sat)` : `Fee Sniper (≤${maxFee} sat)`) : null,
+            sub.alert_cycle_exit ? (isVi ? 'Quá Nhiệt / Exit' : 'Overheat / Exit') : null,
+          ].filter(Boolean);
+
+          const msgHtml = isVi
+            ? `✅ <b>ĐỒNG BỘ CẢNH BÁO WEB ↔ @AtorynBot THÀNH CÔNG</b>\n` +
+              `━━━━━━━━━━━━━━━━━━\n` +
+              `• <b>Chế độ:</b> ${mode === 'pro' ? 'Chuyên sâu' : 'Dễ hiểu'}\n` +
+              `• <b>Kênh đang bật:</b> ${enabledList.length > 0 ? enabledList.join(', ') : 'Không có'}\n` +
+              `<i>Mọi thay đổi đồng bộ tự động với lệnh /caidat trên bot.</i>`
+            : `✅ <b>WEB ↔ @AtorynBot ALERTS SYNCED</b>\n` +
+              `━━━━━━━━━━━━━━━━━━\n` +
+              `• <b>Mode:</b> ${mode === 'pro' ? 'Pro' : 'Simple'}\n` +
+              `• <b>Active Channels:</b> ${enabledList.length > 0 ? enabledList.join(', ') : 'None'}\n` +
+              `<i>Managed cleanly anytime via /caidat in Telegram.</i>`;
+
+          ctx.waitUntil(
+            sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, msgHtml, getHomeKeyboard(lang, mode))
+          );
+        }
+        return new Response(JSON.stringify({ success: true, chatId, subscription: sub }), {
+          headers: corsHeaders,
+        });
       } catch (err: any) {
         return new Response(JSON.stringify({ error: err.message }), {
           status: 500,
@@ -642,7 +695,7 @@ export default {
               env.DB,
               'macro_live_v7'
             ).catch(() => null),
-            readD1EdgeCache<{ rolling7dNetFlowMillionsUSD?: number }>(
+            readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
               env.DB,
               'etf_flows_live_v2'
             ).catch(() => null),
@@ -653,7 +706,10 @@ export default {
             realizedPriceUtxoUsd: cointime?.realizedPriceUtxoUsd,
             m2MomentumYoYPct: cachedMacro?.data?.fred?.usM2YoYPct ?? null,
             dxyChangePct: cachedMacro?.data?.fred?.dxy30dChangePct ?? null,
-            etfNetFlow7dUsdM: cachedEtf?.data?.rolling7dNetFlowMillionsUSD ?? null,
+            etfNetFlow7dUsdM:
+              cachedEtf?.data?.flow7dMillionsUSD ??
+              cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
+              null,
           });
           return { ...live, ...snap };
         },
