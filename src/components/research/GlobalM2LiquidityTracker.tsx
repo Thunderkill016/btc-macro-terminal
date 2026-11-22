@@ -757,14 +757,14 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
                         {cb.trend === 'UP' ? '↗ Nới lỏng' : '→ Ổn định'}
                       </span>
                     </div>
-                    <div className="mt-1.5 font-mono text-sm font-bold text-[var(--text-primary)] flex items-baseline justify-between tabular-nums">
-                      <span>
+                    <div className="mt-1.5 font-mono text-[13px] font-bold text-[var(--text-primary)] flex flex-wrap items-baseline justify-between gap-x-1 gap-y-0.5 tabular-nums">
+                      <span className="whitespace-nowrap">
                         ~${cb.m2EqUSDTrillions}T{' '}
                         <span className="text-[10px] text-[var(--text-muted)] font-normal">USD</span>
                       </span>
-                      <span className="text-[10px] text-[var(--text-muted)] font-medium">{pct}%</span>
+                      <span className="text-[10px] text-[var(--text-muted)] font-medium shrink-0">{pct}%</span>
                     </div>
-                    <p className="mt-1 text-[11px] text-[var(--text-muted)] line-clamp-1">
+                    <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-snug">
                       {cb.status}
                     </p>
                   </div>

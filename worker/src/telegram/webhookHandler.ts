@@ -79,7 +79,7 @@ function buildTelegramAiTelemetry(state: EdgeTelegramState) {
       markovRegime: snap.institutional.regimeResult.labelVi,
       markovRegimeEn: snap.institutional.regimeResult.labelEn,
       markovProbabilityPct: snap.institutional.regimeResult.probabilityPct,
-      ouEquilibriumPrice: snap.institutional.ouModel?.equilibriumPrice ?? Math.round(snap.fairValue),
+      ouEquilibriumPrice: snap.institutional.cone90d.equilibriumPrice ?? Math.round(snap.fairValue),
       ou90dP10: snap.institutional.cone90d.p10,
       ou90dP50: snap.institutional.cone90d.p50,
       ou90dP90: snap.institutional.cone90d.p90,

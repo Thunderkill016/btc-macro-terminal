@@ -118,7 +118,6 @@ export type {
   Locale,
   MacroShockRow,
   SpotTransactionRow,
-  TelegramDashboardView,
   UserProfileRow,
 };
 

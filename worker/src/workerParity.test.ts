@@ -42,6 +42,7 @@ import {
 } from './telegram/userRepo';
 import { classifyNewsSentiment } from './services/newsFeed';
 import { classifyDerivativesDivergence } from './services/instDerivativesService';
+import { pruneStaleD1MaintenanceRows } from './cron/pipelines';
 import { selectUnifiedMetrics } from '../../src/lib/metricsSelector';
 import {
   CANONICAL_200WMA_FALLBACK_FLOOR_USD,
@@ -1521,5 +1522,36 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     const ogBody = await ogRes.text();
     expect(ogBody).toContain('#976,596');
     expect(ogBody).toContain('$61,500');
+  });
+
+  it('prunes stale D1 rate_limits, cooldowns, data_quality_events & cold_addr cache rows safely', async () => {
+    const executedSql: Array<{ sql: string; args: any[] }> = [];
+    const mockDb = {
+      prepare(sql: string) {
+        return {
+          bind(...args: any[]) {
+            return {
+              async run() {
+                executedSql.push({ sql, args });
+                return { success: true, meta: { changes: 1 } };
+              },
+            };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    const nowMs = Date.UTC(2026, 10, 22, 0, 5, 0);
+    await pruneStaleD1MaintenanceRows(mockDb, nowMs);
+
+    expect(executedSql.length).toBe(4);
+    expect(executedSql[0].sql).toContain('DELETE FROM edge_rate_limits');
+    expect(executedSql[0].args[0]).toBe(nowMs - 24 * 3600_000);
+    expect(executedSql[1].sql).toContain('DELETE FROM alert_cooldowns');
+    expect(executedSql[1].args[0]).toBe(nowMs - 7 * 86400_000);
+    expect(executedSql[2].sql).toContain('DELETE FROM data_quality_events');
+    expect(executedSql[2].args[0]).toBe(nowMs - 30 * 86400_000);
+    expect(executedSql[3].sql).toContain('DELETE FROM edge_json_cache');
+    expect(executedSql[3].args[0]).toBe(nowMs - 7 * 86400_000);
   });
 });

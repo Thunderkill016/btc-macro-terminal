@@ -1,6 +1,15 @@
-import { ScaleOutTranche } from './quantEngine';
-import { PortfolioTransaction } from '../../types';
-import { VIETNAM_FINANCIAL_BENCHMARKS } from '../../data/historicalSeed';
+import type { PortfolioTransaction } from '../../types';
+import { CANONICAL_P2P_FX_BENCHMARKS } from './sharedCoreMath';
+
+export interface ExitScaleOutTrancheInput {
+  percentage: number;
+  mvrvTarget: number;
+  mayerTarget: number;
+  triggerPrice: number;
+  status?: string;
+  descriptionVi?: string;
+  descriptionEn?: string;
+}
 
 export type ExitPresetType = 'my_portfolio' | 'demo_10m' | 'demo_100m' | 'demo_1btc';
 export type ExitStageFilter = 'all' | 'profit_tranches' | 'cold_custody';
@@ -92,7 +101,7 @@ export const INITIAL_VISITED_RESEARCH_TABS: Record<ResearchTabId, boolean> = {
  */
 export function resolveSsotVndRate(
   ssotP2pRate?: number | null,
-  fallbackRate: number = VIETNAM_FINANCIAL_BENCHMARKS.p2pUsdtVndRate
+  fallbackRate: number = CANONICAL_P2P_FX_BENCHMARKS.p2pUsdtVndRate
 ): number {
   if (typeof ssotP2pRate === 'number' && Number.isFinite(ssotP2pRate) && ssotP2pRate > 0) {
     return ssotP2pRate;
@@ -133,7 +142,7 @@ export interface BuildUnifiedExitPlanInput {
   avivZScore2Y?: number;
   bearishDivergenceScore?: number;
   ssotP2pRate?: number | null;
-  quantScaleOutPlan?: ScaleOutTranche[];
+  quantScaleOutPlan?: ExitScaleOutTrancheInput[];
   preset?: ExitPresetType;
   filter?: ExitStageFilter;
 }

@@ -918,7 +918,46 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
         console.error('Daily Telegram briefing broadcast error', e);
       }
     }
+    // Bounded daily retention pruning for ephemeral rate-limit, cooldown, quality & cold-wallet cache rows
+    await pruneStaleD1MaintenanceRows(env.DB);
   } catch (err) {
     console.error('Failed daily 00:05 UTC cron', err);
   }
+}
+
+export async function pruneStaleD1MaintenanceRows(
+  db: D1Database,
+  nowMs: number = Date.now()
+): Promise<void> {
+  const rateLimitCutoff = nowMs - 24 * 3600_000;
+  const cooldownCutoff = nowMs - 7 * 86400_000;
+  const dqEventsCutoff = nowMs - 30 * 86400_000;
+  const coldWalletCacheCutoff = nowMs - 7 * 86400_000;
+
+  await Promise.all([
+    db
+      .prepare('DELETE FROM edge_rate_limits WHERE window_start_ms < ?')
+      .bind(rateLimitCutoff)
+      .run()
+      .catch(() => {}),
+    db
+      .prepare('DELETE FROM alert_cooldowns WHERE (last_sent_at + cooldown_ms) < ?')
+      .bind(cooldownCutoff)
+      .run()
+      .catch(() => {}),
+    db
+      .prepare('DELETE FROM data_quality_events WHERE observed_at < ?')
+      .bind(dqEventsCutoff)
+      .run()
+      .catch(() => {}),
+    db
+      .prepare(
+        `DELETE FROM edge_json_cache
+         WHERE (cache_key LIKE 'cold_addr:%' OR cache_key LIKE 'watch_wallet_v1:%')
+           AND updated_at < ?`
+      )
+      .bind(coldWalletCacheCutoff)
+      .run()
+      .catch(() => {}),
+  ]);
 }
