@@ -613,8 +613,15 @@ async function runByokInference(
   }
 
   const key = byok.apiKey.trim();
+  if (/[\r\n]/.test(key) || key.length > 512) {
+    return { ok: false, error: 'Invalid BYOK API key format' };
+  }
+  if (byok.provider !== 'gemini' && byok.provider !== 'openai' && byok.provider !== 'openrouter') {
+    return { ok: false, error: 'Unsupported BYOK provider' };
+  }
   const fullMessages = [{ role: 'system' as const, content: systemPrompt }, ...body.messages];
-  const tools = body.enableTools !== false ? body.tools || DEFAULT_QUANT_TOOLS : undefined;
+  // Never accept untrusted client-injected tool definitions; always use server-approved DEFAULT_QUANT_TOOLS
+  const tools = body.enableTools !== false ? DEFAULT_QUANT_TOOLS : undefined;
 
   // All 3 major providers support OpenAI-compatible Chat Completions endpoint!
   // Google Gemini Official OpenAI Compatibility Endpoint:
@@ -633,11 +640,15 @@ async function runByokInference(
     extraHeaders['X-Title'] = 'Bitcoin Macro Quant Terminal';
   }
 
-  const chosenModel = byok.model?.trim() || defaultModel;
+  const rawModel = byok.model?.trim() || '';
+  const chosenModel = /^[A-Za-z0-9._:/-]{1,100}$/.test(rawModel) ? rawModel : defaultModel;
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25_000);
   try {
     const res = await fetch(endpoint, {
       method: 'POST',
+      signal: controller.signal,
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${key}`,
@@ -673,6 +684,8 @@ async function runByokInference(
     };
   } catch (err: any) {
     return { ok: false, error: err?.message || 'BYOK network error' };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -919,7 +932,8 @@ export async function handleAiChatRequest(
 
   const candidateModels = WORKERS_AI_MODEL_TIERS[tier];
   const wantStream = Boolean(body.stream);
-  const tools = body.enableTools !== false ? body.tools || DEFAULT_QUANT_TOOLS : undefined;
+  // Enforce server-approved tool schemas only
+  const tools = body.enableTools !== false ? DEFAULT_QUANT_TOOLS : undefined;
 
   const modelErrors: string[] = [];
 

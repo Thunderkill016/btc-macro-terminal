@@ -379,15 +379,44 @@ export interface LiveEtfFlowsResponse {
   }>;
 }
 
+const ETF_FLOW_CACHE_KEY = 'btc_terminal_etf_7d_cache_v1';
+
+export function readCachedEtf7dFlowMillions(): number | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(ETF_FLOW_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; flow7d?: number };
+    if (
+      typeof parsed?.flow7d === 'number' &&
+      Number.isFinite(parsed.flow7d) &&
+      typeof parsed.savedAt === 'number' &&
+      Date.now() - parsed.savedAt < 24 * 3600_000
+    ) {
+      return parsed.flow7d;
+    }
+  } catch {}
+  return null;
+}
+
 export async function fetchLiveEtfFlows(
   forceRefresh = false
 ): Promise<LiveEtfFlowsResponse | null> {
-  return fetchJsonTimed<LiveEtfFlowsResponse>(
+  const res = await fetchJsonTimed<LiveEtfFlowsResponse>(
     `${EDGE_WORKER_BASE}/api/v1/etf/flows`,
     undefined,
     10000,
     forceRefresh
   );
+  if (res?.flow7dMillionsUSD != null && Number.isFinite(res.flow7dMillionsUSD) && typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(
+        ETF_FLOW_CACHE_KEY,
+        JSON.stringify({ savedAt: Date.now(), flow7d: res.flow7dMillionsUSD })
+      );
+    } catch {}
+  }
+  return res;
 }
 
 export async function fetchTelemetryHistory(): Promise<D1TelemetrySnapshotRow[]> {

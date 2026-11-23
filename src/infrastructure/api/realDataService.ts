@@ -15,6 +15,11 @@ import { get200WFloorAtDate } from '../../domain/quant/cycleModelMath';
 import { CANONICAL_P2P_FX_BENCHMARKS } from '../../domain/quant/sharedCoreMath';
 import { EDGE_WORKER_BASE } from '../../lib/edgeConfig';
 import {
+  fetchCoinMetricsMVRV,
+  fetchHistoricalDailyKlines,
+  fetchHistoricalWeeklyKlines,
+} from '../../services/api';
+import {
   HISTORICAL_DAILY_CANDLES,
   HISTORICAL_WEEKLY_CANDLES,
 } from '../../data/historicalMultiCycleCandles';
@@ -157,13 +162,37 @@ export async function fetchRealBinanceCandles(): Promise<{
   let weeklyRaw: any[] = [];
 
   try {
-    const [dailyRes, weeklyRes] = await Promise.all([
-      fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=1000'),
-      fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1w&limit=250'),
+    // Reuse deduplicated & cached klines from services/api to eliminate duplicate ~350KB downloads on boot
+    const [dailyKlines, weeklyKlines] = await Promise.all([
+      fetchHistoricalDailyKlines(1000),
+      fetchHistoricalWeeklyKlines(300),
     ]);
 
-    if (dailyRes.ok) dailyRaw = (await dailyRes.json()) as any[];
-    if (weeklyRes.ok) weeklyRaw = (await weeklyRes.json()) as any[];
+    if (Array.isArray(dailyKlines) && dailyKlines.length > 0) {
+      dailyRaw = dailyKlines.map((k) => [
+        k.openTime,
+        k.open,
+        k.high,
+        k.low,
+        k.close,
+        k.volume,
+        k.closeTime,
+        k.quoteVolume,
+        k.trades,
+        k.takerBuyBaseVolume,
+        k.takerBuyQuoteVolume,
+      ]);
+    }
+    if (Array.isArray(weeklyKlines) && weeklyKlines.length > 0) {
+      weeklyRaw = weeklyKlines.slice(-250).map((w) => [
+        w.openTime,
+        w.open,
+        w.high,
+        w.low,
+        w.close,
+        w.volume,
+      ]);
+    }
   } catch (err) {
     console.warn('Binance candles fetch failed, using fallback:', err);
   }
@@ -757,10 +786,22 @@ export async function fetchRealLiveNews(): Promise<RealNewsItem[]> {
             ?.replace(/<[^>]*>/g, '')
             .trim() || '';
 
-        link = link.replace(/<!\[CDATA\[(.*?)\]\]>/g, '$1');
+        link = link.replace(/<!\[CDATA\[(.*?)\]\]>/g, '$1').trim();
         title = title.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
 
-        if (title && link) {
+        let isSafeLink = false;
+        try {
+          const parsedUrl = new URL(link);
+          const host = parsedUrl.hostname.toLowerCase();
+          isSafeLink =
+            parsedUrl.protocol === 'https:' &&
+            (host === 'cointelegraph.com' ||
+              host.endsWith('.cointelegraph.com') ||
+              host === 'bitcoinmagazine.com' ||
+              host.endsWith('.bitcoinmagazine.com'));
+        } catch {}
+
+        if (title && link && isSafeLink) {
           const fullText = (title + ' ' + desc).toLowerCase();
           let category: RealNewsItem['category'] = 'BITCOIN_MARKET';
           if (/fed|federal reserve|powell|cpi|inflation|rate cut|rate hike|yield|treasury|macro|dollar|dxy|recession/i.test(fullText)) {
@@ -830,21 +871,15 @@ export interface RealCoinMetricsData {
  */
 export async function fetchLiveCoinMetrics(): Promise<RealCoinMetricsData | null> {
   try {
-    const startDate = new Date(Date.now() - 45 * 86400_000).toISOString().slice(0, 10);
-    const url =
-      `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMVRVCur,PriceUSD&frequency=1d&start_time=${startDate}&page_size=60`;
-    const res = await fetch(url, { headers: { Accept: 'application/json' } });
-    if (!res.ok) return null;
-    const json = (await res.json()) as any;
-    const items = json?.data;
+    const items = await fetchCoinMetricsMVRV();
     if (!Array.isArray(items) || items.length === 0) return null;
 
     // Scan backwards from the most recent item to find the latest with valid CapMVRVCur & PriceUSD
     for (let i = items.length - 1; i >= 0; i--) {
       const item = items[i];
-      if (item && item.CapMVRVCur !== null && item.CapMVRVCur !== undefined && item.PriceUSD !== null && item.PriceUSD !== undefined) {
-        const mvrv = parseFloat(item.CapMVRVCur);
-        const priceUsd = parseFloat(item.PriceUSD);
+      if (item && Number.isFinite(item.CapMVRVCur) && Number.isFinite(item.PriceUSD)) {
+        const mvrv = item.CapMVRVCur;
+        const priceUsd = item.PriceUSD;
         if (mvrv > 0 && priceUsd > 0) {
           const realizedPrice = Math.round(priceUsd / mvrv);
           return {

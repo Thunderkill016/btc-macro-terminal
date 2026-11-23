@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'btc-macro-terminal-v1';
+const CACHE_VERSION = 'btc-macro-terminal-v2';
 const SHELL_PRECACHE = [
   '/',
   '/manifest.webmanifest',
@@ -60,15 +60,33 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Unhashed root files (e.g. /theme-init.js, /manifest.webmanifest): network-first so updates apply immediately
+  const isUnhashedRootAsset =
+    url.pathname === '/theme-init.js' || url.pathname === '/manifest.webmanifest';
+
+  if (isUnhashedRootAsset) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok && response.type === 'basic') {
+            const copy = response.clone();
+            event.waitUntil(
+              caches.open(CACHE_VERSION).then((cache) => cache.put(request, copy))
+            );
+          }
+          return response;
+        })
+        .catch(() => caches.match(request))
+    );
+    return;
+  }
+
   // Immutable hashed assets & local icons: stale-while-revalidate
   const isStaticResource =
     url.pathname.startsWith('/assets/') ||
     url.pathname.startsWith('/icons/') ||
-    url.pathname.endsWith('.js') ||
-    url.pathname.endsWith('.css') ||
     url.pathname.endsWith('.png') ||
-    url.pathname.endsWith('.svg') ||
-    url.pathname.endsWith('.webmanifest');
+    url.pathname.endsWith('.svg');
 
   if (!isStaticResource) return;
 

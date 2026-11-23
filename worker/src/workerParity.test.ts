@@ -1519,6 +1519,8 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     );
     expect(ogRes.status).toBe(200);
     expect(ogRes.headers.get('Content-Type')).toContain('image/svg+xml');
+    expect(ogRes.headers.get('Content-Security-Policy')).toContain('sandbox');
+    expect(ogRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
     expect(ogRes.headers.get('X-Bitcoin-Block-Height')).toBe('976596');
     const ogBody = await ogRes.text();
     expect(ogBody).toContain('#976,596');
@@ -1655,5 +1657,14 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
       ctx
     );
     expect(webhookRes.status).toBe(401);
+
+    // 5. Rejects malformed Merkle Root hex on /api/v1/verify/ots and sets nosniff on JSON responses
+    const badOtsRes = await workerDefault.fetch(
+      new Request('https://test/api/v1/verify/ots?root=../../etc/passwd'),
+      prodEnv,
+      ctx
+    );
+    expect(badOtsRes.status).toBe(400);
+    expect(badOtsRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
   });
 });

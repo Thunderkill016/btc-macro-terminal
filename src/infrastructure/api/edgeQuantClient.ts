@@ -91,7 +91,38 @@ export interface VerifyProofBundleResponse extends EdgeForecastLedgerResponse {
   verifiedAtUtc?: string;
 }
 
-async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 5000): Promise<T | null> {
+const EDGE_MACRO_CACHE_KEY = 'btc_terminal_edge_macro_cache_v1';
+const EDGE_MACRO_CACHE_TTL_MS = 12 * 3600_000;
+let inFlightEdgeMacro: Promise<EdgeMacroAndOptionsPayload | null> | null = null;
+
+export function readCachedEdgeMacroSnapshot(): EdgeMacroAndOptionsPayload | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(EDGE_MACRO_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; data?: EdgeMacroAndOptionsPayload };
+    if (
+      parsed?.data?.fred &&
+      typeof parsed.savedAt === 'number' &&
+      Date.now() - parsed.savedAt < EDGE_MACRO_CACHE_TTL_MS
+    ) {
+      return parsed.data;
+    }
+  } catch {}
+  return null;
+}
+
+function writeCachedEdgeMacroSnapshot(data: EdgeMacroAndOptionsPayload): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      EDGE_MACRO_CACHE_KEY,
+      JSON.stringify({ savedAt: Date.now(), data })
+    );
+  } catch {}
+}
+
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 10000): Promise<T | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -112,32 +143,39 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 5000): Promise<T
 export async function fetchEdgeMacroAndOptions(
   spotPrice?: number
 ): Promise<EdgeMacroAndOptionsPayload | null> {
-  const hasValidLiveSpot =
-    typeof spotPrice === 'number' &&
-    Number.isFinite(spotPrice) &&
-    spotPrice > 1000 &&
-    Math.round(spotPrice) !== 75925;
-  const macroUrl = hasValidLiveSpot
-    ? `${EDGE_WORKER_BASE}/api/macro-live?spot=${Math.round(spotPrice)}`
-    : `${EDGE_WORKER_BASE}/api/macro-live`;
-  const edgeRes = await fetchJsonWithTimeout<EdgeMacroAndOptionsPayload>(
-    macroUrl,
-    5500
-  );
-  if (edgeRes?.fred && edgeRes?.deribitOptions) {
-    return edgeRes;
-  }
+  if (inFlightEdgeMacro) return inFlightEdgeMacro;
 
-  // Fallback: fetch live Deribit Options directly from browser (Deribit Public v2 supports CORS)
-  try {
-    const [booksJson, dvolJson] = await Promise.all([
-      fetchJsonWithTimeout<{ result?: Array<{
-        instrument_name?: string;
-        open_interest?: number;
-        volume?: number;
-        mark_iv?: number;
-        underlying_price?: number;
-      }> }>(
+  inFlightEdgeMacro = (async (): Promise<EdgeMacroAndOptionsPayload | null> => {
+    const hasValidLiveSpot =
+      typeof spotPrice === 'number' &&
+      Number.isFinite(spotPrice) &&
+      spotPrice > 1000 &&
+      Math.round(spotPrice) !== 75925;
+    const macroUrl = hasValidLiveSpot
+      ? `${EDGE_WORKER_BASE}/api/macro-live?spot=${Math.round(spotPrice)}`
+      : `${EDGE_WORKER_BASE}/api/macro-live`;
+    const edgeRes = await fetchJsonWithTimeout<EdgeMacroAndOptionsPayload>(
+      macroUrl,
+      10000
+    );
+    if (edgeRes?.fred && edgeRes?.deribitOptions) {
+      writeCachedEdgeMacroSnapshot(edgeRes);
+      return edgeRes;
+    }
+
+    const cachedMacro = readCachedEdgeMacroSnapshot();
+    if (cachedMacro) return cachedMacro;
+
+    // Fallback: fetch live Deribit Options directly from browser (Deribit Public v2 supports CORS)
+    try {
+      const [booksJson, dvolJson] = await Promise.all([
+        fetchJsonWithTimeout<{ result?: Array<{
+          instrument_name?: string;
+          open_interest?: number;
+          volume?: number;
+          mark_iv?: number;
+          underlying_price?: number;
+        }> }>(
         'https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option',
         5500
       ),
@@ -261,6 +299,11 @@ export async function fetchEdgeMacroAndOptions(
   } catch {
     return null;
   }
+  })().finally(() => {
+    inFlightEdgeMacro = null;
+  });
+
+  return inFlightEdgeMacro;
 }
 
 /**
@@ -273,7 +316,7 @@ export async function fetchEdgeForecastLedger(_params?: {
 }): Promise<EdgeForecastLedgerResponse | null> {
   const res = await fetchJsonWithTimeout<EdgeForecastLedgerResponse>(
     `${EDGE_WORKER_BASE}/api/forecast-ledger`,
-    5500
+    10000
   );
   if (res && Array.isArray(res.entries) && res.entries.length > 0) {
     return res;

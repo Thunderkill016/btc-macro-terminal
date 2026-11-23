@@ -31,6 +31,7 @@ import {
 import {
   fetchEdgeForecastLedger,
   fetchEdgeMacroAndOptions,
+  readCachedEdgeMacroSnapshot,
 } from '../infrastructure/api/edgeQuantClient';
 import { computeAhr999 } from '../domain/quant/cycleModelMath';
 import { calculateAhr999Index } from '../domain/quant/sharedCoreMath';
@@ -90,6 +91,7 @@ import {
   fetchInstitutionalDerivatives,
   fetchLiveCointimeUtxo,
   fetchLiveEtfFlows,
+  readCachedEtf7dFlowMillions,
 } from '../infrastructure/api/institutionalQuantClient';
 import {
   saveEncryptedBinanceVault,
@@ -198,7 +200,18 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     timeSinceLastBlockSec: 320,
   };
 
-  const initialMacro = SEED_MACRO_DATA;
+  const cachedEdgeMacro = readCachedEdgeMacroSnapshot();
+  const cachedEtf7d = readCachedEtf7dFlowMillions();
+  const initialMacro: MacroData = {
+    ...SEED_MACRO_DATA,
+    ...(cachedEdgeMacro?.fred?.us10yYieldPct != null
+      ? { us10y: cachedEdgeMacro.fred.us10yYieldPct }
+      : {}),
+    ...(cachedEdgeMacro?.fred?.usM2YoYPct != null
+      ? { globalM2YoY: cachedEdgeMacro.fred.usM2YoYPct }
+      : {}),
+    ...(cachedEtf7d != null ? { etfNetInflow7dUsd: cachedEtf7d } : {}),
+  };
 
   // Initial Calibrated Quant calculation
   const onChainMetrics = calculateOnChainMetrics(initialCurrentPrice);
@@ -255,9 +268,9 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     realMining: null,
     realPrices: null,
     realNews: INITIAL_REAL_NEWS,
-    fredMacro: null,
-    stablecoinLiquidity: null,
-    deribitOptions: null,
+    fredMacro: cachedEdgeMacro?.fred ?? null,
+    stablecoinLiquidity: cachedEdgeMacro?.stablecoinLiquidity ?? null,
+    deribitOptions: cachedEdgeMacro?.deribitOptions ?? null,
     institutionalDerivatives: null,
     setInstitutionalDerivatives: (data) => set({ institutionalDerivatives: data }),
     modernForecastSuite: null,

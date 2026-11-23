@@ -788,8 +788,8 @@ export default {
         db: env.DB,
         ctx,
         cacheKey: 'data_health_v2',
-        freshTtlMs: 120_000,
-        maxStaleMs: 6 * 3600_000,
+        freshTtlMs: 60_000,
+        maxStaleMs: 15 * 60_000,
         bypassCache: bypassSwr,
         corsHeaders,
         browserCacheMaxAgeSec: 30,
@@ -1038,6 +1038,12 @@ export default {
       }
       try {
         const reqRoot = (url.searchParams.get('root') || '').trim().toLowerCase();
+        if (reqRoot && !/^[0-9a-f]{64}$/.test(reqRoot)) {
+          return new Response(JSON.stringify({ error: 'Invalid Merkle Root hex format' }), {
+            status: 400,
+            headers: corsHeaders,
+          });
+        }
         let anchor = await readOtsAnchor(env.DB, reqRoot || undefined);
         if (!anchor || (reqRoot && anchor.merkle_root !== reqRoot)) {
           // If caller asks for the current live ledger Merkle Root and it isn't anchored yet, submit once to OTS calendar
@@ -1097,6 +1103,12 @@ export default {
       }
       try {
         const reqRoot = (url.searchParams.get('root') || '').trim().toLowerCase();
+        if (reqRoot && !/^[0-9a-f]{64}$/.test(reqRoot)) {
+          return new Response(JSON.stringify({ error: 'Invalid Merkle Root hex format' }), {
+            status: 400,
+            headers: corsHeaders,
+          });
+        }
         const existing = await readOtsAnchor(env.DB, reqRoot || undefined);
         if (!existing) {
           return new Response(JSON.stringify({ error: 'No OpenTimestamps anchor found yet.' }), {
@@ -1229,6 +1241,8 @@ export default {
           headers: {
             ...corsHeaders,
             'Content-Type': 'image/svg+xml; charset=utf-8',
+            'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            'X-Content-Type-Options': 'nosniff',
             'Cache-Control': 'public, max-age=120, stale-while-revalidate=600',
             'X-Bitcoin-Block-Height': snapshot.bitcoinBlockHeight
               ? String(snapshot.bitcoinBlockHeight)

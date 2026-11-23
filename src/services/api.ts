@@ -36,6 +36,17 @@ export type {
 // 15-minute TTL in milliseconds
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const CACHE_PREFIX = 'btc_quant_cache_';
+const inFlightApiPromises = new Map<string, Promise<unknown>>();
+
+function dedupeInFlight<T>(key: string, factory: () => Promise<T>): Promise<T> {
+  const existing = inFlightApiPromises.get(key);
+  if (existing) return existing as Promise<T>;
+  const promise = factory().finally(() => {
+    inFlightApiPromises.delete(key);
+  });
+  inFlightApiPromises.set(key, promise);
+  return promise;
+}
 
 /**
  * Cache Helper with 15-minute TTL
@@ -96,55 +107,57 @@ export async function fetchHistoricalDailyKlines(limit = 1000): Promise<BinanceR
     return cached;
   }
 
-  try {
-    const url = `https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=${limit}`;
-    const res = await fetchWithTimeout(url, {}, 8000);
-    if (!res.ok) throw new Error(`Binance HTTP ${res.status}`);
-    const rawArray: any[][] = await res.json();
+  return dedupeInFlight(cacheKey, async () => {
+    try {
+      const url = `https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=${limit}`;
+      const res = await fetchWithTimeout(url, {}, 8000);
+      if (!res.ok) throw new Error(`Binance HTTP ${res.status}`);
+      const rawArray: any[][] = await res.json();
 
-    const parsed: BinanceRawKline[] = rawArray.map((row) => {
-      const openTime = Number(row[0]);
-      const date = new Date(openTime);
-      const timeStr = date.toISOString().slice(0, 10);
-      return {
-        openTime,
-        open: parseFloat(row[1]),
-        high: parseFloat(row[2]),
-        low: parseFloat(row[3]),
-        close: parseFloat(row[4]),
-        volume: parseFloat(row[5]),
-        closeTime: Number(row[6]),
-        quoteVolume: parseFloat(row[7]),
-        trades: Number(row[8]),
-        takerBuyBaseVolume: parseFloat(row[9]),
-        takerBuyQuoteVolume: parseFloat(row[10]),
-        timeStr,
-      };
-    });
+      const parsed: BinanceRawKline[] = rawArray.map((row) => {
+        const openTime = Number(row[0]);
+        const date = new Date(openTime);
+        const timeStr = date.toISOString().slice(0, 10);
+        return {
+          openTime,
+          open: parseFloat(row[1]),
+          high: parseFloat(row[2]),
+          low: parseFloat(row[3]),
+          close: parseFloat(row[4]),
+          volume: parseFloat(row[5]),
+          closeTime: Number(row[6]),
+          quoteVolume: parseFloat(row[7]),
+          trades: Number(row[8]),
+          takerBuyBaseVolume: parseFloat(row[9]),
+          takerBuyQuoteVolume: parseFloat(row[10]),
+          timeStr,
+        };
+      });
 
-    if (parsed.length > 0) {
-      setCached(cacheKey, parsed);
-      return parsed;
+      if (parsed.length > 0) {
+        setCached(cacheKey, parsed);
+        return parsed;
+      }
+    } catch (err) {
+      console.warn('[API] Daily Klines fetch failed, checking fallback...', err);
     }
-  } catch (err) {
-    console.warn('[API] Daily Klines fetch failed, checking fallback...', err);
-  }
 
-  // Graceful Fallback: Build from HISTORICAL_DAILY_CANDLES
-  return HISTORICAL_DAILY_CANDLES.slice(-limit).map((c) => ({
-    openTime: new Date(c.time).getTime(),
-    open: c.open,
-    high: c.high,
-    low: c.low,
-    close: c.close,
-    volume: c.volume || 25000,
-    closeTime: new Date(c.time).getTime() + 86400000 - 1,
-    quoteVolume: (c.volume || 25000) * c.close,
-    trades: 500000,
-    takerBuyBaseVolume: (c.volume || 25000) * 0.51,
-    takerBuyQuoteVolume: (c.volume || 25000) * c.close * 0.51,
-    timeStr: c.time,
-  }));
+    // Graceful Fallback: Build from HISTORICAL_DAILY_CANDLES
+    return HISTORICAL_DAILY_CANDLES.slice(-limit).map((c) => ({
+      openTime: new Date(c.time).getTime(),
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      volume: c.volume || 25000,
+      closeTime: new Date(c.time).getTime() + 86400000 - 1,
+      quoteVolume: (c.volume || 25000) * c.close,
+      trades: 500000,
+      takerBuyBaseVolume: (c.volume || 25000) * 0.51,
+      takerBuyQuoteVolume: (c.volume || 25000) * c.close * 0.51,
+      timeStr: c.time,
+    }));
+  });
 }
 
 /**
@@ -158,55 +171,57 @@ export async function fetchHistoricalWeeklyKlines(limit = 300): Promise<BinanceR
     return cached;
   }
 
-  try {
-    const url = `https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1w&limit=${limit}`;
-    const res = await fetchWithTimeout(url, {}, 8000);
-    if (!res.ok) throw new Error(`Binance HTTP ${res.status}`);
-    const rawArray: any[][] = await res.json();
+  return dedupeInFlight(cacheKey, async () => {
+    try {
+      const url = `https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1w&limit=${limit}`;
+      const res = await fetchWithTimeout(url, {}, 8000);
+      if (!res.ok) throw new Error(`Binance HTTP ${res.status}`);
+      const rawArray: any[][] = await res.json();
 
-    const parsed: BinanceRawKline[] = rawArray.map((row) => {
-      const openTime = Number(row[0]);
-      const date = new Date(openTime);
-      const timeStr = date.toISOString().slice(0, 10);
-      return {
-        openTime,
-        open: parseFloat(row[1]),
-        high: parseFloat(row[2]),
-        low: parseFloat(row[3]),
-        close: parseFloat(row[4]),
-        volume: parseFloat(row[5]),
-        closeTime: Number(row[6]),
-        quoteVolume: parseFloat(row[7]),
-        trades: Number(row[8]),
-        takerBuyBaseVolume: parseFloat(row[9]),
-        takerBuyQuoteVolume: parseFloat(row[10]),
-        timeStr,
-      };
-    });
+      const parsed: BinanceRawKline[] = rawArray.map((row) => {
+        const openTime = Number(row[0]);
+        const date = new Date(openTime);
+        const timeStr = date.toISOString().slice(0, 10);
+        return {
+          openTime,
+          open: parseFloat(row[1]),
+          high: parseFloat(row[2]),
+          low: parseFloat(row[3]),
+          close: parseFloat(row[4]),
+          volume: parseFloat(row[5]),
+          closeTime: Number(row[6]),
+          quoteVolume: parseFloat(row[7]),
+          trades: Number(row[8]),
+          takerBuyBaseVolume: parseFloat(row[9]),
+          takerBuyQuoteVolume: parseFloat(row[10]),
+          timeStr,
+        };
+      });
 
-    if (parsed.length > 0) {
-      setCached(cacheKey, parsed);
-      return parsed;
+      if (parsed.length > 0) {
+        setCached(cacheKey, parsed);
+        return parsed;
+      }
+    } catch (err) {
+      console.warn('[API] Weekly Klines fetch failed, checking fallback...', err);
     }
-  } catch (err) {
-    console.warn('[API] Weekly Klines fetch failed, checking fallback...', err);
-  }
 
-  // Graceful Fallback
-  return HISTORICAL_WEEKLY_CANDLES.slice(-limit).map((c) => ({
-    openTime: new Date(c.time).getTime(),
-    open: c.open,
-    high: c.high,
-    low: c.low,
-    close: c.close,
-    volume: c.volume || 150000,
-    closeTime: new Date(c.time).getTime() + 7 * 86400000 - 1,
-    quoteVolume: (c.volume || 150000) * c.close,
-    trades: 2500000,
-    takerBuyBaseVolume: (c.volume || 150000) * 0.51,
-    takerBuyQuoteVolume: (c.volume || 150000) * c.close * 0.51,
-    timeStr: c.time,
-  }));
+    // Graceful Fallback
+    return HISTORICAL_WEEKLY_CANDLES.slice(-limit).map((c) => ({
+      openTime: new Date(c.time).getTime(),
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      volume: c.volume || 150000,
+      closeTime: new Date(c.time).getTime() + 7 * 86400000 - 1,
+      quoteVolume: (c.volume || 150000) * c.close,
+      trades: 2500000,
+      takerBuyBaseVolume: (c.volume || 150000) * 0.51,
+      takerBuyQuoteVolume: (c.volume || 150000) * c.close * 0.51,
+      timeStr: c.time,
+    }));
+  });
 }
 
 /**
@@ -220,44 +235,46 @@ export async function fetchCoinMetricsMVRV(): Promise<CoinMetricsItem[]> {
     return cached;
   }
 
-  try {
-    const startDate = new Date(Date.now() - 375 * 86400_000).toISOString().slice(0, 10);
-    const url = `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMVRVCur,PriceUSD&frequency=1d&start_time=${startDate}&page_size=400`;
-    const res = await fetchWithTimeout(url, { headers: { 'Accept': 'application/json' } }, 6000);
-    if (!res.ok) throw new Error(`CoinMetrics HTTP ${res.status}`);
-    const json = await res.json();
-    if (json && Array.isArray(json.data)) {
-      const parsed: CoinMetricsItem[] = json.data
-        .map((row: any) => ({
-          time: String(row.time).slice(0, 10),
-          CapMVRVCur: parseFloat(row.CapMVRVCur || '0'),
-          PriceUSD: parseFloat(row.PriceUSD || '0'),
-        }))
-        .filter((r: CoinMetricsItem) => r.CapMVRVCur > 0);
+  return dedupeInFlight(cacheKey, async () => {
+    try {
+      const startDate = new Date(Date.now() - 375 * 86400_000).toISOString().slice(0, 10);
+      const url = `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMVRVCur,PriceUSD&frequency=1d&start_time=${startDate}&page_size=400`;
+      const res = await fetchWithTimeout(url, { headers: { 'Accept': 'application/json' } }, 8000);
+      if (!res.ok) throw new Error(`CoinMetrics HTTP ${res.status}`);
+      const json = await res.json();
+      if (json && Array.isArray(json.data)) {
+        const parsed: CoinMetricsItem[] = json.data
+          .map((row: any) => ({
+            time: String(row.time).slice(0, 10),
+            CapMVRVCur: parseFloat(row.CapMVRVCur || '0'),
+            PriceUSD: parseFloat(row.PriceUSD || '0'),
+          }))
+          .filter((r: CoinMetricsItem) => r.CapMVRVCur > 0);
 
-      if (parsed.length > 0) {
-        setCached(cacheKey, parsed);
-        return parsed;
+        if (parsed.length > 0) {
+          setCached(cacheKey, parsed);
+          return parsed;
+        }
       }
+    } catch (err) {
+      console.warn('[API] CoinMetrics fetch failed or timed out, using fallback MVRV baseline...', err);
     }
-  } catch (err) {
-    console.warn('[API] CoinMetrics fetch failed or timed out, using fallback MVRV baseline...', err);
-  }
 
-  // Graceful fallback: Trailing 365 days calibrated MVRV series
-  const fallbackList: CoinMetricsItem[] = [];
-  const now = Date.now();
-  for (let i = 365; i >= 0; i--) {
-    const d = new Date(now - i * 86400000).toISOString().slice(0, 10);
-    // Realized price baseline ~$55,500; calibrated MVRV oscillates realistically around 1.35 - 1.85
-    const simMvrv = 1.36 + Math.sin(i / 30) * 0.15;
-    fallbackList.push({
-      time: d,
-      CapMVRVCur: parseFloat(simMvrv.toFixed(3)),
-      PriceUSD: 75925,
-    });
-  }
-  return fallbackList;
+    // Graceful fallback: Trailing 365 days calibrated MVRV series
+    const fallbackList: CoinMetricsItem[] = [];
+    const now = Date.now();
+    for (let i = 365; i >= 0; i--) {
+      const d = new Date(now - i * 86400000).toISOString().slice(0, 10);
+      // Realized price baseline ~$55,500; calibrated MVRV oscillates realistically around 1.35 - 1.85
+      const simMvrv = 1.36 + Math.sin(i / 30) * 0.15;
+      fallbackList.push({
+        time: d,
+        CapMVRVCur: parseFloat(simMvrv.toFixed(3)),
+        PriceUSD: 65000,
+      });
+    }
+    return fallbackList;
+  });
 }
 
 /**
@@ -314,25 +331,27 @@ export async function fetchMempoolFees(): Promise<MempoolFees> {
   const cached = getCached<MempoolFees>(cacheKey);
   if (cached) return cached;
 
-  try {
-    const url = `${EDGE_WORKER_BASE}/api/v1/network/mempool`;
-    const res = await fetchWithTimeout(url, {}, 4000);
-    if (!res.ok) throw new Error(`Mempool HTTP ${res.status}`);
-    const data: MempoolFees = await res.json();
-    if (data && typeof data.fastestFee === 'number') {
-      setCached(cacheKey, data);
-      return data;
+  return dedupeInFlight(cacheKey, async () => {
+    try {
+      const url = `${EDGE_WORKER_BASE}/api/v1/network/mempool`;
+      const res = await fetchWithTimeout(url, {}, 8000);
+      if (!res.ok) throw new Error(`Mempool HTTP ${res.status}`);
+      const data: MempoolFees = await res.json();
+      if (data && typeof data.fastestFee === 'number') {
+        setCached(cacheKey, data);
+        return data;
+      }
+    } catch (err) {
+      console.warn('[API] Mempool fees fetch failed, using fallback...', err);
     }
-  } catch (err) {
-    console.warn('[API] Mempool fees fetch failed, using fallback...', err);
-  }
 
-  return {
-    fastestFee: 8,
-    halfHourFee: 6,
-    economyFee: 4,
-    minimumFee: 2,
-  };
+    return {
+      fastestFee: 8,
+      halfHourFee: 6,
+      economyFee: 4,
+      minimumFee: 2,
+    };
+  });
 }
 
 /**
