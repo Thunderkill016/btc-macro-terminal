@@ -258,7 +258,9 @@ export const InstitutionalOnchainFlowsPanel: React.FC<InstitutionalOnchainFlowsP
                   : '—'}
               </div>
               <div className="text-[10px] font-mono text-[var(--text-muted)] truncate">
-                {cb?.benchmarkVenue || 'Global Spot'}
+                {cb?.benchmarkVenue
+                  ? `vs ${cb.benchmarkVenue.replace(/\s*\([^)]*\)/, '')}`
+                  : 'vs Global Spot'}
               </div>
             </div>
           </div>

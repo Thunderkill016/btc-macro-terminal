@@ -432,7 +432,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
                     />
                     <text
                       x={PAD_L + 6}
-                      y={geometry.toY(cfg.bottomThreshold) - 4}
+                      y={Math.min(PAD_T + chartH - 4, geometry.toY(cfg.bottomThreshold) + 11)}
                       fontSize="9.5"
                       fontWeight="700"
                       fill="#16865C"

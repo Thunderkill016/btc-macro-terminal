@@ -23,7 +23,9 @@ interface MatrixRow {
   currentText: string;
   bottomRule: string;
   topRule: string;
-  status: 'VALUE' | 'NEUTRAL' | 'OVERHEAT';
+  status: 'VALUE' | 'NEUTRAL' | 'PRESSURE' | 'OVERHEAT';
+  statusLabelOverrideVi?: string;
+  statusLabelOverrideEn?: string;
   triggers30d: string;
   noteVi: string;
   noteEn: string;
@@ -44,7 +46,9 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
     const findVal = (key: string) => metrics.find((m) => m.key === key)?.value ?? null;
 
     const mvrvZ = findVal('mvrv_zscore');
-    const puell = findVal('puell_multiple');
+    const latestHistPuell =
+      [...hist30].reverse().find((h) => h.puell_multiple != null)?.puell_multiple ?? null;
+    const puell = findVal('puell_multiple') ?? findVal('miner_reserve_btc') ?? latestHistPuell;
     const sopr = findVal('sopr');
     const aviv =
       onchainData?.cointime_utxo?.avivRatio ??
@@ -140,12 +144,24 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
         currentText: cb24 != null ? `${cb24 >= 0 ? '+' : ''}${cb24.toFixed(3)}%` : '—',
         bottomRule: '> +0.025%',
         topRule: '< -0.025%',
-        status: cb24 != null && cb24 >= 0.025 ? 'VALUE' : cb24 != null && cb24 <= -0.025 ? 'OVERHEAT' : 'NEUTRAL',
+        status: cb24 != null && cb24 >= 0.025 ? 'VALUE' : cb24 != null && cb24 <= -0.025 ? 'PRESSURE' : 'NEUTRAL',
+        statusLabelOverrideVi:
+          cb24 != null && cb24 >= 0.025
+            ? 'Cầu Mỹ Đỡ Giá'
+            : cb24 != null && cb24 <= -0.025
+            ? 'Áp Lực Bán Mỹ'
+            : undefined,
+        statusLabelOverrideEn:
+          cb24 != null && cb24 >= 0.025
+            ? 'US Spot Bid'
+            : cb24 != null && cb24 <= -0.025
+            ? 'US Discount'
+            : undefined,
         triggers30d: flows?.coinbasePremium
           ? `${flows.coinbasePremium.positiveHours24h}/${flows.coinbasePremium.totalHours24h}h`
           : '—',
-        noteVi: 'Premium dương xác nhận dòng vốn tổ chức Mỹ đang đỡ giá',
-        noteEn: 'Positive premium confirms US institutional spot bidding',
+        noteVi: 'Premium dương xác nhận dòng vốn tổ chức Mỹ đang đỡ giá; âm phản ánh áp lực bán phiên Mỹ',
+        noteEn: 'Positive premium confirms US institutional spot bidding; negative signals US sell pressure',
       },
       {
         id: 'ssr',
@@ -209,19 +225,30 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
           <tbody className="divide-y divide-[var(--border-card)]">
             {rows.map((r) => {
               const tone: SignalTone =
-                r.status === 'VALUE' ? 'positive' : r.status === 'OVERHEAT' ? 'negative' : 'neutral';
-              const statusLabel =
                 r.status === 'VALUE'
-                  ? isVi
-                    ? 'Vùng Giá Trị'
-                    : 'Value Zone'
+                  ? 'positive'
                   : r.status === 'OVERHEAT'
-                  ? isVi
+                  ? 'negative'
+                  : r.status === 'PRESSURE'
+                  ? 'warning'
+                  : 'neutral';
+              const statusLabel = isVi
+                ? r.statusLabelOverrideVi ??
+                  (r.status === 'VALUE'
+                    ? 'Vùng Giá Trị'
+                    : r.status === 'OVERHEAT'
                     ? 'Cảnh Báo Nóng'
-                    : 'Overheated'
-                  : isVi
-                  ? 'Trung Tính'
-                  : 'Neutral';
+                    : r.status === 'PRESSURE'
+                    ? 'Áp Lực Ngắn Hạn'
+                    : 'Trung Tính')
+                : r.statusLabelOverrideEn ??
+                  (r.status === 'VALUE'
+                    ? 'Value Zone'
+                    : r.status === 'OVERHEAT'
+                    ? 'Overheated'
+                    : r.status === 'PRESSURE'
+                    ? 'Near-Term Pressure'
+                    : 'Neutral');
 
               return (
                 <tr key={r.id} className="hover:bg-[var(--bg-elevated)]/60 transition-colors">
