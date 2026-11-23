@@ -57,6 +57,7 @@ import {
   type OtsAnchorRecord,
 } from './services/otsAnchorService';
 import { fetchLiveStablecoinLiquidity } from './services/stablecoinLiquidityService';
+import { fetchInstitutionalOnchainFlows } from './services/onchainFlowsService';
 import {
   fetchLiveDerivativesMicrostructureSnapshot,
   fetchLiveMempoolNetworkSnapshot,
@@ -828,7 +829,7 @@ export default {
       return serveJsonWithSWR({
         db: env.DB,
         ctx,
-        cacheKey: 'onchain_hybrid_live_v5',
+        cacheKey: 'onchain_hybrid_live_v6',
         freshTtlMs: 300_000,
         maxStaleMs: 12 * 3600_000,
         bypassCache: bypassSwr,
@@ -839,6 +840,25 @@ export default {
         producer: async () => {
           const res = await handleHybridOnchainEndpoint(env, url, await getLiveMarketSnapshot(), corsHeaders);
           return await res.json();
+        },
+      });
+    }
+    if (url.pathname === '/api/v1/onchain/flows' && request.method === 'GET') {
+      return serveJsonWithSWR({
+        db: env.DB,
+        ctx,
+        cacheKey: 'onchain_flows_v1',
+        freshTtlMs: 300_000,
+        maxStaleMs: 2 * 3600_000,
+        bypassCache: bypassSwr,
+        corsHeaders,
+        browserCacheMaxAgeSec: 120,
+        shouldCache: (data: any) =>
+          (data?.coinbasePremium?.hourly168?.length ?? 0) >= 12 ||
+          data?.stablecoinSsr?.source === 'defillama_live',
+        producer: async () => {
+          const live = await getLiveMarketSnapshot();
+          return fetchInstitutionalOnchainFlows(live.price);
         },
       });
     }

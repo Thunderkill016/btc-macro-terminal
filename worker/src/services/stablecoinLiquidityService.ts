@@ -17,6 +17,7 @@ export interface LiveStablecoinLiquiditySnapshot {
   regime: 'EXPANSION' | 'NEUTRAL' | 'CONTRACTION';
   source: 'defillama_live' | 'unavailable';
   fetchedAtUtc: string;
+  history180d?: Array<{ date: string; billionsUsd: number }>;
 }
 
 export async function fetchLiveStablecoinLiquidity(
@@ -92,6 +93,10 @@ export async function fetchLiveStablecoinLiquidity(
       regime,
       source: 'defillama_live',
       fetchedAtUtc: nowIso,
+      history180d: clean.slice(-180).map((pt) => ({
+        date: pt.date,
+        billionsUsd: Number(pt.billions.toFixed(2)),
+      })),
     };
   } catch {
     return unavailable;

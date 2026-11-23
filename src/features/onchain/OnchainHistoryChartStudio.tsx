@@ -1,0 +1,599 @@
+import React, { useMemo, useState } from 'react';
+import { Activity } from 'lucide-react';
+import type { HybridOnchainResponse } from '../../infrastructure/api/institutionalQuantClient';
+import { SectionCard, TrafficLightBadge } from '../../shared/ui/InstitutionalPrimitives';
+
+type OnchainChartMetric = 'mvrv_zscore' | 'nupl' | 'puell' | 'sopr' | 'cost_basis';
+type OnchainWindow = '90D' | '180D' | '1Y';
+
+interface OnchainHistoryChartStudioProps {
+  isVi: boolean;
+  history: HybridOnchainResponse['history'];
+  livePrice: number;
+  floorSma200w: number;
+  trueMarketMean: number;
+  sthCostBasis: number;
+  realizedPrice: number;
+}
+
+interface MetricConfig {
+  id: OnchainChartMetric;
+  labelVi: string;
+  labelEn: string;
+  bottomThreshold: number;
+  topThreshold: number;
+  bottomLabelVi: string;
+  bottomLabelEn: string;
+  topLabelVi: string;
+  topLabelEn: string;
+  color: string;
+  formatVal: (v: number) => string;
+}
+
+const METRIC_CONFIGS: MetricConfig[] = [
+  {
+    id: 'mvrv_zscore',
+    labelVi: 'MVRV Z-Score',
+    labelEn: 'MVRV Z-Score',
+    bottomThreshold: 0.5,
+    topThreshold: 2.5,
+    bottomLabelVi: 'Vùng Tích Lũy (<0.5σ)',
+    bottomLabelEn: 'Accumulation (<0.5σ)',
+    topLabelVi: 'Quá Nhiệt (>2.5σ)',
+    topLabelEn: 'Overheated (>2.5σ)',
+    color: '#2563EB',
+    formatVal: (v) => `${v.toFixed(2)}σ`,
+  },
+  {
+    id: 'nupl',
+    labelVi: 'NUPL (%)',
+    labelEn: 'NUPL (%)',
+    bottomThreshold: 0,
+    topThreshold: 50,
+    bottomLabelVi: 'Đầu Hàng (<0%)',
+    bottomLabelEn: 'Capitulation (<0%)',
+    topLabelVi: 'Hưng Phấn (>50%)',
+    topLabelEn: 'Euphoria (>50%)',
+    color: '#7C3AED',
+    formatVal: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`,
+  },
+  {
+    id: 'puell',
+    labelVi: 'Puell Multiple',
+    labelEn: 'Puell Multiple',
+    bottomThreshold: 0.65,
+    topThreshold: 2.2,
+    bottomLabelVi: 'Thợ Đào Đầu Hàng (<0.65×)',
+    bottomLabelEn: 'Miner Stress (<0.65×)',
+    topLabelVi: 'Đỉnh Doanh Thu (>2.2×)',
+    topLabelEn: 'Overheated (>2.2×)',
+    color: '#D97706',
+    formatVal: (v) => `${v.toFixed(2)}×`,
+  },
+  {
+    id: 'sopr',
+    labelVi: 'SOPR',
+    labelEn: 'SOPR',
+    bottomThreshold: 1.0,
+    topThreshold: 1.04,
+    bottomLabelVi: 'Hòa Vốn / Cắt Lỗ (1.00)',
+    bottomLabelEn: 'Break-Even (1.00)',
+    topLabelVi: 'Chốt Lời Mạnh (>1.04)',
+    topLabelEn: 'Heavy Profit-Taking (>1.04)',
+    color: '#0D9488',
+    formatVal: (v) => v.toFixed(4),
+  },
+  {
+    id: 'cost_basis',
+    labelVi: '3 Lớp Giá Vốn vs Spot',
+    labelEn: '3-Layer Cost Basis',
+    bottomThreshold: 0,
+    topThreshold: 0,
+    bottomLabelVi: 'Realized Price',
+    bottomLabelEn: 'Realized Price',
+    topLabelVi: 'True Market Mean',
+    topLabelEn: 'True Market Mean',
+    color: '#2563EB',
+    formatVal: (v) => `$${Math.round(v).toLocaleString('en-US')}`,
+  },
+];
+
+export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps> = ({
+  isVi,
+  history,
+  livePrice,
+  floorSma200w,
+  trueMarketMean,
+  sthCostBasis,
+  realizedPrice,
+}) => {
+  const [metric, setMetric] = useState<OnchainChartMetric>('mvrv_zscore');
+  const [windowRange, setWindowRange] = useState<OnchainWindow>('1Y');
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  const cfg = METRIC_CONFIGS.find((c) => c.id === metric) || METRIC_CONFIGS[0];
+
+  const series = useMemo(() => {
+    if (!Array.isArray(history) || history.length === 0) return [];
+    const maxPts = windowRange === '90D' ? 90 : windowRange === '180D' ? 180 : 365;
+    const sliced = history.slice(-maxPts);
+    return sliced
+      .map((row) => {
+        let val: number | null = null;
+        if (metric === 'mvrv_zscore') val = row.mvrv_zscore;
+        else if (metric === 'nupl') val = Number((row.nupl * 100).toFixed(2));
+        else if (metric === 'puell') val = row.puell_multiple ?? null;
+        else if (metric === 'sopr') val = row.sopr ?? null;
+        else if (metric === 'cost_basis') val = row.price_usd ?? null;
+
+        return {
+          date: row.date,
+          val,
+          priceUsd: row.price_usd ?? null,
+          realizedPriceUsd: row.realized_price_usd ?? null,
+        };
+      })
+      .filter((p) => p.val !== null && Number.isFinite(p.val)) as Array<{
+      date: string;
+      val: number;
+      priceUsd: number | null;
+      realizedPriceUsd: number | null;
+    }>;
+  }, [history, metric, windowRange]);
+
+  const W = 900;
+  const H = 260;
+  const PAD_L = 56;
+  const PAD_R = 56;
+  const PAD_T = 18;
+  const PAD_B = 28;
+  const chartW = W - PAD_L - PAD_R;
+  const chartH = H - PAD_T - PAD_B;
+
+  const geometry = useMemo(() => {
+    if (series.length < 2) return null;
+
+    const vals = series.map((s) => s.val);
+    let yMin = Math.min(...vals);
+    let yMax = Math.max(...vals);
+
+    if (metric === 'cost_basis') {
+      const extra = [
+        ...series.map((s) => s.realizedPriceUsd).filter((v): v is number => v != null && v > 0),
+        floorSma200w,
+        trueMarketMean,
+        sthCostBasis,
+        realizedPrice,
+        livePrice,
+      ].filter((v) => Number.isFinite(v) && v > 1000);
+      yMin = Math.min(yMin, ...extra) * 0.94;
+      yMax = Math.max(yMax, ...extra) * 1.05;
+    } else if (metric === 'sopr') {
+      yMin = Math.min(yMin, 0.975);
+      yMax = Math.max(yMax, 1.035);
+    } else if (metric === 'nupl') {
+      yMin = Math.min(yMin, -5);
+      yMax = Math.max(yMax, 60);
+    } else if (metric === 'mvrv_zscore') {
+      yMin = Math.min(yMin, 0);
+      yMax = Math.max(yMax, 3.0);
+    } else if (metric === 'puell') {
+      yMin = Math.min(yMin, 0.45);
+      yMax = Math.max(yMax, 2.35);
+    }
+
+    const yRange = Math.max(1e-6, yMax - yMin);
+    const toX = (i: number) => PAD_L + (i / Math.max(1, series.length - 1)) * chartW;
+    const toY = (v: number) => PAD_T + chartH - ((v - yMin) / yRange) * chartH;
+
+    const primaryPath = series
+      .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${toX(i).toFixed(1)},${toY(pt.val).toFixed(1)}`)
+      .join(' ');
+
+    const areaPath = `${primaryPath} L ${toX(series.length - 1).toFixed(1)},${(PAD_T + chartH).toFixed(
+      1
+    )} L ${PAD_L.toFixed(1)},${(PAD_T + chartH).toFixed(1)} Z`;
+
+    // Secondary overlay: BTC Spot Price (for oscillators) OR Realized Price curve (for cost_basis)
+    let secondaryPath: string | null = null;
+    if (metric === 'cost_basis') {
+      const rpPts = series
+        .map((pt, i) => (pt.realizedPriceUsd ? { i, v: pt.realizedPriceUsd } : null))
+        .filter((x): x is { i: number; v: number } => x !== null);
+      if (rpPts.length >= 2) {
+        secondaryPath = rpPts
+          .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${toX(p.i).toFixed(1)},${toY(p.v).toFixed(1)}`)
+          .join(' ');
+      }
+    } else {
+      const pxPts = series
+        .map((pt, i) => (pt.priceUsd ? { i, v: pt.priceUsd } : null))
+        .filter((x): x is { i: number; v: number } => x !== null);
+      if (pxPts.length >= 2) {
+        const pxMin = Math.min(...pxPts.map((p) => p.v)) * 0.96;
+        const pxMax = Math.max(...pxPts.map((p) => p.v)) * 1.04;
+        const pxRange = Math.max(1, pxMax - pxMin);
+        const toPxY = (v: number) => PAD_T + chartH - ((v - pxMin) / pxRange) * chartH;
+        secondaryPath = pxPts
+          .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${toX(p.i).toFixed(1)},${toPxY(p.v).toFixed(1)}`)
+          .join(' ');
+      }
+    }
+
+    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((frac) => {
+      const v = yMin + frac * yRange;
+      return { v, y: toY(v) };
+    });
+
+    const xLabelIdxs = [0, Math.floor(series.length / 3), Math.floor((series.length * 2) / 3), series.length - 1];
+
+    return {
+      yMin,
+      yMax,
+      toX,
+      toY,
+      primaryPath,
+      areaPath,
+      secondaryPath,
+      yTicks,
+      xLabelIdxs,
+    };
+  }, [series, metric, floorSma200w, trueMarketMean, sthCostBasis, realizedPrice, livePrice, chartW, chartH]);
+
+  const activePoint =
+    hoverIdx !== null && series[hoverIdx]
+      ? series[hoverIdx]
+      : series.length > 0
+      ? series[series.length - 1]
+      : null;
+
+  const activeIdx = hoverIdx !== null && series[hoverIdx] ? hoverIdx : series.length - 1;
+
+  const handlePointerMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (series.length < 2) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * W;
+    const clamped = Math.max(PAD_L, Math.min(PAD_L + chartW, relX));
+    const frac = (clamped - PAD_L) / chartW;
+    setHoverIdx(Math.round(frac * (series.length - 1)));
+  };
+
+  return (
+    <SectionCard
+      title={
+        isVi
+          ? 'Biểu Đồ Lịch Sử On-Chain Tương Tác (365 Ngày CoinMetrics)'
+          : 'Interactive On-Chain Historical Chart Studio (365D CoinMetrics)'
+      }
+      subtitle={
+        isVi
+          ? 'Theo dõi biến động lịch sử MVRV Z-Score, NUPL, Puell Multiple, SOPR và 3 lớp giá vốn so với giá Spot BTC (nét đứt).'
+          : 'Track 1-year daily trajectories of MVRV Z-Score, NUPL, Puell Multiple, SOPR, and 3-layer cost basis vs BTC spot.'
+      }
+      action={
+        <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-0.5 text-[11px]">
+          {(['90D', '180D', '1Y'] as OnchainWindow[]).map((w) => (
+            <button
+              key={w}
+              type="button"
+              onClick={() => {
+                setWindowRange(w);
+                setHoverIdx(null);
+              }}
+              className={`px-2.5 py-1 rounded-md font-mono font-bold cursor-pointer ${
+                windowRange === w
+                  ? 'bg-[#2563EB] text-white'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {w}
+            </button>
+          ))}
+        </div>
+      }
+    >
+      {/* Metric Selector Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="On-chain chart metrics">
+          {METRIC_CONFIGS.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              role="tab"
+              aria-selected={metric === m.id}
+              onClick={() => {
+                setMetric(m.id);
+                setHoverIdx(null);
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                metric === m.id
+                  ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-xs'
+                  : 'bg-[var(--bg-elevated)] border-[var(--border-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {isVi ? m.labelVi : m.labelEn}
+            </button>
+          ))}
+        </div>
+
+        {activePoint && (
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+            <TrafficLightBadge tone="info" showDot={false}>
+              <Activity className="w-3 h-3" /> {activePoint.date}
+            </TrafficLightBadge>
+            <span className="font-extrabold text-[var(--text-primary)] tabular-nums">
+              {cfg.formatVal(activePoint.val)}
+            </span>
+            {activePoint.priceUsd != null && metric !== 'cost_basis' && (
+              <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                BTC ${activePoint.priceUsd.toLocaleString('en-US')}
+              </span>
+            )}
+            {metric === 'cost_basis' && activePoint.realizedPriceUsd != null && (
+              <span className="text-[11px] text-[#16865C] tabular-nums">
+                RP ${activePoint.realizedPriceUsd.toLocaleString('en-US')}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {!geometry ? (
+        <div className="h-[240px] flex items-center justify-center rounded-xl border border-dashed border-[var(--border-card)] text-xs text-[var(--text-muted)]">
+          {isVi ? 'Đang nạp chuỗi lịch sử 365 ngày từ CoinMetrics...' : 'Loading 365-day CoinMetrics history...'}
+        </div>
+      ) : (
+        <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)]/40 p-2 sm:p-3">
+          <svg
+            viewBox={`0 0 ${W} ${H}`}
+            className="w-full h-auto max-h-[280px] select-none overflow-visible"
+            onMouseMove={handlePointerMove}
+            onMouseLeave={() => setHoverIdx(null)}
+            role="img"
+            aria-label={isVi ? `Biểu đồ lịch sử ${cfg.labelVi}` : `${cfg.labelEn} historical chart`}
+          >
+            <defs>
+              <linearGradient id={`ocGrad-${metric}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={cfg.color} stopOpacity="0.24" />
+                <stop offset="100%" stopColor={cfg.color} stopOpacity="0.01" />
+              </linearGradient>
+            </defs>
+
+            {/* Zone Highlights for Oscillator Metrics */}
+            {metric !== 'cost_basis' && (
+              <>
+                {cfg.bottomThreshold >= geometry.yMin && cfg.bottomThreshold <= geometry.yMax && (
+                  <rect
+                    x={PAD_L}
+                    y={geometry.toY(cfg.bottomThreshold)}
+                    width={chartW}
+                    height={Math.max(0, PAD_T + chartH - geometry.toY(cfg.bottomThreshold))}
+                    fill="#16865C"
+                    fillOpacity="0.09"
+                  />
+                )}
+                {cfg.topThreshold >= geometry.yMin && cfg.topThreshold <= geometry.yMax && (
+                  <rect
+                    x={PAD_L}
+                    y={PAD_T}
+                    width={chartW}
+                    height={Math.max(0, geometry.toY(cfg.topThreshold) - PAD_T)}
+                    fill="#DC5757"
+                    fillOpacity="0.08"
+                  />
+                )}
+              </>
+            )}
+
+            {/* Horizontal Grid + Left Y Axis */}
+            {geometry.yTicks.map((t, i) => (
+              <g key={i}>
+                <line
+                  x1={PAD_L}
+                  y1={t.y}
+                  x2={PAD_L + chartW}
+                  y2={t.y}
+                  stroke="var(--border-card)"
+                  strokeDasharray="3 3"
+                  strokeWidth="1"
+                />
+                <text
+                  x={PAD_L - 8}
+                  y={t.y + 3.5}
+                  textAnchor="end"
+                  fontSize="10"
+                  fontFamily="ui-monospace, monospace"
+                  fill="var(--text-muted)"
+                >
+                  {metric === 'cost_basis'
+                    ? `$${Math.round(t.v / 1000)}k`
+                    : metric === 'sopr'
+                    ? t.v.toFixed(3)
+                    : metric === 'nupl'
+                    ? `${Math.round(t.v)}%`
+                    : t.v.toFixed(1)}
+                </text>
+              </g>
+            ))}
+
+            {/* Threshold Reference Lines */}
+            {metric !== 'cost_basis' ? (
+              <>
+                {cfg.bottomThreshold >= geometry.yMin && cfg.bottomThreshold <= geometry.yMax && (
+                  <g>
+                    <line
+                      x1={PAD_L}
+                      y1={geometry.toY(cfg.bottomThreshold)}
+                      x2={PAD_L + chartW}
+                      y2={geometry.toY(cfg.bottomThreshold)}
+                      stroke="#16865C"
+                      strokeWidth="1.2"
+                      strokeDasharray="5 4"
+                    />
+                    <text
+                      x={PAD_L + 6}
+                      y={geometry.toY(cfg.bottomThreshold) - 4}
+                      fontSize="9.5"
+                      fontWeight="700"
+                      fill="#16865C"
+                    >
+                      {isVi ? cfg.bottomLabelVi : cfg.bottomLabelEn}
+                    </text>
+                  </g>
+                )}
+                {cfg.topThreshold >= geometry.yMin && cfg.topThreshold <= geometry.yMax && (
+                  <g>
+                    <line
+                      x1={PAD_L}
+                      y1={geometry.toY(cfg.topThreshold)}
+                      x2={PAD_L + chartW}
+                      y2={geometry.toY(cfg.topThreshold)}
+                      stroke="#DC5757"
+                      strokeWidth="1.2"
+                      strokeDasharray="5 4"
+                    />
+                    <text
+                      x={PAD_L + 6}
+                      y={geometry.toY(cfg.topThreshold) + 11}
+                      fontSize="9.5"
+                      fontWeight="700"
+                      fill="#DC5757"
+                    >
+                      {isVi ? cfg.topLabelVi : cfg.topLabelEn}
+                    </text>
+                  </g>
+                )}
+              </>
+            ) : (
+              <>
+                {[
+                  { val: trueMarketMean, label: `TMM $${Math.round(trueMarketMean / 1000)}k`, color: '#7C3AED' },
+                  { val: sthCostBasis, label: `STH $${Math.round(sthCostBasis / 1000)}k`, color: '#D97706' },
+                  { val: floorSma200w, label: `200W $${Math.round(floorSma200w / 1000)}k`, color: '#0D9488' },
+                ].map((lvl) => {
+                  if (!Number.isFinite(lvl.val) || lvl.val < geometry.yMin || lvl.val > geometry.yMax) {
+                    return null;
+                  }
+                  const y = geometry.toY(lvl.val);
+                  return (
+                    <g key={lvl.label}>
+                      <line
+                        x1={PAD_L}
+                        y1={y}
+                        x2={PAD_L + chartW}
+                        y2={y}
+                        stroke={lvl.color}
+                        strokeWidth="1.2"
+                        strokeDasharray="4 4"
+                      />
+                      <text
+                        x={PAD_L + chartW + 4}
+                        y={y + 3}
+                        fontSize="9.5"
+                        fontFamily="ui-monospace, monospace"
+                        fontWeight="700"
+                        fill={lvl.color}
+                      >
+                        {lvl.label}
+                      </text>
+                    </g>
+                  );
+                })}
+              </>
+            )}
+
+            {/* Area Fill & Secondary Reference Line */}
+            <path d={geometry.areaPath} fill={`url(#ocGrad-${metric})`} />
+            {geometry.secondaryPath && (
+              <path
+                d={geometry.secondaryPath}
+                fill="none"
+                stroke={metric === 'cost_basis' ? '#16865C' : '#94A3B8'}
+                strokeWidth={metric === 'cost_basis' ? '2' : '1.3'}
+                strokeDasharray={metric === 'cost_basis' ? undefined : '3 3'}
+                strokeOpacity={metric === 'cost_basis' ? 0.95 : 0.7}
+              />
+            )}
+
+            {/* Primary Metric Line */}
+            <path
+              d={geometry.primaryPath}
+              fill="none"
+              stroke={cfg.color}
+              strokeWidth="2.2"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+
+            {/* Hover Crosshair & Active Dot */}
+            {activePoint && (
+              <g>
+                <line
+                  x1={geometry.toX(activeIdx)}
+                  y1={PAD_T}
+                  x2={geometry.toX(activeIdx)}
+                  y2={PAD_T + chartH}
+                  stroke={cfg.color}
+                  strokeOpacity="0.45"
+                  strokeWidth="1"
+                  strokeDasharray="2 2"
+                />
+                <circle
+                  cx={geometry.toX(activeIdx)}
+                  cy={geometry.toY(activePoint.val)}
+                  r="4.5"
+                  fill={cfg.color}
+                  stroke="#FFFFFF"
+                  strokeWidth="2"
+                />
+              </g>
+            )}
+
+            {/* X-Axis Dates */}
+            {geometry.xLabelIdxs.map((idx, i) => {
+              const pt = series[idx];
+              if (!pt) return null;
+              return (
+                <text
+                  key={`${idx}-${i}`}
+                  x={geometry.toX(idx)}
+                  y={H - 6}
+                  textAnchor={i === 0 ? 'start' : i === geometry.xLabelIdxs.length - 1 ? 'end' : 'middle'}
+                  fontSize="10"
+                  fontFamily="ui-monospace, monospace"
+                  fill="var(--text-muted)"
+                >
+                  {pt.date}
+                </text>
+              );
+            })}
+          </svg>
+
+          {/* Compact Legend Footer */}
+          <div className="mt-2 pt-2 border-t border-[var(--border-card)] flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)]">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-0.5 inline-block rounded" style={{ backgroundColor: cfg.color }} />
+                {isVi ? cfg.labelVi : cfg.labelEn}
+              </span>
+              {metric === 'cost_basis' ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 h-0.5 inline-block rounded bg-[#16865C]" />
+                  Realized Price (CoinMetrics)
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 h-0.5 inline-block border-t border-dashed border-[#94A3B8]" />
+                  {isVi ? 'Giá Spot BTC (Nét đứt)' : 'BTC Spot Overlay (Dashed)'}
+                </span>
+              )}
+            </div>
+            <span className="font-mono">
+              {series.length} {isVi ? 'phiên ngày · Di chuột để soi chi tiết' : 'daily points · Hover to inspect'}
+            </span>
+          </div>
+        </div>
+      )}
+    </SectionCard>
+  );
+};

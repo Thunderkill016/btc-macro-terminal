@@ -58,6 +58,10 @@ import workerDefault, {
   Env,
 } from './index';
 import { isSafeRssArticleUrl } from './services/newsFeed';
+import {
+  computeCoinbasePremiumSeries,
+  computeStablecoinSsrSummary,
+} from './services/onchainFlowsService';
 
 const workerSrc = [workerRouterSrc, marketSnapshotSrc, userRepoSrc, cronPipelinesSrc].join('\n');
 
@@ -1666,5 +1670,45 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     );
     expect(badOtsRes.status).toBe(400);
     expect(badOtsRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+  });
+
+  it('computes authentic Coinbase Premium 168H alignment, Stablecoin SSR & serves /api/v1/onchain/flows (v5.2)', async () => {
+    const cbMap = new Map<number, number>();
+    const glMap = new Map<number, number>();
+    const baseHr = 1763856000; // aligned UTC hour
+    for (let i = 0; i < 48; i++) {
+      const hr = baseHr + i * 3600;
+      glMap.set(hr, 64000 + i * 10);
+      cbMap.set(hr, (64000 + i * 10) * 1.0008); // +0.08% US institutional bid premium
+    }
+
+    const prem = computeCoinbasePremiumSeries(cbMap, glMap, 'coinbase_vs_binance_vision', 'Binance Spot');
+    expect(prem.hourly168).toHaveLength(48);
+    expect(prem.currentPct).toBeCloseTo(0.08, 2);
+    expect(prem.avg24hPct).toBeCloseTo(0.08, 2);
+    expect(prem.positiveHours24h).toBe(24);
+    expect(prem.regime).toBe('US_INSTITUTIONAL_BID');
+
+    const ssrRes = computeStablecoinSsrSummary(
+      {
+        totalSupplyBillionsUsd: 245.5,
+        change7dPct: 0.9,
+        change30dPct: 3.4,
+        change90dPct: 11.2,
+        observedDateUtc: '2026-11-23',
+        regime: 'EXPANSION',
+        source: 'defillama_live',
+        fetchedAtUtc: new Date().toISOString(),
+        history180d: [
+          { date: '2026-06-01', billionsUsd: 220.0 },
+          { date: '2026-11-23', billionsUsd: 245.5 },
+        ],
+      },
+      63000
+    );
+    expect(ssrRes.btcMarketCapBillionsUsd).toBeCloseTo((63000 * 19_960_000) / 1e9, 0);
+    expect(ssrRes.ssr).toBeCloseTo(ssrRes.btcMarketCapBillionsUsd / 245.5, 2);
+    expect(ssrRes.dryPowderVerdict).toBe('HIGH_DRY_POWDER');
+    expect(ssrRes.history180d).toHaveLength(2);
   });
 });

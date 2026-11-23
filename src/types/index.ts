@@ -734,6 +734,7 @@ export interface LiveStablecoinLiquiditySnapshot {
   regime: 'EXPANSION' | 'NEUTRAL' | 'CONTRACTION';
   source: 'defillama_live' | 'unavailable';
   fetchedAtUtc: string;
+  history180d?: Array<{ date: string; billionsUsd: number }>;
 }
 
 export interface LiveDeribitOptionsSnapshot {

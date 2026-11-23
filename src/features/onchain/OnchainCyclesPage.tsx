@@ -5,8 +5,13 @@ import { selectUnifiedMetrics } from '../../lib/metricsSelector';
 import { describeCycleStagePlain } from '../../lib/plainQuantCopy';
 import {
   fetchHybridOnchain,
+  fetchInstitutionalOnchainFlows,
   HybridOnchainResponse,
+  InstitutionalOnchainFlowsResponse,
 } from '../../infrastructure/api/institutionalQuantClient';
+import { OnchainHistoryChartStudio } from './OnchainHistoryChartStudio';
+import { InstitutionalOnchainFlowsPanel } from './InstitutionalOnchainFlowsPanel';
+import { OnchainSignalMatrix } from './OnchainSignalMatrix';
 import {
   MetricKpiCard,
   PlainGuideBanner,
@@ -37,7 +42,9 @@ export const OnchainCyclesPage: React.FC = () => {
 
   const [dataMode, setDataMode] = useState<'live' | 'simulated'>('live');
   const [onchainData, setOnchainData] = useState<HybridOnchainResponse | null>(null);
+  const [flowsData, setFlowsData] = useState<InstitutionalOnchainFlowsResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadingFlows, setLoadingFlows] = useState(false);
 
   const loadOnchain = async (mode: 'live' | 'simulated', force = false) => {
     setLoading(true);
@@ -46,10 +53,21 @@ export const OnchainCyclesPage: React.FC = () => {
     setLoading(false);
   };
 
+  const loadFlows = async (force = false) => {
+    setLoadingFlows(true);
+    const res = await fetchInstitutionalOnchainFlows(force);
+    if (res) setFlowsData(res);
+    setLoadingFlows(false);
+  };
+
   useEffect(() => {
     if (onchainData && onchainData.mode === dataMode) return;
     void loadOnchain(dataMode, false);
   }, [dataMode]);
+
+  useEffect(() => {
+    void loadFlows(false);
+  }, []);
 
   const unified = useMemo(
     () =>
@@ -335,6 +353,25 @@ export const OnchainCyclesPage: React.FC = () => {
         </div>
       </SectionCard>
 
+      {/* Block 2.2: Interactive 365D On-Chain Historical Chart Studio (v5.2) */}
+      <OnchainHistoryChartStudio
+        isVi={isVi}
+        history={onchainData?.history || []}
+        livePrice={unified.livePrice}
+        floorSma200w={unified.floorSma200w}
+        trueMarketMean={unified.trueMarketMeanPrice}
+        sthCostBasis={unified.sthCostBasis}
+        realizedPrice={unified.realizedPrice}
+      />
+
+      {/* Block 2.4: US Institutional Flows (168H Coinbase Premium) & Stablecoin Dry Powder (180D SSR) (v5.2) */}
+      <InstitutionalOnchainFlowsPanel
+        isVi={isVi}
+        flows={flowsData}
+        loading={loadingFlows}
+        onRefresh={() => void loadFlows(true)}
+      />
+
       {/* Block 2.5: Free Real UTXO Cointime Economics (BGeometrics T-7 Anchor + T-1 Live Liveliness & CoinMetrics) */}
       {onchainData?.cointime_utxo && onchainData.cointime_utxo.trueMarketMeanUtxoUsd != null && (() => {
         const ct = onchainData.cointime_utxo!;
@@ -542,6 +579,17 @@ export const OnchainCyclesPage: React.FC = () => {
           </SectionCard>
         );
       })()}
+
+      {/* Block 2.8: Checkonchain-Style 8-Indicator On-Chain Bottom & Top Signal Matrix (v5.2) */}
+      <OnchainSignalMatrix
+        isVi={isVi}
+        onchainData={onchainData}
+        flows={flowsData}
+        livePrice={unified.livePrice}
+        liveNuplPct={nuplPct}
+        trueMarketMean={unified.trueMarketMeanPrice}
+        sthCostBasis={unified.sthCostBasis}
+      />
 
       {/* Block 3: Hybrid On-Chain Provider Data (8/8 Free Public Institutional Feeds) */}
       <SectionCard

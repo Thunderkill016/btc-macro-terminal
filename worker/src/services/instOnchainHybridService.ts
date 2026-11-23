@@ -518,14 +518,28 @@ export async function handleHybridOnchainEndpoint(
     },
   ];
 
-  // Compact history for sparkline & 30-day Netflow/SOPR bar strip (last 90 daily points from CoinMetrics)
-  const history = rows.slice(-90).map((r, idx) => {
-    const absIdx = rows.length - Math.min(90, rows.length) + idx;
+  // Full 365-day On-Chain daily history from CoinMetrics for multi-cycle interactive charts & 30D trigger matrix
+  const puellByTime = new Map<string, number>();
+  for (let i = 0; i < issUsdRows.length && i < puellSeries.length; i++) {
+    puellByTime.set(issUsdRows[i].time, puellSeries[i]);
+  }
+  const sliceLen = Math.min(365, rows.length);
+  const history = rows.slice(-sliceLen).map((r, idx) => {
+    const absIdx = rows.length - sliceLen + idx;
     const soprIdx = absIdx - 1;
+    const realizedPriceUsd =
+      r.rcap !== null && r.splyCur !== null && r.splyCur > 0
+        ? Math.round(r.rcap / r.splyCur)
+        : r.px !== null && r.mcap !== null && r.rcap !== null && r.mcap > 0
+        ? Math.round((r.px * r.rcap) / r.mcap)
+        : null;
     return {
       date: r.time.slice(0, 10),
+      price_usd: r.px !== null ? Math.round(r.px) : null,
+      realized_price_usd: realizedPriceUsd,
       mvrv_zscore: Number(mvrvZSeries[absIdx].toFixed(3)),
       nupl: Number(nuplSeries[absIdx].toFixed(4)),
+      puell_multiple: puellByTime.get(r.time) ?? null,
       realized_cap_b: Number(((r.rcap as number) / 1e9).toFixed(2)),
       active_addresses: r.addr !== null ? Math.round(r.addr) : null,
       exchange_netflow_btc: r.netflowBtc !== null ? Number(r.netflowBtc.toFixed(1)) : null,

@@ -99,14 +99,54 @@ export interface HybridOnchainResponse {
   metrics: HybridOnchainMetric[];
   history: Array<{
     date: string;
+    price_usd?: number | null;
+    realized_price_usd?: number | null;
     mvrv_zscore: number;
     nupl: number;
+    puell_multiple?: number | null;
     realized_cap_b: number;
     active_addresses: number | null;
     exchange_netflow_btc?: number | null;
     off_exchange_supply_pct?: number | null;
     sopr?: number | null;
   }>;
+}
+
+export interface InstitutionalOnchainFlowsResponse {
+  asset: 'BTC/USD';
+  spotPriceUsd: number;
+  fetchedAtUtc: string;
+  coinbasePremium: {
+    source: 'coinbase_vs_binance_vision' | 'coinbase_vs_okx' | 'unavailable';
+    benchmarkVenue: string;
+    currentPct: number | null;
+    currentSpreadUsd: number | null;
+    avg24hPct: number | null;
+    avg7dPct: number | null;
+    positiveHours24h: number;
+    totalHours24h: number;
+    regime: 'US_INSTITUTIONAL_BID' | 'NEUTRAL' | 'US_SPOT_DISCOUNT';
+    hourly168: Array<{
+      tsIso: string;
+      coinbaseUsd: number;
+      globalUsd: number;
+      spreadUsd: number;
+      premiumPct: number;
+    }>;
+  };
+  stablecoinSsr: {
+    source: 'defillama_live' | 'unavailable';
+    observedDateUtc: string;
+    totalSupplyBillionsUsd: number;
+    btcMarketCapBillionsUsd: number;
+    ssr: number | null;
+    change7dPct: number;
+    change30dPct: number;
+    change90dPct: number;
+    regime: 'EXPANSION' | 'NEUTRAL' | 'CONTRACTION';
+    dryPowderVerdict: 'HIGH_DRY_POWDER' | 'BALANCED' | 'STRETCHED';
+    history180d: Array<{ date: string; billionsUsd: number }>;
+  };
 }
 
 export interface D1TelemetrySnapshotRow {
@@ -327,6 +367,17 @@ export async function fetchHybridOnchain(
 ): Promise<HybridOnchainResponse | null> {
   return fetchJsonTimed<HybridOnchainResponse>(
     `${EDGE_WORKER_BASE}/api/v1/onchain/hybrid?mode=${mode}`,
+    undefined,
+    10000,
+    forceRefresh
+  );
+}
+
+export async function fetchInstitutionalOnchainFlows(
+  forceRefresh = false
+): Promise<InstitutionalOnchainFlowsResponse | null> {
+  return fetchJsonTimed<InstitutionalOnchainFlowsResponse>(
+    `${EDGE_WORKER_BASE}/api/v1/onchain/flows`,
     undefined,
     10000,
     forceRefresh
