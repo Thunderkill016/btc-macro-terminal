@@ -34,7 +34,8 @@ describe('Phase 2: 8-Route Institutional Sidebar Router Path Mapping', () => {
   it('normalizes trailing slashes, queries, hashes, aliases, and unknown paths safely', () => {
     expect(normalizePathname('/cycles/')).toBe('/cycles');
     expect(normalizePathname('/chart?tf=1w#top')).toBe('/chart');
-    expect(getTabForPath('/models/')).toBe('models');
+    expect(getTabForPath('/onchain/')).toBe('models');
+    expect(getTabForPath('/models/')).toBe('quant');
     expect(getTabForPath('/candles')).toBe('candles');
     expect(getTabForPath('/research')).toBe('research');
     expect(getTabForPath('/nonexistent-route')).toBe('valuation');

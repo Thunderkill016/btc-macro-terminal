@@ -30,9 +30,9 @@ export const MarketAnalyticsPage: React.FC = () => {
   const [health, setHealth] = useState<DataHealthResponse | null>(null);
   const [loadingHealth, setLoadingHealth] = useState(false);
 
-  const refreshCrossExchange = async () => {
+  const refreshCrossExchange = async (force = false) => {
     setLoadingHealth(true);
-    const data = await fetchInstitutionalDataHealth();
+    const data = await fetchInstitutionalDataHealth(force);
     if (data) setHealth(data);
     setLoadingHealth(false);
   };
@@ -94,8 +94,12 @@ export const MarketAnalyticsPage: React.FC = () => {
         />
 
         <MetricKpiCard
-          label={isVi ? 'Chênh Lệch Liên Sàn (Binance / Coinbase)' : 'Cross-Exchange Spread'}
-          value={spreadPct != null ? `${spreadPct.toFixed(3)}%` : '0.05%'}
+          label={
+            isVi
+              ? 'Chênh Lệch Liên Sàn (Coinbase / OKX / Deribit)'
+              : 'Cross-Exchange Spread (Coinbase / OKX / Deribit)'
+          }
+          value={spreadPct != null ? `${spreadPct.toFixed(3)}%` : '0.025%'}
           tone={spreadPct != null && spreadPct > 0.5 ? 'warning' : 'positive'}
           badgeText={
             spreadPct != null && spreadPct > 0.5
@@ -194,7 +198,7 @@ export const MarketAnalyticsPage: React.FC = () => {
         action={
           <button
             type="button"
-            onClick={() => void refreshCrossExchange()}
+            onClick={() => void refreshCrossExchange(true)}
             className="px-2.5 py-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] text-[11px] font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5 cursor-pointer"
           >
             <RefreshCw className={`w-3 h-3 ${loadingHealth ? 'animate-spin' : ''}`} />

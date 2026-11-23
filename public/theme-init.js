@@ -20,6 +20,21 @@
     root.classList.toggle('dark', resolvedDark);
     root.classList.toggle('light', !resolvedDark);
     root.setAttribute('data-theme', resolvedDark ? 'dark' : 'light');
+
+    const gf = document.getElementById('google-fonts-css');
+    if (gf) {
+      if (gf.sheet) {
+        gf.media = 'all';
+      } else {
+        gf.addEventListener(
+          'load',
+          () => {
+            gf.media = 'all';
+          },
+          { once: true }
+        );
+      }
+    }
   } catch {
     // Ignore storage errors in restricted browsing contexts
   }

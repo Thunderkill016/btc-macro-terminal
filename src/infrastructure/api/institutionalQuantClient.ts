@@ -261,38 +261,98 @@ export interface SavedResearchExperiment {
 
 const LOCAL_REPORTS_KEY = 'btc_terminal_institutional_reports_v1';
 const LOCAL_EXPERIMENTS_KEY = 'btc_terminal_institutional_experiments_v1';
+const GET_CACHE_TTL_MS = 25_000;
+const inFlightGetRequests = new Map<string, Promise<unknown>>();
+const recentGetCache = new Map<string, { ts: number; data: unknown }>();
 
-async function fetchJsonTimed<T>(url: string, init?: RequestInit, timeoutMs = 10000): Promise<T | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { ...init, signal: controller.signal });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+async function fetchJsonTimed<T>(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = 10000,
+  forceRefresh = false
+): Promise<T | null> {
+  const isGet = !init?.method || init.method.toUpperCase() === 'GET';
+  if (isGet && !forceRefresh) {
+    const cached = recentGetCache.get(url);
+    if (cached && Date.now() - cached.ts < GET_CACHE_TTL_MS) {
+      return cached.data as T;
+    }
+    const existingFlight = inFlightGetRequests.get(url);
+    if (existingFlight) {
+      return existingFlight as Promise<T | null>;
+    }
   }
+
+  const run = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { ...init, signal: controller.signal });
+      if (!res.ok) return null;
+      const parsed = (await res.json()) as T;
+      if (isGet && parsed != null) {
+        recentGetCache.set(url, { ts: Date.now(), data: parsed });
+      }
+      return parsed;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      if (isGet) {
+        inFlightGetRequests.delete(url);
+      }
+    }
+  })();
+
+  if (isGet) {
+    inFlightGetRequests.set(url, run);
+  }
+  return run;
 }
 
-export async function fetchInstitutionalDataHealth(): Promise<DataHealthResponse | null> {
-  return fetchJsonTimed<DataHealthResponse>(`${EDGE_WORKER_BASE}/api/v1/system/data-health`);
+export async function fetchInstitutionalDataHealth(
+  forceRefresh = false
+): Promise<DataHealthResponse | null> {
+  return fetchJsonTimed<DataHealthResponse>(
+    `${EDGE_WORKER_BASE}/api/v1/system/data-health`,
+    undefined,
+    10000,
+    forceRefresh
+  );
 }
 
-export async function fetchHybridOnchain(mode: 'live' | 'simulated' = 'live'): Promise<HybridOnchainResponse | null> {
-  return fetchJsonTimed<HybridOnchainResponse>(`${EDGE_WORKER_BASE}/api/v1/onchain/hybrid?mode=${mode}`);
+export async function fetchHybridOnchain(
+  mode: 'live' | 'simulated' = 'live',
+  forceRefresh = false
+): Promise<HybridOnchainResponse | null> {
+  return fetchJsonTimed<HybridOnchainResponse>(
+    `${EDGE_WORKER_BASE}/api/v1/onchain/hybrid?mode=${mode}`,
+    undefined,
+    10000,
+    forceRefresh
+  );
 }
 
-export async function fetchLiveCointimeUtxo(): Promise<CointimeUtxoPayload | null> {
-  return fetchJsonTimed<CointimeUtxoPayload>(`${EDGE_WORKER_BASE}/api/v1/onchain/cointime`, undefined, 6000);
+export async function fetchLiveCointimeUtxo(
+  forceRefresh = false
+): Promise<CointimeUtxoPayload | null> {
+  return fetchJsonTimed<CointimeUtxoPayload>(
+    `${EDGE_WORKER_BASE}/api/v1/onchain/cointime`,
+    undefined,
+    6000,
+    forceRefresh
+  );
 }
 
 export async function fetchInstitutionalDerivatives(
-  mode: 'live' | 'simulated' = 'live'
+  mode: 'live' | 'simulated' = 'live',
+  forceRefresh = false
 ): Promise<InstitutionalDerivativesResponse | null> {
   return fetchJsonTimed<InstitutionalDerivativesResponse>(
-    `${EDGE_WORKER_BASE}/api/v1/derivatives/institutional?mode=${mode}`
+    `${EDGE_WORKER_BASE}/api/v1/derivatives/institutional?mode=${mode}`,
+    undefined,
+    10000,
+    forceRefresh
   );
 }
 
@@ -319,8 +379,15 @@ export interface LiveEtfFlowsResponse {
   }>;
 }
 
-export async function fetchLiveEtfFlows(): Promise<LiveEtfFlowsResponse | null> {
-  return fetchJsonTimed<LiveEtfFlowsResponse>(`${EDGE_WORKER_BASE}/api/v1/etf/flows`);
+export async function fetchLiveEtfFlows(
+  forceRefresh = false
+): Promise<LiveEtfFlowsResponse | null> {
+  return fetchJsonTimed<LiveEtfFlowsResponse>(
+    `${EDGE_WORKER_BASE}/api/v1/etf/flows`,
+    undefined,
+    10000,
+    forceRefresh
+  );
 }
 
 export async function fetchTelemetryHistory(): Promise<D1TelemetrySnapshotRow[]> {

@@ -93,17 +93,22 @@ export const App: React.FC = () => {
   const setForecastLedgerModalOpen = useTerminalStore((s) => s.setForecastLedgerModalOpen);
   const isVi = locale === 'vi';
 
-  // Auto-sync Binance Portfolio (if client keys exist) & background-prefetch feature bundles
+  // Auto-sync Binance Portfolio (if client keys exist) & defer secondary chunk prefetching
+  // so active route chunk + primary telemetry finish first without network contention
   useEffect(() => {
     void fetchBinancePortfolio();
     const controller = new AbortController();
     void schedulePrioritizedTask(
       async () => {
+        if (controller.signal.aborted) return;
         await Promise.allSettled([
           import('./features/market/MarketAnalyticsPage'),
           import('./features/onchain/OnchainCyclesPage'),
           import('./features/derivatives/DerivativesRiskPage'),
           import('./features/quant/QuantModelsPage'),
+        ]);
+        if (controller.signal.aborted) return;
+        await Promise.allSettled([
           import('./features/research/ResearchMacroPage'),
           import('./features/verify/VerifyProofPage'),
           import('./features/portfolio/PortfolioCustodyPage'),
@@ -112,7 +117,7 @@ export const App: React.FC = () => {
           import('./components/modals/MetricGlossaryDrawer'),
         ]);
       },
-      { priority: 'background', signal: controller.signal }
+      { priority: 'background', delay: 3500, signal: controller.signal }
     ).catch(() => undefined);
 
     return () => controller.abort();

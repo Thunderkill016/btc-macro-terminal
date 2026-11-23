@@ -23,6 +23,22 @@ export function classifyNewsSentiment(rawText: string): 'BULLISH' | 'BEARISH' | 
   return sentimentScore >= 1 ? 'BULLISH' : sentimentScore <= -1 ? 'BEARISH' : 'NEUTRAL';
 }
 
+export function isSafeRssArticleUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'cointelegraph.com' ||
+      host.endsWith('.cointelegraph.com') ||
+      host === 'bitcoinmagazine.com' ||
+      host.endsWith('.bitcoinmagazine.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -89,10 +105,10 @@ export async function handleNewsFeedRequest(
                 ?.replace(/<[^>]*>/g, '')
                 .trim() || '';
 
-            link = link.replace(/<!\[CDATA\[(.*?)\]\]>/g, '$1');
+            link = link.replace(/<!\[CDATA\[(.*?)\]\]>/g, '$1').trim();
             title = title.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
 
-            if (title && link) {
+            if (title && link && isSafeRssArticleUrl(link)) {
               const fullText = (title + ' ' + desc).toLowerCase();
 
               // Categorize into 4 Institutional Pillars

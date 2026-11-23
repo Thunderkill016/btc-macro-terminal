@@ -790,7 +790,22 @@ export async function handleAiChatRequest(
     });
   }
 
-  const messages = Array.isArray(body?.messages) ? body.messages : [];
+  const rawMessages = Array.isArray(body?.messages) ? body.messages : [];
+  const messages: AiChatMessageParam[] = rawMessages
+    .filter(
+      (m): m is AiChatMessageParam =>
+        Boolean(m) && (m.role === 'user' || m.role === 'assistant' || m.role === 'tool')
+    )
+    .slice(-16)
+    .map((m) => ({
+      ...m,
+      content:
+        typeof m.content === 'string'
+          ? m.content.slice(0, 4000)
+          : m.content === null
+            ? null
+            : '',
+    }));
   if (messages.length === 0) {
     return new Response(JSON.stringify({ error: 'messages array is required' }), {
       status: 400,
@@ -829,7 +844,7 @@ export async function handleAiChatRequest(
         : undefined;
 
   if (effectiveByok?.apiKey) {
-    const byokResult = await runByokInference({ ...body, byok: effectiveByok }, systemPrompt);
+    const byokResult = await runByokInference({ ...body, messages, byok: effectiveByok }, systemPrompt);
     if (byokResult.ok) {
       if (body.stream) {
         const encoder = new TextEncoder();

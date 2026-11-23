@@ -39,15 +39,16 @@ export const OnchainCyclesPage: React.FC = () => {
   const [onchainData, setOnchainData] = useState<HybridOnchainResponse | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const loadOnchain = async (mode: 'live' | 'simulated') => {
+  const loadOnchain = async (mode: 'live' | 'simulated', force = false) => {
     setLoading(true);
-    const res = await fetchHybridOnchain(mode);
+    const res = await fetchHybridOnchain(mode, force);
     if (res) setOnchainData(res);
     setLoading(false);
   };
 
   useEffect(() => {
-    void loadOnchain(dataMode);
+    if (onchainData && onchainData.mode === dataMode) return;
+    void loadOnchain(dataMode, false);
   }, [dataMode]);
 
   const unified = useMemo(
@@ -116,20 +117,20 @@ export const OnchainCyclesPage: React.FC = () => {
       badge:
         unified.livePrice < unified.sthCostBasis
           ? isVi
-            ? `MVRV−1: +${Math.round((unified.mvrv - 1) * 100)}% · NUPL: +${nuplPct}%`
-            : `MVRV−1: +${Math.round((unified.mvrv - 1) * 100)}% · NUPL: +${nuplPct}%`
+            ? `MVRV−1: +${Math.round((unified.mvrv - 1) * 100)}% · NUPL Tức Thời: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
+            : `MVRV−1: +${Math.round((unified.mvrv - 1) * 100)}% · Live Spot NUPL: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
           : unified.mvrv < 1.5
           ? isVi
-            ? 'An toàn / Vùng gom'
-            : 'Safe / Buy Zone'
+            ? `Vùng gom · NUPL (Spot): ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
+            : `Buy Zone · Live Spot NUPL: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
           : isVi
-          ? 'Nóng (Cẩn thận đỉnh)'
-          : 'Overheated',
+          ? `Nóng · NUPL (Spot): ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
+          : `Overheated · Live Spot NUPL: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`,
       plain:
         unified.mvrv < 1.5
           ? isVi
-            ? `Mạng lưới lãi nhẹ (+${Math.round((unified.mvrv - 1) * 100)}% so với Realized Price, NUPL +${nuplPct}%), trong khi nhóm mua ngắn hạn STH 155D (~$${Math.round(unified.sthCostBasis).toLocaleString()}) đang lỗ ${Math.abs(unified.sthDiscountPct).toFixed(1)}%.`
-            : `Aggregate profit is modest (NUPL +${nuplPct}%), while 155D Short-Term Holders (~$${Math.round(unified.sthCostBasis).toLocaleString()}) sit ${Math.abs(unified.sthDiscountPct).toFixed(1)}% underwater.`
+            ? `Mạng lưới lãi nhẹ (+${Math.round((unified.mvrv - 1) * 100)}% so với Realized Price, NUPL Tức Thời theo giá Spot ${nuplPct >= 0 ? '+' : ''}${nuplPct}%), trong khi nhóm mua ngắn hạn STH 155D (~$${Math.round(unified.sthCostBasis).toLocaleString()}) đang lỗ ${Math.abs(unified.sthDiscountPct).toFixed(1)}%.`
+            : `Aggregate profit is modest (Live Spot-Implied NUPL ${nuplPct >= 0 ? '+' : ''}${nuplPct}%), while 155D Short-Term Holders (~$${Math.round(unified.sthCostBasis).toLocaleString()}) sit ${Math.abs(unified.sthDiscountPct).toFixed(1)}% underwater.`
           : isVi
           ? 'Đa số nhà đầu tư đã có lời đáng kể — nên theo dõi dần các mốc chốt lời từng phần.'
           : 'Average holders sit on substantial profits; monitor partial scale-out zones.',
@@ -578,7 +579,7 @@ export const OnchainCyclesPage: React.FC = () => {
             </div>
             <button
               type="button"
-              onClick={() => void loadOnchain(dataMode)}
+              onClick={() => void loadOnchain(dataMode, true)}
               aria-label="Refresh On-Chain"
               className="p-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
             >
@@ -626,7 +627,9 @@ export const OnchainCyclesPage: React.FC = () => {
                 ? `${m.value! >= 0 ? '+' : ''}${Math.round(m.value!).toLocaleString('en-US')} BTC/d`
                 : m.unit === '%'
                 ? `${m.value!.toFixed(2)}%`
-                : m.key === 'nupl' || m.key === 'sopr'
+                : m.key === 'nupl'
+                ? `${m.value! >= 0 ? '+' : ''}${(m.value! * 100).toFixed(2)}% (${m.value!.toFixed(4)} EOD)`
+                : m.key === 'sopr'
                 ? m.value!.toFixed(4)
                 : `${m.value!.toFixed(2)} ${m.unit}`.trim();
 

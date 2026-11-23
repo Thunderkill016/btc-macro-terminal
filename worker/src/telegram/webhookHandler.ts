@@ -5,7 +5,7 @@
  */
 
 import { runTelegramQuantAiQuestion } from '../aiQuantAgent';
-import { constantTimeEqual, escapeTelegramHtml } from '../core/security';
+import { checkEdgeRateLimit, constantTimeEqual, escapeTelegramHtml } from '../core/security';
 import type { DcaFrequency, Env, ExperienceMode, Locale } from '../core/types';
 import { loadEdgeTelegramState, type EdgeTelegramState } from './edgeStateReader';
 import {
@@ -58,6 +58,32 @@ import {
   updateUserBudget,
   type AlertChannelKey,
 } from './userRepo';
+
+async function runTelegramAiWithRateLimit(
+  env: Env,
+  chatId: string,
+  question: string,
+  lang: Locale,
+  state: EdgeTelegramState,
+  mode: ExperienceMode
+): Promise<{ limited: boolean; text: string; model?: string }> {
+  const rl = await checkEdgeRateLimit(env.DB, env, `tg_ai:${chatId}`, 15, 10 * 60_000);
+  if (!rl.allowed) {
+    const text =
+      lang === 'vi'
+        ? `⏳ Bạn đã hỏi Atoryn AI quá 15 lần trong 10 phút. Vui lòng thử lại sau ~${rl.retryAfterSec} giây.`
+        : `⏳ AI rate limit reached (15 requests / 10 min). Please retry in ~${rl.retryAfterSec}s.`;
+    return { limited: true, text };
+  }
+  const aiRes = await runTelegramQuantAiQuestion(
+    env.AI,
+    question,
+    lang,
+    buildTelegramAiTelemetry(state),
+    mode
+  );
+  return { limited: false, text: aiRes.text, model: aiRes.model };
+}
 
 function buildTelegramAiTelemetry(state: EdgeTelegramState) {
   const { live, snap, v3Decision, etfData } = state;
@@ -303,13 +329,14 @@ async function renderCallbackTarget(
       lang === 'vi'
         ? 'Tóm tắt nhanh tình hình Bitcoin hôm nay, vùng giá an toàn và bước hành động chia vốn nên làm?'
         : 'Summarize today’s BTC market state, key safety floors, and practical next split-buy action.';
-    const aiRes = await runTelegramQuantAiQuestion(
-      env.AI,
-      q,
-      lang,
-      buildTelegramAiTelemetry(state),
-      mode
-    );
+    const aiRes = await runTelegramAiWithRateLimit(env, chatId, q, lang, state, mode);
+    if (aiRes.limited) {
+      return {
+        text: escapeTelegramHtml(aiRes.text),
+        markup: getHomeKeyboard(lang, mode),
+        editInPlace: false,
+      };
+    }
     const html =
       markdownToTelegramHtml(aiRes.text) +
       `\n\n💬 <i>${
@@ -333,6 +360,9 @@ async function renderCallbackTarget(
 }
 
 export async function handleTelegramWebhook(request: Request, env: Env): Promise<Response> {
+  if (env.ENVIRONMENT === 'production' && !env.TELEGRAM_WEBHOOK_SECRET) {
+    return new Response('Webhook secret not configured', { status: 401 });
+  }
   if (env.TELEGRAM_WEBHOOK_SECRET) {
     const secretHeader = request.headers.get('x-telegram-bot-api-secret-token') || '';
     if (!constantTimeEqual(secretHeader, env.TELEGRAM_WEBHOOK_SECRET)) {
@@ -687,18 +717,14 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
         }
         await sendChatAction(token, chatId, 'typing');
         const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
-        const aiRes = await runTelegramQuantAiQuestion(
-          env.AI,
-          argsRaw,
-          lang,
-          buildTelegramAiTelemetry(state),
-          mode
-        );
+        const aiRes = await runTelegramAiWithRateLimit(env, chatId, argsRaw, lang, state, mode);
         await sendTelegramMessage(
           token,
           chatId,
-          markdownToTelegramHtml(aiRes.text) +
-            `\n\n<i>🤖 ${escapeTelegramHtml(aiRes.model)} · /start</i>`,
+          aiRes.limited
+            ? escapeTelegramHtml(aiRes.text)
+            : markdownToTelegramHtml(aiRes.text) +
+                `\n\n<i>🤖 ${escapeTelegramHtml(aiRes.model)} · /start</i>`,
           getHomeKeyboard(lang, mode)
         );
         return new Response('ok', { status: 200 });
@@ -708,18 +734,14 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
     // Natural-language AI Q&A
     await sendChatAction(token, chatId, 'typing');
     const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
-    const aiRes = await runTelegramQuantAiQuestion(
-      env.AI,
-      rawText,
-      lang,
-      buildTelegramAiTelemetry(state),
-      mode
-    );
+    const aiRes = await runTelegramAiWithRateLimit(env, chatId, rawText, lang, state, mode);
     await sendTelegramMessage(
       token,
       chatId,
-      markdownToTelegramHtml(aiRes.text) +
-        `\n\n<i>🤖 ${escapeTelegramHtml(aiRes.model)} · ${isVi ? 'Gõ /start để về bảng điều khiển' : 'Type /start for Home'}</i>`,
+      aiRes.limited
+        ? escapeTelegramHtml(aiRes.text)
+        : markdownToTelegramHtml(aiRes.text) +
+            `\n\n<i>🤖 ${escapeTelegramHtml(aiRes.model)} · ${isVi ? 'Gõ /start để về bảng điều khiển' : 'Type /start for Home'}</i>`,
       getHomeKeyboard(lang, mode)
     );
     return new Response('ok', { status: 200 });

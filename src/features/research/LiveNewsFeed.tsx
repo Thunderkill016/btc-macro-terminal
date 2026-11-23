@@ -10,6 +10,20 @@ type NewsCategoryFilter =
   | 'ONCHAIN_MINING'
   | 'BITCOIN_MARKET';
 
+function sanitizeNewsHref(raw?: string): string {
+  if (!raw) return 'https://cointelegraph.com/tags/bitcoin';
+  try {
+    const trimmed = raw.trim();
+    if (!trimmed.toLowerCase().startsWith('https://')) {
+      return 'https://cointelegraph.com/tags/bitcoin';
+    }
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' ? parsed.toString() : 'https://cointelegraph.com/tags/bitcoin';
+  } catch {
+    return 'https://cointelegraph.com/tags/bitcoin';
+  }
+}
+
 function decodeHtmlEntities(raw: string): string {
   if (!raw) return '';
   return raw
@@ -170,7 +184,7 @@ export const LiveNewsFeed: React.FC = () => {
             return (
               <a
                 key={item.id || idx}
-                href={item.link}
+                href={sanitizeNewsHref(item.link)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="block p-4 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] border border-[var(--border-card)] hover:border-purple-500/35 transition-colors group"

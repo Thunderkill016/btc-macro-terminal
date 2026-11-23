@@ -60,10 +60,13 @@ export function buildQuantPillarInspection(params: {
     etfFlow7dMillions,
   } = params;
 
-  const ahr999 = master.axes.ahr999.rawValue;
-  const legacyAhr999 = master.legacyAhr999 ?? 0.34;
   const gma200d = master.axes.ahr999.dca200d;
   const expValuation = master.axes.ahr999.expValuation;
+  const ahr999 =
+    currentPrice > 0 && gma200d > 0 && expValuation > 0
+      ? Number(((currentPrice / gma200d) * (currentPrice / expValuation)).toFixed(2))
+      : master.axes.ahr999.rawValue;
+  const legacyAhr999 = master.legacyAhr999 ?? 0.34;
   const ma200w = master.axes.ma200w.sma200w;
   const sma200d = master.axes.mayer.sma200d;
   const daysSinceCyclePeak = master.daysSinceCyclePeak ?? 409;
@@ -190,7 +193,7 @@ export function buildQuantPillarInspection(params: {
         etfFlow7dMillions !== undefined
           ? `ETF 7D ${etfFlow7dMillions >= 0 ? '+' : '-'}$${Math.abs(Math.round(etfFlow7dMillions))}M`
           : `ETF ${(ETF_AGGREGATE_SUMMARY.totalBtcHeld / 1_000_000).toFixed(2)}M BTC`
-      } • Spot ${latestFlowDeltaMillions >= 0 ? '+' : ''}${latestFlowDeltaMillions}M`,
+      } • Spot CVD 24h ${latestFlowDeltaMillions >= 0 ? '+' : '-'}$${Math.abs(latestFlowDeltaMillions).toFixed(1)}M`,
       triggerPrice: `$${Math.round(gma200d).toLocaleString('en-US')}`,
       triggerNote: 'F&G (65%) + M2 YoY (35%)',
       formulaHint: '0.65 × (100 - F&G) + 35 × I(Global M2 YoY > 0)',

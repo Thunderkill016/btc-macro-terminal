@@ -57,6 +57,7 @@ import workerDefault, {
   getMonotonic200WMA as workerGetMonotonic200WMA,
   Env,
 } from './index';
+import { isSafeRssArticleUrl } from './services/newsFeed';
 
 const workerSrc = [workerRouterSrc, marketSnapshotSrc, userRepoSrc, cronPipelinesSrc].join('\n');
 
@@ -1553,5 +1554,106 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     expect(executedSql[2].args[0]).toBe(nowMs - 30 * 86400_000);
     expect(executedSql[3].sql).toContain('DELETE FROM edge_json_cache');
     expect(executedSql[3].args[0]).toBe(nowMs - 7 * 86400_000);
+  });
+
+  it('enforces v5.1.2 security guards: UID-locked alerts IDOR block, proxy query sanitization, prod secret fail-closed & safe RSS URLs', async () => {
+    expect(isSafeRssArticleUrl('https://cointelegraph.com/news/btc-etf')).toBe(true);
+    expect(isSafeRssArticleUrl('https://bitcoinmagazine.com/markets/btc')).toBe(true);
+    expect(isSafeRssArticleUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeRssArticleUrl('http://evil.example/phish')).toBe(false);
+
+    const mockDb = {
+      prepare(sql: string) {
+        return {
+          bind() {
+            return {
+              async first() {
+                if (sql.includes('FROM alert_subscribers')) {
+                  return {
+                    telegram_chat_id: '999001',
+                    min_confluence_score: 75,
+                    max_mempool_fee: 10,
+                    exchange_uid: 'UID_LOCKED_123',
+                    alert_limit_tier: 1,
+                    alert_bear_trap: 1,
+                    alert_daily_briefing: 0,
+                    alert_fee_sniper: 0,
+                    alert_cycle_exit: 0,
+                    last_fee_above_threshold: 1,
+                    created_at: Date.now(),
+                  };
+                }
+                return null;
+              },
+              async run() {
+                return { success: true, meta: { changes: 1 } };
+              },
+              async all() {
+                return { results: [] };
+              },
+            };
+          },
+          async run() {
+            return { success: true, meta: { changes: 1 } };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    const prodEnv = { DB: mockDb, ENVIRONMENT: 'production' } as Env;
+    const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as unknown as ExecutionContext;
+
+    // 1. Rejects mismatched/missing exchangeUid when subscriber already has UID lock (IDOR protection)
+    const idorRes = await workerDefault.fetch(
+      new Request('https://test/api/alerts/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chatId: '999001', minConfluenceScore: 50, exchangeUid: 'WRONG_UID' }),
+      }),
+      prodEnv,
+      ctx
+    );
+    expect(idorRes.status).toBe(403);
+
+    // 2. Rejects plaintext apiSecret in production Zero-Knowledge mode
+    const plainSecretRes = await workerDefault.fetch(
+      new Request('https://test/api/binance/portfolio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey: 'testKey123456789012', apiSecret: 'plaintext_secret' }),
+      }),
+      prodEnv,
+      ctx
+    );
+    expect(plainSecretRes.status).toBe(403);
+
+    // 3. Rejects malformed API key / query / unsigned call on /api/binance/proxy
+    const badProxyRes = await workerDefault.fetch(
+      new Request('https://test/api/binance/proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: '/api/v3/account',
+          apiKey: 'ValidKey1234567890',
+          query: 'timestamp=12345&evil=http://attacker',
+          method: 'GET',
+        }),
+      }),
+      prodEnv,
+      ctx
+    );
+    expect(badProxyRes.status).toBe(400);
+
+    // 4. Telegram webhook fails closed in production when TELEGRAM_WEBHOOK_SECRET is absent
+    const webhookRes = await workerDefault.fetch(
+      new Request('https://test/api/telegram-webhook', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ update_id: 1 }),
+      }),
+      prodEnv,
+      ctx
+    );
+    expect(webhookRes.status).toBe(401);
   });
 });

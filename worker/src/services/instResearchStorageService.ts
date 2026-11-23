@@ -1,5 +1,13 @@
 import { fetchJsonTimed, type InstitutionalEnv } from './instSharedHelpers';
 
+function sanitizePlainText(raw: unknown, maxLen: number): string {
+  return String(raw ?? '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
 export async function handleReportsEndpoint(
   request: Request,
   env: InstitutionalEnv,
@@ -33,10 +41,10 @@ export async function handleReportsEndpoint(
   if (request.method === 'POST') {
     try {
       const body = (await request.json()) as any;
-      const title = String(body?.title || '').trim();
-      const summary = String(body?.summary || '').trim();
-      const category = String(body?.category || 'QUANT_RESEARCH').trim().slice(0, 48);
-      const author = String(body?.author || 'Quant Research Desk').trim().slice(0, 64);
+      const title = sanitizePlainText(body?.title, 160);
+      const summary = sanitizePlainText(body?.summary, 2000);
+      const category = sanitizePlainText(body?.category || 'QUANT_RESEARCH', 48) || 'QUANT_RESEARCH';
+      const author = sanitizePlainText(body?.author || 'Quant Research Desk', 64) || 'Quant Research Desk';
       const payload = body?.payload && typeof body.payload === 'object' ? body.payload : {};
 
       if (!title || title.length < 3) {
@@ -60,16 +68,24 @@ export async function handleReportsEndpoint(
         `INSERT INTO research_reports (id, title, category, author, summary, payload_json, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
-        .bind(id, title.slice(0, 160), category, author, summary.slice(0, 2000), payloadJson, createdAt)
+        .bind(id, title, category, author, summary, payloadJson, createdAt)
         .run();
+
+      try {
+        await env.DB.prepare(
+          'DELETE FROM research_reports WHERE id NOT IN (SELECT id FROM research_reports ORDER BY created_at DESC LIMIT ?)'
+        )
+          .bind(100)
+          .run();
+      } catch {}
 
       return new Response(
         JSON.stringify({
           id,
-          title: title.slice(0, 160),
+          title,
           category,
           author,
-          summary: summary.slice(0, 2000),
+          summary,
           payload,
           created_at: createdAt,
           storage: 'cloudflare_d1',
@@ -123,9 +139,9 @@ export async function handleExperimentsEndpoint(
   if (request.method === 'POST') {
     try {
       const body = (await request.json()) as any;
-      const title = String(body?.title || '').trim();
-      const experimentType = String(body?.experiment_type || '').trim();
-      const asset = String(body?.asset || 'BTC/USDT').trim().slice(0, 24);
+      const title = sanitizePlainText(body?.title, 160);
+      const experimentType = sanitizePlainText(body?.experiment_type, 64);
+      const asset = sanitizePlainText(body?.asset || 'BTC/USDT', 24) || 'BTC/USDT';
       const parameters = body?.parameters && typeof body.parameters === 'object' ? body.parameters : {};
       const summary = body?.summary && typeof body.summary === 'object' ? body.summary : {};
 
@@ -151,22 +167,22 @@ export async function handleExperimentsEndpoint(
         `INSERT INTO research_experiments (id, title, experiment_type, asset, parameters_json, summary_json, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
-        .bind(
-          id,
-          title.slice(0, 160),
-          experimentType.slice(0, 64),
-          asset,
-          parametersJson,
-          summaryJson,
-          createdAt
-        )
+        .bind(id, title, experimentType, asset, parametersJson, summaryJson, createdAt)
         .run();
+
+      try {
+        await env.DB.prepare(
+          'DELETE FROM research_experiments WHERE id NOT IN (SELECT id FROM research_experiments ORDER BY created_at DESC LIMIT ?)'
+        )
+          .bind(100)
+          .run();
+      } catch {}
 
       return new Response(
         JSON.stringify({
           id,
-          title: title.slice(0, 160),
-          experiment_type: experimentType.slice(0, 64),
+          title,
+          experiment_type: experimentType,
           asset,
           parameters,
           summary,

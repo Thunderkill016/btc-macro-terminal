@@ -146,7 +146,7 @@ const PATH_TO_TAB: Record<string, ActiveTab> = {
   '/candles': 'candles',
   '/onchain': 'models',
   '/cycles': 'models',
-  '/models': 'models',
+  '/models': 'quant',
   '/derivatives': 'derivatives',
   '/risk': 'derivatives',
   '/quant': 'quant',

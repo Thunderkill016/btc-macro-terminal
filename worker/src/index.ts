@@ -93,6 +93,7 @@ import {
   sendTelegramMessage,
 } from './telegram/botService';
 import {
+  getAlertSubscription,
   scrubLegacyBinanceKeys,
   setUserDcaFrequency,
   setUserLang,
@@ -308,6 +309,17 @@ export default {
         }
 
         const isAdmin = isAuthorizedAdminRequest(request, url, env);
+        if (env.ENVIRONMENT === 'production' && !isAdmin && clientSecret) {
+          return new Response(
+            JSON.stringify({
+              connected: false,
+              authError:
+                'Direct apiSecret transmission is disabled in production Zero-Knowledge mode. Use client-side HMAC signing via /api/binance/proxy.',
+              isServerPersisted: false,
+            }),
+            { status: 403, headers: { ...corsHeaders, 'Cache-Control': 'no-store' } }
+          );
+        }
         const apiKey = clientKey || (isAdmin ? (env.BINANCE_API_KEY || '').trim() : '');
         const apiSecret = clientSecret || (isAdmin ? (env.BINANCE_API_SECRET || '').trim() : '');
         if (!apiKey || !apiSecret) {
@@ -356,13 +368,37 @@ export default {
         }
         const body = (await request.json()) as any;
         const targetPath = body?.path || '';
-        const query = body?.query || '';
-        const apiKey = body?.apiKey || '';
+        const query = typeof body?.query === 'string' ? body.query : '';
+        const apiKey = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
         const method = (body?.method || 'GET').toUpperCase();
 
         if (!BINANCE_READONLY_PROXY_WHITELIST.has(targetPath)) {
           return new Response(JSON.stringify({ error: 'Endpoint not permitted on read-only proxy' }), {
             status: 403,
+            headers: corsHeaders,
+          });
+        }
+
+        if (!/^[A-Za-z0-9]{16,128}$/.test(apiKey)) {
+          return new Response(JSON.stringify({ error: 'Invalid Binance API key format' }), {
+            status: 400,
+            headers: corsHeaders,
+          });
+        }
+
+        if (query.length > 1024 || (query !== '' && !/^[A-Za-z0-9_=&.%-]+$/.test(query))) {
+          return new Response(JSON.stringify({ error: 'Malformed query string' }), {
+            status: 400,
+            headers: corsHeaders,
+          });
+        }
+
+        if (
+          targetPath !== '/api/v3/time' &&
+          (!query.includes('timestamp=') || !/(^|&)signature=[a-f0-9]{64}(&|$)/i.test(query))
+        ) {
+          return new Response(JSON.stringify({ error: 'Missing signed timestamp or HMAC signature' }), {
+            status: 400,
             headers: corsHeaders,
           });
         }
@@ -418,7 +454,8 @@ export default {
         const parsedFee = Number(body?.maxMempoolFee);
         const minScore = Number.isFinite(parsedScore) ? Math.max(0, Math.min(100, parsedScore)) : 75;
         const maxFee = Number.isFinite(parsedFee) ? Math.max(1, Math.min(200, parsedFee)) : 10;
-        const exchangeUid = body?.exchangeUid ? String(body.exchangeUid).slice(0, 64) : null;
+        const rawExchangeUid = typeof body?.exchangeUid === 'string' ? body.exchangeUid.trim() : '';
+        const exchangeUid = /^[A-Za-z0-9_-]{1,32}$/.test(rawExchangeUid) ? rawExchangeUid : null;
 
         if (!chatId || !isValidTelegramSubscriberChatId(chatId)) {
           return new Response(
@@ -428,6 +465,36 @@ export default {
             }),
             {
               status: 400,
+              headers: corsHeaders,
+            }
+          );
+        }
+
+        const chatRl = await checkEdgeRateLimit(env.DB, env, `alerts_chat:${chatId}`, 3, 5 * 60_000);
+        if (!chatRl.allowed) {
+          return new Response(
+            JSON.stringify({
+              error: 'Too many sync requests for this Telegram Chat ID. Please wait a few minutes.',
+            }),
+            {
+              status: 429,
+              headers: { ...corsHeaders, 'Retry-After': String(chatRl.retryAfterSec) },
+            }
+          );
+        }
+
+        const existingSub = await getAlertSubscription(env, chatId);
+        if (
+          existingSub.exchange_uid &&
+          (!exchangeUid || existingSub.exchange_uid !== exchangeUid)
+        ) {
+          return new Response(
+            JSON.stringify({
+              error:
+                'This Telegram Chat ID is protected by an existing Exchange UID lock. Update settings directly inside @AtorynBot via /caidat.',
+            }),
+            {
+              status: 403,
               headers: corsHeaders,
             }
           );
