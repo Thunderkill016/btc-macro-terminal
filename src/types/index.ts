@@ -716,6 +716,10 @@ export interface LiveFredMacroSnapshot {
   us3mYieldPct?: number | null;
   yieldCurve10y2yBps?: number | null;
   yieldCurve10y3mBps?: number | null;
+  us10yRealYieldPct?: number | null;
+  us5yRealYieldPct?: number | null;
+  us10yBreakevenPct?: number | null;
+  us10yRealYieldDate?: string | null;
   dxyBroadIndex: number;
   dxy30dChangePct: number;
   dxyDate: string;
@@ -834,9 +838,23 @@ export interface WalkForwardCalibrationResult {
   }[];
 }
 
+export interface LpplsBubbleIndicatorResult {
+  posBubbleConfidencePct: number;
+  negBubbleConfidencePct: number;
+  regime: 'POSITIVE_BUBBLE_WARNING' | 'NEGATIVE_BUBBLE_CAPITULATION' | 'NEUTRAL_NO_SINGULARITY';
+  medianCriticalDaysAhead: number | null;
+  bestFitR2: number;
+  qualifiedPosWindows: number;
+  qualifiedNegWindows: number;
+  totalWindows: number;
+  summaryVi: string;
+  summaryEn: string;
+}
+
 export interface ModernForecastSuiteResult {
   calibration: WalkForwardCalibrationResult;
   monteCarlo: MonteCarloStudentTResult;
   markovRegime: MarkovRegimeAnalysis;
+  lppls?: LpplsBubbleIndicatorResult;
   computedAt: number;
 }

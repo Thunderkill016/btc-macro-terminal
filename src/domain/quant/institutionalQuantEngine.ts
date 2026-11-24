@@ -30,6 +30,11 @@ export interface InstitutionalMarketInput {
   horizonDays: number;
   baseDcaMultiplier?: number;
   capitulationGateOpen?: boolean;
+  ivTermSlope7d30dPct?: number | null;
+  butterfly25dPct?: number | null;
+  vixIndex?: number | null;
+  us10yRealYieldPct?: number | null;
+  hyCreditSpreadPct?: number | null;
 }
 
 export interface MarkovRegimeResult {
@@ -73,6 +78,8 @@ export interface OrnsteinUhlenbeckConeResult {
   upsideP90Pct: number;
   downsideP10Pct: number;
   asymmetryRatio: number;
+  bmaRegimeVarianceSharePct?: number;
+  modelMethod?: 'BMA_4REGIME_OU_FAT_TAIL';
 }
 
 export interface OrnsteinUhlenbeckConePoint {
@@ -225,6 +232,26 @@ export function buildDefaultInstitutionalInput(
     horizonDays: Math.max(1, Math.round(Number(partial.horizonDays) || 90)),
     baseDcaMultiplier: partial.baseDcaMultiplier,
     capitulationGateOpen: partial.capitulationGateOpen,
+    ivTermSlope7d30dPct:
+      partial.ivTermSlope7d30dPct != null && Number.isFinite(partial.ivTermSlope7d30dPct)
+        ? partial.ivTermSlope7d30dPct
+        : null,
+    butterfly25dPct:
+      partial.butterfly25dPct != null && Number.isFinite(partial.butterfly25dPct)
+        ? partial.butterfly25dPct
+        : null,
+    vixIndex:
+      partial.vixIndex != null && Number.isFinite(partial.vixIndex)
+        ? partial.vixIndex
+        : null,
+    us10yRealYieldPct:
+      partial.us10yRealYieldPct != null && Number.isFinite(partial.us10yRealYieldPct)
+        ? partial.us10yRealYieldPct
+        : null,
+    hyCreditSpreadPct:
+      partial.hyCreditSpreadPct != null && Number.isFinite(partial.hyCreditSpreadPct)
+        ? partial.hyCreditSpreadPct
+        : null,
   };
 }
 
@@ -265,14 +292,17 @@ export function detectMarkovRegime(
     (input.fundingRateAprPct > 25 ? 0.65 : 0);
 
   // Reflect ongoing structural downside / breakdown risk honestly when price is below STH cost basis
-  // and institutional ETF outflows persist (prevents 98%+ overconfident Accumulation posteriors).
+  // and genuine options/macro stress signals fire (fixes Almeida et al. arXiv:2410.15195 calm-VRP penalty).
   const zDistBear =
     (sthBreak && input.mvrv > 1.0 && input.mvrv < 2.0 ? 1.65 : 0.0) +
     (sthBreak && plRatio < 0.85 ? 0.75 : 0.0) +
     (input.deribitSkew25d < -1.5 ? 0.55 : -0.2) +
     (input.etfNetFlow7dUsdM < -600 ? 1.45 : input.etfNetFlow7dUsdM < -150 ? 0.95 : 0.0) +
     (input.m2MomentumYoYPct < 0 ? 0.85 : input.m2MomentumYoYPct < 2.0 ? 0.35 : -0.25) +
-    (vrpRatio > 1.08 && input.mvrv > 1.15 ? 0.4 : 0);
+    (input.ivTermSlope7d30dPct != null && input.ivTermSlope7d30dPct >= 2.0 ? 0.55 : 0) +
+    (input.vixIndex != null && input.vixIndex >= 25 ? 0.45 : 0) +
+    (input.hyCreditSpreadPct != null && input.hyCreditSpreadPct >= 4.5 ? 0.40 : 0) +
+    (input.us10yRealYieldPct != null && input.us10yRealYieldPct >= 2.5 ? 0.25 : 0);
 
   const logits: Record<MarketRegime, number> = {
     ACCUMULATION_CAPITULATION: zAccum,
@@ -359,12 +389,29 @@ function evaluateOuQuantilesAtDay(
   input: InstitutionalMarketInput,
   regimeResult: MarkovRegimeResult,
   dayOffset: number
-): { p10: number; p25: number; p50: number; p75: number; p90: number; equilibriumPrice: number; kappa: number; effectiveVol: number } {
+): {
+  p10: number;
+  p25: number;
+  p50: number;
+  p75: number;
+  p90: number;
+  equilibriumPrice: number;
+  kappa: number;
+  effectiveVol: number;
+  bmaRegimeVarianceSharePct: number;
+} {
   const spot = Math.max(1000, input.spotPrice);
   const equilibriumPrice = computeEquilibriumAnchor(input);
-  const meta = REGIME_META[regimeResult.regime];
-  const kappa = meta.kappa;
   const effectiveVol = computeEffectiveAnnualVol(input);
+
+  const regimeKeys = Object.keys(REGIME_META) as MarketRegime[];
+  const probSum =
+    regimeKeys.reduce((s, k) => s + Math.max(0, regimeResult.probabilities[k] || 0), 0) || 100;
+  let bmaKappa = 0;
+  for (const k of regimeKeys) {
+    const w = Math.max(0, regimeResult.probabilities[k] || 0) / probSum;
+    bmaKappa += w * REGIME_META[k].kappa;
+  }
 
   if (dayOffset <= 0) {
     const rounded = Math.round(spot);
@@ -375,38 +422,61 @@ function evaluateOuQuantilesAtDay(
       p75: rounded,
       p90: rounded,
       equilibriumPrice: Math.round(equilibriumPrice),
-      kappa,
+      kappa: bmaKappa,
       effectiveVol,
+      bmaRegimeVarianceSharePct: 0,
     };
   }
 
   const T = dayOffset / 365;
   const x0 = Math.log(spot);
   const theta = Math.log(equilibriumPrice);
-  const decay = Math.exp(-kappa * T);
-
-  // Bounded skew & macro impulse tilt integrated through the exact OU decay factor (1 - e^{-kappa T})/kappa
   const skewTilt = clamp(input.deribitSkew25d / 100, -0.04, 0.04);
-  const meanLog =
-    theta +
-    (x0 - theta) * decay +
-    ((meta.driftTilt + skewTilt * 0.5) / Math.max(0.25, kappa)) * (1 - decay);
 
-  const variance =
-    ((effectiveVol * effectiveVol) / (2 * kappa)) *
-    (1 - Math.exp(-2 * kappa * T));
-  const stdLog = Math.sqrt(Math.max(0, variance));
+  // Exact 4-Regime Bayesian Model Averaging (Law of Total Expectation + Law of Total Variance)
+  const componentMus: number[] = [];
+  const componentVars: number[] = [];
+  const componentWeights: number[] = [];
+  let meanLog = 0;
 
-  // Mild bounded tail asymmetry from Deribit 25D Risk Reversal
+  for (const k of regimeKeys) {
+    const w = Math.max(0, regimeResult.probabilities[k] || 0) / probSum;
+    const metaK = REGIME_META[k];
+    const decayK = Math.exp(-metaK.kappa * T);
+    const muK =
+      theta +
+      (x0 - theta) * decayK +
+      ((metaK.driftTilt + skewTilt * 0.5) / Math.max(0.25, metaK.kappa)) * (1 - decayK);
+    const varK =
+      ((effectiveVol * effectiveVol) / (2 * metaK.kappa)) * (1 - Math.exp(-2 * metaK.kappa * T));
+    componentWeights.push(w);
+    componentMus.push(muK);
+    componentVars.push(varK);
+    meanLog += w * muK;
+  }
+
+  let withinVar = 0;
+  let betweenVar = 0;
+  for (let i = 0; i < regimeKeys.length; i++) {
+    withinVar += componentWeights[i] * componentVars[i];
+    const diff = componentMus[i] - meanLog;
+    betweenVar += componentWeights[i] * diff * diff;
+  }
+  const totalVar = withinVar + betweenVar;
+  const stdLog = Math.sqrt(Math.max(0, totalVar));
+  const bmaRegimeVarianceSharePct = totalVar > 1e-12 ? round2((betweenVar / totalVar) * 100) : 0;
+
+  // Bounded tail asymmetry from Deribit 25D Risk Reversal + Fat-Tail 25D Butterfly wing expansion
   const skewFactor = clamp(input.deribitSkew25d / 25, -0.22, 0.22);
   const leftScale = 1 - skewFactor * 0.5;
   const rightScale = 1 + skewFactor * 0.5;
+  const wingMult = 1 + clamp((input.butterfly25dPct ?? 0) / 30, 0, 0.14);
 
-  const p10 = Math.round(Math.exp(meanLog - 1.28155 * leftScale * stdLog));
+  const p10 = Math.round(Math.exp(meanLog - 1.28155 * wingMult * leftScale * stdLog));
   const p25 = Math.round(Math.exp(meanLog - 0.67449 * leftScale * stdLog));
   const p50 = Math.round(Math.exp(meanLog));
   const p75 = Math.round(Math.exp(meanLog + 0.67449 * rightScale * stdLog));
-  const p90 = Math.round(Math.exp(meanLog + 1.28155 * rightScale * stdLog));
+  const p90 = Math.round(Math.exp(meanLog + 1.28155 * wingMult * rightScale * stdLog));
 
   return {
     p10: Math.min(p10, p25 - 1),
@@ -415,8 +485,9 @@ function evaluateOuQuantilesAtDay(
     p75: Math.max(p75, p50 + 1),
     p90: Math.max(p90, p75 + 1),
     equilibriumPrice: Math.round(equilibriumPrice),
-    kappa,
+    kappa: bmaKappa,
     effectiveVol,
+    bmaRegimeVarianceSharePct,
   };
 }
 
@@ -454,6 +525,8 @@ export function generateOrnsteinUhlenbeckCone(
     upsideP90Pct,
     downsideP10Pct,
     asymmetryRatio: round2(upsideAbs / downsideAbs),
+    bmaRegimeVarianceSharePct: q.bmaRegimeVarianceSharePct,
+    modelMethod: 'BMA_4REGIME_OU_FAT_TAIL',
   };
 }
 
@@ -533,8 +606,14 @@ export function calculateInstitutionalCommandDesk(
   const effectiveVol = Math.max(0.25, cone90d.effectiveVolPct / 100);
   const volScale = clamp(targetAnnualVol / effectiveVol, 0.6, 1.35);
 
-  // Half-Kelly risk control * volatility targeting
-  const fractionalKelly = clamp(rawFullKelly * 0.5 * volScale, 0, 0.65);
+  // Half-Kelly risk control * volatility targeting * Bayesian macro/credit stress damp
+  const macroStressPenalty =
+    (input.vixIndex != null && input.vixIndex >= 25 ? 0.08 : 0) +
+    (input.hyCreditSpreadPct != null && input.hyCreditSpreadPct >= 4.5 ? 0.06 : 0) +
+    (input.ivTermSlope7d30dPct != null && input.ivTermSlope7d30dPct >= 3.0 ? 0.06 : 0) +
+    (input.us10yRealYieldPct != null && input.us10yRealYieldPct >= 2.75 ? 0.04 : 0);
+  const stressDamp = clamp(1 - macroStressPenalty, 0.80, 1.0);
+  const fractionalKelly = clamp(rawFullKelly * 0.5 * volScale * stressDamp, 0, 0.65);
 
   // Map fractional Kelly allocation onto institutional DCA multiplier scale [0x .. 2.5x]
   let kellyMultiplier = round2(clamp(0.4 + fractionalKelly * 3.8, 0, 2.5));

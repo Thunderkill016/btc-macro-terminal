@@ -341,6 +341,7 @@ export function evaluateExogenousTailRiskWalkForward(
     (b) =>
       b.dvolPct != null ||
       b.vixLevel != null ||
+      b.hyOasPct != null ||
       b.stablecoinRoc30dPct != null ||
       b.fedNetLiqRoc != null ||
       b.mvrvRatio != null ||
@@ -457,8 +458,44 @@ export function evaluateExogenousTailRiskWalkForward(
         ? clip(-bar.etfAbsorb7d / 2.5, -3, 3)
         : 0;
 
+    // 7. ICE BofA US High-Yield OAS Credit Spread level & 30D widening delta (systemic credit stress)
+    const exHyOas =
+      bar.hyOasPct != null && Number.isFinite(bar.hyOasPct)
+        ? clip((bar.hyOasPct - 3.85) / 1.25, -2.5, 3.0)
+        : 0;
+    const prevHy30 = valid[Math.max(0, t - 30)].hyOasPct;
+    const exHyDelta30 =
+      bar.hyOasPct != null &&
+      Number.isFinite(bar.hyOasPct) &&
+      prevHy30 != null &&
+      Number.isFinite(prevHy30)
+        ? clip((bar.hyOasPct - prevHy30) / 0.75, -2.5, 3.0)
+        : 0;
+
+    // 8. 200D TSMOM Trend-Break (Liu & Tsyvinski) & Deribit DVOL 14D Panic Momentum
+    let sum200 = 0;
+    let cnt200 = 0;
+    for (let k = Math.max(0, t - 199); k <= t; k++) {
+      sum200 += closes[k];
+      cnt200++;
+    }
+    const sma200 = cnt200 > 0 ? sum200 / cnt200 : spot;
+    const trendBreak200 =
+      featureMode === 'CROSS_ASSET_EXOGENOUS_PIT'
+        ? clip((sma200 - spot) / Math.max(100, sma200) / 0.18, -2.0, 2.5)
+        : 0;
+
+    const prevDvol14 = valid[Math.max(0, t - 14)].dvolPct;
+    const dvolMom14 =
+      bar.dvolPct != null &&
+      Number.isFinite(bar.dvolPct) &&
+      prevDvol14 != null &&
+      Number.isFinite(prevDvol14)
+        ? clip((bar.dvolPct - prevDvol14) / 12, -2.5, 3.0)
+        : 0;
+
     return {
-      vec: [valFeat, ret30, volRatio, exVrp, exVix, exStableLiq, exFed, exFlow],
+      vec: [valFeat, ret30, volRatio, exVrp, exVix, exStableLiq, exFed, exFlow, exHyOas, exHyDelta30, trendBreak200, dvolMom14],
       sigma30,
     };
   };
@@ -482,7 +519,7 @@ export function evaluateExogenousTailRiskWalkForward(
   // Conformal PID Control with Anti-Windup (Angelopoulos et al., 2024) over Gibbs-Candes Online ACI
   let aciAlphaT = alphaTarget;
 
-  let activeModel: { weights: number[]; bias: number } = { weights: new Array(8).fill(0), bias: -2.0 };
+  let activeModel: { weights: number[]; bias: number } = { weights: new Array(12).fill(0), bias: -2.0 };
   let selectedLambda = 15.0;
   let selectedShrinkage = 0.35;
   let lastRefitCount = 0;
@@ -571,8 +608,9 @@ export function evaluateExogenousTailRiskWalkForward(
 
       // Campbell-Thompson (2008) directional sign priors on cross-asset stress covariates:
       // idx 3 (VRP) left unconstrained per Almeida et al. (arXiv:2410.15195 — high BVRP occurs in low-vol regimes);
-      // enforce non-negative stress priors on idx 4 (VIX fear), idx 5 (Stablecoin contraction), idx 6 (Fed NetLiq drain).
-      const directionalStressIndices = [4, 5, 6] as const;
+      // enforce non-negative stress priors on idx 4 (VIX), idx 5 (Stablecoin), idx 6 (Fed NetLiq),
+      // idx 8/9 (HY OAS level/delta), idx 10 (200D trend-break), and idx 11 (DVOL 14D spike).
+      const directionalStressIndices = [4, 5, 6, 8, 9, 10, 11] as const;
 
       for (const lam of lambdas) {
         const cand = fitWeightedL2Logistic(trainX, trainY, trainW, lam, 32, directionalStressIndices);

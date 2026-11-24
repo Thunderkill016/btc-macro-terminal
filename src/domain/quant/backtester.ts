@@ -307,6 +307,7 @@ export function runBacktest(
       dailyIdx: dIdx,
       confluence,
       rawMult: decision.valuationMultiplier,
+      frame,
       decision,
     };
   });
@@ -356,9 +357,15 @@ export function runBacktest(
   let prevGoldPrice = startGoldPrice;
 
   monthCalculations.forEach((item, idx) => {
-    const { candle, dailyIdx, confluence, rawMult, decision } = item;
+    const { candle, dailyIdx, confluence, rawMult, frame } = item;
     const m = idx + 1;
     const isLastMonth = idx === monthCalculations.length - 1;
+    const decision = enableV3LimitPacing
+      ? computeSharedAllocation(
+          { ...frame, dryPowderReserveUsd: dryPowderReserve + baseBudgetPerPeriod },
+          baseBudgetPerPeriod
+        )
+      : item.decision;
     headwindSum += decision.headwindIndex;
 
     // 2A. Process strictly causal daily fills & 14-day expirations for open limit orders
@@ -399,9 +406,12 @@ export function runBacktest(
     cumFixedBtc += fixedBtcBought;
 
     // Smart DCA (Shared Allocation Kernel v3.0): deposit period budget into cash pool,
-    // deploy up to decision.totalBudgetUsd across Market Spot + 2 Limit Tranches
+    // deploy up to causal decision.effectiveDeploymentUsd (with Dry-Powder Recycle when V3_B active)
     dryPowderReserve += baseBudgetPerPeriod;
-    const desiredDeploy = Math.min(dryPowderReserve, decision.totalBudgetUsd);
+    const targetDeploy = enableV3LimitPacing
+      ? (decision.effectiveDeploymentUsd ?? decision.totalBudgetUsd)
+      : decision.totalBudgetUsd;
+    const desiredDeploy = Math.min(dryPowderReserve, targetDeploy);
     dryPowderReserve -= desiredDeploy;
 
     let smartSpendImmediate = 0;

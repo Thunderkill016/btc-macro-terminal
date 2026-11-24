@@ -3,6 +3,7 @@ import { Cpu, Sliders, Activity, BarChart2, RotateCcw } from 'lucide-react';
 import { useTerminalStore } from '../../../store/useTerminalStore';
 import { HISTORICAL_DAILY_CANDLES } from '../../../data/historicalMultiCycleCandles';
 import {
+  computeBmaModelRegistryConsensus,
   computeConfigurableCompositeScore,
   evaluateQuantModelRegistry,
 } from '../../../domain/quant/institutionalResearchEngine';
@@ -85,6 +86,7 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
 
   const primaryClassifier = models[0] ?? null;
   const hmmModel = models.find((m) => m.key === 'hmm_3state') ?? null;
+  const bmaConsensus = useMemo(() => computeBmaModelRegistryConsensus(models), [models]);
 
   const pillarLabels: Record<
     'trend' | 'momentum' | 'onchain' | 'derivatives' | 'volatility',
@@ -121,6 +123,36 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
             {modelsComputing ? 'Web Worker Computing...' : `${models.length} Active Families · Worker`}
           </span>
         </div>
+
+        {bmaConsensus.bmaProbUpPct !== null && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)]/70 px-3.5 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-3 font-mono">
+              <span className="font-bold text-[var(--text-primary)]">
+                {isVi ? 'Đồng Thuận BMA (Trọng Số Brier):' : 'Bayesian Model Averaging (BMA):'}
+              </span>
+              <span>
+                BMA P(Up): <strong className="text-[#2563EB]">{bmaConsensus.bmaProbUpPct.toFixed(1)}%</strong>
+              </span>
+              <span>
+                Disagreement σ: <strong>{bmaConsensus.modelDisagreementSdPct.toFixed(1)}%</strong>
+              </span>
+              <span>
+                N_eff: <strong>{bmaConsensus.effectiveModelCount.toFixed(2)}</strong>
+              </span>
+            </div>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                bmaConsensus.consensusBias === 'BULLISH'
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : bmaConsensus.consensusBias === 'BEARISH'
+                  ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                  : 'bg-slate-500/15 text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              {bmaConsensus.consensusBias}
+            </span>
+          </div>
+        )}
 
         <div
           tabIndex={0}

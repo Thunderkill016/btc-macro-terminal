@@ -24,6 +24,7 @@ import {
 } from '../domain/quant/modernForecastModels';
 import { evaluateQuantModelRegistry } from '../domain/quant/research/quantModelFamilies';
 import { runStatisticalLabExperiment } from '../domain/quant/research/statisticalLabEngine';
+import { computeCausalLpplsIndicator } from '../domain/quant/lpplsBubbleEngine';
 import type { StatisticalExperimentConfig } from '../domain/quant/research/mathAndFeatures';
 
 export type QuantWorkerRequest =
@@ -198,10 +199,12 @@ export function executeQuantWorkerTaskSync(req: QuantWorkerRequest): any {
         vixIndex,
       });
       const markovRegime = computeMarkovRegimeAnalysis(candles, currentMvrvRatio);
+      const lppls = computeCausalLpplsIndicator(candles);
       return {
         calibration,
         monteCarlo,
         markovRegime,
+        lppls,
         computedAt: Date.now(),
       };
     }

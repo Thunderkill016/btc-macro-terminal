@@ -813,3 +813,72 @@ export function computeConfigurableCompositeScore(
   return { scoreZ: Number(qZ.toFixed(3)), score0To100, pillars };
 }
 
+export interface BmaModelConsensusResult {
+  bmaProbUpPct: number | null;
+  modelDisagreementSdPct: number;
+  effectiveModelCount: number;
+  consensusBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  weights: Record<string, number>;
+}
+
+/**
+ * Computes Bayesian Model Averaging (BMA) directional consensus across active registry models
+ * using exponential inverse OOS Brier evidence weights (favors lowest out-of-sample calibration error).
+ */
+export function computeBmaModelRegistryConsensus(
+  models: QuantModelRegistryEntry[]
+): BmaModelConsensusResult {
+  const candidates = models.filter(
+    (m) => m.probabilityUp !== null && Number.isFinite(m.probabilityUp)
+  );
+  if (candidates.length === 0) {
+    return {
+      bmaProbUpPct: null,
+      modelDisagreementSdPct: 0,
+      effectiveModelCount: 0,
+      consensusBias: 'NEUTRAL',
+      weights: {},
+    };
+  }
+
+  const rawScores = candidates.map((m) =>
+    m.brierScore !== null && Number.isFinite(m.brierScore)
+      ? Math.exp(-10 * Math.max(0.05, m.brierScore))
+      : Math.exp(-10 * 0.255) * 0.55
+  );
+  const totalScore = rawScores.reduce((a, b) => a + b, 0) || 1;
+
+  const weights: Record<string, number> = {};
+  let bmaProb = 0;
+  let weightSqSum = 0;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const w = rawScores[i] / totalScore;
+    const p = Math.max(0, Math.min(1, candidates[i].probabilityUp as number));
+    weights[candidates[i].key] = Number(w.toFixed(4));
+    bmaProb += w * p;
+    weightSqSum += w * w;
+  }
+
+  let varSum = 0;
+  for (let i = 0; i < candidates.length; i++) {
+    const w = rawScores[i] / totalScore;
+    const p = Math.max(0, Math.min(1, candidates[i].probabilityUp as number));
+    varSum += w * (p - bmaProb) * (p - bmaProb);
+  }
+
+  const bmaProbUpPct = Number((bmaProb * 100).toFixed(1));
+  const modelDisagreementSdPct = Number((Math.sqrt(Math.max(0, varSum)) * 100).toFixed(1));
+  const effectiveModelCount = Number((1 / Math.max(1e-6, weightSqSum)).toFixed(2));
+  const consensusBias: BmaModelConsensusResult['consensusBias'] =
+    bmaProbUpPct >= 54 ? 'BULLISH' : bmaProbUpPct <= 46 ? 'BEARISH' : 'NEUTRAL';
+
+  return {
+    bmaProbUpPct,
+    modelDisagreementSdPct,
+    effectiveModelCount,
+    consensusBias,
+    weights,
+  };
+}
+

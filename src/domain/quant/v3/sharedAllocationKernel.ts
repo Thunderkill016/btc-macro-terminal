@@ -35,6 +35,7 @@ export interface PointInTimeMarketFrame {
   oiChange3dPct?: number | null;
   funding8hPct?: number | null;
   mvrvPercentile4y?: number | null;
+  dryPowderReserveUsd?: number | null;
 }
 
 export interface AllocationOrderTranche {
@@ -51,6 +52,8 @@ export interface SharedAllocationDecision {
   isGateLocked: boolean;
   maxGateCap: number;
   totalBudgetUsd: number;
+  recycledReserveUsd?: number;
+  effectiveDeploymentUsd?: number;
   headwindIndex: number;
   activeHeadwindSignals: string[];
   tranches: [AllocationOrderTranche, AllocationOrderTranche, AllocationOrderTranche];
@@ -201,15 +204,37 @@ export function computeSharedAllocation(
   const headwindIndex = Number(rawHeadwind.toFixed(4));
 
   // ---------------------------------------------------------------------------
+  // 2B. Causal Dry-Powder Recycle Protocol (Chassang / Optimal Limit Restart)
+  // ---------------------------------------------------------------------------
+  let recycledReserveUsd = 0;
+  if (
+    frame.dryPowderReserveUsd != null &&
+    Number.isFinite(frame.dryPowderReserveUsd) &&
+    frame.dryPowderReserveUsd > budget * 1.5 &&
+    valuationMultiplier >= 1.0
+  ) {
+    const excessReserve = Math.max(0, frame.dryPowderReserveUsd - budget * 1.5);
+    if (valuationMultiplier >= 1.15) {
+      recycledReserveUsd = Number(Math.min(excessReserve * 0.40, budget * 1.0).toFixed(2));
+    } else if (headwindIndex < 0.50) {
+      recycledReserveUsd = Number(Math.min(excessReserve * 0.25, budget * 0.65).toFixed(2));
+    }
+    if (recycledReserveUsd > 0) {
+      activeHeadwindSignals.push(`DRY_POWDER_RECYCLE:+$${Math.round(recycledReserveUsd)}`);
+    }
+  }
+  const effectiveDeploymentUsd = Number((totalBudgetUsd + recycledReserveUsd).toFixed(2));
+
+  // ---------------------------------------------------------------------------
   // 3. Deterministic 3-Tier Order Split
   // ---------------------------------------------------------------------------
   const wMkt = Number(clip(0.70 - 0.45 * headwindIndex, 0.25, 0.70).toFixed(4));
   const wLiq = Number(clip(0.20 + 0.25 * headwindIndex, 0.20, 0.45).toFixed(4));
   const wFloor = Number(Math.max(0, 1 - wMkt - wLiq).toFixed(4));
 
-  const mktUsd = Number((totalBudgetUsd * wMkt).toFixed(2));
-  const liqUsd = Number((totalBudgetUsd * wLiq).toFixed(2));
-  const floorUsd = Number(Math.max(0, totalBudgetUsd - mktUsd - liqUsd).toFixed(2));
+  const mktUsd = Number((effectiveDeploymentUsd * wMkt).toFixed(2));
+  const liqUsd = Number((effectiveDeploymentUsd * wLiq).toFixed(2));
+  const floorUsd = Number(Math.max(0, effectiveDeploymentUsd - mktUsd - liqUsd).toFixed(2));
 
   // Tier 2: Capture exact Long Liquidation Magnet when 1.5%-6.0% below Spot;
   // otherwise place a genuine -4% tactical pullback bid (never clamp to 200W MA -35% in bull markets).
@@ -259,6 +284,8 @@ export function computeSharedAllocation(
     isGateLocked,
     maxGateCap,
     totalBudgetUsd,
+    recycledReserveUsd,
+    effectiveDeploymentUsd,
     headwindIndex,
     activeHeadwindSignals,
     tranches,

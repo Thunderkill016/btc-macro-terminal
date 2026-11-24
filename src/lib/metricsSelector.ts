@@ -12,6 +12,7 @@ import {
   DerivativesData,
   MacroData,
   LiveDeribitOptionsSnapshot,
+  LiveFredMacroSnapshot,
   ModernForecastSuiteResult,
 } from '../types';
 import { useTerminalStore } from '../store/useTerminalStore';
@@ -106,6 +107,7 @@ export interface MetricSelectorInputs {
   macro?: Partial<MacroData>;
   quantMaster?: MasterCycleScoreResult | null;
   deribitOptions?: LiveDeribitOptionsSnapshot | null;
+  fredMacro?: LiveFredMacroSnapshot | null;
   modernForecastSuite?: ModernForecastSuiteResult | null;
 }
 
@@ -123,6 +125,7 @@ export function selectUnifiedMetrics(inputs: MetricSelectorInputs): UnifiedTermi
     macro,
     quantMaster,
     deribitOptions,
+    fredMacro,
     modernForecastSuite,
   } = inputs;
 
@@ -298,9 +301,15 @@ export function selectUnifiedMetrics(inputs: MetricSelectorInputs): UnifiedTermi
     deribitSkew25d,
     oiZScore,
     fundingRateAprPct,
-    m2MomentumYoYPct: macro?.globalM2YoY ?? SHARED_INSTITUTIONAL_FALLBACKS.m2MomentumYoYPct,
+    m2MomentumYoYPct:
+      fredMacro?.usM2YoYPct ?? macro?.globalM2YoY ?? SHARED_INSTITUTIONAL_FALLBACKS.m2MomentumYoYPct,
     etfNetFlow7dUsdM: macro?.etfNetInflow7dUsd ?? SHARED_INSTITUTIONAL_FALLBACKS.etfNetFlow7dUsdM,
     horizonDays: 90,
+    ivTermSlope7d30dPct: deribitOptions?.ivTermSlope7d30dPct ?? null,
+    butterfly25dPct: deribitOptions?.butterfly25dPct ?? null,
+    vixIndex: fredMacro?.vixIndex ?? null,
+    us10yRealYieldPct: fredMacro?.us10yRealYieldPct ?? null,
+    hyCreditSpreadPct: fredMacro?.hyCreditSpreadPct ?? null,
   });
   const markovRegime = detectMarkovRegime(institutionalInput);
   const ouCone90d = generateOrnsteinUhlenbeckCone(institutionalInput);
@@ -366,6 +375,7 @@ export function useUnifiedMetrics(): UnifiedTerminalMetrics {
   const macro = useTerminalStore((s) => s.macro);
   const quantMaster = useTerminalStore((s) => s.quantMaster);
   const deribitOptions = useTerminalStore((s) => s.deribitOptions);
+  const fredMacro = useTerminalStore((s) => s.fredMacro);
   const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
 
   return useMemo(
@@ -380,6 +390,7 @@ export function useUnifiedMetrics(): UnifiedTerminalMetrics {
         macro,
         quantMaster,
         deribitOptions,
+        fredMacro,
         modernForecastSuite,
       }),
     [
@@ -392,6 +403,7 @@ export function useUnifiedMetrics(): UnifiedTerminalMetrics {
       macro,
       quantMaster,
       deribitOptions,
+      fredMacro,
       modernForecastSuite,
     ]
   );

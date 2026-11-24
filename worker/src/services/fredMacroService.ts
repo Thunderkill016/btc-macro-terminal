@@ -40,6 +40,10 @@ export interface LiveFredMacroSnapshot {
   us3mYieldPct?: number | null;
   yieldCurve10y2yBps?: number | null;
   yieldCurve10y3mBps?: number | null;
+  us10yRealYieldPct?: number | null;
+  us5yRealYieldPct?: number | null;
+  us10yBreakevenPct?: number | null;
+  us10yRealYieldDate?: string | null;
   dxyBroadIndex: number;
   dxy30dChangePct: number;
   dxyDate: string;
@@ -220,6 +224,58 @@ export function parseUsTreasuryYieldCurveCsv(csvText: string): {
   };
 }
 
+/**
+ * Parses Official U.S. Treasury Daily Real Yield Curve CSV (`home.treasury.gov`, TIPS yields)
+ * into chronological arrays for 5-Year and 10-Year inflation-indexed maturities.
+ */
+export function parseUsTreasuryRealYieldCsv(csvText: string): {
+  real5y: FredObservation[];
+  real10y: FredObservation[];
+} {
+  const empty = { real5y: [] as FredObservation[], real10y: [] as FredObservation[] };
+  if (!csvText) return empty;
+  const lines = csvText.trim().split(/\r?\n/);
+  if (lines.length < 2) return empty;
+
+  const headers = lines[0].split(',').map((c) => c.replace(/^"|"$/g, '').trim().toUpperCase());
+  const dateIdx = headers.indexOf('DATE');
+  const idx5y = headers.indexOf('5 YR');
+  const idx10y = headers.indexOf('10 YR');
+  if (dateIdx < 0 || (idx5y < 0 && idx10y < 0)) return empty;
+
+  const real5y: FredObservation[] = [];
+  const real10y: FredObservation[] = [];
+
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    const cols = line.split(',');
+    const rawDate = (cols[dateIdx] || '').replace(/^"|"$/g, '').trim();
+    const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(rawDate);
+    if (!m) continue;
+    const date = `${m[3]}-${m[1]}-${m[2]}`;
+
+    const readVal = (idx: number): number | null => {
+      if (idx < 0 || idx >= cols.length) return null;
+      const raw = (cols[idx] || '').replace(/^"|"$/g, '').trim();
+      if (!raw || raw === 'N/A') return null;
+      const v = Number(raw);
+      return Number.isFinite(v) && v > -5 && v < 15 ? v : null;
+    };
+
+    const v5y = readVal(idx5y);
+    const v10y = readVal(idx10y);
+    if (v5y !== null) real5y.push({ date, value: v5y });
+    if (v10y !== null) real10y.push({ date, value: v10y });
+  }
+
+  const byDateAsc = (a: FredObservation, b: FredObservation) => a.date.localeCompare(b.date);
+  return {
+    real5y: real5y.sort(byDateAsc),
+    real10y: real10y.sort(byDateAsc),
+  };
+}
+
 function findOnOrBefore(rows: FredObservation[], targetDate: string): number | null {
   for (let i = rows.length - 1; i >= 0; i--) {
     if (rows[i].date <= targetDate && Number.isFinite(rows[i].value)) {
@@ -236,6 +292,7 @@ export function classifyMacroStressRegime(params: {
   vixIndex: number | null;
   hyCreditSpreadPct: number | null;
   us10yYieldPct: number;
+  us10yRealYieldPct?: number | null;
   dxy30dChangePct: number;
   fedNetLiquidity4wRocPct: number | null;
   usM2YoYPct: number;
@@ -249,6 +306,9 @@ export function classifyMacroStressRegime(params: {
   if (
     (params.vixIndex != null && params.vixIndex >= 20.5) ||
     (params.us10yYieldPct >= 4.65 && (params.fedNetLiquidity4wRocPct ?? 0) < 0) ||
+    (params.us10yRealYieldPct != null &&
+      params.us10yRealYieldPct >= 2.65 &&
+      (params.fedNetLiquidity4wRocPct ?? 0) < 0) ||
     params.dxy30dChangePct >= 1.5
   ) {
     return 'TIGHTENING_WATCH';
@@ -279,6 +339,8 @@ export async function fetchLiveFredMacroSeries(
   let dgs10Rows: FredObservation[] = [];
   let dgs2Rows: FredObservation[] = [];
   let dgs3mRows: FredObservation[] = [];
+  let real5yRows: FredObservation[] = [];
+  let real10yRows: FredObservation[] = [];
   let dxyRows: FredObservation[] = [];
   let wtregenRows: FredObservation[] = [];
   let rrpRows: FredObservation[] = [];
@@ -327,17 +389,18 @@ export async function fetchLiveFredMacroSeries(
     }
   }
 
-  // Multi-Origin Primary Batch A (<= 3 sockets, max 1 to federalreserve.gov):
+  // Multi-Origin Primary Batch A (<= 4 sockets, max 1 to federalreserve.gov):
   // Host 1: Fed Board H.4.1 (Assets, TGA, RRP, Bank Reserves) when any component missing
   // Host 2: US Treasury Par Yield Curve CSV (3M, 2Y, 10Y)
   // Host 3: CBOE Official VIX CSV
+  // Host 4: US Treasury Real Yield Curve CSV (5Y & 10Y TIPS)
   try {
     const needH41 = walclRows.length === 0 || wtregenRows.length === 0 || h41ReservesRows.length === 0;
     const needTreasury = dgs2Rows.length === 0 || dgs10Rows.length === 0;
     const yr = new Date().getUTCFullYear();
     const ddpBase = 'https://www.federalreserve.gov/datadownload/Output.aspx';
 
-    const [h41Csv, treasuryCsv, cboeVixCsv] = await Promise.all([
+    const [h41Csv, treasuryCsv, cboeVixCsv, treasuryRealCsv] = await Promise.all([
       needH41
         ? fetchTextSafe(
             `${ddpBase}?rel=H41&series=ccfdc0c8cb86be87af324da79a6f8826&lastobs=32&from=&to=&filetype=csv&label=include&layout=seriescolumn`,
@@ -353,6 +416,10 @@ export async function fetchLiveFredMacroSeries(
       vixRows.length === 0
         ? fetchTextSafe('https://cdn-api.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv', 5000)
         : Promise.resolve(null),
+      fetchTextSafe(
+        `https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/${yr}/all?type=daily_treasury_real_yield_curve&field_tdr_date_value=${yr}&page&_format=csv`,
+        6000
+      ),
     ]);
 
     if (h41Csv) {
@@ -380,6 +447,12 @@ export async function fetchLiveFredMacroSeries(
       if (dgs3mRows.length === 0 && parsedCurve.dgs3m.length > 0) dgs3mRows = parsedCurve.dgs3m;
       if (dgs2Rows.length === 0 && parsedCurve.dgs2.length > 0) dgs2Rows = parsedCurve.dgs2;
       if (dgs10Rows.length === 0 && parsedCurve.dgs10.length > 0) dgs10Rows = parsedCurve.dgs10;
+    }
+
+    if (treasuryRealCsv) {
+      const parsedReal = parseUsTreasuryRealYieldCsv(treasuryRealCsv);
+      if (parsedReal.real5y.length > 0) real5yRows = parsedReal.real5y;
+      if (parsedReal.real10y.length > 0) real10yRows = parsedReal.real10y;
     }
 
     if (cboeVixCsv && vixRows.length === 0) {
@@ -481,7 +554,7 @@ export async function fetchLiveFredMacroSeries(
     }
   }
 
-  apiStatus = `${apiStatus}|rows:m2=${m2Rows.length},walcl=${walclRows.length},tga=${wtregenRows.length},rrp=${rrpRows.length},res=${h41ReservesRows.length},y2=${dgs2Rows.length},vix=${vixRows.length}`;
+  apiStatus = `${apiStatus}|rows:m2=${m2Rows.length},walcl=${walclRows.length},tga=${wtregenRows.length},rrp=${rrpRows.length},res=${h41ReservesRows.length},y2=${dgs2Rows.length},real10y=${real10yRows.length},vix=${vixRows.length}`;
 
   let usM2Billions = 23413.9;
   let usM2YoYPct = 6.2;
@@ -540,6 +613,20 @@ export async function fetchLiveFredMacroSeries(
   if (dgs3mRows.length > 0) {
     us3mYieldPct = Number(dgs3mRows[dgs3mRows.length - 1].value.toFixed(2));
     yieldCurve10y3mBps = Math.round((us10yYieldPct - us3mYieldPct) * 100);
+  }
+
+  let us10yRealYieldPct: number | null = null;
+  let us5yRealYieldPct: number | null = null;
+  let us10yBreakevenPct: number | null = null;
+  let us10yRealYieldDate: string | null = null;
+  if (real10yRows.length > 0) {
+    const latestReal10 = real10yRows[real10yRows.length - 1];
+    us10yRealYieldPct = Number(latestReal10.value.toFixed(2));
+    us10yRealYieldDate = latestReal10.date;
+    us10yBreakevenPct = Number((us10yYieldPct - us10yRealYieldPct).toFixed(2));
+  }
+  if (real5yRows.length > 0) {
+    us5yRealYieldPct = Number(real5yRows[real5yRows.length - 1].value.toFixed(2));
   }
 
   let dxyBroadIndex = 122.65;
@@ -673,6 +760,7 @@ export async function fetchLiveFredMacroSeries(
     vixIndex,
     hyCreditSpreadPct,
     us10yYieldPct,
+    us10yRealYieldPct,
     dxy30dChangePct,
     fedNetLiquidity4wRocPct,
     usM2YoYPct,
@@ -698,6 +786,10 @@ export async function fetchLiveFredMacroSeries(
     us3mYieldPct,
     yieldCurve10y2yBps,
     yieldCurve10y3mBps,
+    us10yRealYieldPct,
+    us5yRealYieldPct,
+    us10yBreakevenPct,
+    us10yRealYieldDate,
     dxyBroadIndex,
     dxy30dChangePct,
     dxyDate,

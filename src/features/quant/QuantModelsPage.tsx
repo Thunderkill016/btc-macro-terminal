@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Cpu, ShieldAlert, ShieldCheck, Sparkles, TrendingUp } from 'lucide-react';
+import { CheckCircle2, Cpu, Radar, ShieldAlert, ShieldCheck, Sparkles, TrendingUp } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { selectUnifiedMetrics } from '../../lib/metricsSelector';
 import { useLiveV3Allocation } from '../../lib/useLiveV3Allocation';
@@ -49,6 +49,7 @@ export const QuantModelsPage: React.FC = () => {
         macro,
         quantMaster,
         deribitOptions,
+        fredMacro,
         modernForecastSuite,
       }),
     [
@@ -61,6 +62,7 @@ export const QuantModelsPage: React.FC = () => {
       macro,
       quantMaster,
       deribitOptions,
+      fredMacro,
       modernForecastSuite,
     ]
   );
@@ -176,7 +178,8 @@ export const QuantModelsPage: React.FC = () => {
             technicalDetails={
               <div>
                 Reversion Speed κ: {cone.kappa.toFixed(2)}/yr · Half-life:{' '}
-                {Math.round((Math.log(2) / Math.max(0.05, cone.kappa)) * 365)}D
+                {Math.round((Math.log(2) / Math.max(0.05, cone.kappa)) * 365)}D · BMA 4-Regime OU (Var share{' '}
+                {(cone.bmaRegimeVarianceSharePct ?? 0).toFixed(1)}%)
               </div>
             }
           />
@@ -374,6 +377,14 @@ export const QuantModelsPage: React.FC = () => {
               {fredMacro
                 ? `US10Y ${fredMacro.us10yYieldPct.toFixed(2)}%${
                     fredMacro.us2yYieldPct != null ? ` · 2Y ${fredMacro.us2yYieldPct.toFixed(2)}%` : ''
+                  }${
+                    fredMacro.us10yRealYieldPct != null
+                      ? ` · TIPS ${fredMacro.us10yRealYieldPct.toFixed(2)}%`
+                      : ''
+                  }${
+                    fredMacro.us10yBreakevenPct != null
+                      ? ` (BEI ${fredMacro.us10yBreakevenPct.toFixed(2)}%)`
+                      : ''
                   }`
                 : 'US Treasury'}
             </div>
@@ -417,6 +428,93 @@ export const QuantModelsPage: React.FC = () => {
           </div>
         </div>
       </SectionCard>
+
+      {/* Block 2.3: Sornette LPPLS Causal Singularity Radar */}
+      {modernForecastSuite?.lppls && (() => {
+        const lppls = modernForecastSuite.lppls;
+        const badgeTone =
+          lppls.regime === 'POSITIVE_BUBBLE_WARNING'
+            ? 'negative'
+            : lppls.regime === 'NEGATIVE_BUBBLE_CAPITULATION'
+            ? 'positive'
+            : 'info';
+        const badgeLabel =
+          lppls.regime === 'POSITIVE_BUBBLE_WARNING'
+            ? isVi
+              ? 'Cảnh Báo Bong Bóng'
+              : 'Bubble Warning'
+            : lppls.regime === 'NEGATIVE_BUBBLE_CAPITULATION'
+            ? isVi
+              ? 'Cực Trị Bán Tháo Đáy'
+              : 'Capitulation Bottom'
+            : isVi
+            ? 'Trung Tính · Tự Nhiên'
+            : 'Neutral · Organic';
+        return (
+          <SectionCard
+            data-testid="lppls-singularity-radar-card"
+            title={
+              <span className="inline-flex items-center gap-2">
+                <Radar className="w-4 h-4 text-[#2563EB]" aria-hidden="true" />
+                <span>
+                  {isVi
+                    ? 'Radar Kỳ Dị Sornette LPPLS (Phát Hiện Bong Bóng & Hoảng Loạn Đáy)'
+                    : 'Sornette LPPLS Singularity Radar (Bubble & Capitulation Detection)'}
+                </span>
+              </span>
+            }
+            subtitle={isVi ? lppls.summaryVi : lppls.summaryEn}
+            action={<TrafficLightBadge tone={badgeTone}>{badgeLabel}</TrafficLightBadge>}
+          >
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5">
+                <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  {isVi ? 'Bong Bóng Tăng (Pos Bubble)' : 'Positive Bubble Conf.'}
+                </div>
+                <div className="text-xl font-extrabold font-mono text-[#DC5757] tabular-nums mt-1">
+                  {lppls.posBubbleConfidencePct.toFixed(1)}%
+                </div>
+                <div className="text-[10.5px] font-mono text-[var(--text-secondary)]">
+                  {lppls.qualifiedPosWindows}/{lppls.totalWindows} {isVi ? 'khung' : 'windows'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5">
+                <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  {isVi ? 'Đầu Hàng Đáy (Neg Bubble)' : 'Negative Capitulation Conf.'}
+                </div>
+                <div className="text-xl font-extrabold font-mono text-[#16865C] tabular-nums mt-1">
+                  {lppls.negBubbleConfidencePct.toFixed(1)}%
+                </div>
+                <div className="text-[10.5px] font-mono text-[var(--text-secondary)]">
+                  {lppls.qualifiedNegWindows}/{lppls.totalWindows} {isVi ? 'khung' : 'windows'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5">
+                <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  {isVi ? 'Cửa Sổ Tới Hạn Δt_c' : 'Median Horizon Δt_c'}
+                </div>
+                <div className="text-xl font-extrabold font-mono text-[var(--text-primary)] tabular-nums mt-1">
+                  {lppls.medianCriticalDaysAhead != null ? `${lppls.medianCriticalDaysAhead}D` : '—'}
+                </div>
+                <div className="text-[10.5px] text-[var(--text-secondary)]">
+                  {isVi ? 'Điểm tới hạn đảo pha' : 'Median critical horizon'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5">
+                <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  {isVi ? 'Độ Khớp Tốt Nhất (R²)' : 'Best Multi-Scale Fit R²'}
+                </div>
+                <div className="text-xl font-extrabold font-mono text-[#2563EB] tabular-nums mt-1">
+                  {lppls.bestFitR2.toFixed(3)}
+                </div>
+                <div className="text-[10.5px] text-[var(--text-secondary)]">
+                  Filimonov-Sornette OLS
+                </div>
+              </div>
+            </div>
+          </SectionCard>
+        );
+      })()}
 
       {/* Block 2.5: Dual-Track Probabilistic Calibration Audit (Live SHA-256 D1 + Causal 30D Walk-Forward) */}
       {ledgerAudit && (() => {

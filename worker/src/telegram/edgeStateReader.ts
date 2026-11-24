@@ -40,6 +40,8 @@ export interface CachedMacroPayload {
     fedBankReservesTrillions?: number | null;
     us2yYieldPct?: number | null;
     yieldCurve10y2yBps?: number | null;
+    us10yRealYieldPct?: number | null;
+    us10yBreakevenPct?: number | null;
     vixIndex?: number | null;
     macroStressRegime?: string;
     source?: string;
