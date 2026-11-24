@@ -707,9 +707,14 @@ export interface LiveFredMacroSnapshot {
   fedRrpBillions?: number | null;
   fedNetLiquidityTrillions?: number | null;
   fedNetLiquidity4wRocPct?: number | null;
-  fedNetLiquiditySource?: 'fred_live' | 'unavailable';
+  fedNetLiquiditySource?: 'fred_live' | 'fed_h41_live' | 'unavailable';
+  fedBankReservesTrillions?: number | null;
   us10yYieldPct: number;
   us10yDate: string;
+  us2yYieldPct?: number | null;
+  us3mYieldPct?: number | null;
+  yieldCurve10y2yBps?: number | null;
+  yieldCurve10y3mBps?: number | null;
   dxyBroadIndex: number;
   dxy30dChangePct: number;
   dxyDate: string;
@@ -717,9 +722,20 @@ export interface LiveFredMacroSnapshot {
   hyCreditSpreadPct?: number | null;
   hyCreditSpread30dDeltaBps?: number | null;
   hyCreditSpreadDate?: string | null;
-  /** v4.2: CBOE VIX Equity Volatility Index */
+  /** v4.2 / v5.4: CBOE VIX Equity Volatility Index */
   vixIndex?: number | null;
   vixDate?: string | null;
+  vix30dChangePct?: number | null;
+  macroStressRegime?: 'LIQUIDITY_TAILWIND' | 'NEUTRAL_BALANCED' | 'TIGHTENING_WATCH' | 'RISK_OFF_SHOCK';
+  vixHistory90D?: Array<{ date: string; value: number }>;
+  netLiquidityHistory52W?: Array<{
+    date: string;
+    netLiqTrillions: number;
+    walclTrillions: number;
+    tgaBillions: number;
+    rrpBillions: number;
+    bankReservesTrillions: number;
+  }>;
   m2History24M: { date: string; value: number }[];
   source: 'fred_live_api' | 'fed_board_live_ddp' | 'fred_live_csv' | 'fallback_model';
   fetchedAtUtc: string;

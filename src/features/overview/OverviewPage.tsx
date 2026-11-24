@@ -34,6 +34,7 @@ export const OverviewPage: React.FC = () => {
   const realFutures = useTerminalStore((s) => s.realFutures);
   const derivatives = useTerminalStore((s) => s.derivatives);
   const macro = useTerminalStore((s) => s.macro);
+  const fredMacro = useTerminalStore((s) => s.fredMacro);
   const quantMaster = useTerminalStore((s) => s.quantMaster);
   const mempool = useTerminalStore((s) => s.mempool);
   const setAddTransactionModalOpen = useTerminalStore((s) => s.setAddTransactionModalOpen);
@@ -168,12 +169,12 @@ export const OverviewPage: React.FC = () => {
     },
     {
       num: '05',
-      qVi: 'Kiểm chứng lịch sử có đáng tin không?',
-      qEn: 'Does historical backtesting confirm edge?',
-      aVi: isVi ? 'Xem Backtest & 10 Kiểm Định' : 'View Backtest & 10 Tests',
-      aEn: 'View Backtest & 10 Tests',
-      tone: 'neutral' as SignalTone,
-      targetTab: 'research' as const,
+      qVi: 'Kiểm chứng lịch sử & thành tích SHA-256?',
+      qEn: 'Is live SHA-256 Proof-of-Alpha verified?',
+      aVi: isVi ? 'Xem Proof-of-Alpha & D1' : 'View Live Proof-of-Alpha',
+      aEn: 'View Live Proof-of-Alpha',
+      tone: 'positive' as SignalTone,
+      targetTab: 'verify' as const,
     },
   ];
 
@@ -481,6 +482,90 @@ export const OverviewPage: React.FC = () => {
           </div>
         </SectionCard>
       </div>
+
+      {/* COMPACT LIVE MACRO PLUMBING & PROOF-OF-ALPHA STRIP (v5.4.0) */}
+      {fredMacro && (
+        <div
+          data-testid="overview-macro-strip"
+          className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-[var(--shadow-card)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+        >
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 font-mono">
+            <button
+              type="button"
+              onClick={() => navigateToTab('research')}
+              className="inline-flex items-center gap-1.5 text-left hover:text-[#2563EB] transition-colors cursor-pointer"
+            >
+              <span className="font-sans text-[11px] text-[var(--text-muted)]">Fed Net Liq:</span>
+              <strong className="text-[var(--text-primary)] tabular-nums">
+                {fredMacro.fedNetLiquidityTrillions != null
+                  ? `$${fredMacro.fedNetLiquidityTrillions.toFixed(2)}T`
+                  : `$${fredMacro.fedWalclTrillions.toFixed(2)}T`}
+              </strong>
+              {fredMacro.fedNetLiquidity4wRocPct != null && (
+                <span
+                  className={
+                    fredMacro.fedNetLiquidity4wRocPct >= 0
+                      ? 'text-[#16865C] dark:text-emerald-400'
+                      : 'text-[#DC5757] dark:text-rose-400'
+                  }
+                >
+                  ({fredMacro.fedNetLiquidity4wRocPct >= 0 ? '+' : ''}
+                  {fredMacro.fedNetLiquidity4wRocPct.toFixed(1)}% 4W)
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateToTab('research')}
+              className="inline-flex items-center gap-1.5 text-left hover:text-[#2563EB] transition-colors cursor-pointer"
+            >
+              <span className="font-sans text-[11px] text-[var(--text-muted)]">
+                {fredMacro.yieldCurve10y2yBps != null ? 'Yield Curve (10Y−2Y):' : 'US10Y:'}
+              </span>
+              <strong className="text-[var(--text-primary)] tabular-nums">
+                {fredMacro.yieldCurve10y2yBps != null
+                  ? `${fredMacro.yieldCurve10y2yBps >= 0 ? '+' : ''}${fredMacro.yieldCurve10y2yBps}bp`
+                  : `${fredMacro.us10yYieldPct.toFixed(2)}%`}
+              </strong>
+              {fredMacro.yieldCurve10y2yBps != null && (
+                <span className="text-[var(--text-muted)]">
+                  (10Y {fredMacro.us10yYieldPct.toFixed(2)}%)
+                </span>
+              )}
+            </button>
+
+            {fredMacro.vixIndex != null && (
+              <button
+                type="button"
+                onClick={() => navigateToTab('research')}
+                className="inline-flex items-center gap-1.5 text-left hover:text-[#2563EB] transition-colors cursor-pointer"
+              >
+                <span className="font-sans text-[11px] text-[var(--text-muted)]">CBOE VIX:</span>
+                <strong
+                  className={`tabular-nums ${
+                    fredMacro.vixIndex >= 25
+                      ? 'text-[#DC5757] dark:text-rose-400'
+                      : fredMacro.vixIndex >= 20
+                      ? 'text-[#D97706] dark:text-amber-400'
+                      : 'text-[#16865C] dark:text-emerald-400'
+                  }`}
+                >
+                  {fredMacro.vixIndex.toFixed(1)}
+                </strong>
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => navigateToTab('verify')}
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#16865C]/10 hover:bg-[#16865C]/15 border border-[#16865C]/25 text-[#16865C] dark:text-emerald-300 font-semibold text-[11px] transition-colors cursor-pointer shrink-0"
+          >
+            <span>{isVi ? 'Xem Bảng Thành Tích SHA-256 →' : 'View SHA-256 Track Record →'}</span>
+          </button>
+        </div>
+      )}
 
       {/* ROW 2: 4 PLAIN-LANGUAGE MARKET HEALTH KPI CARDS */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">

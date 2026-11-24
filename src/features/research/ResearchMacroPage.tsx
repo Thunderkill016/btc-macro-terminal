@@ -7,6 +7,7 @@ import { StatisticalResearchLab } from '../../components/research/institutional/
 import { PublicForecastLedgerSection } from '../../components/research/PublicForecastLedgerSection';
 import { GlobalM2LiquidityTracker } from '../../components/research/GlobalM2LiquidityTracker';
 import { UsSpotEtfFlowDashboard } from '../../components/research/UsSpotEtfFlowDashboard';
+import { FedNetLiquidityAndMacroRadar } from '../../components/research/FedNetLiquidityAndMacroRadar';
 import { LiveNewsFeed } from './LiveNewsFeed';
 import {
   PlainGuideBanner,
@@ -57,10 +58,10 @@ export const ResearchMacroPage: React.FC = () => {
     },
     {
       id: 'macro_news',
-      labelVi: '4. Thanh Khoản M2, Spot ETF & Tin Tức',
-      labelEn: '4. Global M2, Spot ETFs & News',
-      descVi: 'Theo dõi cung tiền M2 toàn cầu, dòng vốn 11 quỹ ETF Mỹ và tin tức vĩ mô chọn lọc.',
-      descEn: 'Track Global M2 liquidity, 11 US Spot Bitcoin ETFs, and curated macro news.',
+      labelVi: '4. Fed Net Liq, VIX, M2, ETF & Tin',
+      labelEn: '4. Fed Liquidity, VIX, M2, ETFs & News',
+      descVi: 'Theo dõi thanh khoản ròng Fed (WALCL−TGA−RRP), đường cong 10Y−2Y, CBOE VIX, M2 toàn cầu, 11 quỹ ETF Mỹ và tin tức chọn lọc.',
+      descEn: 'Track True Fed Net Liquidity, 10Y−2Y yield curve, CBOE VIX, Global M2 liquidity, 11 US Spot Bitcoin ETFs, and curated macro news.',
       icon: Globe,
     },
   ];
@@ -194,9 +195,10 @@ export const ResearchMacroPage: React.FC = () => {
       {/* TAB 3: PUBLIC FORECAST LEDGER & WALK-FORWARD AUDIT */}
       {activeSection === 'ledger' && <PublicForecastLedgerSection />}
 
-      {/* TAB 4: GLOBAL M2, US SPOT ETF FLOWS & CURATED NEWS */}
+      {/* TAB 4: FED NET LIQUIDITY, VIX, GLOBAL M2, US SPOT ETF FLOWS & CURATED NEWS */}
       {activeSection === 'macro_news' && (
         <div className="space-y-6">
+          <FedNetLiquidityAndMacroRadar />
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
             <GlobalM2LiquidityTracker />
             <UsSpotEtfFlowDashboard />

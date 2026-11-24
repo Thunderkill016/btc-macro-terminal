@@ -5,6 +5,21 @@ export interface FredObservation {
   value: number;
 }
 
+export type MacroStressRegime =
+  | 'LIQUIDITY_TAILWIND'
+  | 'NEUTRAL_BALANCED'
+  | 'TIGHTENING_WATCH'
+  | 'RISK_OFF_SHOCK';
+
+export interface NetLiquidityPoint {
+  date: string;
+  netLiqTrillions: number;
+  walclTrillions: number;
+  tgaBillions: number;
+  rrpBillions: number;
+  bankReservesTrillions: number;
+}
+
 export interface LiveFredMacroSnapshot {
   usM2Billions: number;
   usM2YoYPct: number;
@@ -17,9 +32,14 @@ export interface LiveFredMacroSnapshot {
   fedRrpBillions?: number | null;
   fedNetLiquidityTrillions?: number | null;
   fedNetLiquidity4wRocPct?: number | null;
-  fedNetLiquiditySource?: 'fred_live' | 'unavailable';
+  fedNetLiquiditySource?: 'fred_live' | 'fed_h41_live' | 'unavailable';
+  fedBankReservesTrillions?: number | null;
   us10yYieldPct: number;
   us10yDate: string;
+  us2yYieldPct?: number | null;
+  us3mYieldPct?: number | null;
+  yieldCurve10y2yBps?: number | null;
+  yieldCurve10y3mBps?: number | null;
   dxyBroadIndex: number;
   dxy30dChangePct: number;
   dxyDate: string;
@@ -27,9 +47,13 @@ export interface LiveFredMacroSnapshot {
   hyCreditSpreadPct?: number | null;
   hyCreditSpread30dDeltaBps?: number | null;
   hyCreditSpreadDate?: string | null;
-  /** v4.2: CBOE VIX Equity Volatility Index — cross-asset risk-off regime gauge */
+  /** v4.2 / v5.4: CBOE VIX Equity Volatility Index — cross-asset risk-off regime gauge */
   vixIndex?: number | null;
   vixDate?: string | null;
+  vix30dChangePct?: number | null;
+  macroStressRegime?: MacroStressRegime;
+  vixHistory90D?: FredObservation[];
+  netLiquidityHistory52W?: NetLiquidityPoint[];
   m2History24M: FredObservation[];
   source: 'fred_live_api' | 'fed_board_live_ddp' | 'fred_live_csv' | 'fallback_model';
   apiStatus?: string;
@@ -119,10 +143,132 @@ export function parseFedBoardDdpColumn(csvText: string, columnCode: string): Fre
 }
 
 /**
- * Fetches live Federal Reserve macro series: M2SL (H.6), WALCL (H.4.1), DGS10 (H.15), DTWEXBGS (H.10).
- * Tier 1: Official St. Louis Fed FRED JSON API (`api.stlouisfed.org`) when `FRED_API_KEY` is configured.
- * Tier 2: Official Federal Reserve Board DDP (`www.federalreserve.gov/datadownload/Output.aspx`) — primary Fed source, works directly on Cloudflare Edge even when St. Louis Fed returns HTTP 520.
- * Tier 3: Keyless FRED CSV fallback.
+ * Parses official CBOE daily VIX CSV (`MM/DD/YYYY,OPEN,HIGH,LOW,CLOSE`).
+ * Slices the trailing ~24 KB (~6 months of trading days) so edge parsing runs in < 0.5 ms.
+ */
+export function parseCboeVixCsv(csvText: string): FredObservation[] {
+  if (!csvText) return [];
+  const tail = csvText.length > 24000 ? csvText.slice(-24000) : csvText;
+  const lines = tail.trim().split(/\r?\n/);
+  const rows: FredObservation[] = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const m = /^(\d{2})\/(\d{2})\/(\d{4}),[^,]*,[^,]*,[^,]*,([0-9.]+)$/.exec(line);
+    if (!m) continue;
+    const date = `${m[3]}-${m[1]}-${m[2]}`;
+    const value = Number(m[4]);
+    if (Number.isFinite(value) && value > 5 && value < 150) {
+      rows.push({ date, value });
+    }
+  }
+  return rows;
+}
+
+/**
+ * Parses Official U.S. Treasury Daily Par Yield Curve CSV (`home.treasury.gov`)
+ * into chronological arrays for 3-Month, 2-Year, and 10-Year maturities.
+ */
+export function parseUsTreasuryYieldCurveCsv(csvText: string): {
+  dgs3m: FredObservation[];
+  dgs2: FredObservation[];
+  dgs10: FredObservation[];
+} {
+  const empty = { dgs3m: [] as FredObservation[], dgs2: [] as FredObservation[], dgs10: [] as FredObservation[] };
+  if (!csvText) return empty;
+  const lines = csvText.trim().split(/\r?\n/);
+  if (lines.length < 2) return empty;
+
+  const headers = lines[0].split(',').map((c) => c.replace(/^"|"$/g, '').trim());
+  const dateIdx = headers.indexOf('Date');
+  const idx3m = headers.indexOf('3 Mo');
+  const idx2y = headers.indexOf('2 Yr');
+  const idx10y = headers.indexOf('10 Yr');
+  if (dateIdx < 0 || (idx3m < 0 && idx2y < 0 && idx10y < 0)) return empty;
+
+  const dgs3m: FredObservation[] = [];
+  const dgs2: FredObservation[] = [];
+  const dgs10: FredObservation[] = [];
+
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    const cols = line.split(',');
+    const rawDate = (cols[dateIdx] || '').replace(/^"|"$/g, '').trim();
+    const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(rawDate);
+    if (!m) continue;
+    const date = `${m[3]}-${m[1]}-${m[2]}`;
+
+    const readVal = (idx: number): number | null => {
+      if (idx < 0 || idx >= cols.length) return null;
+      const v = Number((cols[idx] || '').replace(/^"|"$/g, '').trim());
+      return Number.isFinite(v) && v > 0 && v < 25 ? v : null;
+    };
+
+    const v3m = readVal(idx3m);
+    const v2y = readVal(idx2y);
+    const v10y = readVal(idx10y);
+    if (v3m !== null) dgs3m.push({ date, value: v3m });
+    if (v2y !== null) dgs2.push({ date, value: v2y });
+    if (v10y !== null) dgs10.push({ date, value: v10y });
+  }
+
+  const byDateAsc = (a: FredObservation, b: FredObservation) => a.date.localeCompare(b.date);
+  return {
+    dgs3m: dgs3m.sort(byDateAsc),
+    dgs2: dgs2.sort(byDateAsc),
+    dgs10: dgs10.sort(byDateAsc),
+  };
+}
+
+function findOnOrBefore(rows: FredObservation[], targetDate: string): number | null {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i].date <= targetDate && Number.isFinite(rows[i].value)) {
+      return rows[i].value;
+    }
+  }
+  return null;
+}
+
+/**
+ * Classifies the live cross-asset & Fed liquidity regime from real macro telemetry.
+ */
+export function classifyMacroStressRegime(params: {
+  vixIndex: number | null;
+  hyCreditSpreadPct: number | null;
+  us10yYieldPct: number;
+  dxy30dChangePct: number;
+  fedNetLiquidity4wRocPct: number | null;
+  usM2YoYPct: number;
+}): MacroStressRegime {
+  if (
+    (params.vixIndex != null && params.vixIndex >= 25) ||
+    (params.hyCreditSpreadPct != null && params.hyCreditSpreadPct >= 4.8)
+  ) {
+    return 'RISK_OFF_SHOCK';
+  }
+  if (
+    (params.vixIndex != null && params.vixIndex >= 20.5) ||
+    (params.us10yYieldPct >= 4.65 && (params.fedNetLiquidity4wRocPct ?? 0) < 0) ||
+    params.dxy30dChangePct >= 1.5
+  ) {
+    return 'TIGHTENING_WATCH';
+  }
+  if (
+    params.usM2YoYPct >= 4.0 &&
+    (params.fedNetLiquidity4wRocPct ?? 0) >= 0.4 &&
+    (params.vixIndex == null || params.vixIndex < 19)
+  ) {
+    return 'LIQUIDITY_TAILWIND';
+  }
+  return 'NEUTRAL_BALANCED';
+}
+
+/**
+ * Fetches live Federal Reserve macro series across multi-origin free feeds:
+ * - FRED API v1 (when FRED_API_KEY present)
+ * - Federal Reserve Board H.4.1 / H.6 / H.10 DDP CSV (throttled <= 2 concurrent requests/origin)
+ * - U.S. Treasury Daily Par Yield Curve CSV (`home.treasury.gov`) & FiscalData TGA
+ * - Official CBOE VIX Daily CSV (`cdn-api.cboe.com` / `cdn.cboe.com`)
  */
 export async function fetchLiveFredMacroSeries(
   fredApiKey?: string
@@ -131,133 +277,211 @@ export async function fetchLiveFredMacroSeries(
   let m2Rows: FredObservation[] = [];
   let walclRows: FredObservation[] = [];
   let dgs10Rows: FredObservation[] = [];
+  let dgs2Rows: FredObservation[] = [];
+  let dgs3mRows: FredObservation[] = [];
   let dxyRows: FredObservation[] = [];
   let wtregenRows: FredObservation[] = [];
   let rrpRows: FredObservation[] = [];
+  let h41ReservesRows: FredObservation[] = [];
   let hyOasRows: FredObservation[] = [];
   let vixRows: FredObservation[] = [];
   let source: 'fred_live_api' | 'fed_board_live_ddp' | 'fred_live_csv' | 'fallback_model' = 'fallback_model';
+  let netLiqMethod: 'fred_live' | 'fed_h41_live' | 'unavailable' = 'unavailable';
   let apiStatus = cleanKey.length > 0 ? `key_len_${cleanKey.length}` : 'no_key';
 
-  // Tier 1: Official FRED JSON API (when key configured)
+  // Tier 1A & 1B: Official FRED JSON API (when key configured)
   if (cleanKey.length >= 8) {
     const apiBase = 'https://api.stlouisfed.org/fred/series/observations';
     const qKey = encodeURIComponent(cleanKey);
-    const [m2Res, walclRes, dgs10Res, dxyRes] = await Promise.all([
-      fetchFredJsonWithStatus(
-        `${apiBase}?series_id=M2SL&api_key=${qKey}&file_type=json&sort_order=desc&limit=36`,
-        4500
-      ),
-      fetchFredJsonWithStatus(
-        `${apiBase}?series_id=WALCL&api_key=${qKey}&file_type=json&sort_order=desc&limit=12`,
-        4500
-      ),
-      fetchFredJsonWithStatus(
-        `${apiBase}?series_id=DGS10&api_key=${qKey}&file_type=json&sort_order=desc&limit=30`,
-        4500
-      ),
-      fetchFredJsonWithStatus(
-        `${apiBase}?series_id=DTWEXBGS&api_key=${qKey}&file_type=json&sort_order=desc&limit=40`,
-        4500
-      ),
+    const [m2Res, walclRes, tgaRes, dxyRes] = await Promise.all([
+      fetchFredJsonWithStatus(`${apiBase}?series_id=M2SL&api_key=${qKey}&file_type=json&sort_order=desc&limit=36`, 5000),
+      fetchFredJsonWithStatus(`${apiBase}?series_id=WALCL&api_key=${qKey}&file_type=json&sort_order=desc&limit=56`, 5000),
+      fetchFredJsonWithStatus(`${apiBase}?series_id=WTREGEN&api_key=${qKey}&file_type=json&sort_order=desc&limit=56`, 5000),
+      fetchFredJsonWithStatus(`${apiBase}?series_id=DTWEXBGS&api_key=${qKey}&file_type=json&sort_order=desc&limit=40`, 5000),
     ]);
-    apiStatus = `fred_api:${m2Res.status}/${walclRes.status}/${dgs10Res.status}/${dxyRes.status}`;
+    apiStatus = `fred_1a:${m2Res.status}/${walclRes.status}/${tgaRes.status}/${dxyRes.status}`;
     m2Rows = parseFredJsonObservations(m2Res.data).reverse();
     walclRows = parseFredJsonObservations(walclRes.data).reverse();
-    dgs10Rows = parseFredJsonObservations(dgs10Res.data).reverse();
+    wtregenRows = parseFredJsonObservations(tgaRes.data).reverse();
     dxyRows = parseFredJsonObservations(dxyRes.data).reverse();
-    if (m2Rows.length > 0 || walclRows.length > 0 || dgs10Rows.length > 0 || dxyRows.length > 0) {
+    if (m2Rows.length > 0 || walclRows.length > 0 || wtregenRows.length > 0 || dxyRows.length > 0) {
       source = 'fred_live_api';
+      const [rrpRes, reservesRes, hyRes, dgs10Res] = await Promise.all([
+        fetchFredJsonWithStatus(`${apiBase}?series_id=RRPONTSYD&api_key=${qKey}&file_type=json&sort_order=desc&limit=260`, 5000),
+        fetchFredJsonWithStatus(`${apiBase}?series_id=WRESBAL&api_key=${qKey}&file_type=json&sort_order=desc&limit=56`, 5000),
+        fetchFredJsonWithStatus(`${apiBase}?series_id=BAMLH0A0HYM2&api_key=${qKey}&file_type=json&sort_order=desc&limit=35`, 5000),
+        fetchFredJsonWithStatus(`${apiBase}?series_id=DGS10&api_key=${qKey}&file_type=json&sort_order=desc&limit=35`, 5000),
+      ]);
+      const parsedRrp = parseFredJsonObservations(rrpRes.data).reverse();
+      const parsedRes = parseFredJsonObservations(reservesRes.data).reverse();
+      const parsedHy = parseFredJsonObservations(hyRes.data).reverse();
+      const parsed10y = parseFredJsonObservations(dgs10Res.data).reverse();
+      if (parsedRrp.length > 0) rrpRows = parsedRrp;
+      if (parsedRes.length > 0) h41ReservesRows = parsedRes;
+      if (parsedHy.length > 0) hyOasRows = parsedHy;
+      if (parsed10y.length > 0) dgs10Rows = parsed10y;
+      if (walclRows.length > 0 && wtregenRows.length > 0 && rrpRows.length > 0) {
+        netLiqMethod = 'fred_live';
+      }
+      apiStatus = `${apiStatus}|fred_1b:${rrpRes.status}/${reservesRes.status}/${hyRes.status}/${dgs10Res.status}`;
     }
   }
 
-  // Tier 2: Official Federal Reserve Board DDP (H.6 M2, H.4.1 WALCL, H.15 10Y, H.10 Broad USD)
-  if (source === 'fallback_model') {
+  // Multi-Origin Primary Batch A (<= 3 sockets, max 1 to federalreserve.gov):
+  // Host 1: Fed Board H.4.1 (Assets, TGA, RRP, Bank Reserves) when any component missing
+  // Host 2: US Treasury Par Yield Curve CSV (3M, 2Y, 10Y)
+  // Host 3: CBOE Official VIX CSV
+  try {
+    const needH41 = walclRows.length === 0 || wtregenRows.length === 0 || h41ReservesRows.length === 0;
+    const needTreasury = dgs2Rows.length === 0 || dgs10Rows.length === 0;
+    const yr = new Date().getUTCFullYear();
     const ddpBase = 'https://www.federalreserve.gov/datadownload/Output.aspx';
-    const [h6Csv, h41Csv, h15Csv, h10Csv] = await Promise.all([
-      fetchTextSafe(
-        `${ddpBase}?rel=H6&series=798e2796917702a5f8423426ba7e6b42&lastobs=36&from=&to=&filetype=csv&label=include&layout=seriescolumn`,
-        6000
-      ),
-      fetchTextSafe(
-        `${ddpBase}?rel=H41&series=ccfdc0c8cb86be87af324da79a6f8826&lastobs=12&from=&to=&filetype=csv&label=include&layout=seriescolumn`,
-        8000
-      ),
-      fetchTextSafe(
-        `${ddpBase}?rel=H15&series=bf17364827e38702b42a58cf8eaa3f78&lastobs=30&from=&to=&filetype=csv&label=include&layout=seriescolumn`,
-        6000
-      ),
-      fetchTextSafe(
-        `${ddpBase}?rel=H10&series=122e3bcb627e8e53f1bf72a1a09cfb81&lastobs=40&from=&to=&filetype=csv&label=include&layout=seriescolumn`,
-        6000
-      ),
+
+    const [h41Csv, treasuryCsv, cboeVixCsv] = await Promise.all([
+      needH41
+        ? fetchTextSafe(
+            `${ddpBase}?rel=H41&series=ccfdc0c8cb86be87af324da79a6f8826&lastobs=32&from=&to=&filetype=csv&label=include&layout=seriescolumn`,
+            9000
+          )
+        : Promise.resolve(null),
+      needTreasury
+        ? fetchTextSafe(
+            `https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/${yr}/all?type=daily_treasury_yield_curve&field_tdr_date_value=${yr}&page&_format=csv`,
+            6000
+          )
+        : Promise.resolve(null),
+      vixRows.length === 0
+        ? fetchTextSafe('https://cdn-api.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv', 5000)
+        : Promise.resolve(null),
     ]);
-    m2Rows = parseFedBoardDdpColumn(h6Csv || '', 'M2.M');
-    walclRows = parseFedBoardDdpColumn(h41Csv || '', 'RESPPMA_N.WW');
-    dgs10Rows = parseFedBoardDdpColumn(h15Csv || '', 'RIFLGFCY10_N.B');
-    dxyRows = parseFedBoardDdpColumn(h10Csv || '', 'JRXWTFB_N.B');
-    if (m2Rows.length > 0 || walclRows.length > 0 || dgs10Rows.length > 0 || dxyRows.length > 0) {
-      source = 'fed_board_live_ddp';
-      apiStatus = `${apiStatus}|fed_ddp:${m2Rows.length}/${walclRows.length}/${dgs10Rows.length}/${dxyRows.length}`;
+
+    if (h41Csv) {
+      const h41Walcl = parseFedBoardDdpColumn(h41Csv, 'RESPPMA_N.WW');
+      const h41Tga = parseFedBoardDdpColumn(h41Csv, 'RESPPLLDT_N.WW');
+      const h41Rrp = parseFedBoardDdpColumn(h41Csv, 'RESPPLLR_N.WW').map((r) => ({
+        date: r.date,
+        value: Number((r.value / 1000).toFixed(3)),
+      }));
+      const h41Res = parseFedBoardDdpColumn(h41Csv, 'RESPPLLDD_N.WW');
+      if (walclRows.length === 0 && h41Walcl.length > 0) walclRows = h41Walcl;
+      if (wtregenRows.length === 0 && h41Tga.length > 0) wtregenRows = h41Tga;
+      if (rrpRows.length === 0 && h41Rrp.length > 0) rrpRows = h41Rrp;
+      if (h41ReservesRows.length === 0 && h41Res.length > 0) h41ReservesRows = h41Res;
+      if (source === 'fallback_model' && h41Walcl.length > 0) {
+        source = 'fed_board_live_ddp';
+      }
+      if (netLiqMethod === 'unavailable' && walclRows.length > 0 && wtregenRows.length > 0 && rrpRows.length > 0) {
+        netLiqMethod = 'fed_h41_live';
+      }
     }
+
+    if (treasuryCsv) {
+      const parsedCurve = parseUsTreasuryYieldCurveCsv(treasuryCsv);
+      if (dgs3mRows.length === 0 && parsedCurve.dgs3m.length > 0) dgs3mRows = parsedCurve.dgs3m;
+      if (dgs2Rows.length === 0 && parsedCurve.dgs2.length > 0) dgs2Rows = parsedCurve.dgs2;
+      if (dgs10Rows.length === 0 && parsedCurve.dgs10.length > 0) dgs10Rows = parsedCurve.dgs10;
+    }
+
+    if (cboeVixCsv && vixRows.length === 0) {
+      vixRows = parseCboeVixCsv(cboeVixCsv);
+    }
+    if (vixRows.length === 0) {
+      const fallbackCboe = await fetchTextSafe(
+        'https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv',
+        4500
+      );
+      if (fallbackCboe) vixRows = parseCboeVixCsv(fallbackCboe);
+    }
+
+    // Multi-Origin Batch B (<= 4 sockets, max 2 concurrent to federalreserve.gov) for any still-missing series
+    if (m2Rows.length === 0 || dxyRows.length === 0 || wtregenRows.length === 0 || dgs10Rows.length === 0) {
+      const [h6Csv, h10Csv, tgaJsonText, hyCsv] = await Promise.all([
+        m2Rows.length === 0
+          ? fetchTextSafe(
+              `${ddpBase}?rel=H6&series=798e2796917702a5f8423426ba7e6b42&lastobs=36&from=&to=&filetype=csv&label=include&layout=seriescolumn`,
+              6000
+            )
+          : Promise.resolve(null),
+        dxyRows.length === 0
+          ? fetchTextSafe(
+              `${ddpBase}?rel=H10&series=122e3bcb627e8e53f1bf72a1a09cfb81&lastobs=40&from=&to=&filetype=csv&label=include&layout=seriescolumn`,
+              6000
+            )
+          : Promise.resolve(null),
+        wtregenRows.length === 0
+          ? fetchTextSafe(
+              'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/dts/operating_cash_balance?filter=account_type:eq:Treasury%20General%20Account%20(TGA)%20Closing%20Balance&sort=-record_date&page[size]=10',
+              4500
+            )
+          : Promise.resolve(null),
+        hyOasRows.length === 0
+          ? fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLH0A0HYM2&cosd=2025-06-01', 3500)
+          : Promise.resolve(null),
+      ]);
+
+      if (h6Csv && m2Rows.length === 0) m2Rows = parseFedBoardDdpColumn(h6Csv, 'M2.M');
+      if (h10Csv && dxyRows.length === 0) dxyRows = parseFedBoardDdpColumn(h10Csv, 'JRXWTFB_N.B');
+      if (tgaJsonText && wtregenRows.length === 0) {
+        try {
+          const parsedFiscal = JSON.parse(tgaJsonText) as {
+            data?: Array<{ record_date?: string; close_today_bal?: string; open_today_bal?: string }>;
+          };
+          const fiscalRows = (parsedFiscal.data || [])
+            .map((row) => {
+              const rawBal = row.close_today_bal && row.close_today_bal !== 'null'
+                ? row.close_today_bal
+                : row.open_today_bal;
+              const val = Number(rawBal);
+              return row.record_date && Number.isFinite(val) && val > 0
+                ? { date: row.record_date, value: val }
+                : null;
+            })
+            .filter((x): x is FredObservation => x !== null)
+            .reverse();
+          if (fiscalRows.length > 0) wtregenRows = fiscalRows;
+        } catch {}
+      }
+      if (hyCsv && hyOasRows.length === 0) hyOasRows = parseFredCsvSeries(hyCsv);
+
+      if (source === 'fallback_model' && (m2Rows.length > 0 || dxyRows.length > 0 || dgs10Rows.length > 0)) {
+        source = 'fed_board_live_ddp';
+      }
+
+      // Dedicated H.15 fallback ONLY if US Treasury CSV returned nothing
+      if (dgs10Rows.length === 0 || dgs2Rows.length === 0) {
+        const h15Csv = await fetchTextSafe(
+          `${ddpBase}?rel=H15&series=bf17364827e38702b42a58cf8eaa3f78&lastobs=35&from=&to=&filetype=csv&label=include&layout=seriescolumn`,
+          6000
+        );
+        if (h15Csv) {
+          if (dgs10Rows.length === 0) dgs10Rows = parseFedBoardDdpColumn(h15Csv, 'RIFLGFCY10_N.B');
+          if (dgs2Rows.length === 0) dgs2Rows = parseFedBoardDdpColumn(h15Csv, 'RIFLGFCY02_N.B');
+          if (dgs3mRows.length === 0) dgs3mRows = parseFedBoardDdpColumn(h15Csv, 'RIFLGFCM03_N.B');
+        }
+      }
+    }
+  } catch {
+    // Non-fatal; individual series degrade gracefully
   }
 
-  // Tier 3: Keyless FRED CSV fallback
+  // Tier 3 final keyless FRED CSV fallback only if primary sources produced zero core series
   if (source === 'fallback_model') {
     const [m2Csv, walclCsv, dgs10Csv, dxyCsv] = await Promise.all([
-      fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=M2SL&cosd=2023-01-01', 5000),
-      fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=WALCL&cosd=2025-01-01', 5000),
-      fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS10&cosd=2025-06-01', 5000),
-      fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=DTWEXBGS&cosd=2025-06-01', 5000),
+      fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=M2SL&cosd=2023-01-01', 4500),
+      fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=WALCL&cosd=2025-01-01', 4500),
+      fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS10&cosd=2025-06-01', 4500),
+      fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=DTWEXBGS&cosd=2025-06-01', 4500),
     ]);
-    m2Rows = parseFredCsvSeries(m2Csv || '');
-    walclRows = parseFredCsvSeries(walclCsv || '');
-    dgs10Rows = parseFredCsvSeries(dgs10Csv || '');
-    dxyRows = parseFredCsvSeries(dxyCsv || '');
+    if (m2Rows.length === 0) m2Rows = parseFredCsvSeries(m2Csv || '');
+    if (walclRows.length === 0) walclRows = parseFredCsvSeries(walclCsv || '');
+    if (dgs10Rows.length === 0) dgs10Rows = parseFredCsvSeries(dgs10Csv || '');
+    if (dxyRows.length === 0) dxyRows = parseFredCsvSeries(dxyCsv || '');
     if (m2Rows.length > 0 || walclRows.length > 0 || dgs10Rows.length > 0 || dxyRows.length > 0) {
       source = 'fred_live_csv';
     }
   }
 
-  // Batch 2 (<= 4 sockets): Fetch TGA (WTREGEN), ON RRP (RRPONTSYD), HY Credit Spread (BAMLH0A0HYM2), & CBOE VIX (VIXCLS)
-  try {
-    if (cleanKey.length >= 8) {
-      const apiBase = 'https://api.stlouisfed.org/fred/series/observations';
-      const qKey = encodeURIComponent(cleanKey);
-      const [tgaRes, rrpRes, hyRes, vixRes] = await Promise.all([
-        fetchFredJsonWithStatus(`${apiBase}?series_id=WTREGEN&api_key=${qKey}&file_type=json&sort_order=desc&limit=12`, 4000),
-        fetchFredJsonWithStatus(`${apiBase}?series_id=RRPONTSYD&api_key=${qKey}&file_type=json&sort_order=desc&limit=35`, 4000),
-        fetchFredJsonWithStatus(`${apiBase}?series_id=BAMLH0A0HYM2&api_key=${qKey}&file_type=json&sort_order=desc&limit=35`, 4000),
-        fetchFredJsonWithStatus(`${apiBase}?series_id=VIXCLS&api_key=${qKey}&file_type=json&sort_order=desc&limit=20`, 4000),
-      ]);
-      wtregenRows = parseFredJsonObservations(tgaRes.data).reverse();
-      rrpRows = parseFredJsonObservations(rrpRes.data).reverse();
-      hyOasRows = parseFredJsonObservations(hyRes.data).reverse();
-      vixRows = parseFredJsonObservations(vixRes.data).reverse();
-    }
-    if (wtregenRows.length === 0 || rrpRows.length === 0 || hyOasRows.length === 0 || vixRows.length === 0) {
-      const [tgaCsv, rrpCsv, hyCsv, vixCsv] = await Promise.all([
-        wtregenRows.length === 0
-          ? fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=WTREGEN&cosd=2025-01-01', 4000)
-          : Promise.resolve(null),
-        rrpRows.length === 0
-          ? fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=RRPONTSYD&cosd=2025-01-01', 4000)
-          : Promise.resolve(null),
-        hyOasRows.length === 0
-          ? fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLH0A0HYM2&cosd=2025-06-01', 4000)
-          : Promise.resolve(null),
-        vixRows.length === 0
-          ? fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=VIXCLS&cosd=2025-06-01', 4000)
-          : Promise.resolve(null),
-      ]);
-      if (tgaCsv) wtregenRows = parseFredCsvSeries(tgaCsv);
-      if (rrpCsv) rrpRows = parseFredCsvSeries(rrpCsv);
-      if (hyCsv) hyOasRows = parseFredCsvSeries(hyCsv);
-      if (vixCsv) vixRows = parseFredCsvSeries(vixCsv);
-    }
-  } catch {
-    // Non-fatal; Net Liquidity / Credit Stress fall back cleanly to null
-  }
+  apiStatus = `${apiStatus}|rows:m2=${m2Rows.length},walcl=${walclRows.length},tga=${wtregenRows.length},rrp=${rrpRows.length},res=${h41ReservesRows.length},y2=${dgs2Rows.length},vix=${vixRows.length}`;
 
   let usM2Billions = 23413.9;
   let usM2YoYPct = 6.2;
@@ -304,6 +528,20 @@ export async function fetchLiveFredMacroSeries(
     us10yDate = latest.date;
   }
 
+  let us2yYieldPct: number | null = null;
+  let yieldCurve10y2yBps: number | null = null;
+  if (dgs2Rows.length > 0) {
+    us2yYieldPct = Number(dgs2Rows[dgs2Rows.length - 1].value.toFixed(2));
+    yieldCurve10y2yBps = Math.round((us10yYieldPct - us2yYieldPct) * 100);
+  }
+
+  let us3mYieldPct: number | null = null;
+  let yieldCurve10y3mBps: number | null = null;
+  if (dgs3mRows.length > 0) {
+    us3mYieldPct = Number(dgs3mRows[dgs3mRows.length - 1].value.toFixed(2));
+    yieldCurve10y3mBps = Math.round((us10yYieldPct - us3mYieldPct) * 100);
+  }
+
   let dxyBroadIndex = 122.65;
   let dxy30dChangePct = 0.0;
   let dxyDate = '2026-11-13';
@@ -319,15 +557,68 @@ export async function fetchLiveFredMacroSeries(
     }
   }
 
-  // True Fed Net Liquidity = WALCL (billions) - WTREGEN (billions) - RRPONTSYD (billions)
-  // Note: FRED WALCL and WTREGEN are reported in Millions USD; RRPONTSYD is in Billions USD.
+  // True Fed Net Liquidity = WALCL (billions) - TGA (billions) - RRP (billions)
+  // Note: H.4.1 RESPPMA_N.WW / RESPPLLDT_N.WW / RESPPLLDD_N.WW / WALCL / WTREGEN are in Millions USD;
+  // RRPONTSYD is already converted to Billions USD.
   let fedTgaBillions: number | null = null;
   let fedRrpBillions: number | null = null;
   let fedNetLiquidityTrillions: number | null = null;
   let fedNetLiquidity4wRocPct: number | null = null;
-  let fedNetLiquiditySource: 'fred_live' | 'unavailable' = 'unavailable';
+  let fedBankReservesTrillions: number | null = null;
+  let fedNetLiquiditySource: 'fred_live' | 'fed_h41_live' | 'unavailable' = 'unavailable';
 
-  if (walclRows.length > 0 && wtregenRows.length > 0 && rrpRows.length > 0) {
+  const toReservesTrillions = (v: number) =>
+    Number((v > 50_000 ? v / 1_000_000 : v / 1_000).toFixed(3));
+
+  const netLiquidityHistory52W: NetLiquidityPoint[] = [];
+  for (const w of walclRows.slice(-52)) {
+    const tgaValM = findOnOrBefore(wtregenRows, w.date);
+    const rrpValB = findOnOrBefore(rrpRows, w.date);
+    if (tgaValM === null || rrpValB === null) continue;
+    const resRaw = findOnOrBefore(h41ReservesRows, w.date);
+    const walclTrillions = Number((w.value / 1_000_000).toFixed(3));
+    const tgaBillions = Number((tgaValM / 1000).toFixed(1));
+    const rrpBillions = Number(rrpValB.toFixed(1));
+    const bankReservesTrillions = resRaw !== null ? toReservesTrillions(resRaw) : 0;
+    const netLiqTrillions = Number(
+      ((w.value / 1000 - tgaValM / 1000 - rrpValB) / 1000).toFixed(3)
+    );
+    netLiquidityHistory52W.push({
+      date: w.date,
+      netLiqTrillions,
+      walclTrillions,
+      tgaBillions,
+      rrpBillions,
+      bankReservesTrillions,
+    });
+  }
+
+  if (h41ReservesRows.length > 0) {
+    fedBankReservesTrillions = toReservesTrillions(
+      h41ReservesRows[h41ReservesRows.length - 1].value
+    );
+  }
+
+  if (netLiquidityHistory52W.length > 0) {
+    const latestPt = netLiquidityHistory52W[netLiquidityHistory52W.length - 1];
+    fedTgaBillions = latestPt.tgaBillions;
+    fedRrpBillions = latestPt.rrpBillions;
+    fedNetLiquidityTrillions = latestPt.netLiqTrillions;
+    fedNetLiquiditySource =
+      netLiqMethod !== 'unavailable'
+        ? netLiqMethod
+        : source === 'fed_board_live_ddp'
+        ? 'fed_h41_live'
+        : 'fred_live';
+    if (netLiquidityHistory52W.length >= 5) {
+      const prev4w = netLiquidityHistory52W[netLiquidityHistory52W.length - 5];
+      if (prev4w.netLiqTrillions > 1) {
+        fedNetLiquidity4wRocPct = Number(
+          (((latestPt.netLiqTrillions - prev4w.netLiqTrillions) / prev4w.netLiqTrillions) * 100).toFixed(2)
+        );
+      }
+    }
+  } else if (walclRows.length > 0 && wtregenRows.length > 0 && rrpRows.length > 0) {
     const latestWalclB = walclRows[walclRows.length - 1].value / 1000;
     const latestTgaB = wtregenRows[wtregenRows.length - 1].value / 1000;
     const latestRrpB = rrpRows[rrpRows.length - 1].value;
@@ -335,12 +626,12 @@ export async function fetchLiveFredMacroSeries(
     fedTgaBillions = Number(latestTgaB.toFixed(1));
     fedRrpBillions = Number(latestRrpB.toFixed(1));
     fedNetLiquidityTrillions = Number((netLiqB / 1000).toFixed(3));
-    fedNetLiquiditySource = 'fred_live';
+    fedNetLiquiditySource = netLiqMethod !== 'unavailable' ? netLiqMethod : 'fred_live';
 
-    if (walclRows.length >= 5 && wtregenRows.length >= 5 && rrpRows.length >= 21) {
+    if (walclRows.length >= 5 && wtregenRows.length >= 5 && rrpRows.length >= 5) {
       const prevWalclB = walclRows[walclRows.length - 5].value / 1000;
       const prevTgaB = wtregenRows[wtregenRows.length - 5].value / 1000;
-      const prevRrpB = rrpRows[rrpRows.length - 21].value;
+      const prevRrpB = rrpRows[Math.max(0, rrpRows.length - 5)].value;
       const prevNetLiqB = prevWalclB - prevTgaB - prevRrpB;
       if (prevNetLiqB > 1000) {
         fedNetLiquidity4wRocPct = Number((((netLiqB - prevNetLiqB) / prevNetLiqB) * 100).toFixed(2));
@@ -363,11 +654,29 @@ export async function fetchLiveFredMacroSeries(
 
   let vixIndex: number | null = null;
   let vixDate: string | null = null;
+  let vix30dChangePct: number | null = null;
+  let vixHistory90D: FredObservation[] = [];
   if (vixRows.length > 0) {
     const latest = vixRows[vixRows.length - 1];
     vixIndex = Number(latest.value.toFixed(2));
     vixDate = latest.date;
+    vixHistory90D = vixRows.slice(-90);
+    if (vixRows.length >= 22) {
+      const prevMonth = vixRows[vixRows.length - 22].value;
+      if (prevMonth > 0) {
+        vix30dChangePct = Number((((latest.value - prevMonth) / prevMonth) * 100).toFixed(2));
+      }
+    }
   }
+
+  const macroStressRegime = classifyMacroStressRegime({
+    vixIndex,
+    hyCreditSpreadPct,
+    us10yYieldPct,
+    dxy30dChangePct,
+    fedNetLiquidity4wRocPct,
+    usM2YoYPct,
+  });
 
   return {
     usM2Billions,
@@ -382,8 +691,13 @@ export async function fetchLiveFredMacroSeries(
     fedNetLiquidityTrillions,
     fedNetLiquidity4wRocPct,
     fedNetLiquiditySource,
+    fedBankReservesTrillions,
     us10yYieldPct,
     us10yDate,
+    us2yYieldPct,
+    us3mYieldPct,
+    yieldCurve10y2yBps,
+    yieldCurve10y3mBps,
     dxyBroadIndex,
     dxy30dChangePct,
     dxyDate,
@@ -392,6 +706,10 @@ export async function fetchLiveFredMacroSeries(
     hyCreditSpreadDate,
     vixIndex,
     vixDate,
+    vix30dChangePct,
+    macroStressRegime,
+    vixHistory90D,
+    netLiquidityHistory52W,
     m2History24M,
     source,
     apiStatus,

@@ -59,6 +59,16 @@ import {
 import { fetchLiveStablecoinLiquidity } from './services/stablecoinLiquidityService';
 import { fetchInstitutionalOnchainFlows } from './services/onchainFlowsService';
 import {
+  computeLiveTrackRecord,
+  type DailyCloseInput,
+  type ShockEventInput,
+} from './services/liveTrackRecordService';
+import type {
+  EdgeForecastLedgerEntry,
+  ForecastEventsPayload,
+  QuantileBand,
+} from './services/forecastLedgerService';
+import {
   fetchLiveDerivativesMicrostructureSnapshot,
   fetchLiveMempoolNetworkSnapshot,
 } from './services/networkMicrostructureService';
@@ -175,7 +185,7 @@ export default {
                 : Promise.resolve(null),
               readD1EdgeCache<{ fred?: { usM2YoYPct?: number; dxy30dChangePct?: number } }>(
                 env.DB,
-                'macro_live_v7'
+                'macro_live_v9'
               ).catch(() => null),
               readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
                 env.DB,
@@ -619,13 +629,16 @@ export default {
       return serveJsonWithSWR({
         db: env.DB,
         ctx,
-        cacheKey: 'macro_live_v7',
+        cacheKey: 'macro_live_v9',
         freshTtlMs: 300_000,
         maxStaleMs: 12 * 3600_000,
         bypassCache: bypassSwr,
         corsHeaders,
         browserCacheMaxAgeSec: 120,
-        shouldCache: (data) => data?.fred?.source !== 'fallback_model',
+        shouldCache: (data) =>
+          data?.fred?.source !== 'fallback_model' &&
+          data?.fred?.fedNetLiquidityTrillions != null &&
+          data?.fred?.vixIndex != null,
         producer: async () => {
           // Fetch Fed data first (<= 4 sockets/batch), then Deribit + P2P + FX + Stablecoins (4 sockets)
           const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY);
@@ -760,7 +773,7 @@ export default {
               : Promise.resolve(null),
             readD1EdgeCache<{ fred?: { usM2YoYPct?: number; dxy30dChangePct?: number } }>(
               env.DB,
-              'macro_live_v7'
+              'macro_live_v9'
             ).catch(() => null),
             readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
               env.DB,
@@ -976,14 +989,82 @@ export default {
           undefined,
           true
         );
-        const wfCached = await readD1EdgeCache<WalkForwardBrierAudit>(
-          env.DB,
-          'walk_forward_brier_v3'
-        ).catch(() => null);
+        const [wfCached, otsAnchor, dailyMetricsRes, shockEventsRes, extendedLedgerRes, terminalStateCached] =
+          await Promise.all([
+            readD1EdgeCache<WalkForwardBrierAudit>(env.DB, 'walk_forward_brier_v3').catch(() => null),
+            readOtsAnchor(env.DB, ledger.merkleRoot).catch(() => null),
+            env.DB.prepare('SELECT date, close_price FROM daily_metrics ORDER BY date DESC LIMIT 365')
+              .all<DailyCloseInput>()
+              .catch(() => ({ results: [] as DailyCloseInput[] })),
+            env.DB.prepare(
+              'SELECT id, timestamp, category, headline, btc_price_at_event, pct_change_1h, is_bear_trap FROM macro_shock_events WHERE is_bear_trap = 1 ORDER BY timestamp DESC LIMIT 20'
+            )
+              .all<ShockEventInput>()
+              .catch(() => ({ results: [] as ShockEventInput[] })),
+            env.DB.prepare(
+              'SELECT idx, date_utc, timestamp_utc, model_ver_hash, prev_entry_hash, entry_hash, spot_price, dvol, confluence_score, calibrated_prob_90d, brier_skill_score, quantiles_30d_json, quantiles_90d_json, events_json FROM forecast_ledger ORDER BY idx DESC LIMIT 180'
+            )
+              .all<{
+                idx: number;
+                date_utc: string;
+                timestamp_utc: string;
+                model_ver_hash: string;
+                prev_entry_hash: string;
+                entry_hash: string;
+                spot_price: number;
+                dvol: number;
+                confluence_score: number;
+                calibrated_prob_90d: number;
+                brier_skill_score: number;
+                quantiles_30d_json: string;
+                quantiles_90d_json: string;
+                events_json: string;
+              }>()
+              .catch(() => ({ results: [] })),
+            readD1EdgeCache<{ live?: { price?: number } }>(env.DB, 'terminal_state_v4').catch(() => null),
+          ]);
+
         const targetDate = (url.searchParams.get('date') || '').trim().slice(0, 10);
         const matchedEntry = targetDate
           ? ledger.entries.find((e) => e.dateUtc === targetDate) ?? null
           : ledger.entries[0] ?? null;
+
+        let trackEntriesAsc: EdgeForecastLedgerEntry[] = [...ledger.entries].reverse();
+        const extRows = extendedLedgerRes?.results || [];
+        if (extRows.length > trackEntriesAsc.length) {
+          try {
+            trackEntriesAsc = [...extRows].reverse().map((r) => ({
+              index: r.idx,
+              dateUtc: r.date_utc,
+              timestampUtc: r.timestamp_utc,
+              modelVerHash: r.model_ver_hash,
+              prevEntryHash: r.prev_entry_hash,
+              entryHash: r.entry_hash,
+              currentPrice: r.spot_price,
+              dvol: r.dvol,
+              confluenceScore: r.confluence_score,
+              calibratedProb90D: r.calibrated_prob_90d,
+              brierSkillScore: r.brier_skill_score,
+              quantiles30D: JSON.parse(r.quantiles_30d_json) as QuantileBand,
+              quantiles90D: JSON.parse(r.quantiles_90d_json) as QuantileBand,
+              events: JSON.parse(r.events_json) as ForecastEventsPayload,
+            }));
+          } catch {
+            trackEntriesAsc = [...ledger.entries].reverse();
+          }
+        }
+
+        const cachedLivePrice = Number(terminalStateCached?.data?.live?.price);
+        const liveSpotUsd =
+          Number.isFinite(cachedLivePrice) && cachedLivePrice > 1000 ? cachedLivePrice : refSpot;
+
+        const trackRecord = computeLiveTrackRecord({
+          entriesAsc: trackEntriesAsc,
+          dailyMetrics: dailyMetricsRes?.results || [],
+          shockEvents: shockEventsRes?.results || [],
+          liveSpotUsd,
+        });
+
         const formatOtsAnchor = (a: OtsAnchorRecord | null) =>
           a
             ? {
@@ -1009,7 +1090,6 @@ export default {
               }
             : null;
 
-        let otsAnchor = await readOtsAnchor(env.DB, ledger.merkleRoot).catch(() => null);
         // Opportunistically check OTS calendar upgrade in background if still unconfirmed & > 5 min since last check
         if (
           otsAnchor &&
@@ -1023,6 +1103,7 @@ export default {
           JSON.stringify({
             ...ledger,
             walkForwardAudit: wfCached?.data ?? null,
+            trackRecord,
             matchedEntry,
             otsAnchor: formatOtsAnchor(otsAnchor),
             anchorProtocol: {

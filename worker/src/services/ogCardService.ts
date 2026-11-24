@@ -106,7 +106,7 @@ export async function collectOgCardSnapshot(env: Env): Promise<OgCardSnapshot> {
         : Promise.resolve(null),
       readD1EdgeCache<{ fred?: { usM2YoYPct?: number; dxy30dChangePct?: number } }>(
         env.DB,
-        'macro_live_v7'
+        'macro_live_v9'
       ).catch(() => null),
       readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
         env.DB,

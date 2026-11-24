@@ -113,6 +113,32 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
   const clampedIdx = Math.min(selectedPointIndex, Math.max(0, seriesWithLive.length - 1));
   const activePoint = seriesWithLive[clampedIdx] || seriesWithLive[seriesWithLive.length - 1];
 
+  const { dynamicBreakdown, totalGlobalM2T } = useMemo(() => {
+    const liveUsM2T =
+      isFredLive &&
+      fredMacro &&
+      Number.isFinite(fredMacro.usM2Billions) &&
+      fredMacro.usM2Billions > 1000
+        ? Number((fredMacro.usM2Billions / 1000).toFixed(2))
+        : null;
+    const rows = CURRENT_GLOBAL_M2_STATS.centralBankBreakdown.map((cb) => {
+      if (cb.bank.includes('US Fed') && liveUsM2T !== null) {
+        return {
+          ...cb,
+          m2EqUSDTrillions: liveUsM2T,
+          trend: fredMacro && fredMacro.usM2YoYPct >= 1.5 ? ('UP' as const) : ('FLAT' as const),
+          status:
+            fredMacro && fredMacro.usM2YoYPct >= 0
+              ? `FRED Live: YoY +${fredMacro.usM2YoYPct.toFixed(1)}%`
+              : `FRED Live: YoY ${fredMacro?.usM2YoYPct.toFixed(1) ?? '0.0'}%`,
+        };
+      }
+      return cb;
+    });
+    const totalT = Number(rows.reduce((sum, cb) => sum + cb.m2EqUSDTrillions, 0).toFixed(1));
+    return { dynamicBreakdown: rows, totalGlobalM2T: totalT };
+  }, [isFredLive, fredMacro]);
+
   const svgWidth = 720;
   const svgHeight = 260;
   const paddingX = 44;
@@ -242,8 +268,8 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
           <span>
             {isFredLive && fredMacro
               ? isVi
-                ? `M2 Hoa Kỳ thực tế $${(fredMacro.usM2Billions / 1000).toFixed(2)}T (${fredMacro.usM2YoYPct >= 0 ? '+' : ''}${fredMacro.usM2YoYPct.toFixed(2)}% YoY, 3M Ann ${fredMacro.usM23mAnnPct >= 0 ? '+' : ''}${fredMacro.usM23mAnnPct.toFixed(1)}%), Bảng CĐKT Fed WALCL $${fredMacro.fedWalclTrillions.toFixed(2)}T (${fredMacro.fedWalcl4wDeltaBillions >= 0 ? '+' : ''}${fredMacro.fedWalcl4wDeltaBillions.toFixed(1)}B/4w), US10Y ${fredMacro.us10yYieldPct.toFixed(2)}%, Broad USD (DTWEXBGS) ${fredMacro.dxyBroadIndex.toFixed(1)} (chỉ số USD giỏ rộng của Fed, khác ICE DXY ~103.9). Biểu đồ bên dưới giữ 25 mốc G4 benchmark.`
-                : `Live US M2SL $${(fredMacro.usM2Billions / 1000).toFixed(2)}T (${fredMacro.usM2YoYPct >= 0 ? '+' : ''}${fredMacro.usM2YoYPct.toFixed(2)}% YoY, 3M Ann ${fredMacro.usM23mAnnPct >= 0 ? '+' : ''}${fredMacro.usM23mAnnPct.toFixed(1)}%), Fed WALCL $${fredMacro.fedWalclTrillions.toFixed(2)}T (${fredMacro.fedWalcl4wDeltaBillions >= 0 ? '+' : ''}${fredMacro.fedWalcl4wDeltaBillions.toFixed(1)}B/4w), US10Y ${fredMacro.us10yYieldPct.toFixed(2)}%, Broad USD (DTWEXBGS) ${fredMacro.dxyBroadIndex.toFixed(1)} (Fed trade-weighted index, distinct from ICE DXY ~103.9). Chart displays 25-pt G4 M2 benchmark history.`
+                ? `M2 Hoa Kỳ thực tế $${(fredMacro.usM2Billions / 1000).toFixed(2)}T (${fredMacro.usM2YoYPct >= 0 ? '+' : ''}${fredMacro.usM2YoYPct.toFixed(2)}% YoY, 3M Ann ${fredMacro.usM23mAnnPct >= 0 ? '+' : ''}${fredMacro.usM23mAnnPct.toFixed(1)}%), Bảng CĐKT Fed WALCL $${fredMacro.fedWalclTrillions.toFixed(2)}T (${fredMacro.fedWalcl4wDeltaBillions >= 0 ? '+' : ''}${fredMacro.fedWalcl4wDeltaBillions.toFixed(1)}B/4w), US10Y ${fredMacro.us10yYieldPct.toFixed(2)}%, Broad USD (DTWEXBGS) ${fredMacro.dxyBroadIndex.toFixed(1)}${fredMacro.vixIndex != null ? `, CBOE VIX ${fredMacro.vixIndex.toFixed(1)}` : ''}. ${usingLiveFredChart ? `Biểu đồ bên dưới đang vẽ chuỗi thực US M2SL (${seriesWithLive.length} tháng).` : 'Biểu đồ bên dưới giữ 25 mốc G4 benchmark.'}`
+                : `Live US M2SL $${(fredMacro.usM2Billions / 1000).toFixed(2)}T (${fredMacro.usM2YoYPct >= 0 ? '+' : ''}${fredMacro.usM2YoYPct.toFixed(2)}% YoY, 3M Ann ${fredMacro.usM23mAnnPct >= 0 ? '+' : ''}${fredMacro.usM23mAnnPct.toFixed(1)}%), Fed WALCL $${fredMacro.fedWalclTrillions.toFixed(2)}T (${fredMacro.fedWalcl4wDeltaBillions >= 0 ? '+' : ''}${fredMacro.fedWalcl4wDeltaBillions.toFixed(1)}B/4w), US10Y ${fredMacro.us10yYieldPct.toFixed(2)}%, Broad USD (DTWEXBGS) ${fredMacro.dxyBroadIndex.toFixed(1)}${fredMacro.vixIndex != null ? `, CBOE VIX ${fredMacro.vixIndex.toFixed(1)}` : ''}. ${usingLiveFredChart ? `Chart displays live ${seriesWithLive.length}-month US M2SL YoY series.` : 'Chart displays 25-pt G4 M2 benchmark history.'}`
               : isVi
                 ? 'Chuỗi M2 toàn cầu hiển thị 25 mốc khảo sát benchmark ($108.6T USD). Chưa nhận được xung FRED CSV trực tiếp; đang dùng chuỗi tham chiếu.'
                 : 'Global M2 displays 25 benchmark survey points ($108.6T USD). Live FRED CSV impulse pending; showing benchmark survey telemetry.'}
@@ -362,7 +388,7 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
           </span>
           <div className="flex items-baseline gap-1.5">
             <span className="text-xl sm:text-2xl font-bold font-mono tracking-tight text-[var(--text-primary)] tabular-nums">
-              ${CURRENT_GLOBAL_M2_STATS.totalM2Trillions}T
+              ${totalGlobalM2T}T
             </span>
             <span className="text-xs text-[var(--text-muted)] font-mono">USD</span>
           </div>
@@ -423,11 +449,39 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
             <Sparkles className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
             {isVi ? 'Trạng thái vĩ mô' : 'Macro Regime'}
           </span>
-          <div className="text-base sm:text-lg font-bold font-mono tracking-tight text-amber-700 dark:text-amber-300">
-            {isVi ? 'TRUNG TÍNH THẬN TRỌNG' : 'NEUTRAL / CAUTIOUS'}
+          <div
+            className={`text-base sm:text-lg font-bold font-mono tracking-tight ${
+              fredMacro?.macroStressRegime === 'RISK_OFF_SHOCK'
+                ? 'text-[#DC5757] dark:text-rose-400'
+                : fredMacro?.macroStressRegime === 'LIQUIDITY_TAILWIND'
+                ? 'text-[#16865C] dark:text-emerald-400'
+                : fredMacro?.macroStressRegime === 'NEUTRAL_BALANCED'
+                ? 'text-[#2563EB] dark:text-blue-400'
+                : 'text-amber-700 dark:text-amber-300'
+            }`}
+          >
+            {fredMacro?.macroStressRegime === 'RISK_OFF_SHOCK'
+              ? isVi
+                ? 'CẢNH BÁO RISK-OFF (VIX CAO)'
+                : 'CROSS-ASSET RISK-OFF'
+              : fredMacro?.macroStressRegime === 'LIQUIDITY_TAILWIND'
+              ? isVi
+                ? 'BƠM THANH KHOẢN THUẬN LỢI'
+                : 'LIQUIDITY TAILWIND'
+              : fredMacro?.macroStressRegime === 'NEUTRAL_BALANCED'
+              ? isVi
+                ? 'TRUNG TÍNH CÂN BẰNG'
+                : 'NEUTRAL BALANCED'
+              : isVi
+              ? 'THẮT CHẶT / THẬN TRỌNG'
+              : 'TIGHTENING WATCH'}
           </div>
           <span className="text-[10px] text-[var(--text-muted)] font-mono font-medium block">
-            {isVi ? `ICE DXY ~${CURRENT_GLOBAL_M2_STATS.macroConstraints.dxyIndex} · US10Y ${fredMacro ? fredMacro.us10yYieldPct.toFixed(2) : CURRENT_GLOBAL_M2_STATS.macroConstraints.us10yRealYield}%` : `ICE DXY ~${CURRENT_GLOBAL_M2_STATS.macroConstraints.dxyIndex} · US10Y ${fredMacro ? fredMacro.us10yYieldPct.toFixed(2) : CURRENT_GLOBAL_M2_STATS.macroConstraints.us10yRealYield}%`}
+            {fredMacro
+              ? `Broad USD ${fredMacro.dxyBroadIndex.toFixed(1)} · US10Y ${fredMacro.us10yYieldPct.toFixed(2)}%${
+                  fredMacro.vixIndex != null ? ` · VIX ${fredMacro.vixIndex.toFixed(1)}` : ''
+                }`
+              : `ICE DXY ~${CURRENT_GLOBAL_M2_STATS.macroConstraints.dxyIndex} · US10Y ${CURRENT_GLOBAL_M2_STATS.macroConstraints.us10yRealYield}%`}
           </span>
         </div>
       </div>
@@ -702,78 +756,50 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
       </div>
 
       {/* Central Bank Breakdown Grid */}
-      {(() => {
-        const liveUsM2T =
-          isFredLive &&
-          fredMacro &&
-          Number.isFinite(fredMacro.usM2Billions) &&
-          fredMacro.usM2Billions > 1000
-            ? Number((fredMacro.usM2Billions / 1000).toFixed(2))
-            : null;
-        const dynamicBreakdown = CURRENT_GLOBAL_M2_STATS.centralBankBreakdown.map((cb) => {
-          if (cb.bank.includes('US Fed') && liveUsM2T !== null) {
-            return {
-              ...cb,
-              m2EqUSDTrillions: liveUsM2T,
-              trend: fredMacro && fredMacro.usM2YoYPct >= 1.5 ? ('UP' as const) : ('FLAT' as const),
-              status:
-                fredMacro && fredMacro.usM2YoYPct >= 0
-                  ? `FRED Live: YoY +${fredMacro.usM2YoYPct.toFixed(1)}%`
-                  : `FRED Live: YoY ${fredMacro?.usM2YoYPct.toFixed(1) ?? '0.0'}%`,
-            };
-          }
-          return cb;
-        });
-        const totalGlobalM2T = Number(
-          dynamicBreakdown.reduce((sum, cb) => sum + cb.m2EqUSDTrillions, 0).toFixed(1)
-        );
-        return (
-          <div className="mt-5">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)] mb-3 flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-[#7C3AED] dark:text-[#C4B5FD]" aria-hidden="true" />
-              <span>
-                {isVi
-                  ? `Phân rã cung tiền M2 toàn cầu ($${totalGlobalM2T}T)`
-                  : `Global M2 Breakdown ($${totalGlobalM2T}T Total)`}
-              </span>
-            </h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-2.5">
-              {dynamicBreakdown.map((cb) => {
-                const pct = ((cb.m2EqUSDTrillions / Math.max(1, totalGlobalM2T)) * 100).toFixed(1);
-                return (
-                  <div
-                    key={cb.bank}
-                    className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-purple-500/35 transition-colors"
+      <div className="mt-5">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)] mb-3 flex items-center gap-2">
+          <Building2 className="w-4 h-4 text-[#7C3AED] dark:text-[#C4B5FD]" aria-hidden="true" />
+          <span>
+            {isVi
+              ? `Phân rã cung tiền M2 toàn cầu ($${totalGlobalM2T}T)`
+              : `Global M2 Breakdown ($${totalGlobalM2T}T Total)`}
+          </span>
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-2.5">
+          {dynamicBreakdown.map((cb) => {
+            const pct = ((cb.m2EqUSDTrillions / Math.max(1, totalGlobalM2T)) * 100).toFixed(1);
+            return (
+              <div
+                key={cb.bank}
+                className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-purple-500/35 transition-colors"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-xs font-bold text-[var(--text-primary)]">{cb.bank}</span>
+                  <span
+                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                      cb.trend === 'UP'
+                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-card)]'
+                    }`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-bold text-[var(--text-primary)]">{cb.bank}</span>
-                      <span
-                        className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
-                          cb.trend === 'UP'
-                            ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
-                            : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-card)]'
-                        }`}
-                      >
-                        {cb.trend === 'UP' ? '↗ Nới lỏng' : '→ Ổn định'}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 font-mono text-[13px] font-bold text-[var(--text-primary)] flex flex-wrap items-baseline justify-between gap-x-1 gap-y-0.5 tabular-nums">
-                      <span className="whitespace-nowrap">
-                        ~${cb.m2EqUSDTrillions}T{' '}
-                        <span className="text-[10px] text-[var(--text-muted)] font-normal">USD</span>
-                      </span>
-                      <span className="text-[10px] text-[var(--text-muted)] font-medium shrink-0">{pct}%</span>
-                    </div>
-                    <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-snug">
-                      {cb.status}
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })()}
+                    {cb.trend === 'UP' ? '↗ Nới lỏng' : '→ Ổn định'}
+                  </span>
+                </div>
+                <div className="mt-1.5 font-mono text-[13px] font-bold text-[var(--text-primary)] flex flex-wrap items-baseline justify-between gap-x-1 gap-y-0.5 tabular-nums">
+                  <span className="whitespace-nowrap">
+                    ~${cb.m2EqUSDTrillions}T{' '}
+                    <span className="text-[10px] text-[var(--text-muted)] font-normal">USD</span>
+                  </span>
+                  <span className="text-[10px] text-[var(--text-muted)] font-medium shrink-0">{pct}%</span>
+                </div>
+                <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-snug">
+                  {cb.status}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      </div>
 
       {/* Macro Insight Box */}
       <div className="mt-5 p-4 rounded-2xl bg-purple-500/10 border border-purple-500/25 text-xs text-[var(--text-primary)] leading-relaxed flex items-start gap-3">

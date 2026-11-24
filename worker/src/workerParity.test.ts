@@ -17,6 +17,8 @@ import {
   parseDeribitOptionBooks,
   syncAndVerifyForecastLedger,
 } from './forecastQuantEdge';
+import { computeLiveTrackRecord } from './services/liveTrackRecordService';
+import type { EdgeForecastLedgerEntry } from './services/forecastLedgerService';
 import { runInBatches } from './core/security';
 import {
   claimD1AlertCooldown,
@@ -62,6 +64,13 @@ import {
   computeCoinbasePremiumSeries,
   computeStablecoinSsrSummary,
 } from './services/onchainFlowsService';
+import {
+  classifyMacroStressRegime,
+  fetchLiveFredMacroSeries,
+  parseCboeVixCsv,
+  parseFedBoardDdpColumn,
+  parseUsTreasuryYieldCurveCsv,
+} from './services/fredMacroService';
 
 const workerSrc = [workerRouterSrc, marketSnapshotSrc, userRepoSrc, cronPipelinesSrc].join('\n');
 
@@ -1710,5 +1719,226 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     expect(ssrRes.ssr).toBeCloseTo(ssrRes.btcMarketCapBillionsUsd / 245.5, 2);
     expect(ssrRes.dryPowderVerdict).toBe('HIGH_DRY_POWDER');
     expect(ssrRes.history180d).toHaveLength(2);
+  });
+
+  it('computes zero-lookahead live T+7D/T+30D/T+90D track record & Bear-Trap settlements without mutating SHA-256 ledger (v5.3)', () => {
+    const mkEntry = (index: number, dateUtc: string, price: number, score: number): EdgeForecastLedgerEntry => ({
+      index,
+      dateUtc,
+      timestampUtc: `${dateUtc}T00:05:00.000Z`,
+      modelVerHash: 'v4.2-student-t-conformal-sha256',
+      prevEntryHash: '0'.repeat(64),
+      entryHash: String(index).padStart(64, 'a'),
+      currentPrice: price,
+      dvol: 50,
+      confluenceScore: score,
+      calibratedProb90D: 0.72,
+      brierSkillScore: 0,
+      quantiles30D: {
+        p5: Math.round(price * 0.78),
+        p15: Math.round(price * 0.86),
+        p50: price,
+        p85: Math.round(price * 1.16),
+        p95: Math.round(price * 1.28),
+      },
+      quantiles90D: {
+        p5: Math.round(price * 0.65),
+        p15: Math.round(price * 0.78),
+        p50: price,
+        p85: Math.round(price * 1.3),
+        p95: Math.round(price * 1.52),
+      },
+      events: {
+        pCloseBelow200w30D: 0.15,
+        pDrawdownOver15Pct30D: 0.12,
+        pReturnOver20Pct90D: 0.4,
+      },
+    });
+
+    // Scenario A: Early ledger (15 days elapsed: T+7D matured, T+30D strictly pending)
+    const earlyEntries = [
+      mkEntry(1, '2026-11-09', 60000, 84),
+      mkEntry(2, '2026-11-16', 63000, 72),
+      mkEntry(3, '2026-11-24', 64200, 58),
+    ];
+    const earlyResult = computeLiveTrackRecord({
+      entriesAsc: earlyEntries,
+      dailyMetrics: [
+        { date: '2026-11-09', close_price: 60000 },
+        { date: '2026-11-16', close_price: 63000 },
+        { date: '2026-11-23', close_price: 64500 },
+        { date: '2026-11-24', close_price: 64200 },
+      ],
+      shockEvents: [
+        {
+          id: 9,
+          timestamp: Date.UTC(2026, 10, 10, 4, 0, 0),
+          category: 'ONCHAIN',
+          headline: 'Negative funding flush -3.8%',
+          btc_price_at_event: 59000,
+          pct_change_1h: -3.8,
+          is_bear_trap: 1,
+        },
+      ],
+      liveSpotUsd: 64200,
+      todayUtc: '2026-11-24',
+    });
+
+    expect(earlyResult.settlementPolicy).toBe('read_only_non_mutating_sha256_preserved');
+    expect(earlyResult.summary.totalSealedEntries).toBe(3);
+    expect(earlyResult.summary.settled7dCount).toBe(2);
+    expect(earlyResult.summary.settled30dCount).toBe(0);
+    expect(earlyResult.summary.next30dSettlementDateUtc).toBe('2026-12-09');
+    expect(earlyResult.summary.daysUntilNext30dSettlement).toBe(15);
+    expect(earlyResult.summary.mtmInP15P85Pct).toBe(100);
+    // Row #1 (2026-11-09 -> 2026-11-16): 60000 -> 63000 = +5.0%
+    const row1 = earlyResult.rows.find((r) => r.index === 1)!;
+    expect(row1.return7dPct).toBeCloseTo(5.0, 2);
+    expect(row1.return30dPct).toBeNull();
+    expect(row1.in30dP15P85At7d).toBe(true);
+    // Bear-trap settled on 2026-11-17 (falls forward +0..3d? wait: 2026-11-10 + 7d = 2026-11-17, no close within +3d -> null, MTM positive)
+    expect(earlyResult.bearTrapEvents).toHaveLength(1);
+    expect(earlyResult.bearTrapEvents[0].mtmReturnPct).toBeCloseTo(((64200 - 59000) / 59000) * 100, 1);
+
+    const strongBuy = earlyResult.signalPerformance.find((t) => t.tierId === 'STRONG_BUY')!;
+    expect(strongBuy.totalSignals).toBe(1);
+    expect(strongBuy.avgReturn7dPct).toBeCloseTo(5.0, 2);
+    expect(strongBuy.winRate7dPct).toBe(100);
+
+    // Scenario B: Matured T+30D & T+90D settlement verification
+    const matureResult = computeLiveTrackRecord({
+      entriesAsc: [mkEntry(1, '2026-08-01', 60000, 82)],
+      dailyMetrics: [
+        { date: '2026-08-01', close_price: 60000 },
+        { date: '2026-08-08', close_price: 62400 },
+        { date: '2026-08-31', close_price: 66000 },
+        { date: '2026-10-30', close_price: 75000 },
+      ],
+      liveSpotUsd: 76000,
+      todayUtc: '2026-11-01',
+    });
+
+    expect(matureResult.summary.settled7dCount).toBe(1);
+    expect(matureResult.summary.settled30dCount).toBe(1);
+    expect(matureResult.summary.settled90dCount).toBe(1);
+    expect(matureResult.summary.avgReturn30dPct).toBeCloseTo(10.0, 2);
+    expect(matureResult.summary.avgReturn90dPct).toBeCloseTo(25.0, 2);
+    expect(matureResult.summary.hitRate30dInP15P85Pct).toBe(100);
+    expect(matureResult.summary.hitRate90dInP15P85Pct).toBe(100);
+  });
+
+  it('extracts live Fed H.4.1 Net Liquidity (WALCL - TGA - RRP), Bank Reserves, H.15 Yield Curve & CBOE VIX (v5.4)', async () => {
+    const h41Sample = [
+      '"Series Description","Assets","Reserves","TGA","RRP"',
+      '"Time Period","RESPPMA_N.WW","RESPPLLDD_N.WW","RESPPLLDT_N.WW","RESPPLLR_N.WW"',
+      '2026-10-21,6753604,2969522,945153,334083',
+      '2026-10-28,6745635,2895236,1015632,325837',
+      '2026-11-04,6748145,2962804,936248,334503',
+      '2026-11-11,6758867,2969977,912134,336253',
+      '2026-11-18,6762000,2981000,880764,330000',
+    ].join('\n');
+
+    const h15Sample = [
+      '"Time Period","RIFLGFCM03_N.B","RIFLGFCY02_N.B","RIFLGFCY10_N.B"',
+      '2026-11-18,4.34,4.80,5.07',
+      '2026-11-19,4.34,4.76,5.04',
+    ].join('\n');
+
+    const h6Sample = [
+      '"Time Period","M2.M"',
+      '2025-09,22149.2',
+      '2026-09,23413.9',
+    ].join('\n');
+
+    const h10Sample = [
+      '"Time Period","JRXWTFB_N.B"',
+      '2026-11-19,123.6',
+    ].join('\n');
+
+    const vixCsvSample = [
+      'DATE,OPEN,HIGH,LOW,CLOSE',
+      '11/19/2026,22.060000,29.130000,21.840000,28.440000',
+      '11/20/2026,28.630000,40.030000,26.940000,35.890000',
+      '11/23/2026,31.380000,35.080000,15.390000,26.620000',
+    ].join('\n');
+
+    const assetsCol = parseFedBoardDdpColumn(h41Sample, 'RESPPMA_N.WW');
+    const tgaCol = parseFedBoardDdpColumn(h41Sample, 'RESPPLLDT_N.WW');
+    const rrpCol = parseFedBoardDdpColumn(h41Sample, 'RESPPLLR_N.WW');
+    const reservesCol = parseFedBoardDdpColumn(h41Sample, 'RESPPLLDD_N.WW');
+    expect(assetsCol).toHaveLength(5);
+    // 2026-11-11 check: 6758867 - 912134 - 336253 = 5510480 millions ($5.510T)
+    expect(assetsCol[3].value - tgaCol[3].value - rrpCol[3].value).toBe(5510480);
+    expect(reservesCol[4].value).toBe(2981000);
+
+    const twoYr = parseFedBoardDdpColumn(h15Sample, 'RIFLGFCY02_N.B');
+    const tenYr = parseFedBoardDdpColumn(h15Sample, 'RIFLGFCY10_N.B');
+    expect(Math.round((tenYr[1].value - twoYr[1].value) * 100)).toBe(28);
+
+    const parsedVix = parseCboeVixCsv(vixCsvSample);
+    expect(parsedVix).toHaveLength(3);
+    expect(parsedVix[2]).toEqual({ date: '2026-11-23', value: 26.62 });
+
+    expect(
+      classifyMacroStressRegime({
+        vixIndex: 26.62,
+        hyCreditSpreadPct: null,
+        us10yYieldPct: 5.04,
+        dxy30dChangePct: 1.2,
+        fedNetLiquidity4wRocPct: 1.5,
+        usM2YoYPct: 5.7,
+      })
+    ).toBe('RISK_OFF_SHOCK');
+    expect(
+      classifyMacroStressRegime({
+        vixIndex: 15.0,
+        hyCreditSpreadPct: 3.1,
+        us10yYieldPct: 4.1,
+        dxy30dChangePct: -0.5,
+        fedNetLiquidity4wRocPct: 1.2,
+        usM2YoYPct: 5.5,
+      })
+    ).toBe('LIQUIDITY_TAILWIND');
+
+    const treasurySample = [
+      'Date,"1 Mo","3 Mo","2 Yr","10 Yr"',
+      '11/23/2026,4.20,4.37,4.63,4.92',
+      '11/20/2026,4.19,4.32,4.63,4.92',
+    ].join('\n');
+    const parsedCurve = parseUsTreasuryYieldCurveCsv(treasurySample);
+    expect(parsedCurve.dgs2).toHaveLength(2);
+    expect(parsedCurve.dgs10[1]).toEqual({ date: '2026-11-23', value: 4.92 });
+    expect(Math.round((parsedCurve.dgs10[1].value - parsedCurve.dgs2[1].value) * 100)).toBe(29);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.includes('rel=H41')) return new Response(h41Sample, { status: 200 });
+        if (u.includes('rel=H15')) return new Response(h15Sample, { status: 200 });
+        if (u.includes('rel=H6')) return new Response(h6Sample, { status: 200 });
+        if (u.includes('rel=H10')) return new Response(h10Sample, { status: 200 });
+        if (u.includes('daily-treasury-rates.csv')) return new Response(treasurySample, { status: 200 });
+        if (u.includes('VIX_History.csv')) return new Response(vixCsvSample, { status: 200 });
+        return new Response('', { status: 404 });
+      })
+    );
+
+    const macro = await fetchLiveFredMacroSeries();
+    expect(macro.source).toBe('fed_board_live_ddp');
+    expect(macro.fedNetLiquiditySource).toBe('fed_h41_live');
+    expect(macro.fedTgaBillions).toBeCloseTo(880.8, 1);
+    expect(macro.fedRrpBillions).toBeCloseTo(330.0, 1);
+    expect(macro.fedBankReservesTrillions).toBeCloseTo(2.981, 3);
+    // Latest 2026-11-18: (6762 - 880.764 - 330) / 1000 = 5.551
+    expect(macro.fedNetLiquidityTrillions).toBeCloseTo(5.551, 3);
+    expect(macro.netLiquidityHistory52W).toHaveLength(5);
+    expect(macro.us2yYieldPct).toBeCloseTo(4.63, 2);
+    expect(macro.us3mYieldPct).toBeCloseTo(4.37, 2);
+    expect(macro.yieldCurve10y2yBps).toBe(29);
+    expect(macro.yieldCurve10y3mBps).toBe(55);
+    expect(macro.vixIndex).toBeCloseTo(26.62, 2);
+    expect(macro.vixHistory90D).toHaveLength(3);
+    expect(macro.macroStressRegime).toBe('RISK_OFF_SHOCK');
   });
 });

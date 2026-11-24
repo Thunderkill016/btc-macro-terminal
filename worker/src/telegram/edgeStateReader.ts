@@ -2,7 +2,7 @@
  * ==============================================================================
  * @AtorynBot v9.0 Fast D1 Edge State Reader (SSOT 1:1 with Web Terminal)
  * ==============================================================================
- * Reads pre-warmed D1 caches (terminal_state_v4, macro_live_v7, etf_flows_live_v2,
+ * Reads pre-warmed D1 caches (terminal_state_v4, macro_live_v9, etf_flows_live_v2,
  * derivatives_inst_live_v4, v3_limit_targets_v1, cointime_utxo_v1) in one parallel
  * batch (<50ms) so Telegram interactions avoid Worker socket exhaustion and stay
  * mathematically 1:1 with https://btc.thunderkill016.workers.dev.
@@ -169,7 +169,7 @@ export async function loadEdgeTelegramState(
 
   const [terminalCache, macroCache, etfCache, derivCache, anchorCache] = await Promise.all([
     readD1EdgeCache<CachedTerminalState>(env.DB, 'terminal_state_v4').catch(() => null),
-    readD1EdgeCache<CachedMacroPayload>(env.DB, 'macro_live_v7').catch(() => null),
+    readD1EdgeCache<CachedMacroPayload>(env.DB, 'macro_live_v9').catch(() => null),
     readD1EdgeCache<CachedEtfPayload>(env.DB, 'etf_flows_live_v2').catch(() => null),
     readD1EdgeCache<CachedDerivPayload>(env.DB, 'derivatives_inst_live_v4').catch(() => null),
     readD1EdgeCache<V3DailyLimitAnchor>(env.DB, 'v3_limit_targets_v1').catch(() => null),

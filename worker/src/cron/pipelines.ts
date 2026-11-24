@@ -65,7 +65,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       : Promise.resolve(null),
     readD1EdgeCache<{ fred?: { usM2YoYPct?: number; dxy30dChangePct?: number } }>(
       env.DB,
-      'macro_live_v7'
+      'macro_live_v9'
     ).catch(() => null),
     readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
       env.DB,
@@ -380,7 +380,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     if (latestSealedDate !== todayIso && live.price > 1000) {
       const cachedMacro = await readD1EdgeCache<{ deribitOptions?: { dvolIndex?: number } }>(
         env.DB,
-        'macro_live_v7'
+        'macro_live_v9'
       ).catch(() => null);
       const ledgerDvol =
         cachedMacro?.data?.deribitOptions?.dvolIndex ?? activeSnap.realizedVolPct ?? 44.5;
@@ -424,9 +424,9 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
           const p2pSpreadPercent = Number(
             (((p2pUsdtVnd - officialUsdVnd) / Math.max(1, officialUsdVnd)) * 100).toFixed(2)
           );
-          if (fred.source !== 'fallback_model') {
+          if (fred.source !== 'fallback_model' && fred.fedNetLiquidityTrillions != null) {
             const nowUtc = new Date().toISOString();
-            await writeD1EdgeCache(env.DB, 'macro_live_v7', {
+            await writeD1EdgeCache(env.DB, 'macro_live_v9', {
               fred,
               stablecoinLiquidity,
               deribitOptions,
@@ -452,12 +452,16 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
                 fedRrpBillions: fred.fedRrpBillions ?? null,
                 fedNetLiquidityTrillions: fred.fedNetLiquidityTrillions ?? null,
                 fedNetLiquidity4wRocPct: fred.fedNetLiquidity4wRocPct ?? null,
+                fedBankReservesTrillions: fred.fedBankReservesTrillions ?? null,
                 us10yYieldPct: fred.us10yYieldPct,
+                us2yYieldPct: fred.us2yYieldPct ?? null,
+                yieldCurve10y2yBps: fred.yieldCurve10y2yBps ?? null,
                 dxyBroadIndex: fred.dxyBroadIndex,
                 dxy30dChangePct: fred.dxy30dChangePct,
                 hyCreditSpreadPct: fred.hyCreditSpreadPct ?? null,
                 hyCreditSpread30dDeltaBps: fred.hyCreditSpread30dDeltaBps ?? null,
                 vixIndex: fred.vixIndex ?? null,
+                macroStressRegime: fred.macroStressRegime ?? null,
                 stablecoinSupplyBillionsUsd:
                   stablecoinLiquidity.source === 'defillama_live'
                     ? stablecoinLiquidity.totalSupplyBillionsUsd
@@ -470,7 +474,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
             });
           }
         } catch (e) {
-          console.error('Pre-warm macro_live_v7 failed:', e);
+          console.error('Pre-warm macro_live_v9 failed:', e);
         }
 
         try {

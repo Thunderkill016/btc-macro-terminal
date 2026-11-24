@@ -30,6 +30,7 @@ import {
   SectionCard,
   TrafficLightBadge,
 } from '../../shared/ui/InstitutionalPrimitives';
+import { LiveTrackRecordPanel } from './LiveTrackRecordPanel';
 
 interface LocalCryptoVerificationResult {
   verified: boolean;
@@ -166,6 +167,7 @@ export const VerifyProofPage: React.FC = () => {
       browserLocalVerification: localResult,
       anchorProtocol: bundle?.anchorProtocol ?? null,
       walkForwardAudit: bundle?.walkForwardAudit ?? null,
+      trackRecord: bundle?.trackRecord ?? null,
       entries,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -543,6 +545,14 @@ export const VerifyProofPage: React.FC = () => {
           </FormulaDisclosure>
         </div>
       </SectionCard>
+
+      {/* Row 2.5: Live Proof-of-Alpha Track Record Dashboard (v5.3.0) */}
+      <LiveTrackRecordPanel
+        isVi={isVi}
+        trackRecord={bundle?.trackRecord}
+        loading={loading}
+        onSelectDate={(dateUtc) => setSelectedDate(dateUtc)}
+      />
 
       {/* Row 3: Inspectable Sealed Ledger Entries Table */}
       <SectionCard

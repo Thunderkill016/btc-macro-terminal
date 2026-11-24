@@ -75,9 +75,132 @@ export interface OtsAnchorSummary {
   mempoolBlockUrl?: string | null;
 }
 
+export interface QuantileBandSummary {
+  p5: number;
+  p15: number;
+  p50: number;
+  p85: number;
+  p95: number;
+}
+
+export type TrackRecordSignalTier =
+  | 'STRONG_BUY'
+  | 'VALUE_DCA'
+  | 'STANDARD_DCA'
+  | 'HODL_OR_EXIT';
+
+export interface SettledTrackRecordRow {
+  index: number;
+  dateUtc: string;
+  timestampUtc: string;
+  entryHash: string;
+  entryPrice: number;
+  dvol: number;
+  confluenceScore: number;
+  signalTier: TrackRecordSignalTier;
+  quantiles30D: QuantileBandSummary;
+  quantiles90D: QuantileBandSummary;
+  daysElapsed: number;
+  daysRemaining7d: number;
+  daysRemaining30d: number;
+  daysRemaining90d: number;
+  settled7dDateUtc: string | null;
+  settled7dPrice: number | null;
+  return7dPct: number | null;
+  in30dP15P85At7d: boolean | null;
+  in30dP5P95At7d: boolean | null;
+  settled30dDateUtc: string | null;
+  settled30dPrice: number | null;
+  return30dPct: number | null;
+  in30dP15P85: boolean | null;
+  in30dP5P95: boolean | null;
+  realizedDd15At30d: boolean | null;
+  settled90dDateUtc: string | null;
+  settled90dPrice: number | null;
+  return90dPct: number | null;
+  in90dP15P85: boolean | null;
+  in90dP5P95: boolean | null;
+  mtmPrice: number;
+  mtmReturnPct: number;
+  in30dP15P85Mtm: boolean;
+  in30dP5P95Mtm: boolean;
+  mtmStatus: 'IN_CORE_BAND' | 'IN_TAIL_BAND' | 'OUTSIDE_90_BAND';
+}
+
+export interface BearTrapTrackRow {
+  id: number;
+  dateUtc: string;
+  timestampUtc: string;
+  category: string;
+  headline: string;
+  entryPrice: number;
+  pctChange1h: number;
+  daysElapsed: number;
+  settled7dPrice: number | null;
+  return7dPct: number | null;
+  settled30dPrice: number | null;
+  return30dPct: number | null;
+  mtmReturnPct: number;
+}
+
+export interface SignalTierPerformance {
+  tierId: 'ALL_ACCUMULATION' | 'STRONG_BUY' | 'VALUE_DCA' | 'BEAR_TRAP';
+  labelVi: string;
+  labelEn: string;
+  ruleLabel: string;
+  totalSignals: number;
+  settled7dCount: number;
+  avgReturn7dPct: number | null;
+  winRate7dPct: number | null;
+  settled30dCount: number;
+  avgReturn30dPct: number | null;
+  winRate30dPct: number | null;
+  avgMtmReturnPct: number | null;
+  mtmWinRatePct: number | null;
+}
+
+export interface LiveTrackRecordSummary {
+  totalSealedEntries: number;
+  firstSealedDateUtc: string | null;
+  latestSealedDateUtc: string | null;
+  liveSpotUsd: number;
+  asOfDateUtc: string;
+  settled7dCount: number;
+  positiveReturn7dCount: number;
+  avgReturn7dPct: number | null;
+  hitRate7dInP15P85Pct: number | null;
+  hitRate7dInP5P95Pct: number | null;
+  settled30dCount: number;
+  avgReturn30dPct: number | null;
+  hitRate30dInP15P85Pct: number | null;
+  hitRate30dInP5P95Pct: number | null;
+  next30dSettlementDateUtc: string | null;
+  daysUntilNext30dSettlement: number | null;
+  settled90dCount: number;
+  avgReturn90dPct: number | null;
+  hitRate90dInP15P85Pct: number | null;
+  hitRate90dInP5P95Pct: number | null;
+  next90dSettlementDateUtc: string | null;
+  daysUntilNext90dSettlement: number | null;
+  mtmEvaluatedCount: number;
+  mtmInP15P85Pct: number | null;
+  mtmInP5P95Pct: number | null;
+  avgMtmReturnPct: number | null;
+}
+
+export interface LiveTrackRecordBundle {
+  version: string;
+  settlementPolicy: string;
+  summary: LiveTrackRecordSummary;
+  signalPerformance: SignalTierPerformance[];
+  rows: SettledTrackRecordRow[];
+  bearTrapEvents: BearTrapTrackRow[];
+}
+
 export interface VerifyProofBundleResponse extends EdgeForecastLedgerResponse {
   matchedEntry?: VerifiedForecastLedgerEntry | null;
   otsAnchor?: OtsAnchorSummary | null;
+  trackRecord?: LiveTrackRecordBundle | null;
   anchorProtocol?: {
     standard: string;
     cadence: string;
@@ -91,7 +214,7 @@ export interface VerifyProofBundleResponse extends EdgeForecastLedgerResponse {
   verifiedAtUtc?: string;
 }
 
-const EDGE_MACRO_CACHE_KEY = 'btc_terminal_edge_macro_cache_v1';
+const EDGE_MACRO_CACHE_KEY = 'btc_terminal_edge_macro_cache_v2';
 const EDGE_MACRO_CACHE_TTL_MS = 12 * 3600_000;
 let inFlightEdgeMacro: Promise<EdgeMacroAndOptionsPayload | null> | null = null;
 
