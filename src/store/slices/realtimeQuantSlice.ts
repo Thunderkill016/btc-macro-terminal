@@ -72,7 +72,7 @@ export function createRealtimeQuantActions(
       const liveUtxoTmm = (state.liveCoinMetrics as any)?.trueMarketMeanPrice;
       const liveUtxoSth = (state.liveCoinMetrics as any)?.sthRealizedPrice;
       const mvrvRatio = parseFloat((currentPrice / realizedPrice).toFixed(3));
-      const mvrvZScore = parseFloat((1.0 + (mvrvRatio - 1.0) * 2.33).toFixed(2));
+      const mvrvZScore = parseFloat(((mvrvRatio - 1.0) * 2.33).toFixed(2));
       const realMayer = parseFloat((currentPrice / sma200d).toFixed(3));
       // SSOT: Use canonical Mod-AHR999 (Santostasi Power Law) matching sharedCoreMath, metricsSelector & Worker
       const realAhr999 = calculateAhr999Index(currentPrice, geom200d, fairValue);

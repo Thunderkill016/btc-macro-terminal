@@ -99,7 +99,7 @@ export const MarketAnalyticsPage: React.FC = () => {
               ? 'Chênh Lệch Liên Sàn (Coinbase / OKX / Deribit)'
               : 'Cross-Exchange Spread (Coinbase / OKX / Deribit)'
           }
-          value={spreadPct != null ? `${spreadPct.toFixed(3)}%` : '0.025%'}
+          value={spreadPct != null ? `${spreadPct.toFixed(3)}%` : '—'}
           tone={spreadPct != null && spreadPct > 0.5 ? 'warning' : 'positive'}
           badgeText={
             spreadPct != null && spreadPct > 0.5

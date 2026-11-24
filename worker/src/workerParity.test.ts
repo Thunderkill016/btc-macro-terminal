@@ -71,6 +71,7 @@ import {
 } from './services/onchainFlowsService';
 import { computeSharedAllocation } from '../../src/domain/quant/v3/sharedAllocationKernel';
 import { renderMacroEtfView } from './telegram/telegramRenderers';
+import { buildEdgeQuantSnapshot } from './services/marketSnapshot';
 import {
   classifyMacroStressRegime,
   fetchLiveFredMacroSeries,
@@ -2091,5 +2092,29 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     expect(telegramHtml).toContain('$5.53T');
     expect(telegramHtml).toContain('+29bp');
     expect(telegramHtml).toContain('26.6');
+
+    // v5.5.2: buildEdgeQuantSnapshot computes distinct weekly rsi14w from weeklyCloses vs daily rsi14
+    const downtrendDaily = Array.from({ length: 200 }, (_, i) => 75000 - i * 80);
+    const uptrendWeekly = Array.from({ length: 200 }, (_, i) => 25000 + i * 250);
+    const snap = buildEdgeQuantSnapshot({
+      price: 60450,
+      priceChange24h: -1.5,
+      pctChange1h: -0.3,
+      high24h: 61500,
+      low24h: 59800,
+      volume24h: 35000,
+      fundingRate: 0.00005,
+      mempool: { fastestFee: 2, halfHourFee: 1, economyFee: 1 },
+      fearGreed: { value: 11, labelVi: 'Cực Kỳ Sợ Hãi', labelEn: 'Extreme Fear' },
+      p2pUsdtVnd: 26430,
+      officialUsdVnd: 25800,
+      p2pPremiumPercent: 2.44,
+      dailyCloses: downtrendDaily,
+      weeklyCloses: uptrendWeekly,
+      timestamp: Date.UTC(2026, 10, 24),
+    });
+    expect(snap.rsi14).toBeLessThan(20);
+    expect(snap.rsi14w).toBeGreaterThan(80);
+    expect(snap.rsi14w).not.toBe(snap.rsi14);
   });
 });

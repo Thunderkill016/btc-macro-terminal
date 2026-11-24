@@ -267,17 +267,21 @@ export async function fetchCoinMetricsMVRV(): Promise<CoinMetricsItem[]> {
   return dedupeInFlight(cacheKey, async () => {
     try {
       const startDate = new Date(Date.now() - 375 * 86400_000).toISOString().slice(0, 10);
-      const url = `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMVRVCur,PriceUSD&frequency=1d&start_time=${startDate}&page_size=400`;
+      const url = `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMVRVCur,PriceUSD,IssTotUSD&frequency=1d&start_time=${startDate}&page_size=400`;
       const res = await fetchWithTimeout(url, { headers: { 'Accept': 'application/json' } }, 8000);
       if (!res.ok) throw new Error(`CoinMetrics HTTP ${res.status}`);
       const json = await res.json();
       if (json && Array.isArray(json.data)) {
         const parsed: CoinMetricsItem[] = json.data
-          .map((row: any) => ({
-            time: String(row.time).slice(0, 10),
-            CapMVRVCur: parseFloat(row.CapMVRVCur || '0'),
-            PriceUSD: parseFloat(row.PriceUSD || '0'),
-          }))
+          .map((row: any) => {
+            const issUsd = row.IssTotUSD != null ? parseFloat(row.IssTotUSD) : NaN;
+            return {
+              time: String(row.time).slice(0, 10),
+              CapMVRVCur: parseFloat(row.CapMVRVCur || '0'),
+              PriceUSD: parseFloat(row.PriceUSD || '0'),
+              ...(Number.isFinite(issUsd) && issUsd > 0 ? { IssTotUSD: issUsd } : {}),
+            };
+          })
           .filter((r: CoinMetricsItem) => r.CapMVRVCur > 0);
 
         if (parsed.length > 0) {

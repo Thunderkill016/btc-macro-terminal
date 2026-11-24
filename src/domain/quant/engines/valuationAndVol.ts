@@ -66,7 +66,7 @@ export function calculateOnChainMetrics(
   // MVRV calibrated with CoinMetrics live on-chain benchmark ($53,950 Realized Price -> ~1.40x MVRV)
   const realizedPriceProxy = 53950;
   const mvrvRatio = realizedPriceProxy > 0 ? currentPrice / realizedPriceProxy : 1.40;
-  const mvrvZScore = parseFloat((1.0 + (mvrvRatio - 1.0) * 2.33).toFixed(2));
+  const mvrvZScore = parseFloat(((mvrvRatio - 1.0) * 2.33).toFixed(2));
 
   return {
     daysSinceGenesis: Math.floor(daysSinceGenesis),

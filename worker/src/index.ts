@@ -228,6 +228,7 @@ export default {
                 geom200d: snap.geom200d,
                 sma200w: snap.sma200w,
                 rsi14: snap.rsi14,
+                rsi14w: snap.rsi14w,
                 ahr999: snap.ahr999,
                 legacyAhr999: snap.legacyAhr999,
                 modAhr999: snap.modAhr999,
@@ -1296,13 +1297,13 @@ export default {
       return serveJsonWithSWR({
         db: env.DB,
         ctx,
-        cacheKey: 'network_mempool_v1',
+        cacheKey: 'network_mempool_v2',
         freshTtlMs: 60_000,
         maxStaleMs: 3600_000,
         bypassCache: bypassSwr,
         corsHeaders,
         browserCacheMaxAgeSec: 30,
-        shouldCache: (data) => data?.source === 'mempool_edge_live',
+        shouldCache: (data) => data?.source === 'mempool_edge_live' && data?.hasDifficultyLive !== false,
         producer: () => fetchLiveMempoolNetworkSnapshot(),
       });
     }

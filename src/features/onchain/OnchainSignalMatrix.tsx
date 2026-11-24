@@ -67,8 +67,8 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
     return [
       {
         id: 'mvrv_z',
-        nameVi: 'MVRV Z-Score (CoinMetrics)',
-        nameEn: 'MVRV Z-Score (CoinMetrics)',
+        nameVi: 'MVRV Z-Score (1Y Rolling — CoinMetrics)',
+        nameEn: 'MVRV Z-Score (1Y Rolling — CoinMetrics)',
         currentText: mvrvZ != null ? `${mvrvZ.toFixed(2)}σ` : '—',
         bottomRule: '< 0.50σ',
         topRule: '> 2.50σ',

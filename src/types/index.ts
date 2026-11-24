@@ -659,6 +659,7 @@ export interface CoinMetricsItem {
   time: string;
   CapMVRVCur: number;
   PriceUSD: number;
+  IssTotUSD?: number;
 }
 
 export interface FearAndGreedItem {

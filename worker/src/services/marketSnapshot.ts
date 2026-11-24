@@ -88,8 +88,10 @@ export function buildEdgeQuantSnapshot(
         )
       : Math.round(sma200d * 0.976);
 
+  const validWeekly = live.weeklyCloses.filter((c) => Number.isFinite(c) && c > 0);
   const sma200w = getMonotonic200WMA(daysSince, live.weeklyCloses);
   const rsi14 = computeWilderRsi14(validDaily, 48);
+  const rsi14w = computeWilderRsi14(validWeekly, 48);
   const ahr999 = calculateAhr999(live.price, geom200d, fairValue);
   const modAhr999 =
     geom200d > 0 && fairValue > 0
@@ -186,6 +188,7 @@ export function buildEdgeQuantSnapshot(
     geom200d,
     sma200w,
     rsi14,
+    rsi14w,
     ahr999,
     legacyAhr999,
     mayer,

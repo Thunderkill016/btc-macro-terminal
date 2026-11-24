@@ -343,6 +343,13 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
                   }
                 : {}),
               realizedPrice,
+              ...(macro?.hashRibbonsStatus
+                ? {
+                    hashRibbonsRecovery:
+                      macro.hashRibbonsStatus === 'RECOVERY' ||
+                      macro.hashRibbonsStatus === 'CAPITULATION',
+                  }
+                : {}),
               ...(typeof latestEffectiveFng === 'number'
                 ? { fearGreedIndex: latestEffectiveFng }
                 : {}),

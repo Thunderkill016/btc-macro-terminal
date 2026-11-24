@@ -21,6 +21,7 @@ export interface EdgeMempoolNetworkPayload {
   hashRibbonsStatus: 'CAPITULATION' | 'RECOVERY' | 'EXPANSION';
   hashRibbonsStatusVi: string;
   hashRibbonsDiffPct: number;
+  hasDifficultyLive?: boolean;
   source: 'mempool_edge_live' | 'fallback_model';
   fetchedAtUtc: string;
 }
@@ -59,14 +60,22 @@ async function fetchJsonSafe(url: string, timeoutMs = 4500): Promise<any | null>
  */
 export async function fetchLiveMempoolNetworkSnapshot(): Promise<EdgeMempoolNetworkPayload> {
   const nowIso = new Date().toISOString();
-  const [fees, diff, hr3d, hr1y] = await Promise.all([
-    fetchJsonSafe('https://mempool.space/api/v1/fees/recommended', 4000),
-    fetchJsonSafe('https://mempool.space/api/v1/difficulty-adjustment', 4000),
-    fetchJsonSafe('https://mempool.space/api/v1/mining/hashrate/3d', 4500),
-    fetchJsonSafe('https://mempool.space/api/v1/mining/hashrate/1y', 5000),
+  // Stagger into two <= 2-socket batches to avoid mempool.space per-IP burst throttling on Edge
+  let [fees, diff] = await Promise.all([
+    fetchJsonSafe('https://mempool.space/api/v1/fees/recommended', 5500),
+    fetchJsonSafe('https://mempool.space/api/v1/difficulty-adjustment', 5500),
+  ]);
+  if (typeof diff?.difficultyChange !== 'number' || !Number.isFinite(diff.difficultyChange)) {
+    diff = await fetchJsonSafe('https://mempool.space/api/v1/difficulty-adjustment', 5000);
+  }
+  const [hr3d, hr1y] = await Promise.all([
+    fetchJsonSafe('https://mempool.space/api/v1/mining/hashrate/3d', 5000),
+    fetchJsonSafe('https://mempool.space/api/v1/mining/hashrate/1y', 5500),
   ]);
 
-  const anyLive = Boolean(fees?.fastestFee || diff?.difficultyChange != null || hr3d?.currentHashrate);
+  const hasDifficultyLive =
+    typeof diff?.difficultyChange === 'number' && Number.isFinite(diff.difficultyChange);
+  const anyLive = Boolean(fees?.fastestFee || hasDifficultyLive || hr3d?.currentHashrate);
   const hashrateRaw = Number(hr3d?.currentHashrate) || 9.95e20;
   const hashrateEh = Number((hashrateRaw / 1e18).toFixed(1));
 
@@ -100,7 +109,7 @@ export async function fetchLiveMempoolNetworkSnapshot(): Promise<EdgeMempoolNetw
     halfHourFee: Number(fees?.halfHourFee) || 2,
     economyFee: Number(fees?.economyFee) || 1.5,
     minimumFee: Number(fees?.minimumFee) || 1,
-    difficultyChange: Number((Number(diff?.difficultyChange) || 0).toFixed(2)),
+    difficultyChange: hasDifficultyLive ? Number(diff.difficultyChange.toFixed(2)) : 0,
     estimatedRetargetDate: Number(diff?.estimatedRetargetDate) || Date.now() + 5 * 86400_000,
     hashrateEh,
     hashSma30D,
@@ -108,6 +117,7 @@ export async function fetchLiveMempoolNetworkSnapshot(): Promise<EdgeMempoolNetw
     hashRibbonsStatus,
     hashRibbonsStatusVi,
     hashRibbonsDiffPct,
+    hasDifficultyLive,
     source: anyLive ? 'mempool_edge_live' : 'fallback_model',
     fetchedAtUtc: nowIso,
   };

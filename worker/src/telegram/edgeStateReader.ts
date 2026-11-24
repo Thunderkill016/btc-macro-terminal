@@ -116,6 +116,7 @@ interface CachedTerminalState {
     geom200d?: number;
     sma200w?: number;
     rsi14?: number;
+    rsi14w?: number;
     ahr999?: number;
     legacyAhr999?: number;
     mayerMultiple?: number;
@@ -268,6 +269,7 @@ export async function loadEdgeTelegramState(
       geom200d,
       sma200w,
       rsi14: cQuant.rsi14 ?? 45,
+      rsi14w: cQuant.rsi14w ?? cQuant.rsi14 ?? 45,
       ahr999: cQuant.ahr999 ?? 0.7,
       legacyAhr999: cQuant.legacyAhr999 ?? cQuant.ahr999 ?? 0.7,
       mayer: cQuant.mayerMultiple ?? 0.9,
@@ -326,7 +328,7 @@ export async function loadEdgeTelegramState(
       sthRealizedPrice: snap.sth155dVwap,
       sma200w: snap.sma200w,
       mvrvRatio: snap.mvrv,
-      rsi14w: snap.rsi14,
+      rsi14w: snap.rsi14w ?? snap.rsi14,
       pillarMultiplier: Number(snap.conf.multiplier.toFixed(2)),
       kellyMultiplier: Number(snap.institutional.kellyMultiplier.toFixed(2)),
       hmmBearishProb,

@@ -155,6 +155,7 @@ export interface EdgeQuantSnapshot {
   geom200d: number;
   sma200w: number;
   rsi14: number;
+  rsi14w?: number;
   ahr999: number;
   legacyAhr999: number;
   mayer: number;

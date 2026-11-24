@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   deriveLatestRealizedPrice,
+  calculateOnChainMetrics,
   calculateMvrv,
   calculateMa200w,
   calculateMasterCycleConfluence,
@@ -283,5 +284,10 @@ describe('Phase 1: SSOT Quant Core, Store Consolidation & Bug Fixes', () => {
       0
     );
     expect(Math.abs(weightedTotal - master.masterScore)).toBeLessThanOrEqual(1.5);
+
+    // v5.5.2: MVRV Z-Score must equal 0.0 when Spot === Realized Price (no +1.0σ offset)
+    const parityAtRealized = calculateOnChainMetrics(53950);
+    expect(parityAtRealized.mvrvRatio).toBeCloseTo(1.0, 2);
+    expect(parityAtRealized.mvrvZScore).toBe(0);
   });
 });

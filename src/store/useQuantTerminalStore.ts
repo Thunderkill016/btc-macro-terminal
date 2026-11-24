@@ -750,7 +750,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           fastestFee: mining?.fastestFee || 3.5,
           halfHourFee: mining?.halfHourFee || 2.8,
           economyFee: mining?.economyFee || 1.9,
-          difficultyChange: mining?.difficultyChange || -4.47,
+          difficultyChange: mining?.difficultyChange ?? -4.47,
           estimatedRetargetDate:
             mining?.estimatedRetargetDate || Date.now() + 86400000 * 5,
           hashrateEh: mining?.hashrateEh || 1008,
@@ -917,6 +917,16 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
                 }
               : {}),
             realizedPrice: realRealizedPrice,
+            ...(latestMetrics?.puellMultiple && latestMetrics.puellMultiple > 0.2
+              ? { puellMultiple: latestMetrics.puellMultiple }
+              : {}),
+            ...(macro.hashRibbonsStatus
+              ? {
+                  hashRibbonsRecovery:
+                    macro.hashRibbonsStatus === 'RECOVERY' ||
+                    macro.hashRibbonsStatus === 'CAPITULATION',
+                }
+              : {}),
             fearGreedIndex: masterFng[0]?.value ?? macro.fearGreedIndex,
             macrom2YoY: nextFredMacro?.usM2YoYPct ?? macro.globalM2YoY,
           }

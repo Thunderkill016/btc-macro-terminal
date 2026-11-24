@@ -101,15 +101,16 @@ export const OnchainCyclesPage: React.FC = () => {
     1,
     Math.floor((Date.now() - HALVING_4_EPOCH_MS) / 86400_000)
   );
-  const daysSinceAth = Math.max(
-    1,
-    Math.floor((Date.now() - Date.UTC(2025, 9, 6)) / 86400_000)
-  );
+  const daysSinceAth =
+    quantMaster?.daysSinceCyclePeak ??
+    Math.max(1, Math.floor((Date.now() - Date.UTC(2025, 9, 6)) / 86400_000));
   const cycleProgressPct = Math.min(100, Math.round((daysSinceHalving / CYCLE_LENGTH_DAYS) * 100));
   const stageInfo = describeCycleStagePlain(daysSinceHalving, isVi);
 
   const weeklyRsi = quantMaster?.axes?.weeklyRsi?.rawValue ?? 46;
   const fng = quantMaster?.axes?.sentimentAndFlow?.fngValue ?? macro?.fearGreedIndex ?? 12;
+  const mvrvGainPct = Math.round((unified.mvrv - 1) * 100);
+  const mvrvGainText = `${mvrvGainPct >= 0 ? '+' : ''}${mvrvGainPct}%`;
   const nuplPct = Math.round((1 - 1 / Math.max(0.1, unified.mvrv)) * 100);
   const dynPiTop = Math.round(unified.sma350d * 1.555);
   const piGapPct =
@@ -135,8 +136,8 @@ export const OnchainCyclesPage: React.FC = () => {
       badge:
         unified.livePrice < unified.sthCostBasis
           ? isVi
-            ? `MVRV−1: +${Math.round((unified.mvrv - 1) * 100)}% · NUPL Tức Thời: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
-            : `MVRV−1: +${Math.round((unified.mvrv - 1) * 100)}% · Live Spot NUPL: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
+            ? `MVRV−1: ${mvrvGainText} · NUPL Tức Thời: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
+            : `MVRV−1: ${mvrvGainText} · Live Spot NUPL: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
           : unified.mvrv < 1.5
           ? isVi
             ? `Vùng gom · NUPL (Spot): ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
@@ -147,8 +148,16 @@ export const OnchainCyclesPage: React.FC = () => {
       plain:
         unified.mvrv < 1.5
           ? isVi
-            ? `Mạng lưới lãi nhẹ (+${Math.round((unified.mvrv - 1) * 100)}% so với Realized Price, NUPL Tức Thời theo giá Spot ${nuplPct >= 0 ? '+' : ''}${nuplPct}%), trong khi nhóm mua ngắn hạn STH 155D (~$${Math.round(unified.sthCostBasis).toLocaleString()}) đang lỗ ${Math.abs(unified.sthDiscountPct).toFixed(1)}%.`
-            : `Aggregate profit is modest (Live Spot-Implied NUPL ${nuplPct >= 0 ? '+' : ''}${nuplPct}%), while 155D Short-Term Holders (~$${Math.round(unified.sthCostBasis).toLocaleString()}) sit ${Math.abs(unified.sthDiscountPct).toFixed(1)}% underwater.`
+            ? `Mạng lưới đang ở mức ${mvrvGainText} so với Realized Price (NUPL Tức Thời theo giá Spot ${nuplPct >= 0 ? '+' : ''}${nuplPct}%), trong khi nhóm mua ngắn hạn STH 155D (~$${Math.round(unified.sthCostBasis).toLocaleString()}) ${
+                unified.sthDiscountPct < 0
+                  ? `đang lỗ ${Math.abs(unified.sthDiscountPct).toFixed(1)}%`
+                  : `đang lãi +${unified.sthDiscountPct.toFixed(1)}%`
+              }.`
+            : `Aggregate holders sit at ${mvrvGainText} vs Realized Price (Live Spot-Implied NUPL ${nuplPct >= 0 ? '+' : ''}${nuplPct}%), while 155D Short-Term Holders (~$${Math.round(unified.sthCostBasis).toLocaleString()}) are ${
+                unified.sthDiscountPct < 0
+                  ? `${Math.abs(unified.sthDiscountPct).toFixed(1)}% underwater`
+                  : `+${unified.sthDiscountPct.toFixed(1)}% in profit`
+              }.`
           : isVi
           ? 'Đa số nhà đầu tư đã có lời đáng kể — nên theo dõi dần các mốc chốt lời từng phần.'
           : 'Average holders sit on substantial profits; monitor partial scale-out zones.',
@@ -185,9 +194,13 @@ export const OnchainCyclesPage: React.FC = () => {
       id: 'wrsi',
       label: isVi ? 'Động Lượng Khung Tuần (Weekly RSI)' : 'Weekly Momentum (RSI 14W)',
       value: weeklyRsi.toFixed(1),
-      tone: weeklyRsi <= 50 ? 'positive' : weeklyRsi <= 72 ? 'info' : 'negative',
+      tone: weeklyRsi <= 55 ? 'positive' : weeklyRsi <= 72 ? 'info' : 'negative',
       badge:
-        weeklyRsi <= 50
+        weeklyRsi <= 40
+          ? isVi
+            ? 'Quá bán sâu (Vùng đáy)'
+            : 'Oversold (Bottom Zone)'
+          : weeklyRsi <= 55
           ? isVi
             ? 'Mát mẻ'
             : 'Cool'
@@ -199,14 +212,22 @@ export const OnchainCyclesPage: React.FC = () => {
           ? 'Quá mua'
           : 'Overbought',
       plain:
-        weeklyRsi <= 50
+        weeklyRsi <= 40
+          ? isVi
+            ? 'RSI khung tuần ≤ 40 thường trùng khớp lịch sử với các vùng tạo đáy vĩ mô lớn và rũ bỏ đòn bẩy mạnh.'
+            : 'Weekly RSI ≤ 40 historically aligns with macro bottom zones following deep leverage flushes.'
+          : weeklyRsi <= 55
           ? isVi
             ? 'Đà tăng dài hạn đang nghỉ lấy sức, chưa có dấu hiệu hưng phấn tạo đỉnh.'
             : 'Weekly momentum is cool with plenty of room before cycle exhaustion.'
+          : weeklyRsi <= 72
+          ? isVi
+            ? 'Đà tăng đang mạnh và lành mạnh — theo dõi vùng quá mua khi vượt 72.'
+            : 'Healthy bullish weekly momentum — monitor for euphoria above 72.'
           : isVi
-          ? 'Đà tăng đang mạnh — nếu vượt trên 80 thường là dấu hiệu hưng phấn cuối sóng.'
-          : 'Strong upside momentum — readings above 80 historically mark late-stage euphoria.',
-      tech: 'Wilder RSI(14) on Weekly Closes · Bottom < 40, Peak > 82',
+          ? 'Đà tăng quá mua mạnh (> 72) — thường là dấu hiệu hưng phấn cuối sóng.'
+          : 'Overbought weekly momentum (> 72) — historically marks late-stage euphoria.',
+      tech: 'Wilder RSI(14) on Weekly Closes · Oversold ≤ 40, Overbought > 72',
     },
     {
       id: 'picycle',
