@@ -577,6 +577,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
           const drvJson = (await derivRes.json()) as {
             summary?: {
               aggregated_oi_usd?: number | null;
+              tracked_venues_count?: number;
               avg_funding_8h_pct?: number;
               futures_basis_bps?: number;
             };
@@ -597,10 +598,11 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
           };
           if (
             (drvJson?.summary?.aggregated_oi_usd ?? 0) > 10e9 &&
+            (drvJson?.summary?.tracked_venues_count ?? 0) >= 8 &&
             (drvJson?.liquidation_heatmap?.candle_hours ?? 0) >= 24
           ) {
             const nowUtc = new Date().toISOString();
-            await writeD1EdgeCache(env.DB, 'derivatives_inst_live_v4', drvJson);
+            await writeD1EdgeCache(env.DB, 'derivatives_inst_live_v5', drvJson);
             await upsertD1PitFeatureSnapshot(env.DB, {
               featureDate: nowUtc.slice(0, 10),
               availableAtUtc: nowUtc,
@@ -641,7 +643,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
             }
           }
         } catch (e) {
-          console.error('Pre-warm derivatives_inst_live_v4 failed:', e);
+          console.error('Pre-warm derivatives_inst_live_v5 failed:', e);
         }
 
         // Auto-upgrade any pending OpenTimestamps proofs to confirmed Bitcoin Block Headers (<= 2 sockets, no-op when confirmed)
@@ -883,18 +885,34 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
             ? `🌅 <b>BẢN TIN SÁNG • @AtorynBot</b>`
             : `🌅 <b>MORNING BRIEFING • @AtorynBot</b>`;
 
+          const macroSummaryVi =
+            fred?.fedNetLiquidityTrillions != null || fred?.vixIndex != null
+              ? `\n• <b>Fed Net Liq / VIX / 10Y−2Y:</b> <code>${
+                  fred.fedNetLiquidityTrillions != null
+                    ? `$${fred.fedNetLiquidityTrillions.toFixed(2)}T`
+                    : 'N/A'
+                }</code> · VIX <code>${
+                  fred.vixIndex != null ? fred.vixIndex.toFixed(1) : 'N/A'
+                }</code>${
+                  fred.yieldCurve10y2yBps != null
+                    ? ` · <code>${fred.yieldCurve10y2yBps >= 0 ? '+' : ''}${fred.yieldCurve10y2yBps}bp</code>`
+                    : ''
+                }`
+              : '';
+          const macroSummaryEn = macroSummaryVi.replace('Fed Net Liq / VIX / 10Y−2Y', 'Fed Net Liq / VIX / Curve');
+
           const briefingHtml = !isPro
             ? isVi
               ? `${headerLine}\n` +
                 `━━━━━━━━━━━━━━━━━━\n` +
                 `• <b>Giá BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
                 `• <b>Điểm chu kỳ:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> (${conf.zoneVi})\n` +
-                `• <b>Mức mua gợi ý:</b> <b>${conf.multiplier.toFixed(2)}x</b> ngân sách · Phí rút ví: <code>${live.mempool.halfHourFee} sat/vB</code>`
+                `• <b>Mức mua gợi ý:</b> <b>${conf.multiplier.toFixed(2)}x</b> ngân sách · Phí rút ví: <code>${live.mempool.halfHourFee} sat/vB</code>${macroSummaryVi}`
               : `${headerLine}\n` +
                 `━━━━━━━━━━━━━━━━━━\n` +
                 `• <b>BTC Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
                 `• <b>Cycle Score:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> (${conf.zoneEn})\n` +
-                `• <b>Suggested Sizing:</b> <b>${conf.multiplier.toFixed(2)}x</b> · Mempool Fee: <code>${live.mempool.halfHourFee} sat/vB</code>`
+                `• <b>Suggested Sizing:</b> <b>${conf.multiplier.toFixed(2)}x</b> · Mempool Fee: <code>${live.mempool.halfHourFee} sat/vB</code>${macroSummaryEn}`
             : isVi
               ? `${headerLine}\n` +
                 `━━━━━━━━━━━━━━━━━━\n` +
@@ -902,14 +920,14 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
                 `• <b>Điểm Hợp Lưu:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> → <b>DCA ${conf.multiplier.toFixed(2)}x</b> (${conf.zoneVi})\n` +
                 `• <b>Markov / Kelly:</b> ${institutional.regimeResult.labelVi} • Kelly <code>${institutional.kellyMultiplier.toFixed(2)}x</code>\n` +
                 `• <b>Netflow / SOPR / Ngoài sàn:</b> <code>${nfText}</code> · <code>${soprText}</code> · <code>${offExText}</code>\n` +
-                `• <b>Thanh lý OKX (${liqWindowTag.trim() || 'gần nhất'}):</b> <code>${liqText}</code>`
+                `• <b>Thanh lý OKX (${liqWindowTag.trim() || 'gần nhất'}):</b> <code>${liqText}</code>${macroSummaryVi}`
               : `${headerLine}\n` +
                 `━━━━━━━━━━━━━━━━━━\n` +
                 `• <b>Spot BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
                 `• <b>Confluence Score:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> → <b>DCA ${conf.multiplier.toFixed(2)}x</b> (${conf.zoneEn})\n` +
                 `• <b>Markov / Kelly:</b> ${institutional.regimeResult.labelEn} • Kelly <code>${institutional.kellyMultiplier.toFixed(2)}x</code>\n` +
                 `• <b>Netflow / SOPR / Off-Ex:</b> <code>${nfText}</code> · <code>${soprText}</code> · <code>${offExText}</code>\n` +
-                `• <b>OKX Liq (${liqWindowTag.trim() || 'recent'}):</b> <code>${liqText}</code>`;
+                `• <b>OKX Liq (${liqWindowTag.trim() || 'recent'}):</b> <code>${liqText}</code>${macroSummaryEn}`;
 
           await sendTelegramMessage(
             env.TELEGRAM_BOT_TOKEN,

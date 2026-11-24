@@ -21,8 +21,17 @@ export interface HourlyPremiumPoint {
 }
 
 export interface CoinbasePremiumSummary {
-  source: 'coinbase_vs_binance_vision' | 'coinbase_vs_okx' | 'unavailable';
+  source:
+    | 'coinbase_vs_bitget'
+    | 'coinbase_vs_gate'
+    | 'coinbase_vs_binance_vision'
+    | 'coinbase_vs_okx'
+    | 'coinbase_vs_kucoin'
+    | 'kraken_usd_vs_global'
+    | 'bitstamp_usd_vs_global'
+    | 'unavailable';
   benchmarkVenue: string;
+  diag?: string;
   currentPct: number | null;
   currentSpreadUsd: number | null;
   avg24hPct: number | null;
@@ -57,7 +66,7 @@ export interface InstitutionalOnchainFlowsResponse {
 
 const APPROX_CIRCULATING_BTC = 19_960_000;
 
-async function fetchJsonSafe<T>(url: string, timeoutMs = 4500): Promise<T | null> {
+async function fetchJsonSafe<T>(url: string, timeoutMs = 5500): Promise<T | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -65,7 +74,7 @@ async function fetchJsonSafe<T>(url: string, timeoutMs = 4500): Promise<T | null
       signal: controller.signal,
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'BTCQuantAnalytics/5.2',
+        'User-Agent': 'BTCMacroTerminal-Edge/5.5',
       },
     });
     if (!res.ok) return null;
@@ -75,6 +84,73 @@ async function fetchJsonSafe<T>(url: string, timeoutMs = 4500): Promise<T | null
   } finally {
     clearTimeout(timer);
   }
+}
+
+export function parseKrakenHourlyOhlc(raw: unknown): Map<number, number> {
+  const out = new Map<number, number>();
+  const result = (raw as { result?: Record<string, unknown> } | null)?.result;
+  if (!result || typeof result !== 'object') return out;
+  const series = Array.isArray(result.XXBTZUSD)
+    ? result.XXBTZUSD
+    : Object.entries(result).find(([k, v]) => k !== 'last' && Array.isArray(v))?.[1];
+  if (!Array.isArray(series)) return out;
+  for (const row of series) {
+    if (!Array.isArray(row)) continue;
+    const hr = Math.floor(Number(row[0]) / 3600) * 3600;
+    const close = Number(row[4]);
+    if (Number.isFinite(hr) && hr > 1_600_000_000 && Number.isFinite(close) && close > 1000) {
+      out.set(hr, close);
+    }
+  }
+  return out;
+}
+
+export function parseBitstampHourlyOhlc(raw: unknown): Map<number, number> {
+  const out = new Map<number, number>();
+  const ohlc = (raw as { data?: { ohlc?: Array<{ timestamp?: string | number; close?: string | number }> } } | null)?.data?.ohlc;
+  if (!Array.isArray(ohlc)) return out;
+  for (const item of ohlc) {
+    const hr = Math.floor(Number(item?.timestamp) / 3600) * 3600;
+    const close = Number(item?.close);
+    if (Number.isFinite(hr) && hr > 1_600_000_000 && Number.isFinite(close) && close > 1000) {
+      out.set(hr, close);
+    }
+  }
+  return out;
+}
+
+function parseHourlyArrayCandles(
+  rows: unknown,
+  tsDivisorSec: number,
+  closeIndex: number
+): Map<number, number> {
+  const out = new Map<number, number>();
+  if (!Array.isArray(rows)) return out;
+  for (const row of rows) {
+    if (!Array.isArray(row)) continue;
+    const hr = Math.floor(Number(row[0]) / tsDivisorSec) * 3600;
+    const close = Number(row[closeIndex]);
+    if (Number.isFinite(hr) && hr > 1_600_000_000 && Number.isFinite(close) && close > 1000) {
+      out.set(hr, close);
+    }
+  }
+  return out;
+}
+
+export function parseBitgetHourlyCandles(raw: unknown): Map<number, number> {
+  const rows = (raw as { data?: unknown[] } | null)?.data;
+  return parseHourlyArrayCandles(rows, 3_600_000, 4);
+}
+
+export function parseGateHourlyCandles(raw: unknown): Map<number, number> {
+  // Gate.io v4 candlesticks: [tsSec, quoteVol, close, high, low, open, baseVol, windowClosed]
+  return parseHourlyArrayCandles(raw, 3600, 2);
+}
+
+export function parseKucoinHourlyCandles(raw: unknown): Map<number, number> {
+  // KuCoin v1 candles: { data: [[tsSec, open, close, high, low, vol, turnover], ...] }
+  const rows = (raw as { data?: unknown[] } | null)?.data;
+  return parseHourlyArrayCandles(rows, 3600, 2);
 }
 
 /**
@@ -197,71 +273,111 @@ export function computeStablecoinSsrSummary(
 export async function fetchInstitutionalOnchainFlows(
   spotPriceUsd: number
 ): Promise<InstitutionalOnchainFlowsResponse> {
-  // Strictly 3 outbound sockets in parallel: Coinbase 1H + Binance Vision 1H + DefiLlama Stablecoins
-  const [cbRaw, bnRaw, stablecoin] = await Promise.all([
+  // Batch 1 (<= 3 outbound sockets in parallel): Coinbase 1H + Bitget Global Spot 1H + DefiLlama Stablecoins
+  const [cbRaw, bgRaw, stablecoin] = await Promise.all([
     fetchJsonSafe<Array<[number, number, number, number, number, number]>>(
       'https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=3600',
       4500
     ),
-    fetchJsonSafe<Array<Array<string | number>>>(
-      'https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=168',
+    fetchJsonSafe<unknown>(
+      'https://api.bitget.com/api/v2/spot/market/candles?symbol=BTCUSDT&granularity=1h&limit=168',
       4500
     ),
     fetchLiveStablecoinLiquidity(5000),
   ]);
 
-  const coinbaseByHour = new Map<number, number>();
-  if (Array.isArray(cbRaw)) {
-    for (const row of cbRaw) {
-      const hr = Math.floor(Number(row?.[0]) / 3600) * 3600;
-      const close = Number(row?.[4]);
-      if (Number.isFinite(hr) && hr > 1_600_000_000 && Number.isFinite(close) && close > 1000) {
-        coinbaseByHour.set(hr, close);
-      }
+  const coinbaseByHour = parseHourlyArrayCandles(cbRaw, 3600, 4);
+
+  let globalByHour = parseBitgetHourlyCandles(bgRaw);
+  let source: CoinbasePremiumSummary['source'] = 'coinbase_vs_bitget';
+  let benchmarkVenue = 'Bitget Spot (BTC/USDT)';
+
+  if (globalByHour.size < 24) {
+    // Fallback Batch A (2 sockets): Gate.io 1H Spot + Binance Vision 1H Spot
+    const [gateRaw, bnRaw] = await Promise.all([
+      fetchJsonSafe<unknown>(
+        'https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=BTC_USDT&interval=1h&limit=168',
+        4500
+      ),
+      fetchJsonSafe<unknown>(
+        'https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=168',
+        4000
+      ),
+    ]);
+    const binanceMap = parseHourlyArrayCandles(bnRaw, 3_600_000, 4);
+    const gateMap = parseGateHourlyCandles(gateRaw);
+    if (binanceMap.size >= 24) {
+      globalByHour = binanceMap;
+      source = 'coinbase_vs_binance_vision';
+      benchmarkVenue = 'Binance Spot (BTC/USDT)';
+    } else if (gateMap.size >= 24) {
+      globalByHour = gateMap;
+      source = 'coinbase_vs_gate';
+      benchmarkVenue = 'Gate.io Spot (BTC/USDT)';
     }
   }
 
-  const globalByHour = new Map<number, number>();
-  let source: CoinbasePremiumSummary['source'] = 'coinbase_vs_binance_vision';
-  let benchmarkVenue = 'Binance Spot (BTC/USDT)';
-
-  if (Array.isArray(bnRaw) && bnRaw.length >= 24) {
-    for (const row of bnRaw) {
-      const hr = Math.floor(Number(row?.[0]) / 3_600_000) * 3600;
-      const close = Number(row?.[4]);
-      if (Number.isFinite(hr) && hr > 1_600_000_000 && Number.isFinite(close) && close > 1000) {
-        globalByHour.set(hr, close);
-      }
+  if (globalByHour.size < 12) {
+    // Fallback Batch B (2 sockets): OKX 1H Spot (limit=100) + KuCoin 1H Spot
+    const [okxRaw, kucoinRaw] = await Promise.all([
+      fetchJsonSafe<{ data?: unknown[] }>(
+        'https://www.okx.com/api/v5/market/candles?instId=BTC-USDT&bar=1H&limit=100',
+        4000
+      ),
+      fetchJsonSafe<unknown>(
+        'https://api.kucoin.com/api/v1/market/candles?type=1hour&symbol=BTC-USDT',
+        4500
+      ),
+    ]);
+    const okxMap = parseHourlyArrayCandles(okxRaw?.data, 3_600_000, 4);
+    const kucoinMap = parseKucoinHourlyCandles(kucoinRaw);
+    if (okxMap.size >= 12) {
+      globalByHour = okxMap;
+      source = 'coinbase_vs_okx';
+      benchmarkVenue = 'OKX Spot (BTC/USDT)';
+    } else if (kucoinMap.size >= 12) {
+      globalByHour = kucoinMap;
+      source = 'coinbase_vs_kucoin';
+      benchmarkVenue = 'KuCoin Spot (BTC/USDT)';
     }
-  } else {
-    // Fallback to OKX 1H Spot candles (1 socket after batch completes)
-    const okxRaw = await fetchJsonSafe<{ data?: Array<Array<string>> }>(
-      'https://www.okx.com/api/v5/market/candles?instId=BTC-USDT&bar=1H&limit=168',
-      4500
-    );
-    source = 'coinbase_vs_okx';
-    benchmarkVenue = 'OKX Spot (BTC/USDT)';
-    if (Array.isArray(okxRaw?.data)) {
-      for (const row of okxRaw.data) {
-        const hr = Math.floor(Number(row?.[0]) / 3_600_000) * 3600;
-        const close = Number(row?.[4]);
-        if (Number.isFinite(hr) && hr > 1_600_000_000 && Number.isFinite(close) && close > 1000) {
-          globalByHour.set(hr, close);
-        }
-      }
+  }
+
+  let usSpotByHour = coinbaseByHour;
+  if (usSpotByHour.size < 12) {
+    // US USD Spot Fallback Batch (2 sockets): Kraken + Bitstamp
+    const [krakenRaw, bitstampRaw] = await Promise.all([
+      fetchJsonSafe<unknown>('https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=60', 4500),
+      fetchJsonSafe<unknown>(
+        'https://www.bitstamp.net/api/v2/ohlc/btcusd/?step=3600&limit=168',
+        4500
+      ),
+    ]);
+    const krakenMap = parseKrakenHourlyOhlc(krakenRaw);
+    const bitstampMap = parseBitstampHourlyOhlc(bitstampRaw);
+    if (krakenMap.size >= 12) {
+      usSpotByHour = krakenMap;
+      source = 'kraken_usd_vs_global';
+    } else if (bitstampMap.size >= 12) {
+      usSpotByHour = bitstampMap;
+      source = 'bitstamp_usd_vs_global';
     }
   }
 
   const coinbasePremium = computeCoinbasePremiumSeries(
-    coinbaseByHour,
+    usSpotByHour,
     globalByHour,
     source,
     benchmarkVenue
   );
+  coinbasePremium.diag = `us=${usSpotByHour.size},gl=${globalByHour.size},matched=${coinbasePremium.hourly168.length},src=${coinbasePremium.source}`;
+
+  const latestBar = coinbasePremium.hourly168[coinbasePremium.hourly168.length - 1];
+  const fallbackUsSpot =
+    usSpotByHour.size > 0 ? Array.from(usSpotByHour.values())[usSpotByHour.size - 1] : 0;
   const resolvedSpot =
     spotPriceUsd > 1000
       ? spotPriceUsd
-      : coinbasePremium.hourly168[coinbasePremium.hourly168.length - 1]?.globalUsd || 65000;
+      : latestBar?.coinbaseUsd || latestBar?.globalUsd || fallbackUsSpot || 65000;
 
   return {
     asset: 'BTC/USD',

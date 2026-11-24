@@ -860,18 +860,23 @@ export default {
       return serveJsonWithSWR({
         db: env.DB,
         ctx,
-        cacheKey: 'onchain_flows_v1',
+        cacheKey: 'onchain_flows_v3',
         freshTtlMs: 300_000,
         maxStaleMs: 2 * 3600_000,
         bypassCache: bypassSwr,
         corsHeaders,
         browserCacheMaxAgeSec: 120,
         shouldCache: (data: any) =>
-          (data?.coinbasePremium?.hourly168?.length ?? 0) >= 12 ||
+          (data?.coinbasePremium?.hourly168?.length ?? 0) >= 12 &&
           data?.stablecoinSsr?.source === 'defillama_live',
         producer: async () => {
-          const live = await getLiveMarketSnapshot();
-          return fetchInstitutionalOnchainFlows(live.price);
+          const cachedState = await readD1EdgeCache<{ live?: { price?: number } }>(
+            env.DB,
+            'terminal_state_v4'
+          ).catch(() => null);
+          const refSpot =
+            Number(cachedState?.data?.live?.price) > 1000 ? Number(cachedState!.data.live!.price) : 0;
+          return fetchInstitutionalOnchainFlows(refSpot);
         },
       });
     }
@@ -883,7 +888,7 @@ export default {
       return serveJsonWithSWR({
         db: env.DB,
         ctx,
-        cacheKey: 'derivatives_inst_live_v4',
+        cacheKey: 'derivatives_inst_live_v5',
         freshTtlMs: 90_000,
         maxStaleMs: 6 * 3600_000,
         bypassCache: bypassSwr,
@@ -891,6 +896,7 @@ export default {
         browserCacheMaxAgeSec: 45,
         shouldCache: (data: any) =>
           (data?.summary?.aggregated_oi_usd ?? 0) > 10e9 &&
+          (data?.summary?.tracked_venues_count ?? 0) >= 8 &&
           (data?.liquidation_heatmap?.candle_hours ?? 0) >= 24,
         producer: async () => {
           const res = await handleInstitutionalDerivativesEndpoint(

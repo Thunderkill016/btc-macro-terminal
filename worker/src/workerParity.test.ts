@@ -63,7 +63,14 @@ import { isSafeRssArticleUrl } from './services/newsFeed';
 import {
   computeCoinbasePremiumSeries,
   computeStablecoinSsrSummary,
+  parseBitgetHourlyCandles,
+  parseBitstampHourlyOhlc,
+  parseGateHourlyCandles,
+  parseKrakenHourlyOhlc,
+  parseKucoinHourlyCandles,
 } from './services/onchainFlowsService';
+import { computeSharedAllocation } from '../../src/domain/quant/v3/sharedAllocationKernel';
+import { renderMacroEtfView } from './telegram/telegramRenderers';
 import {
   classifyMacroStressRegime,
   fetchLiveFredMacroSeries,
@@ -1940,5 +1947,149 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     expect(macro.vixIndex).toBeCloseTo(26.62, 2);
     expect(macro.vixHistory90D).toHaveLength(3);
     expect(macro.macroStressRegime).toBe('RISK_OFF_SHOCK');
+  });
+
+  it('enforces v5.5 US Spot Premium Kraken/Bitstamp fallbacks & VIX/Fed Net Liq Exogenous Stress Gate parity', () => {
+    const baseHr = 1763856000;
+    const krakenPayload = {
+      error: [],
+      result: {
+        XXBTZUSD: Array.from({ length: 24 }, (_, i) => [
+          baseHr + i * 3600,
+          '64000',
+          '64100',
+          '63900',
+          String(64050 + i * 10),
+        ]),
+        last: baseHr + 24 * 3600,
+      },
+    };
+    const krakenMap = parseKrakenHourlyOhlc(krakenPayload);
+    expect(krakenMap.size).toBe(24);
+    expect(krakenMap.get(baseHr)).toBeCloseTo(64050, 1);
+
+    const bitstampPayload = {
+      data: {
+        ohlc: Array.from({ length: 24 }, (_, i) => ({
+          timestamp: String(baseHr + i * 3600),
+          close: String(64060 + i * 10),
+        })),
+      },
+    };
+    const bitstampMap = parseBitstampHourlyOhlc(bitstampPayload);
+    expect(bitstampMap.size).toBe(24);
+
+    const bitgetPayload = {
+      code: '00000',
+      data: Array.from({ length: 24 }, (_, i) => [
+        String((baseHr + i * 3600) * 1000),
+        '64000',
+        '64100',
+        '63900',
+        String(64000 + i * 10),
+      ]),
+    };
+    const bitgetMap = parseBitgetHourlyCandles(bitgetPayload);
+    expect(bitgetMap.size).toBe(24);
+    expect(bitgetMap.get(baseHr)).toBeCloseTo(64000, 1);
+
+    const gatePayload = Array.from({ length: 24 }, (_, i) => [
+      String(baseHr + i * 3600),
+      '1000000',
+      String(64010 + i * 10),
+      '64100',
+      '63900',
+      '64000',
+      '15.5',
+      'true',
+    ]);
+    const gateMap = parseGateHourlyCandles(gatePayload);
+    expect(gateMap.size).toBe(24);
+    expect(gateMap.get(baseHr)).toBeCloseTo(64010, 1);
+
+    const kucoinPayload = {
+      code: '200000',
+      data: Array.from({ length: 24 }, (_, i) => [
+        String(baseHr + i * 3600),
+        '64000',
+        String(64020 + i * 10),
+        '64100',
+        '63900',
+        '100',
+        '6400000',
+      ]),
+    };
+    const kucoinMap = parseKucoinHourlyCandles(kucoinPayload);
+    expect(kucoinMap.size).toBe(24);
+    expect(kucoinMap.get(baseHr)).toBeCloseTo(64020, 1);
+
+    const krakenPremium = computeCoinbasePremiumSeries(
+      krakenMap,
+      bitgetMap,
+      'kraken_usd_vs_global',
+      'Bitget Spot (BTC/USDT)'
+    );
+    expect(krakenPremium.hourly168).toHaveLength(24);
+    expect(krakenPremium.currentPct).toBeGreaterThan(0);
+
+    const baseFrame = {
+      dateUtc: '2026-11-24',
+      spotPrice: 60500,
+      realizedPrice: 53950,
+      trueMarketMeanPrice: 77900,
+      sthRealizedPrice: 74300,
+      sma200w: 68033,
+      mvrvRatio: 1.12,
+      rsi14w: 39,
+      pillarMultiplier: 1.8,
+      kellyMultiplier: 1.6,
+      hmmBearishProb: 0.35,
+      etfAbsorb7dRatio: 0.4,
+      longMagnetPrice: 58500,
+      skew25dPct: 2.0,
+    };
+    const legacyOut = computeSharedAllocation(baseFrame, 500);
+    const stressedOut = computeSharedAllocation(
+      {
+        ...baseFrame,
+        vixIndex: 28.5,
+        fedNetLiquidity4wRocPct: -1.8,
+      },
+      500
+    );
+    expect(stressedOut.headwindIndex).toBeGreaterThan(legacyOut.headwindIndex);
+    expect(stressedOut.tranches[0].weight).toBeLessThan(legacyOut.tranches[0].weight);
+    expect(stressedOut.activeHeadwindSignals).toContain('VIX_STRESS:28.5');
+    expect(stressedOut.activeHeadwindSignals).toContain('FED_LIQ_DRAIN:-1.8%');
+
+    const telegramHtml = renderMacroEtfView(
+      {
+        live: {
+          fearGreed: { value: 18, labelVi: 'Cực Kỳ Sợ Hãi', labelEn: 'Extreme Fear' },
+        },
+        macroData: {
+          fred: {
+            usM2Billions: 23413.9,
+            usM2YoYPct: 5.71,
+            dxy30dChangePct: 1.86,
+            us10yYieldPct: 4.92,
+            fedNetLiquidityTrillions: 5.532,
+            fedNetLiquidity4wRocPct: 1.06,
+            yieldCurve10y2yBps: 29,
+            vixIndex: 26.62,
+          },
+        },
+        etfData: {
+          dayNetInflowMillionsUSD: -1385.1,
+          flow7dMillionsUSD: -500.2,
+          latestDateLabel: '20/11/2026',
+        },
+        etfAbsorb7dRatio: -1.12,
+      } as any,
+      { lang: 'vi' } as any
+    );
+    expect(telegramHtml).toContain('$5.53T');
+    expect(telegramHtml).toContain('+29bp');
+    expect(telegramHtml).toContain('26.6');
   });
 });

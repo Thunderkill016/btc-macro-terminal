@@ -56,15 +56,18 @@ export async function computeEdgeV3AllocationPlan(
   snap: EdgeQuantSnapshot,
   baseBudgetUsd: number
 ): Promise<EdgeV3ExecutionContext> {
-  const [cachedDeriv, cachedEtf] = await Promise.all([
+  const [cachedDeriv, cachedEtf, cachedMacro] = await Promise.all([
     readD1EdgeCache<{
       liquidation_heatmap?: { top_long_magnet?: { priceUsd?: number | null } | null };
       options_surface?: { put_call_25d_skew_pct?: number | null };
-    }>(env.DB, 'derivatives_inst_live_v4').catch(() => null),
+    }>(env.DB, 'derivatives_inst_live_v5').catch(() => null),
     readD1EdgeCache<{ flow7dMillionsUSD?: number | null; rolling7dNetFlowMillionsUSD?: number | null }>(
       env.DB,
       'etf_flows_live_v2'
     ).catch(() => null),
+    readD1EdgeCache<{
+      fred?: { vixIndex?: number | null; fedNetLiquidity4wRocPct?: number | null };
+    }>(env.DB, 'macro_live_v9').catch(() => null),
   ]);
 
   const longMagnetUsd =
@@ -101,6 +104,8 @@ export async function computeEdgeV3AllocationPlan(
       etfAbsorb7dRatio,
       longMagnetPrice: longMagnetUsd,
       skew25dPct,
+      vixIndex: cachedMacro?.data?.fred?.vixIndex ?? null,
+      fedNetLiquidity4wRocPct: cachedMacro?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
     },
     baseBudgetUsd
   );

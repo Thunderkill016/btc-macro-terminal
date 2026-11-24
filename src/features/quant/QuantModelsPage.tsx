@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Cpu, ShieldCheck, Sparkles, TrendingUp } from 'lucide-react';
+import { CheckCircle2, Cpu, ShieldAlert, ShieldCheck, Sparkles, TrendingUp } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { selectUnifiedMetrics } from '../../lib/metricsSelector';
+import { useLiveV3Allocation } from '../../lib/useLiveV3Allocation';
 import { calculateInstitutionalCommandDesk } from '../../domain/quant/quantEngine';
 import {
   EdgeForecastLedgerResponse,
@@ -25,10 +26,12 @@ export const QuantModelsPage: React.FC = () => {
   const realFutures = useTerminalStore((s) => s.realFutures);
   const derivatives = useTerminalStore((s) => s.derivatives);
   const macro = useTerminalStore((s) => s.macro);
+  const fredMacro = useTerminalStore((s) => s.fredMacro);
   const quantMaster = useTerminalStore((s) => s.quantMaster);
   const deribitOptions = useTerminalStore((s) => s.deribitOptions);
   const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
   const openAiWithPrompt = useTerminalStore((s) => s.openAiWithPrompt);
+  const { v3Allocation } = useLiveV3Allocation();
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
@@ -261,6 +264,130 @@ export const QuantModelsPage: React.FC = () => {
               {isVi
                 ? `${!unified.sthCostBasisIsEstimate ? 'TMM (UTXO)' : 'Cung HĐ'}: $${Math.round(unified.institutionalInput.trueMarketMeanPrice).toLocaleString()} · STH: $${Math.round(unified.sthCostBasis).toLocaleString()}`
                 : `${!unified.sthCostBasisIsEstimate ? 'TMM (UTXO)' : 'Active Cost'}: $${Math.round(unified.institutionalInput.trueMarketMeanPrice).toLocaleString()} · STH: $${Math.round(unified.sthCostBasis).toLocaleString()}`}
+            </div>
+          </div>
+        </div>
+      </SectionCard>
+
+      {/* Block 2.2: Exogenous Cross-Asset & Liquidity Stress Gate (v5.5) */}
+      <SectionCard
+        data-testid="exogenous-stress-gate-card"
+        title={
+          <span className="inline-flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 text-[#2563EB]" aria-hidden="true" />
+            <span>
+              {isVi
+                ? 'Bộ Lọc Áp Lực Ngoại Sinh Liên Thị Trường (Fed Net Liq, Yield Curve & VIX)'
+                : 'Cross-Asset Exogenous Stress Gate (Fed Net Liquidity, Yield Curve & VIX)'}
+            </span>
+          </span>
+        }
+        subtitle={
+          isVi
+            ? 'Tự động giảm tỷ trọng Mua Ngay (Tier 1 Spot) và đẩy vốn sang lệnh Limit đón râu nến 14D khi CBOE VIX tăng cao hoặc thanh khoản ròng Fed bị rút ra.'
+            : 'Automatically throttles Tier 1 immediate Spot market fills in favor of 14D Limit bids when CBOE VIX spikes or Fed Net Liquidity contracts.'
+        }
+        action={
+          <TrafficLightBadge
+            tone={
+              fredMacro?.macroStressRegime === 'RISK_OFF_SHOCK'
+                ? 'negative'
+                : fredMacro?.macroStressRegime === 'TIGHTENING_WATCH'
+                ? 'warning'
+                : fredMacro?.macroStressRegime === 'LIQUIDITY_TAILWIND'
+                ? 'positive'
+                : 'info'
+            }
+          >
+            {fredMacro?.macroStressRegime === 'RISK_OFF_SHOCK'
+              ? isVi
+                ? 'Risk-Off (VIX Cao)'
+                : 'Risk-Off Shock'
+              : fredMacro?.macroStressRegime === 'TIGHTENING_WATCH'
+              ? isVi
+                ? 'Thận Trọng Thắt Chặt'
+                : 'Tightening Watch'
+              : fredMacro?.macroStressRegime === 'LIQUIDITY_TAILWIND'
+              ? isVi
+                ? 'Bơm Thanh Khoản'
+                : 'Liquidity Tailwind'
+              : isVi
+              ? 'Cân Bằng'
+              : 'Balanced'}
+          </TrafficLightBadge>
+        }
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-4">
+            <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+              {isVi ? 'CBOE VIX Stress (Ngưỡng ≥ 25)' : 'CBOE VIX Stress (Alert ≥ 25)'}
+            </div>
+            <div
+              className={`text-xl font-extrabold font-mono tabular-nums mt-1 ${
+                fredMacro?.vixIndex != null && fredMacro.vixIndex >= 25
+                  ? 'text-[#DC5757]'
+                  : fredMacro?.vixIndex != null && fredMacro.vixIndex >= 20
+                  ? 'text-[#D97706]'
+                  : 'text-[#16865C]'
+              }`}
+            >
+              {fredMacro?.vixIndex != null ? fredMacro.vixIndex.toFixed(2) : '—'}
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+              {fredMacro?.vix30dChangePct != null
+                ? `${fredMacro.vix30dChangePct >= 0 ? '+' : ''}${fredMacro.vix30dChangePct.toFixed(1)}% (30D)`
+                : fredMacro?.vixDate ?? 'CBOE Live'}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-4">
+            <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+              {isVi ? 'Thanh Khoản Ròng Fed (4W ROC)' : 'Fed Net Liquidity (4W ROC)'}
+            </div>
+            <div className="text-xl font-extrabold font-mono text-[var(--text-primary)] tabular-nums mt-1">
+              {fredMacro?.fedNetLiquidityTrillions != null
+                ? `$${fredMacro.fedNetLiquidityTrillions.toFixed(2)}T`
+                : '—'}
+            </div>
+            <div
+              className={`text-[11px] font-mono font-semibold mt-0.5 ${
+                (fredMacro?.fedNetLiquidity4wRocPct ?? 0) >= 0 ? 'text-[#16865C]' : 'text-[#DC5757]'
+              }`}
+            >
+              {fredMacro?.fedNetLiquidity4wRocPct != null
+                ? `${fredMacro.fedNetLiquidity4wRocPct >= 0 ? '+' : ''}${fredMacro.fedNetLiquidity4wRocPct.toFixed(2)}% (4W)`
+                : 'Fed H.4.1'}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-4">
+            <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+              {isVi ? 'Đường Cong Lợi Suất (10Y − 2Y)' : 'Treasury Curve (10Y − 2Y)'}
+            </div>
+            <div className="text-xl font-extrabold font-mono text-[var(--text-primary)] tabular-nums mt-1">
+              {fredMacro?.yieldCurve10y2yBps != null
+                ? `${fredMacro.yieldCurve10y2yBps >= 0 ? '+' : ''}${fredMacro.yieldCurve10y2yBps} bps`
+                : '—'}
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 font-mono">
+              {fredMacro
+                ? `US10Y ${fredMacro.us10yYieldPct.toFixed(2)}%${
+                    fredMacro.us2yYieldPct != null ? ` · 2Y ${fredMacro.us2yYieldPct.toFixed(2)}%` : ''
+                  }`
+                : 'US Treasury'}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-4">
+            <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+              {isVi ? 'Gió Ngược H(t) → Phân Bổ Spot / Limit' : 'Headwind H(t) → Spot / Limit Cap'}
+            </div>
+            <div className="text-xl font-extrabold font-mono text-[#2563EB] tabular-nums mt-1">
+              {(v3Allocation.headwindIndex * 100).toFixed(0)}%
+            </div>
+            <div className="text-[11px] font-mono text-[var(--text-secondary)] mt-0.5">
+              Tier 1 Spot {Math.round(v3Allocation.tranches[0].weight * 100)}% · Limit{' '}
+              {Math.round((1 - v3Allocation.tranches[0].weight) * 100)}%
             </div>
           </div>
         </div>

@@ -301,7 +301,7 @@ export const OverviewPage: React.FC = () => {
                     {isVi ? 'Gió ngược ngắn hạn H(t):' : 'Headwind H(t):'}{' '}
                     {(v3Allocation.headwindIndex * 100).toFixed(0)}%
                     {v3Allocation.activeHeadwindSignals.length > 0
-                      ? ` (${v3Allocation.activeHeadwindSignals.length}/4)`
+                      ? ` (${v3Allocation.activeHeadwindSignals.length} ${isVi ? 'biến' : 'factors'})`
                       : ''}
                   </span>
                 ) : (

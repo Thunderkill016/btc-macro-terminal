@@ -22,6 +22,7 @@ export function useLiveV3Allocation() {
   const realFutures = useTerminalStore((s) => s.realFutures);
   const derivatives = useTerminalStore((s) => s.derivatives);
   const macro = useTerminalStore((s) => s.macro);
+  const fredMacro = useTerminalStore((s) => s.fredMacro);
   const quantMaster = useTerminalStore((s) => s.quantMaster);
   const deribitOptions = useTerminalStore((s) => s.deribitOptions);
   const institutionalDerivatives = useTerminalStore((s) => s.institutionalDerivatives);
@@ -108,6 +109,8 @@ export function useLiveV3Allocation() {
         etfAbsorb7dRatio,
         longMagnetPrice: liveLongMagnetUsd,
         skew25dPct: liveSkew25dPct,
+        vixIndex: fredMacro?.vixIndex ?? null,
+        fedNetLiquidity4wRocPct: fredMacro?.fedNetLiquidity4wRocPct ?? null,
       },
       periodBaseBudget
     );
@@ -125,6 +128,8 @@ export function useLiveV3Allocation() {
     instDesk.regimeResult.probabilityPct,
     instDesk.regimeResult.probabilities,
     macro?.etfNetInflow7dUsd,
+    fredMacro?.vixIndex,
+    fredMacro?.fedNetLiquidity4wRocPct,
     deribitOptions?.putCall25DeltaSkewPct,
     institutionalDerivatives,
     periodBaseBudget,

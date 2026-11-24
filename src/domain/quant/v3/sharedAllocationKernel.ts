@@ -28,6 +28,8 @@ export interface PointInTimeMarketFrame {
   etfAbsorb7dRatio: number | null;
   longMagnetPrice: number | null;
   skew25dPct: number | null;
+  vixIndex?: number | null;
+  fedNetLiquidity4wRocPct?: number | null;
 }
 
 export interface AllocationOrderTranche {
@@ -131,6 +133,26 @@ export function computeSharedAllocation(
     weightedSignalSum += 0.20 * s4;
     activeAlphaSum += 0.20;
     activeHeadwindSignals.push(`SKEW_25D:${frame.skew25dPct.toFixed(1)}%`);
+  }
+
+  // s_5(t): Cross-Asset CBOE VIX Volatility Stress (alpha_5 = 0.20)
+  if (frame.vixIndex != null && Number.isFinite(frame.vixIndex)) {
+    const s5 = sigmoid((frame.vixIndex - 22.0) / 3.5);
+    weightedSignalSum += 0.20 * s5;
+    activeAlphaSum += 0.20;
+    activeHeadwindSignals.push(`VIX_STRESS:${frame.vixIndex.toFixed(1)}`);
+  }
+
+  // s_6(t): Fed Balance Sheet Net Liquidity 4W Drain (alpha_6 = 0.15)
+  if (frame.fedNetLiquidity4wRocPct != null && Number.isFinite(frame.fedNetLiquidity4wRocPct)) {
+    const s6 = clip(-frame.fedNetLiquidity4wRocPct / 2.0, 0, 1);
+    weightedSignalSum += 0.15 * s6;
+    activeAlphaSum += 0.15;
+    activeHeadwindSignals.push(
+      frame.fedNetLiquidity4wRocPct < 0
+        ? `FED_LIQ_DRAIN:${frame.fedNetLiquidity4wRocPct.toFixed(1)}%`
+        : `FED_LIQ_OK:+${frame.fedNetLiquidity4wRocPct.toFixed(1)}%`
+    );
   }
 
   const headwindIndex =

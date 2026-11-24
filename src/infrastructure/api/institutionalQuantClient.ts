@@ -117,8 +117,17 @@ export interface InstitutionalOnchainFlowsResponse {
   spotPriceUsd: number;
   fetchedAtUtc: string;
   coinbasePremium: {
-    source: 'coinbase_vs_binance_vision' | 'coinbase_vs_okx' | 'unavailable';
+    source:
+      | 'coinbase_vs_bitget'
+      | 'coinbase_vs_gate'
+      | 'coinbase_vs_binance_vision'
+      | 'coinbase_vs_okx'
+      | 'coinbase_vs_kucoin'
+      | 'kraken_usd_vs_global'
+      | 'bitstamp_usd_vs_global'
+      | 'unavailable';
     benchmarkVenue: string;
+    diag?: string;
     currentPct: number | null;
     currentSpreadUsd: number | null;
     avg24hPct: number | null;

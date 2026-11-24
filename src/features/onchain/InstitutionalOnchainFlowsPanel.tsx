@@ -200,7 +200,19 @@ export const InstitutionalOnchainFlowsPanel: React.FC<InstitutionalOnchainFlowsP
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
               <Globe2 className="w-4 h-4 text-[#2563EB]" />
-              <span>{isVi ? 'Coinbase Premium Index (168 Giờ)' : 'Coinbase Premium Index (168H)'}</span>
+              <span>
+                {cb?.source === 'kraken_usd_vs_global'
+                  ? isVi
+                    ? 'US Spot Premium — Kraken USD (168 Giờ)'
+                    : 'US Spot Premium — Kraken USD (168H)'
+                  : cb?.source === 'bitstamp_usd_vs_global'
+                  ? isVi
+                    ? 'Western Spot Premium — Bitstamp USD (168 Giờ)'
+                    : 'Western Spot Premium — Bitstamp USD (168H)'
+                  : isVi
+                  ? 'Coinbase Premium Index (168 Giờ)'
+                  : 'Coinbase Premium Index (168H)'}
+              </span>
             </div>
             <TrafficLightBadge tone={cbTone} showDot={false}>
               {cbBadgeText}
@@ -241,7 +253,7 @@ export const InstitutionalOnchainFlowsPanel: React.FC<InstitutionalOnchainFlowsP
                   : '—'}
               </div>
               <div className="text-[10px] font-mono text-[var(--text-muted)]">
-                {cb ? `${cb.positiveHours24h}/${cb.totalHours24h}h dương` : '--'}
+                {cb ? `${cb.positiveHours24h}/${cb.totalHours24h}h ${isVi ? 'dương' : 'pos'}` : '--'}
               </div>
             </div>
             <div className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-2 border border-[var(--border-card)]">

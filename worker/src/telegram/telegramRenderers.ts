@@ -391,6 +391,19 @@ export function renderMacroEtfView(state: EdgeTelegramState, profile: UserProfil
   const usM2Yoy = typeof fred?.usM2YoYPct === 'number' ? `${fred.usM2YoYPct >= 0 ? '+' : ''}${fred.usM2YoYPct.toFixed(2)}%` : 'N/A';
   const dxy30d = typeof fred?.dxy30dChangePct === 'number' ? `${fred.dxy30dChangePct >= 0 ? '+' : ''}${fred.dxy30dChangePct.toFixed(2)}%` : 'N/A';
   const us10y = typeof fred?.us10yYieldPct === 'number' ? `${fred.us10yYieldPct.toFixed(2)}%` : 'N/A';
+  const netLiqText =
+    typeof fred?.fedNetLiquidityTrillions === 'number'
+      ? `$${fred.fedNetLiquidityTrillions.toFixed(2)}T (${
+          typeof fred.fedNetLiquidity4wRocPct === 'number'
+            ? `${fred.fedNetLiquidity4wRocPct >= 0 ? '+' : ''}${fred.fedNetLiquidity4wRocPct.toFixed(1)}% 4W`
+            : 'H.4.1'
+        })`
+      : 'N/A';
+  const curveText =
+    typeof fred?.yieldCurve10y2yBps === 'number'
+      ? `${fred.yieldCurve10y2yBps >= 0 ? '+' : ''}${fred.yieldCurve10y2yBps}bp`
+      : 'N/A';
+  const vixText = typeof fred?.vixIndex === 'number' ? fred.vixIndex.toFixed(1) : 'N/A';
   const etf1d = typeof etf?.dayNetInflowMillionsUSD === 'number' ? `${etf.dayNetInflowMillionsUSD >= 0 ? '+' : ''}$${etf.dayNetInflowMillionsUSD.toFixed(1)}M` : 'N/A';
   const rawEtf7d = etf?.flow7dMillionsUSD ?? etf?.rolling7dNetFlowMillionsUSD ?? null;
   const etf7d = typeof rawEtf7d === 'number' ? `${rawEtf7d >= 0 ? '+' : ''}$${rawEtf7d.toFixed(1)}M` : 'N/A';
@@ -400,7 +413,9 @@ export function renderMacroEtfView(state: EdgeTelegramState, profile: UserProfil
       `🏦 <b>VĨ MÔ THANH KHOẢN FRED & DÒNG TIỀN ETF</b>\n` +
       `━━━━━━━━━━━━━━━━━━\n` +
       `• <b>US M2 (FRED):</b> <code>${usM2T}</code> (YoY <b>${usM2Yoy}</b>)\n` +
-      `• <b>Lãi suất US 10Y / DXY 30D:</b> <code>${us10y}</code> · <code>${dxy30d}</code>\n` +
+      `• <b>Thanh khoản Ròng Fed:</b> <code>${netLiqText}</code>\n` +
+      `• <b>Lãi suất 10Y / Đường cong 10Y−2Y:</b> <code>${us10y}</code> · <code>${curveText}</code>\n` +
+      `• <b>CBOE VIX / DXY 30D:</b> <code>${vixText}</code> · <code>${dxy30d}</code>\n` +
       `• <b>US Spot ETF (1D / 7D):</b> <code>${etf1d}</code> / <code>${etf7d}</code>${etf?.latestDateLabel ? ` (${etf.latestDateLabel})` : ''}\n` +
       `• <b>Tỷ lệ hấp thụ ETF/Thợ đào 7D:</b> <code>${state.etfAbsorb7dRatio != null ? `${state.etfAbsorb7dRatio.toFixed(2)}×` : 'N/A'}</code>\n` +
       `• <b>Fear & Greed:</b> <code>${state.live.fearGreed.value}/100</code> (${state.live.fearGreed.labelVi})`
@@ -408,10 +423,12 @@ export function renderMacroEtfView(state: EdgeTelegramState, profile: UserProfil
   }
 
   return (
-    `🏦 <b>FRED LIQUIDITY & US SPOT ETF FLOWS</b>\n` +
+    `🏦 <b>FED LIQUIDITY, VIX & US SPOT ETF FLOWS</b>\n` +
     `━━━━━━━━━━━━━━━━━━\n` +
     `• <b>US M2 (FRED):</b> <code>${usM2T}</code> (YoY <b>${usM2Yoy}</b>)\n` +
-    `• <b>US 10Y Yield / DXY 30D:</b> <code>${us10y}</code> · <code>${dxy30d}</code>\n` +
+    `• <b>True Fed Net Liquidity:</b> <code>${netLiqText}</code>\n` +
+    `• <b>US 10Y / Curve 10Y−2Y:</b> <code>${us10y}</code> · <code>${curveText}</code>\n` +
+    `• <b>CBOE VIX / DXY 30D:</b> <code>${vixText}</code> · <code>${dxy30d}</code>\n` +
     `• <b>US Spot ETF (1D / 7D):</b> <code>${etf1d}</code> / <code>${etf7d}</code>\n` +
     `• <b>7D ETF vs Issuance Absorption:</b> <code>${state.etfAbsorb7dRatio != null ? `${state.etfAbsorb7dRatio.toFixed(2)}×` : 'N/A'}</code>\n` +
     `• <b>Fear & Greed:</b> <code>${state.live.fearGreed.value}/100</code> (${state.live.fearGreed.labelEn})`
