@@ -106,24 +106,28 @@ export function collectTerminalTelemetrySnapshot(): Record<string, unknown> {
       low24hUsd: state.ticker.low24h,
       fngIndex: qm?.axes?.sentimentAndFlow?.fngValue ?? state.macro?.fearGreedIndex ?? 25,
     },
-    confluenceAndDca: {
-      masterCycleScore6Pillar0to100: qm?.masterScore != null ? Math.round(qm.masterScore * 10) / 10 : null,
-      masterCycleDcaMultiplier: qm?.dcaMultiplier ?? null,
-      masterCycleMode: qm?.mode ?? null,
-      tacticalConfluenceScore0to100: conf?.totalScore ?? null,
-      zone: conf?.zone ?? qm?.mode ?? 'REGULAR_DCA',
-      tacticalMultiplier: conf?.recommendedMultiplier ?? qm?.dcaMultiplier ?? 1.0,
-      weeklyTotalUsd: conf?.kellyTactical?.weeklyTotalUsd ?? null,
-      limit1PriceUsd: conf?.kellyTactical?.limit1Price ?? ob?.snappedLimit1Price ?? Math.round(livePrice * 0.969),
-      limit2PriceUsd: conf?.kellyTactical?.limit2Price ?? ob?.snappedLimit2Price ?? Math.round(livePrice * 0.946),
-      limit1TouchProb7DPct: conf?.kellyTactical?.limit1TouchProb7D ?? null,
-      limit2TouchProb7DPct: conf?.kellyTactical?.limit2TouchProb7D ?? null,
-      brierSkillScore: conf?.kellyTactical?.brierSkillScore ?? suite?.calibration?.brierSkillScore ?? null,
-      pPositiveReturn90DPct:
-        conf?.kellyTactical?.eventProbabilities?.pPositiveReturn90D != null
-          ? Math.round(conf.kellyTactical.eventProbabilities.pPositiveReturn90D * 1000) / 10
-          : null,
-    },
+    confluenceAndDca: (() => {
+      const canonicalScore =
+        qm?.masterScore != null ? Math.round(qm.masterScore * 10) / 10 : (conf?.totalScore ?? null);
+      return {
+        masterCycleScore6Pillar0to100: canonicalScore,
+        masterCycleDcaMultiplier: qm?.dcaMultiplier ?? null,
+        masterCycleMode: qm?.mode ?? null,
+        tacticalConfluenceScore0to100: canonicalScore,
+        zone: conf?.zone ?? qm?.mode ?? 'REGULAR_DCA',
+        tacticalMultiplier: qm?.dcaMultiplier ?? conf?.recommendedMultiplier ?? 1.0,
+        weeklyTotalUsd: conf?.kellyTactical?.weeklyTotalUsd ?? null,
+        limit1PriceUsd: conf?.kellyTactical?.limit1Price ?? ob?.snappedLimit1Price ?? Math.round(livePrice * 0.969),
+        limit2PriceUsd: conf?.kellyTactical?.limit2Price ?? ob?.snappedLimit2Price ?? Math.round(livePrice * 0.946),
+        limit1TouchProb7DPct: conf?.kellyTactical?.limit1TouchProb7D ?? null,
+        limit2TouchProb7DPct: conf?.kellyTactical?.limit2TouchProb7D ?? null,
+        brierSkillScore: conf?.kellyTactical?.brierSkillScore ?? suite?.calibration?.brierSkillScore ?? null,
+        pPositiveReturn90DPct:
+          conf?.kellyTactical?.eventProbabilities?.pPositiveReturn90D != null
+            ? Math.round(conf.kellyTactical.eventProbabilities.pPositiveReturn90D * 1000) / 10
+            : null,
+      };
+    })(),
     cycleAndOnChain: {
       powerLawFairValueUsd: unified.powerLawFairValue || powerLawFairNow,
       powerLawFloorUsd: unified.powerLawFloorSupport,

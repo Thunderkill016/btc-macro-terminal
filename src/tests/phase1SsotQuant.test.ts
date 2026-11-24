@@ -7,12 +7,15 @@ import {
   calculateDcaFairValueLine,
   scanRecentIndicatorSignals,
   computeQuantMetrics,
+  buildQuantPillarInspection,
   BinanceKlineRaw,
 } from '../domain/quant/quantEngine';
 import { calculateHistoricalSpotWinrate180D } from '../domain/quant/backtester';
 import { getMonotonic200WMA, VIETNAM_FINANCIAL_BENCHMARKS } from '../data/historicalSeed';
 import { BinanceRawKline, CoinMetricsItem, FearAndGreedItem } from '../types';
 import { useQuantTerminalStore, useTerminalStore, useTickerStore } from '../store/useTerminalStore';
+import { readCachedCointimeUtxo } from '../infrastructure/api/institutionalQuantClient';
+import { collectTerminalTelemetrySnapshot } from '../infrastructure/ai/quantAiAgent';
 
 function buildSyntheticDailyKlines(count: number, startPrice = 50000, step = 50): BinanceRawKline[] {
   const startMs = Date.UTC(2024, 0, 1);
@@ -198,5 +201,87 @@ describe('Phase 1: SSOT Quant Core, Store Consolidation & Bug Fixes', () => {
     expect(useTerminalStore.getState().ticker.price).toBe(81234);
     expect(useTerminalStore.getState().isLiveConnected).toBe(true);
     expect(VIETNAM_FINANCIAL_BENCHMARKS.p2pUsdtVndRate).toBe(25603);
+  });
+
+  it('validates readCachedCointimeUtxo TTL/corruption, enforces AI telemetry SSOT score parity, and verifies 100% pillar weight sum', () => {
+    const storeMap = new Map<string, string>();
+    const prevWindow = (globalThis as any).window;
+    (globalThis as any).window = {
+      localStorage: {
+        getItem: (k: string) => storeMap.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          storeMap.set(k, v);
+        },
+        removeItem: (k: string) => {
+          storeMap.delete(k);
+        },
+      },
+    };
+    try {
+      storeMap.set(
+        'btc_terminal_cointime_utxo_v1',
+        JSON.stringify({
+          savedAt: Date.now() - 60_000,
+          trueMarketMeanUtxoUsd: 77914,
+          sthRealizedPriceUtxoUsd: 74316,
+          realizedPriceUtxoUsd: 53175,
+        })
+      );
+      const fresh = readCachedCointimeUtxo();
+      expect(fresh?.trueMarketMeanUtxoUsd).toBe(77914);
+      expect(fresh?.realizedPriceUtxoUsd).toBe(53175);
+
+      storeMap.set(
+        'btc_terminal_cointime_utxo_v1',
+        JSON.stringify({
+          savedAt: Date.now() - 25 * 3600_000,
+          trueMarketMeanUtxoUsd: 77914,
+        })
+      );
+      expect(readCachedCointimeUtxo()).toBeNull();
+
+      storeMap.set('btc_terminal_cointime_utxo_v1', '{invalid-json');
+      expect(readCachedCointimeUtxo()).toBeNull();
+    } finally {
+      (globalThis as any).window = prevWindow;
+    }
+
+    const telemetry = collectTerminalTelemetrySnapshot();
+    const confluenceAndDca = telemetry.confluenceAndDca as Record<string, unknown>;
+    expect(confluenceAndDca.masterCycleScore6Pillar0to100).not.toBeNull();
+    expect(confluenceAndDca.tacticalConfluenceScore0to100).toBe(
+      confluenceAndDca.masterCycleScore6Pillar0to100
+    );
+
+    const daily = buildSyntheticDailyKlines(260, 62000, -15);
+    const weekly = buildSyntheticDailyKlines(220, 42000, 110);
+    const fng: FearAndGreedItem[] = [
+      { value: 11, value_classification: 'Extreme Fear', timestamp: Date.now(), timeStr: '2026-11-24' },
+    ];
+    const master = calculateMasterCycleConfluence(60350, daily, weekly, [], fng, Date.now(), {
+      trueMarketMean: 77914,
+      realizedPrice: 53175,
+      avivRatio: Number((60350 / 77914).toFixed(2)),
+      fearGreedIndex: 11,
+      macrom2YoY: 5.71,
+    });
+    const inspection = buildQuantPillarInspection({
+      currentPrice: 60350,
+      realizedPrice: 53175,
+      master,
+      mvrvRatioDisplay: Number((60350 / 53175).toFixed(2)),
+      latestFlowDeltaMillions: -4.6,
+      latestFlowIsPositive: false,
+      usM2Trillions: 23.41,
+      usM2YoYPct: 5.71,
+      etfFlow7dMillions: -1540,
+    });
+    const weightSum = inspection.recentSignals.reduce((s, r) => s + (r.weightPct ?? 0), 0);
+    expect(weightSum).toBe(100);
+    const weightedTotal = inspection.recentSignals.reduce(
+      (s, r) => s + ((r.score ?? 0) * (r.weightPct ?? 0)) / 100,
+      0
+    );
+    expect(Math.abs(weightedTotal - master.masterScore)).toBeLessThanOrEqual(1.5);
   });
 });

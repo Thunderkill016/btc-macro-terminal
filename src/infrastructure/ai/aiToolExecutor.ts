@@ -266,14 +266,20 @@ export function executeClientQuantTool(
     }
 
     const updated = useTerminalStore.getState();
+    const unifiedScore =
+      updated.quantMaster?.masterScore != null
+        ? Math.round(updated.quantMaster.masterScore)
+        : (updated.confluenceResult?.totalScore ?? null);
+    const unifiedMult =
+      updated.quantMaster?.dcaMultiplier ?? updated.confluenceResult?.recommendedMultiplier ?? null;
     const data: Record<string, unknown> = {
       activeScenario: updated.activeScenario,
       monthlyBudgetUsd: updated.userBaseBudget,
       manualDryPowderUsd: updated.manualDryPowderUsd,
       updatedPriceUsd: updated.ticker.price,
-      confluenceScore: updated.confluenceResult?.totalScore ?? null,
-      zone: updated.confluenceResult?.zone ?? null,
-      recommendedMultiplier: updated.confluenceResult?.recommendedMultiplier ?? null,
+      confluenceScore: unifiedScore,
+      zone: updated.quantMaster?.mode ?? updated.confluenceResult?.zone ?? null,
+      recommendedMultiplier: unifiedMult,
       weeklyTotalUsd: updated.confluenceResult?.kellyTactical?.weeklyTotalUsd ?? null,
       limit1PriceUsd: updated.confluenceResult?.kellyTactical?.limit1Price ?? null,
       limit2PriceUsd: updated.confluenceResult?.kellyTactical?.limit2Price ?? null,

@@ -260,7 +260,7 @@ export const ShareCardModal: React.FC = () => {
                   {locale === 'vi' ? 'ĐIỂM HỢP LƯU CHU KỲ 6 TRỤ CỘT (SSOT)' : '6-PILLAR CYCLE CONFLUENCE (SSOT)'}
                 </div>
                 <div className="text-[10px] text-gray-500 font-sans">
-                  AHR999 (25%) • MVRV (25%) • 200W MA (15%) • Mayer (15%) • W-RSI (10%) • Flow/F&amp;G (10%)
+                  Mod-AHR999 (25%) • 4-Level Floor (20%) • Cointime (15%) • Miner/ARK (15%) • 380D Window (15%) • F&amp;G/M2 (10%)
                 </div>
               </div>
             </div>

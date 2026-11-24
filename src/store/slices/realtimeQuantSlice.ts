@@ -21,7 +21,10 @@ import {
 } from '../../domain/quant/quantEngine';
 import { calculateHistoricalSpotWinrate180D } from '../../domain/quant/backtester';
 import { fetchAllQuantitativeData } from '../../services/api';
-import { fetchLiveCointimeUtxo } from '../../infrastructure/api/institutionalQuantClient';
+import {
+  fetchLiveCointimeUtxo,
+  readCachedCointimeUtxo,
+} from '../../infrastructure/api/institutionalQuantClient';
 import { runLatestQuantWorkerTask, runQuantWorkerTask } from '../../lib/quantWorkerClient';
 import { useTickerStore } from '../useTickerStore';
 import { STORAGE_PORTFOLIO_KEY, computePortfolioSummary } from './storePersistence';
@@ -147,31 +150,36 @@ export function createRealtimeQuantActions(
               : 75925);
 
           const prevCoinMetrics = get().liveCoinMetrics as any;
+          const cachedCointime = readCachedCointimeUtxo();
 
           const verifiedTmm =
             cointimeUtxo?.trueMarketMeanUtxoUsd && cointimeUtxo.trueMarketMeanUtxoUsd > 10000
               ? cointimeUtxo.trueMarketMeanUtxoUsd
-              : typeof prevCoinMetrics?.trueMarketMeanPrice === 'number' &&
+              : cachedCointime?.trueMarketMeanUtxoUsd ??
+                (typeof prevCoinMetrics?.trueMarketMeanPrice === 'number' &&
                 prevCoinMetrics.trueMarketMeanPrice > 10000
-              ? prevCoinMetrics.trueMarketMeanPrice
-              : undefined;
+                  ? prevCoinMetrics.trueMarketMeanPrice
+                  : undefined);
 
           const verifiedSth =
             cointimeUtxo?.sthRealizedPriceUtxoUsd && cointimeUtxo.sthRealizedPriceUtxoUsd > 10000
               ? cointimeUtxo.sthRealizedPriceUtxoUsd
-              : typeof prevCoinMetrics?.sthRealizedPrice === 'number' &&
+              : cachedCointime?.sthRealizedPriceUtxoUsd ??
+                (typeof prevCoinMetrics?.sthRealizedPrice === 'number' &&
                 prevCoinMetrics.sthRealizedPrice > 10000
-              ? prevCoinMetrics.sthRealizedPrice
-              : undefined;
+                  ? prevCoinMetrics.sthRealizedPrice
+                  : undefined);
 
           const realizedPrice =
             cointimeUtxo?.realizedPriceUtxoUsd && cointimeUtxo.realizedPriceUtxoUsd > 10000
               ? cointimeUtxo.realizedPriceUtxoUsd
-              : typeof prevCoinMetrics?.realizedPrice === 'number' &&
+              : cachedCointime?.realizedPriceUtxoUsd ??
+                (typeof prevCoinMetrics?.realizedPrice === 'number' &&
                 prevCoinMetrics.realizedPrice > 10000
-              ? prevCoinMetrics.realizedPrice
-              : deriveLatestRealizedPrice(payload.coinMetrics, 53950);
+                  ? prevCoinMetrics.realizedPrice
+                  : deriveLatestRealizedPrice(payload.coinMetrics, 53950));
 
+          const latestFng = payload.fearAndGreed?.[0];
           const master = calculateMasterCycleConfluence(
             currentPrice,
             payload.dailyKlines,
@@ -179,13 +187,17 @@ export function createRealtimeQuantActions(
             payload.coinMetrics,
             payload.fearAndGreed,
             Date.now(),
-            verifiedTmm
-              ? {
-                  trueMarketMean: verifiedTmm,
-                  realizedPrice,
-                  avivRatio: Number((currentPrice / verifiedTmm).toFixed(2)),
-                }
-              : { realizedPrice }
+            {
+              ...(verifiedTmm
+                ? {
+                    trueMarketMean: verifiedTmm,
+                    avivRatio: Number((currentPrice / verifiedTmm).toFixed(2)),
+                  }
+                : {}),
+              realizedPrice,
+              ...(latestFng?.value != null ? { fearGreedIndex: latestFng.value } : {}),
+              macrom2YoY: get().fredMacro?.usM2YoYPct ?? get().macro.globalM2YoY,
+            }
           );
           const orderFlow = calculateNetDailySpotOrderFlow(payload.dailyKlines, 30);
           const dcaFairValueSeries = calculateDcaFairValueLine(payload.dailyKlines);
@@ -203,7 +215,7 @@ export function createRealtimeQuantActions(
           );
           const winrate180D = calculateHistoricalSpotWinrate180D(payload.dailyKlines);
 
-          set({
+          set((prev) => ({
             quantKlines: payload.dailyKlines,
             quantWeeklyKlines: payload.weeklyKlines,
             quantCoinMetrics: payload.coinMetrics,
@@ -216,6 +228,15 @@ export function createRealtimeQuantActions(
             quantRecentSignals: recentSignals,
             quant180DWinrate: winrate180D,
             isQuantPipelineInitialized: true,
+            ...(latestFng && Number.isFinite(latestFng.value)
+              ? {
+                  macro: {
+                    ...prev.macro,
+                    fearGreedIndex: latestFng.value,
+                    fearGreedLabel: latestFng.value_classification as typeof prev.macro.fearGreedLabel,
+                  },
+                }
+              : {}),
             liveCoinMetrics: {
               realizedPrice,
               mvrv: parseFloat((currentPrice / Math.max(1, realizedPrice)).toFixed(3)),
@@ -227,7 +248,7 @@ export function createRealtimeQuantActions(
                   ? payload.coinMetrics[payload.coinMetrics.length - 1].time
                   : new Date().toISOString(),
             } as any,
-          });
+          }));
 
           if (!get().modernForecastSuite) {
             const klineCandles: CandlestickData[] = payload.dailyKlines.map((k) => ({
@@ -322,13 +343,17 @@ export function createRealtimeQuantActions(
               latest.quantCoinMetrics,
               latest.quantFearGreed,
               Date.now(),
-              typeof liveUtxoTmm === 'number' && liveUtxoTmm > 10000
-                ? {
-                    trueMarketMean: liveUtxoTmm,
-                    realizedPrice,
-                    avivRatio: Number((newPrice / liveUtxoTmm).toFixed(2)),
-                  }
-                : { realizedPrice }
+              {
+                ...(typeof liveUtxoTmm === 'number' && liveUtxoTmm > 10000
+                  ? {
+                      trueMarketMean: liveUtxoTmm,
+                      avivRatio: Number((newPrice / liveUtxoTmm).toFixed(2)),
+                    }
+                  : {}),
+                realizedPrice,
+                fearGreedIndex: latest.quantFearGreed[0]?.value ?? latest.macro.fearGreedIndex,
+                macrom2YoY: latest.fredMacro?.usM2YoYPct ?? latest.macro.globalM2YoY,
+              }
             );
             const updatedScaleOut = generateScaleOutPlan(
               newPrice,

@@ -33,8 +33,8 @@ export const PublicForecastLedgerSection: React.FC = () => {
   const edgeLedgerVerified = useTerminalStore((s) => s.edgeLedgerVerified);
   const tickerPrice = useTerminalStore((s) => s.ticker.price);
   const derivativesDvol = useTerminalStore((s) => s.derivatives.dvolIndex);
-  const confluenceScoreExact = useTerminalStore((s) => s.confluenceResult?.totalScoreExact);
   const unifiedMetrics = useUnifiedMetrics();
+  const confluenceScoreExact = unifiedMetrics.confluenceScoreExact;
   const isVi = locale === 'vi';
   const headingId = useId();
   const benchmarkCaptionId = useId();

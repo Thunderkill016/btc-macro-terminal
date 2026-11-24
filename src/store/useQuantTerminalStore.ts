@@ -63,13 +63,18 @@ import {
   SEED_MACRO_DATA,
   VIETNAM_FINANCIAL_BENCHMARKS,
 } from '../data/historicalSeed';
-import { HISTORICAL_DAILY_CANDLES } from '../data/historicalMultiCycleCandles';
+import { HISTORICAL_DAILY_CANDLES, HISTORICAL_WEEKLY_CANDLES } from '../data/historicalMultiCycleCandles';
 import { computePortfolioSummaryWAC } from '../domain/models/portfolio';
 import {
   calculateOnChainMetrics,
   calculateTechnicalMetrics,
+} from '../domain/quant/engines/valuationAndVol';
+import {
   computeConfluenceScore,
   getScenarioPresetState,
+} from '../domain/quant/engines/confluenceScoring';
+import {
+  candlesToRawKlines,
   deriveLatestRealizedPrice,
   calculateMasterCycleConfluence,
   calculateNetDailySpotOrderFlow,
@@ -80,17 +85,23 @@ import {
   NetSpotOrderFlowItem,
   ScaleOutTranche,
   IndicatorCrossSignal,
-} from '../domain/quant/quantEngine';
+} from '../domain/quant/engines/masterCycleEngine';
 import {
   runBacktest,
   calculateHistoricalSpotWinrate180D,
   SpotWinrateResult,
 } from '../domain/quant/backtester';
-import { fetchAllQuantitativeData } from '../services/api';
+import {
+  fetchAllQuantitativeData,
+  readCachedDailyKlines,
+  readCachedFearAndGreed,
+  readCachedWeeklyKlines,
+} from '../services/api';
 import {
   fetchInstitutionalDerivatives,
   fetchLiveCointimeUtxo,
   fetchLiveEtfFlows,
+  readCachedCointimeUtxo,
   readCachedEtf7dFlowMillions,
 } from '../infrastructure/api/institutionalQuantClient';
 import {
@@ -202,6 +213,13 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
 
   const cachedEdgeMacro = readCachedEdgeMacroSnapshot();
   const cachedEtf7d = readCachedEtf7dFlowMillions();
+  const cachedCointime = readCachedCointimeUtxo();
+  const cachedFng = readCachedFearAndGreed(30);
+  const cachedDailyKlines = readCachedDailyKlines(1000);
+  const cachedWeeklyKlines = readCachedWeeklyKlines(300);
+  const persistedSpot = useTickerStore.getState().ticker.price;
+  const bootPrice = persistedSpot > 1000 ? persistedSpot : initialCurrentPrice;
+
   const initialMacro: MacroData = {
     ...SEED_MACRO_DATA,
     ...(cachedEdgeMacro?.fred?.us10yYieldPct != null
@@ -211,7 +229,57 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
       ? { globalM2YoY: cachedEdgeMacro.fred.usM2YoYPct }
       : {}),
     ...(cachedEtf7d != null ? { etfNetInflow7dUsd: cachedEtf7d } : {}),
+    ...(cachedFng && cachedFng.length > 0 && Number.isFinite(cachedFng[0]?.value)
+      ? {
+          fearGreedIndex: cachedFng[0].value,
+          fearGreedLabel: cachedFng[0].value_classification as MacroData['fearGreedLabel'],
+        }
+      : {}),
   };
+
+  const bootRealizedPrice =
+    cachedCointime?.realizedPriceUtxoUsd && cachedCointime.realizedPriceUtxoUsd > 10000
+      ? cachedCointime.realizedPriceUtxoUsd
+      : 53950;
+  const bootDailyKlines =
+    cachedDailyKlines && cachedDailyKlines.length > 0
+      ? cachedDailyKlines
+      : candlesToRawKlines(initialCandles, 1000);
+  const bootWeeklyKlines =
+    cachedWeeklyKlines && cachedWeeklyKlines.length > 0
+      ? cachedWeeklyKlines
+      : candlesToRawKlines(HISTORICAL_WEEKLY_CANDLES, 300);
+  const bootFngList: FearAndGreedItem[] =
+    cachedFng && cachedFng.length > 0
+      ? cachedFng
+      : [
+          {
+            value: initialMacro.fearGreedIndex,
+            value_classification: initialMacro.fearGreedLabel,
+            timestamp: Date.now(),
+            timeStr: new Date().toISOString().slice(0, 10),
+          },
+        ];
+
+  const initialQuantMaster = calculateMasterCycleConfluence(
+    bootPrice,
+    bootDailyKlines,
+    bootWeeklyKlines,
+    [],
+    bootFngList,
+    Date.now(),
+    {
+      realizedPrice: bootRealizedPrice,
+      ...(cachedCointime?.trueMarketMeanUtxoUsd
+        ? {
+            trueMarketMean: cachedCointime.trueMarketMeanUtxoUsd,
+            avivRatio: Number((bootPrice / cachedCointime.trueMarketMeanUtxoUsd).toFixed(2)),
+          }
+        : {}),
+      fearGreedIndex: bootFngList[0]?.value,
+      macrom2YoY: initialMacro.globalM2YoY,
+    }
+  );
 
   // Initial Calibrated Quant calculation
   const onChainMetrics = calculateOnChainMetrics(initialCurrentPrice);
@@ -298,11 +366,17 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     addTransactionModalOpen: false,
     editingTransaction: null,
     liveCoinMetrics: {
-      realizedPrice: 53950,
-      mvrv: 1.4,
-      priceUsd: 75724,
-      time: '2026-11-08T00:00:00Z',
-    },
+      realizedPrice: bootRealizedPrice,
+      mvrv: parseFloat((bootPrice / Math.max(1, bootRealizedPrice)).toFixed(3)),
+      priceUsd: bootPrice,
+      ...(cachedCointime?.trueMarketMeanUtxoUsd
+        ? { trueMarketMeanPrice: cachedCointime.trueMarketMeanUtxoUsd }
+        : {}),
+      ...(cachedCointime?.sthRealizedPriceUtxoUsd
+        ? { sthRealizedPrice: cachedCointime.sthRealizedPriceUtxoUsd }
+        : {}),
+      time: new Date().toISOString(),
+    } as any,
     dcaBudget: 500,
     dcaCurrency: 'USD',
     dcaFrequency: 'weekly',
@@ -322,13 +396,13 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     selectedPlaybookTab: 'lookintobitcoin',
     selectedPillarKey: 'onChain',
 
-    // Quantitative SSOT Engine defaults
+    // Quantitative SSOT Engine pre-seeded with persisted live anchors (zero flicker)
     userBaseBudget: 500,
-    quantMaster: null,
-    quantKlines: [],
-    quantWeeklyKlines: [],
+    quantMaster: initialQuantMaster,
+    quantKlines: cachedDailyKlines ?? [],
+    quantWeeklyKlines: cachedWeeklyKlines ?? [],
     quantCoinMetrics: [],
-    quantFearGreed: [],
+    quantFearGreed: cachedFng ?? [],
     quantMempoolFees: {
       fastestFee: 8,
       halfHourFee: 6,
@@ -499,6 +573,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
         let updatedCandles = state.candles;
         let updatedCyclePoints = state.realCyclePoints;
         let latestMetrics = null;
+        const cachedCointime = readCachedCointimeUtxo();
         const cointimeUtxo =
           cointimeUtxoResult.status === 'fulfilled' &&
           cointimeUtxoResult.value &&
@@ -508,15 +583,15 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
         const verifiedTmm =
           cointimeUtxo?.trueMarketMeanUtxoUsd && cointimeUtxo.trueMarketMeanUtxoUsd > 10000
             ? cointimeUtxo.trueMarketMeanUtxoUsd
-            : (state.liveCoinMetrics as any)?.trueMarketMeanPrice;
+            : cachedCointime?.trueMarketMeanUtxoUsd ?? (state.liveCoinMetrics as any)?.trueMarketMeanPrice;
         const verifiedSth =
           cointimeUtxo?.sthRealizedPriceUtxoUsd && cointimeUtxo.sthRealizedPriceUtxoUsd > 10000
             ? cointimeUtxo.sthRealizedPriceUtxoUsd
-            : (state.liveCoinMetrics as any)?.sthRealizedPrice;
+            : cachedCointime?.sthRealizedPriceUtxoUsd ?? (state.liveCoinMetrics as any)?.sthRealizedPrice;
         const verifiedRp =
           cointimeUtxo?.realizedPriceUtxoUsd && cointimeUtxo.realizedPriceUtxoUsd > 10000
             ? cointimeUtxo.realizedPriceUtxoUsd
-            : undefined;
+            : cachedCointime?.realizedPriceUtxoUsd;
 
         let liveCoinMetricsData = state.liveCoinMetrics;
         if (coinMetricsResult.status === 'fulfilled' && coinMetricsResult.value) {
@@ -807,32 +882,45 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
         ]);
         const finalSummary = computePortfolioSummary(state.transactions, currentPrice);
 
-        const nextQuantMaster =
-          state.quantKlines.length > 0 && (verifiedTmm || verifiedRp)
-            ? calculateMasterCycleConfluence(
-                currentPrice,
-                state.quantKlines,
-                state.quantWeeklyKlines,
-                state.quantCoinMetrics,
-                state.quantFearGreed,
-                Date.now(),
+        const masterDaily =
+          state.quantKlines.length > 0
+            ? state.quantKlines
+            : candlesToRawKlines(updatedCandles, 1000);
+        const masterWeekly =
+          state.quantWeeklyKlines.length > 0
+            ? state.quantWeeklyKlines
+            : candlesToRawKlines(HISTORICAL_WEEKLY_CANDLES, 300);
+        const masterFng: FearAndGreedItem[] =
+          state.quantFearGreed.length > 0
+            ? state.quantFearGreed
+            : [
                 {
-                  ...(verifiedTmm
-                    ? {
-                        trueMarketMean: verifiedTmm,
-                        avivRatio: Number((currentPrice / Math.max(1, verifiedTmm)).toFixed(2)),
-                      }
-                    : {}),
-                  realizedPrice: realRealizedPrice,
+                  value: macro.fearGreedIndex,
+                  value_classification: macro.fearGreedLabel,
+                  timestamp: Date.now(),
+                  timeStr: new Date().toISOString().slice(0, 10),
+                },
+              ];
+
+        const nextQuantMaster = calculateMasterCycleConfluence(
+          currentPrice,
+          masterDaily,
+          masterWeekly,
+          state.quantCoinMetrics,
+          masterFng,
+          Date.now(),
+          {
+            ...(verifiedTmm
+              ? {
+                  trueMarketMean: verifiedTmm,
+                  avivRatio: Number((currentPrice / Math.max(1, verifiedTmm)).toFixed(2)),
                 }
-              )
-            : state.quantMaster && verifiedTmm
-            ? {
-                ...state.quantMaster,
-                trueMarketMean: verifiedTmm,
-                avivRatio: Number((currentPrice / Math.max(1, verifiedTmm)).toFixed(2)),
-              }
-            : state.quantMaster;
+              : {}),
+            realizedPrice: realRealizedPrice,
+            fearGreedIndex: masterFng[0]?.value ?? macro.fearGreedIndex,
+            macrom2YoY: nextFredMacro?.usM2YoYPct ?? macro.globalM2YoY,
+          }
+        );
 
         const nextInstDeriv =
           instDerivResult.status === 'fulfilled' && instDerivResult.value
@@ -858,14 +946,14 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           confluenceResult: confluence,
           backtestResult: updatedBacktest,
           liveCoinMetrics: liveCoinMetricsData,
-          ...(nextQuantMaster ? { quantMaster: nextQuantMaster } : {}),
+          quantMaster: nextQuantMaster,
           isLoadingRealData: false,
         });
         get().fetchOrderbookLiquidity();
         void fetchEdgeForecastLedger({
           spotPrice: currentPrice,
           dvol: updatedDerivatives.dvolIndex || 40.5,
-          confluenceScore: confluence.totalScoreExact,
+          confluenceScore: nextQuantMaster.masterScore ?? confluence.totalScoreExact,
         }).then((ledgerRes) => {
           if (ledgerRes?.entries?.length) {
             set({
@@ -931,42 +1019,50 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
       const summary = computePortfolioSummary(state.transactions, presetData.price);
 
       // Keep quantMaster & scale-out plan synchronized when user switches Scenario Presets
-      let updatedMaster = state.quantMaster;
-      let updatedScaleOut = state.quantScaleOutPlan;
-      if (state.quantKlines.length > 0) {
-        const realizedPrice =
-          state.liveCoinMetrics?.realizedPrice && state.liveCoinMetrics.realizedPrice > 10000
-            ? state.liveCoinMetrics.realizedPrice
-            : deriveLatestRealizedPrice(state.quantCoinMetrics, 53950);
-        const liveUtxoTmm = (state.liveCoinMetrics as any)?.trueMarketMeanPrice;
-        const scenarioFg = [{
-          value: presetData.fearGreed,
-          value_classification: presetData.fearGreedLabel,
-          timestamp: Math.floor(Date.now() / 1000),
-          timeStr: new Date().toISOString().slice(0, 10),
-        }];
-        updatedMaster = calculateMasterCycleConfluence(
-          presetData.price,
-          state.quantKlines,
-          state.quantWeeklyKlines,
-          state.quantCoinMetrics,
-          scenarioFg,
-          Date.now(),
-          typeof liveUtxoTmm === 'number' && liveUtxoTmm > 10000
+      const scenarioDaily =
+        state.quantKlines.length > 0
+          ? state.quantKlines
+          : candlesToRawKlines(state.candles, 1000);
+      const scenarioWeekly =
+        state.quantWeeklyKlines.length > 0
+          ? state.quantWeeklyKlines
+          : candlesToRawKlines(HISTORICAL_WEEKLY_CANDLES, 300);
+      const realizedPrice =
+        state.liveCoinMetrics?.realizedPrice && state.liveCoinMetrics.realizedPrice > 10000
+          ? state.liveCoinMetrics.realizedPrice
+          : deriveLatestRealizedPrice(state.quantCoinMetrics, 53950);
+      const liveUtxoTmm = (state.liveCoinMetrics as any)?.trueMarketMeanPrice;
+      const scenarioFg = [{
+        value: presetData.fearGreed,
+        value_classification: presetData.fearGreedLabel,
+        timestamp: Math.floor(Date.now() / 1000),
+        timeStr: new Date().toISOString().slice(0, 10),
+      }];
+      const updatedMaster = calculateMasterCycleConfluence(
+        presetData.price,
+        scenarioDaily,
+        scenarioWeekly,
+        state.quantCoinMetrics,
+        scenarioFg,
+        Date.now(),
+        {
+          ...(typeof liveUtxoTmm === 'number' && liveUtxoTmm > 10000
             ? {
                 trueMarketMean: liveUtxoTmm,
-                realizedPrice,
                 avivRatio: Number((presetData.price / liveUtxoTmm).toFixed(2)),
               }
-            : { realizedPrice }
-        );
-        updatedScaleOut = generateScaleOutPlan(
-          presetData.price,
+            : {}),
           realizedPrice,
-          summary.totalBtc,
-          updatedMaster.trueMarketMean
-        );
-      }
+          fearGreedIndex: presetData.fearGreed,
+          macrom2YoY: state.fredMacro?.usM2YoYPct ?? updatedMacro.globalM2YoY,
+        }
+      );
+      const updatedScaleOut = generateScaleOutPlan(
+        presetData.price,
+        realizedPrice,
+        summary.totalBtc,
+        updatedMaster.trueMarketMean
+      );
 
       set({
         activeScenario: scenario,

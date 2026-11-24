@@ -1,4 +1,4 @@
-import type { BinanceRawKline, FearAndGreedItem } from '../../../types';
+import type { BinanceRawKline, CandlestickData, FearAndGreedItem } from '../../../types';
 import {
   BITCOIN_GENESIS_EPOCH,
   calculatePowerLawAtDate,
@@ -317,4 +317,26 @@ export function buildHexagonRadarPoints(
       return `${x},${y}`;
     })
     .join(' ');
+}
+
+export function candlesToRawKlines(candles: CandlestickData[], limit: number): BinanceRawKline[] {
+  return candles.slice(-limit).map((c) => {
+    const vol = c.volume ?? 0;
+    const openTime = Date.parse(`${c.time}T00:00:00Z`) || 0;
+    const quoteVolume = vol * (c.close || 0);
+    return {
+      openTime,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      volume: vol,
+      closeTime: openTime + 86399999,
+      quoteVolume,
+      trades: 0,
+      takerBuyBaseVolume: vol * 0.5,
+      takerBuyQuoteVolume: quoteVolume * 0.5,
+      timeStr: c.time,
+    };
+  });
 }

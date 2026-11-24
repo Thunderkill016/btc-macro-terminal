@@ -393,15 +393,73 @@ export async function fetchInstitutionalOnchainFlows(
   );
 }
 
+const COINTIME_UTXO_CACHE_KEY = 'btc_terminal_cointime_utxo_v1';
+
+export interface CachedCointimeUtxoAnchors {
+  trueMarketMeanUtxoUsd: number;
+  sthRealizedPriceUtxoUsd?: number;
+  realizedPriceUtxoUsd?: number;
+}
+
+export function readCachedCointimeUtxo(): CachedCointimeUtxoAnchors | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(COINTIME_UTXO_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedCointimeUtxoAnchors> & { savedAt?: number };
+    if (
+      typeof parsed?.savedAt === 'number' &&
+      Date.now() - parsed.savedAt < 24 * 3600_000 &&
+      typeof parsed?.trueMarketMeanUtxoUsd === 'number' &&
+      Number.isFinite(parsed.trueMarketMeanUtxoUsd) &&
+      parsed.trueMarketMeanUtxoUsd > 10000
+    ) {
+      return {
+        trueMarketMeanUtxoUsd: parsed.trueMarketMeanUtxoUsd,
+        ...(typeof parsed.sthRealizedPriceUtxoUsd === 'number' &&
+        Number.isFinite(parsed.sthRealizedPriceUtxoUsd) &&
+        parsed.sthRealizedPriceUtxoUsd > 10000
+          ? { sthRealizedPriceUtxoUsd: parsed.sthRealizedPriceUtxoUsd }
+          : {}),
+        ...(typeof parsed.realizedPriceUtxoUsd === 'number' &&
+        Number.isFinite(parsed.realizedPriceUtxoUsd) &&
+        parsed.realizedPriceUtxoUsd > 10000
+          ? { realizedPriceUtxoUsd: parsed.realizedPriceUtxoUsd }
+          : {}),
+      };
+    }
+  } catch {}
+  return null;
+}
+
 export async function fetchLiveCointimeUtxo(
   forceRefresh = false
 ): Promise<CointimeUtxoPayload | null> {
-  return fetchJsonTimed<CointimeUtxoPayload>(
+  const res = await fetchJsonTimed<CointimeUtxoPayload>(
     `${EDGE_WORKER_BASE}/api/v1/onchain/cointime`,
     undefined,
-    6000,
+    9000,
     forceRefresh
   );
+  if (
+    res?.trueMarketMeanUtxoUsd != null &&
+    Number.isFinite(res.trueMarketMeanUtxoUsd) &&
+    res.trueMarketMeanUtxoUsd > 10000 &&
+    typeof window !== 'undefined'
+  ) {
+    try {
+      window.localStorage.setItem(
+        COINTIME_UTXO_CACHE_KEY,
+        JSON.stringify({
+          savedAt: Date.now(),
+          trueMarketMeanUtxoUsd: res.trueMarketMeanUtxoUsd,
+          sthRealizedPriceUtxoUsd: res.sthRealizedPriceUtxoUsd ?? undefined,
+          realizedPriceUtxoUsd: res.realizedPriceUtxoUsd ?? undefined,
+        })
+      );
+    } catch {}
+  }
+  return res;
 }
 
 export async function fetchInstitutionalDerivatives(

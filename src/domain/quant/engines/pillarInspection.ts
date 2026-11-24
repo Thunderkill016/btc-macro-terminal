@@ -19,6 +19,7 @@ import {
   buildHexagonRadarPoints,
   calculateDcaFairValueLine,
   calculateMasterCycleConfluence,
+  candlesToRawKlines,
   deriveLatestRealizedPrice,
   formatDeltaUsd,
   generateHexagonPoints,
@@ -232,28 +233,6 @@ export function buildQuantPillarInspection(params: {
   return { radarAxes, recentSignals };
 }
 
-function candlesToRawKlines(candles: CandlestickData[], limit: number): BinanceRawKline[] {
-  return candles.slice(-limit).map((c) => {
-    const vol = c.volume ?? 0;
-    const openTime = Date.parse(`${c.time}T00:00:00Z`) || 0;
-    const quoteVolume = vol * (c.close || 0);
-    return {
-      openTime,
-      open: c.open,
-      high: c.high,
-      low: c.low,
-      close: c.close,
-      volume: vol,
-      closeTime: openTime + 86399999,
-      quoteVolume,
-      trades: 0,
-      takerBuyBaseVolume: vol * 0.5,
-      takerBuyQuoteVolume: quoteVolume * 0.5,
-      timeStr: c.time,
-    };
-  });
-}
-
 /**
  * React hook bridging Home / Horizon dashboard to the SSOT store & Domain quant engine.
  * Performs ZERO direct network fetch() or WebSocket connections; subscribes cleanly
@@ -324,13 +303,30 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
         : deriveLatestRealizedPrice(quantCoinMetrics, 53950);
 
     const liveUtxoTmm = (liveCoinMetrics as any)?.trueMarketMeanPrice;
+    const latestEffectiveFng = effectiveFearGreed[0]?.value;
+    const resolvedM2YoY = fredMacro?.usM2YoYPct ?? macro?.globalM2YoY;
     const needsTmmRecalc =
       typeof liveUtxoTmm === 'number' &&
       liveUtxoTmm > 10000 &&
       (!quantMaster || quantMaster.trueMarketMean !== liveUtxoTmm);
+    const needsFngRecalc =
+      quantMaster != null &&
+      typeof latestEffectiveFng === 'number' &&
+      quantMaster.axes.sentimentAndFlow.fngValue !== latestEffectiveFng;
+    const expectedAviv = quantMaster?.trueMarketMean
+      ? Number((currentPrice / Math.max(1, quantMaster.trueMarketMean)).toFixed(2))
+      : null;
+    const needsPriceRecalc =
+      quantMaster != null &&
+      expectedAviv != null &&
+      (quantMaster.avivRatio == null || Math.abs(expectedAviv - quantMaster.avivRatio) >= 0.02);
 
     const master =
-      quantMaster && isQuantPipelineInitialized && !needsTmmRecalc
+      quantMaster &&
+      isQuantPipelineInitialized &&
+      !needsTmmRecalc &&
+      !needsFngRecalc &&
+      !needsPriceRecalc
         ? quantMaster
         : calculateMasterCycleConfluence(
             currentPrice,
@@ -339,13 +335,19 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
             quantCoinMetrics,
             effectiveFearGreed,
             Date.now(),
-            typeof liveUtxoTmm === 'number' && liveUtxoTmm > 10000
-              ? {
-                  trueMarketMean: liveUtxoTmm,
-                  realizedPrice,
-                  avivRatio: Number((currentPrice / liveUtxoTmm).toFixed(2)),
-                }
-              : { realizedPrice }
+            {
+              ...(typeof liveUtxoTmm === 'number' && liveUtxoTmm > 10000
+                ? {
+                    trueMarketMean: liveUtxoTmm,
+                    avivRatio: Number((currentPrice / liveUtxoTmm).toFixed(2)),
+                  }
+                : {}),
+              realizedPrice,
+              ...(typeof latestEffectiveFng === 'number'
+                ? { fearGreedIndex: latestEffectiveFng }
+                : {}),
+              macrom2YoY: resolvedM2YoY,
+            }
           );
 
     const ahr999 = master.axes.ahr999.rawValue;

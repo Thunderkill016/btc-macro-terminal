@@ -66,6 +66,35 @@ function getCached<T>(key: string): T | null {
   return null;
 }
 
+function getHydrationCached<T>(key: string, maxAgeMs = 24 * 3600_000): T | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(CACHE_PREFIX + key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.timestamp !== 'number') return null;
+    if (Date.now() - parsed.timestamp < maxAgeMs) {
+      return parsed.data as T;
+    }
+  } catch {}
+  return null;
+}
+
+export function readCachedDailyKlines(limit = 1000): BinanceRawKline[] | null {
+  const data = getHydrationCached<BinanceRawKline[]>(`binance_daily_klines_${limit}`);
+  return Array.isArray(data) && data.length > 0 ? data : null;
+}
+
+export function readCachedWeeklyKlines(limit = 300): BinanceRawKline[] | null {
+  const data = getHydrationCached<BinanceRawKline[]>(`binance_weekly_klines_${limit}`);
+  return Array.isArray(data) && data.length > 0 ? data : null;
+}
+
+export function readCachedFearAndGreed(limit = 30): FearAndGreedItem[] | null {
+  const data = getHydrationCached<FearAndGreedItem[]>(`fng_sentiment_${limit}`);
+  return Array.isArray(data) && data.length > 0 ? data : null;
+}
+
 function setCached<T>(key: string, data: T): void {
   try {
     localStorage.setItem(

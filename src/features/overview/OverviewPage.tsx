@@ -36,6 +36,8 @@ export const OverviewPage: React.FC = () => {
   const macro = useTerminalStore((s) => s.macro);
   const fredMacro = useTerminalStore((s) => s.fredMacro);
   const quantMaster = useTerminalStore((s) => s.quantMaster);
+  const isLoadingRealData = useTerminalStore((s) => s.isLoadingRealData);
+  const isQuantPipelineInitialized = useTerminalStore((s) => s.isQuantPipelineInitialized);
   const mempool = useTerminalStore((s) => s.mempool);
   const setAddTransactionModalOpen = useTerminalStore((s) => s.setAddTransactionModalOpen);
   const setBudgetModalOpen = useTerminalStore((s) => s.setBudgetModalOpen);
@@ -201,6 +203,11 @@ export const OverviewPage: React.FC = () => {
                 ? 'Điểm Cơ Hội Mua'
                 : 'Buy Opportunity Score'}{' '}
               · {score}/100
+              {isLoadingRealData && !isQuantPipelineInitialized && (
+                <span className="ml-1 opacity-80 font-normal">
+                  · {isVi ? 'Đang đồng bộ...' : 'Syncing...'}
+                </span>
+              )}
             </TrafficLightBadge>
           }
         >
@@ -753,6 +760,9 @@ export const OverviewPage: React.FC = () => {
                 <tr key={sig.pillarId || idx} className="hover:bg-[var(--bg-elevated)]/60">
                   <th className="py-2.5 px-3 font-semibold text-[var(--text-primary)] whitespace-nowrap">
                     {sig.indicator}
+                    <span className="ml-1.5 text-[10px] font-mono text-[var(--text-muted)]">
+                      ({sig.weightPct ?? 0}%)
+                    </span>
                   </th>
                   <td className="py-2.5 px-3 font-mono text-[var(--text-secondary)] tabular-nums">
                     {sig.value || '--'}
