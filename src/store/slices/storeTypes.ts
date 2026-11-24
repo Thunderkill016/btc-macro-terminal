@@ -47,7 +47,10 @@ import type {
   ScaleOutTranche,
 } from '../../domain/quant/quantEngine';
 import type { SpotWinrateResult } from '../../domain/quant/backtester';
-import type { InstitutionalDerivativesResponse } from '../../infrastructure/api/institutionalQuantClient';
+import type {
+  InstitutionalDerivativesResponse,
+  InstitutionalOnchainFlowsResponse,
+} from '../../infrastructure/api/institutionalQuantClient';
 
 export interface QuantTerminalState {
   // Navigation & Global Shell Preferences
@@ -78,6 +81,8 @@ export interface QuantTerminalState {
   deribitOptions: LiveDeribitOptionsSnapshot | null;
   institutionalDerivatives: InstitutionalDerivativesResponse | null;
   setInstitutionalDerivatives: (data: InstitutionalDerivativesResponse | null) => void;
+  onchainFlows: InstitutionalOnchainFlowsResponse | null;
+  setOnchainFlows: (data: InstitutionalOnchainFlowsResponse | null) => void;
   modernForecastSuite: ModernForecastSuiteResult | null;
   edgeForecastLedger: VerifiedForecastLedgerEntry[] | null;
   edgeLedgerVerified: boolean;

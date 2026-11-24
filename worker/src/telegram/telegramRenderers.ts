@@ -303,6 +303,14 @@ export function renderDerivativesStressView(
     typeof summary?.aggregated_oi_usd === 'number' && summary.aggregated_oi_usd > 0
       ? `$${(summary.aggregated_oi_usd / 1e9).toFixed(2)}B (${summary.tracked_venues_count || 0} sàn)`
       : 'N/A';
+  const ivTermSlope =
+    derivData?.options_surface?.iv_term_slope_7d_30d_pct ??
+    state.macroData?.deribitOptions?.ivTermSlope7d30dPct ??
+    null;
+  const ivSlopeTag =
+    typeof ivTermSlope === 'number' && Number.isFinite(ivTermSlope)
+      ? ` | <b>IV 7D−30D:</b> <code>${ivTermSlope >= 0 ? '+' : ''}${ivTermSlope.toFixed(1)}%</code>`
+      : '';
 
   if (isVi) {
     return (
@@ -311,7 +319,7 @@ export function renderDerivativesStressView(
       `• <b>OI Theo Dõi:</b> <code>${oiText}</code>\n` +
       `• <b>Funding TB / Basis:</b> <code>${(summary?.avg_funding_8h_pct ?? live.fundingRate * 100).toFixed(4)}%</code>/8h · <code>${summary?.avg_basis_bps?.toFixed(1) ?? '0.0'} bps</code>\n` +
       `• <b>Cấu trúc thị trường:</b> ${escapeTelegramHtml(summary?.divergence_label_vi || 'Trung tính')}\n` +
-      `• <b>Options Skew 25Δ:</b> <code>${skew25dPct != null ? `${skew25dPct.toFixed(1)}%` : 'N/A'}</code> | <b>Long Magnet:</b> <code>${longMagnetUsd ? `$${Math.round(longMagnetUsd).toLocaleString()}` : 'N/A'}</code>\n` +
+      `• <b>Options Skew 25Δ:</b> <code>${skew25dPct != null ? `${skew25dPct.toFixed(1)}%` : 'N/A'}</code>${ivSlopeTag} | <b>Long Magnet:</b> <code>${longMagnetUsd ? `$${Math.round(longMagnetUsd).toLocaleString()}` : 'N/A'}</code>\n` +
       `• <b>Nón OU 90 Ngày:</b> P10 <code>$${cone.p10.toLocaleString()}</code> · P50 <code>$${cone.p50.toLocaleString()}</code> · P90 <code>$${cone.p90.toLocaleString()}</code>\n` +
       `• <b>Kịch bản Sốc ${shockPct}%:</b> Spot về <code>$${shockedPrice.toLocaleString()}</code> (${shockedPrice < snap.realizedPrice ? 'Dưới Realized Price — Chiết khấu Cực Đại' : 'Kiểm định vùng Hỗ Trợ'})`
     );
@@ -323,7 +331,7 @@ export function renderDerivativesStressView(
     `• <b>Tracked OI:</b> <code>${oiText}</code>\n` +
     `• <b>Avg Funding / Basis:</b> <code>${(summary?.avg_funding_8h_pct ?? live.fundingRate * 100).toFixed(4)}%</code>/8h · <code>${summary?.avg_basis_bps?.toFixed(1) ?? '0.0'} bps</code>\n` +
     `• <b>Regime Divergence:</b> ${escapeTelegramHtml(summary?.divergence_label_en || 'Neutral')}\n` +
-    `• <b>Options 25Δ Skew:</b> <code>${skew25dPct != null ? `${skew25dPct.toFixed(1)}%` : 'N/A'}</code> | <b>Long Magnet:</b> <code>${longMagnetUsd ? `$${Math.round(longMagnetUsd).toLocaleString()}` : 'N/A'}</code>\n` +
+    `• <b>Options 25Δ Skew:</b> <code>${skew25dPct != null ? `${skew25dPct.toFixed(1)}%` : 'N/A'}</code>${ivSlopeTag} | <b>Long Magnet:</b> <code>${longMagnetUsd ? `$${Math.round(longMagnetUsd).toLocaleString()}` : 'N/A'}</code>\n` +
     `• <b>90D OU Cone:</b> P10 <code>$${cone.p10.toLocaleString()}</code> · P50 <code>$${cone.p50.toLocaleString()}</code> · P90 <code>$${cone.p90.toLocaleString()}</code>\n` +
     `• <b>Shock ${shockPct}% Test:</b> Spot at <code>$${shockedPrice.toLocaleString()}</code> (${shockedPrice < snap.realizedPrice ? 'Below Realized Price — Max Discount' : 'Structural Support Retest'})`
   );

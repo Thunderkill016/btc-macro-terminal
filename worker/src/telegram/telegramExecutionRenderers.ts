@@ -56,10 +56,14 @@ export async function computeEdgeV3AllocationPlan(
   snap: EdgeQuantSnapshot,
   baseBudgetUsd: number
 ): Promise<EdgeV3ExecutionContext> {
-  const [cachedDeriv, cachedEtf, cachedMacro] = await Promise.all([
+  const [cachedDeriv, cachedEtf, cachedMacro, cachedFlows] = await Promise.all([
     readD1EdgeCache<{
+      summary?: { avg_funding_8h_pct?: number; oi_change_3d_pct?: number | null };
       liquidation_heatmap?: { top_long_magnet?: { priceUsd?: number | null } | null };
-      options_surface?: { put_call_25d_skew_pct?: number | null };
+      options_surface?: {
+        put_call_25d_skew_pct?: number | null;
+        iv_term_slope_7d_30d_pct?: number | null;
+      };
     }>(env.DB, 'derivatives_inst_live_v5').catch(() => null),
     readD1EdgeCache<{ flow7dMillionsUSD?: number | null; rolling7dNetFlowMillionsUSD?: number | null }>(
       env.DB,
@@ -67,12 +71,24 @@ export async function computeEdgeV3AllocationPlan(
     ).catch(() => null),
     readD1EdgeCache<{
       fred?: { vixIndex?: number | null; fedNetLiquidity4wRocPct?: number | null };
+      deribitOptions?: { ivTermSlope7d30dPct?: number | null };
     }>(env.DB, 'macro_live_v9').catch(() => null),
+    readD1EdgeCache<{ coinbasePremium?: { currentPct?: number | null } }>(
+      env.DB,
+      'onchain_flows_v3'
+    ).catch(() => null),
   ]);
 
   const longMagnetUsd =
     cachedDeriv?.data?.liquidation_heatmap?.top_long_magnet?.priceUsd ?? null;
   const skew25dPct = cachedDeriv?.data?.options_surface?.put_call_25d_skew_pct ?? null;
+  const ivTermSlope7d30dPct =
+    cachedDeriv?.data?.options_surface?.iv_term_slope_7d_30d_pct ??
+    cachedMacro?.data?.deribitOptions?.ivTermSlope7d30dPct ??
+    null;
+  const oiChange3dPct = cachedDeriv?.data?.summary?.oi_change_3d_pct ?? null;
+  const funding8hPct = cachedDeriv?.data?.summary?.avg_funding_8h_pct ?? null;
+  const usSpotPremiumPct = cachedFlows?.data?.coinbasePremium?.currentPct ?? null;
   const etf7dUsdM =
     cachedEtf?.data?.flow7dMillionsUSD ??
     cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
@@ -106,6 +122,10 @@ export async function computeEdgeV3AllocationPlan(
       skew25dPct,
       vixIndex: cachedMacro?.data?.fred?.vixIndex ?? null,
       fedNetLiquidity4wRocPct: cachedMacro?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
+      usSpotPremiumPct,
+      ivTermSlope7d30dPct,
+      oiChange3dPct,
+      funding8hPct,
     },
     baseBudgetUsd
   );

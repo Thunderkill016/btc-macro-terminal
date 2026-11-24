@@ -29,6 +29,7 @@ export const QuantModelsPage: React.FC = () => {
   const fredMacro = useTerminalStore((s) => s.fredMacro);
   const quantMaster = useTerminalStore((s) => s.quantMaster);
   const deribitOptions = useTerminalStore((s) => s.deribitOptions);
+  const institutionalDerivatives = useTerminalStore((s) => s.institutionalDerivatives);
   const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
   const openAiWithPrompt = useTerminalStore((s) => s.openAiWithPrompt);
   const { v3Allocation } = useLiveV3Allocation();
@@ -389,6 +390,30 @@ export const QuantModelsPage: React.FC = () => {
               Tier 1 Spot {Math.round(v3Allocation.tranches[0].weight * 100)}% · Limit{' '}
               {Math.round((1 - v3Allocation.tranches[0].weight) * 100)}%
             </div>
+            {(() => {
+              const ivSlope =
+                institutionalDerivatives?.options_surface?.iv_term_slope_7d_30d_pct ??
+                deribitOptions?.ivTermSlope7d30dPct ??
+                null;
+              const hasOiReset = v3Allocation.activeHeadwindSignals.some((s) =>
+                s.startsWith('OI_FLUSH_RESET')
+              );
+              const hasBasisUnwind = v3Allocation.activeHeadwindSignals.some((s) =>
+                s.startsWith('ETF_BASIS_UNWIND_ATTEN')
+              );
+              const cues: string[] = [];
+              if (ivSlope != null) {
+                cues.push(`IV 7D−30D ${ivSlope >= 0 ? '+' : ''}${ivSlope.toFixed(1)}%`);
+              }
+              if (hasOiReset) cues.push('OI Reset');
+              if (hasBasisUnwind) cues.push('Basis Unwind');
+              if (cues.length === 0) return null;
+              return (
+                <div className="text-[10px] font-mono text-[var(--text-muted)] mt-1 truncate">
+                  {cues.join(' · ')}
+                </div>
+              );
+            })()}
           </div>
         </div>
       </SectionCard>

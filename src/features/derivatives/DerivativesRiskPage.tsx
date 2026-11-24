@@ -128,6 +128,16 @@ export const DerivativesRiskPage: React.FC = () => {
   const atmIv = derivData?.options_surface?.atm_iv_pct ?? baseDvolPct;
   const putCall = derivData?.options_surface?.put_call_oi_ratio ?? deribitOptions?.putCallOiRatio ?? 0.72;
   const maxPain = derivData?.options_surface?.max_pain_usd ?? deribitOptions?.maxPainStrikeUsd ?? 0;
+  const ivTermSlope =
+    derivData?.options_surface?.iv_term_slope_7d_30d_pct ??
+    deribitOptions?.ivTermSlope7d30dPct ??
+    null;
+  const butterfly25d =
+    derivData?.options_surface?.butterfly_25d_pct ?? deribitOptions?.butterfly25dPct ?? null;
+  const termRegime =
+    derivData?.options_surface?.term_structure_regime ??
+    deribitOptions?.termStructureRegime ??
+    'UNAVAILABLE';
 
   const fundingTone: SignalTone =
     funding8h > 0.03 ? 'negative' : funding8h < 0 ? 'positive' : 'info';
@@ -243,8 +253,20 @@ export const DerivativesRiskPage: React.FC = () => {
         <MetricKpiCard
           label={isVi ? 'Biến Động Kỳ Vọng Quyền Chọn (IV)' : 'Deribit Options ATM IV'}
           value={`${atmIv.toFixed(1)}%`}
-          tone={atmIv > 70 ? 'warning' : 'info'}
-          badgeText={atmIv > 70 ? (isVi ? 'Sợ hãi cao' : 'Elevated IV') : isVi ? 'Ổn định' : 'Normal IV'}
+          tone={termRegime === 'INVERTED_STRESS' ? 'negative' : atmIv > 70 ? 'warning' : 'info'}
+          badgeText={
+            termRegime === 'INVERTED_STRESS'
+              ? isVi
+                ? 'Đảo ngược IV (Stress)'
+                : 'Inverted IV (Stress)'
+              : atmIv > 70
+              ? isVi
+                ? 'Sợ hãi cao'
+                : 'Elevated IV'
+              : isVi
+              ? 'Ổn định'
+              : 'Normal IV'
+          }
           plainExplanation={
             isVi
               ? `Thị trường quyền chọn dự báo biên độ biến động 30 ngày khoảng ±${(atmIv / Math.sqrt(12)).toFixed(1)}%.`
@@ -255,6 +277,27 @@ export const DerivativesRiskPage: React.FC = () => {
             <>
               <div>Deribit DVOL: {(derivData?.options_surface?.dvol_index ?? baseDvolPct).toFixed(1)}%</div>
               <div>25Δ Skew: {(derivData?.options_surface?.put_call_25d_skew_pct ?? 0).toFixed(1)}%</div>
+              {ivTermSlope != null && (
+                <div>
+                  7D−30D Term Slope: {ivTermSlope >= 0 ? '+' : ''}
+                  {ivTermSlope.toFixed(1)}% ·{' '}
+                  {termRegime === 'INVERTED_STRESS'
+                    ? isVi
+                      ? 'Đảo ngược'
+                      : 'Inverted'
+                    : termRegime === 'CONTANGO'
+                    ? 'Contango'
+                    : isVi
+                    ? 'Phẳng'
+                    : 'Flat'}
+                </div>
+              )}
+              {butterfly25d != null && (
+                <div>
+                  25Δ Butterfly (Wing): {butterfly25d >= 0 ? '+' : ''}
+                  {butterfly25d.toFixed(1)}%
+                </div>
+              )}
             </>
           }
         />
@@ -297,10 +340,19 @@ export const DerivativesRiskPage: React.FC = () => {
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="space-y-1">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <TrafficLightBadge tone="info">
                   {isVi ? derivData.divergence_scanner.label_vi : derivData.divergence_scanner.label_en}
                 </TrafficLightBadge>
+                {derivData.summary?.post_cascade_oi_reset && (
+                  <TrafficLightBadge tone="positive">
+                    Leverage Reset · OI{' '}
+                    {derivData.summary.oi_change_3d_pct != null
+                      ? `${derivData.summary.oi_change_3d_pct.toFixed(1)}%`
+                      : ''}{' '}
+                    (3D)
+                  </TrafficLightBadge>
+                )}
                 <span className="text-[11px] font-mono text-[var(--text-muted)]">
                   {derivData.divergence_scanner.code}
                 </span>

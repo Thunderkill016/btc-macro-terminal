@@ -129,6 +129,8 @@ export function runStudentTJumpDiffusionMC(params: {
   conformalScale?: number;
   paths?: number;
   seed?: number;
+  ivTermSlope7d30dPct?: number | null;
+  vixIndex?: number | null;
 }): MonteCarloStudentTResult {
   const {
     spotPrice,
@@ -139,6 +141,8 @@ export function runStudentTJumpDiffusionMC(params: {
     conformalScale = 1.0,
     paths = 1500,
     seed = 20261113,
+    ivTermSlope7d30dPct = null,
+    vixIndex = null,
   } = params;
 
   const safeSpot = Math.max(1000, spotPrice);
@@ -152,7 +156,26 @@ export function runStudentTJumpDiffusionMC(params: {
   const maxDay = 180;
   const logFair = Math.log(fairTarget);
   const ouKappa = 0.0018; // gentle macro reversion speed per day
-  const dailyJumpProb = 0.032; // ~1 crash/spike tail jump per month
+  let dailyJumpProb = 0.032; // ~1 crash/spike tail jump per month default when regime inputs omitted
+  if (
+    (ivTermSlope7d30dPct !== null && Number.isFinite(ivTermSlope7d30dPct)) ||
+    (vixIndex !== null && Number.isFinite(vixIndex))
+  ) {
+    const volStress = clampNum((annualVolPct - 55) / 40, 0, 1);
+    const termStress =
+      ivTermSlope7d30dPct !== null && Number.isFinite(ivTermSlope7d30dPct)
+        ? clampNum((ivTermSlope7d30dPct - 1.0) / 8.0, 0, 1)
+        : 0;
+    const vixStress =
+      vixIndex !== null && Number.isFinite(vixIndex)
+        ? clampNum((vixIndex - 20) / 18, 0, 1)
+        : 0;
+    dailyJumpProb = clampNum(
+      0.024 + 0.016 * volStress + 0.016 * termStress + 0.014 * vixStress,
+      0.020,
+      0.070
+    );
+  }
   const jumpMean = -0.022;
   const jumpStd = 0.048;
   // Exact Merton jump-diffusion drift compensator so compound jumps do not inject artificial negative drift

@@ -768,6 +768,10 @@ export interface LiveDeribitOptionsSnapshot {
   putCall25DeltaSkewPct: number;
   skewTenorLabel?: string;
   avgAtmIvPct: number;
+  atmIv7dPct?: number | null;
+  ivTermSlope7d30dPct?: number | null;
+  butterfly25dPct?: number | null;
+  termStructureRegime?: 'INVERTED_STRESS' | 'FLAT' | 'CONTANGO' | 'UNAVAILABLE';
   source: 'deribit_public_v2' | 'fallback_model';
   fetchedAtUtc: string;
 }

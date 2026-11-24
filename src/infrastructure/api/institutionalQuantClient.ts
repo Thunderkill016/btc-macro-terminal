@@ -241,12 +241,18 @@ export interface InstitutionalDerivativesResponse {
     futures_basis_bps: number;
     long_short_ratio: number | null;
     derivatives_pillar_z: number;
+    oi_change_3d_pct?: number | null;
+    post_cascade_oi_reset?: boolean;
   };
   options_surface: {
     source: string;
     freshness_status: FreshnessStatus;
     dvol_index: number;
     atm_iv_pct: number;
+    atm_iv_7d_pct?: number | null;
+    iv_term_slope_7d_30d_pct?: number | null;
+    butterfly_25d_pct?: number | null;
+    term_structure_regime?: 'INVERTED_STRESS' | 'FLAT' | 'CONTANGO' | 'UNAVAILABLE';
     put_call_oi_ratio: number;
     put_call_25d_skew_pct: number;
     max_pain_usd: number;

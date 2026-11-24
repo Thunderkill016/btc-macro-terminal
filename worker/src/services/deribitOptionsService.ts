@@ -14,6 +14,10 @@ export interface LiveDeribitOptionsSnapshot {
   putCall25DeltaSkewPct: number;
   skewTenorLabel?: string;
   avgAtmIvPct: number;
+  atmIv7dPct?: number | null;
+  ivTermSlope7d30dPct?: number | null;
+  butterfly25dPct?: number | null;
+  termStructureRegime?: 'INVERTED_STRESS' | 'FLAT' | 'CONTANGO' | 'UNAVAILABLE';
   source: 'deribit_public_v2' | 'fallback_model';
   fetchedAtUtc: string;
 }
@@ -81,6 +85,10 @@ export function parseDeribitOptionBooks(
       putCall25DeltaSkewPct: 2.1,
       skewTenorLabel: '30D_CM_25D',
       avgAtmIvPct: dvolIndex,
+      atmIv7dPct: null,
+      ivTermSlope7d30dPct: null,
+      butterfly25dPct: null,
+      termStructureRegime: 'UNAVAILABLE',
     };
   }
 
@@ -244,7 +252,27 @@ export function parseDeribitOptionBooks(
 
   const avgOtmPutIv = avg(skewBand.putIvs, dvolIndex + 2);
   const avgOtmCallIv = avg(skewBand.callIvs, dvolIndex);
+  const avgAtmIvPct = Number(avg(skewBand.atmIvs, dvolIndex).toFixed(2));
   const totalOpenInterestBtc = Number((callOi + putOi).toFixed(1));
+
+  // Zero-extra-fetch Term Structure (7D vs 30D ATM IV) & 25-Delta Wing Butterfly (kurtosis premium)
+  const band7d = computeSkewForBand(3, 12);
+  const atmIv7dPct =
+    band7d.atmIvs.length >= 1 ? Number(avg(band7d.atmIvs, 0).toFixed(2)) : null;
+  const ivTermSlope7d30dPct =
+    atmIv7dPct !== null ? Number((atmIv7dPct - avgAtmIvPct).toFixed(2)) : null;
+  const butterfly25dPct =
+    skewBand.putIvs.length > 0 && skewBand.callIvs.length > 0 && skewBand.atmIvs.length > 0
+      ? Number((0.5 * (avgOtmPutIv + avgOtmCallIv) - avgAtmIvPct).toFixed(2))
+      : null;
+  const termStructureRegime: LiveDeribitOptionsSnapshot['termStructureRegime'] =
+    ivTermSlope7d30dPct === null
+      ? 'UNAVAILABLE'
+      : ivTermSlope7d30dPct >= 2.0
+      ? 'INVERTED_STRESS'
+      : ivTermSlope7d30dPct <= -1.5
+      ? 'CONTANGO'
+      : 'FLAT';
 
   return {
     dvolIndex: Number(dvolIndex.toFixed(2)),
@@ -259,7 +287,11 @@ export function parseDeribitOptionBooks(
     nearestExpiryLabel,
     putCall25DeltaSkewPct: Number((avgOtmPutIv - avgOtmCallIv).toFixed(2)),
     skewTenorLabel,
-    avgAtmIvPct: Number(avg(skewBand.atmIvs, dvolIndex).toFixed(2)),
+    avgAtmIvPct,
+    atmIv7dPct,
+    ivTermSlope7d30dPct,
+    butterfly25dPct,
+    termStructureRegime,
   };
 }
 

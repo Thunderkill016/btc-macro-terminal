@@ -76,6 +76,8 @@ export type QuantWorkerRequest =
         floor200wUsd: number;
         powerLawFairUsd?: number;
         currentMvrvRatio?: number;
+        ivTermSlope7d30dPct?: number | null;
+        vixIndex?: number | null;
       };
     }
   | {
@@ -177,6 +179,8 @@ export function executeQuantWorkerTaskSync(req: QuantWorkerRequest): any {
         floor200wUsd,
         powerLawFairUsd,
         currentMvrvRatio,
+        ivTermSlope7d30dPct,
+        vixIndex,
       } = req.payload;
       const calibration = runWalkForwardCalibration(candles, 5);
       const blendedShortVol = Number(
@@ -190,6 +194,8 @@ export function executeQuantWorkerTaskSync(req: QuantWorkerRequest): any {
         powerLawFairUsd,
         conformalScale: calibration.conformalScaleFactor,
         paths: 1500,
+        ivTermSlope7d30dPct,
+        vixIndex,
       });
       const markovRegime = computeMarkovRegimeAnalysis(candles, currentMvrvRatio);
       return {

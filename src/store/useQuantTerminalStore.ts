@@ -99,6 +99,7 @@ import {
 } from '../services/api';
 import {
   fetchInstitutionalDerivatives,
+  fetchInstitutionalOnchainFlows,
   fetchLiveCointimeUtxo,
   fetchLiveEtfFlows,
   readCachedCointimeUtxo,
@@ -341,6 +342,8 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     deribitOptions: cachedEdgeMacro?.deribitOptions ?? null,
     institutionalDerivatives: null,
     setInstitutionalDerivatives: (data) => set({ institutionalDerivatives: data }),
+    onchainFlows: null,
+    setOnchainFlows: (data) => set({ onchainFlows: data }),
     modernForecastSuite: null,
     edgeForecastLedger: null,
     edgeLedgerVerified: false,
@@ -546,6 +549,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           liveEtfResult,
           cointimeUtxoResult,
           instDerivResult,
+          instFlowsResult,
         ] = await Promise.allSettled([
           fetchRealBinanceCandles(),
           fetchRealFuturesData(),
@@ -567,6 +571,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           fetchLiveEtfFlows(),
           fetchLiveCointimeUtxo(),
           fetchInstitutionalDerivatives('live'),
+          fetchInstitutionalOnchainFlows(false),
         ]);
 
         const state = get();
@@ -859,6 +864,15 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           weeklyBaseDca
         );
 
+        const nextInstDeriv =
+          instDerivResult.status === 'fulfilled' && instDerivResult.value
+            ? instDerivResult.value
+            : state.institutionalDerivatives;
+        const nextOnchainFlows =
+          instFlowsResult.status === 'fulfilled' && instFlowsResult.value
+            ? instFlowsResult.value
+            : state.onchainFlows;
+
         await yieldToMain();
         const [updatedBacktest, modernForecastSuite] = await Promise.all([
           runQuantWorkerTask<BacktestResult>({
@@ -877,6 +891,11 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
               floor200wUsd: realFloor200w,
               powerLawFairUsd: fairValue,
               currentMvrvRatio: realMvrvRatio,
+              ivTermSlope7d30dPct:
+                nextInstDeriv?.options_surface?.iv_term_slope_7d_30d_pct ??
+                nextDeribitOptions?.ivTermSlope7d30dPct ??
+                null,
+              vixIndex: nextFredMacro?.vixIndex ?? null,
             },
           }),
         ]);
@@ -932,11 +951,6 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           }
         );
 
-        const nextInstDeriv =
-          instDerivResult.status === 'fulfilled' && instDerivResult.value
-            ? instDerivResult.value
-            : state.institutionalDerivatives;
-
         set({
           candles: updatedCandles,
           realCyclePoints: updatedCyclePoints,
@@ -948,6 +962,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           stablecoinLiquidity: nextStablecoinLiquidity,
           deribitOptions: nextDeribitOptions,
           institutionalDerivatives: nextInstDeriv,
+          onchainFlows: nextOnchainFlows,
           modernForecastSuite,
           macro,
           portfolioSummary: finalSummary,

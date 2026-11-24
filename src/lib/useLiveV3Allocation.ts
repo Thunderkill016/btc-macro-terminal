@@ -26,6 +26,7 @@ export function useLiveV3Allocation() {
   const quantMaster = useTerminalStore((s) => s.quantMaster);
   const deribitOptions = useTerminalStore((s) => s.deribitOptions);
   const institutionalDerivatives = useTerminalStore((s) => s.institutionalDerivatives);
+  const onchainFlows = useTerminalStore((s) => s.onchainFlows);
   const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
 
   const quantData = useQuantTerminalData(userBaseBudget);
@@ -92,6 +93,24 @@ export function useLiveV3Allocation() {
       institutionalDerivatives?.options_surface?.put_call_25d_skew_pct ??
       deribitOptions?.putCall25DeltaSkewPct ??
       null;
+    const ivTermSlope7d30dPct =
+      institutionalDerivatives?.options_surface?.iv_term_slope_7d_30d_pct ??
+      deribitOptions?.ivTermSlope7d30dPct ??
+      null;
+    const oiChange3dPct = institutionalDerivatives?.summary?.oi_change_3d_pct ?? null;
+    const funding8hPct = institutionalDerivatives?.summary?.avg_funding_8h_pct ?? null;
+    const usSpotPremiumPct = onchainFlows?.coinbasePremium?.currentPct ?? null;
+
+    // Causal trailing 4Y (1,460D) MVRV percentile rank when >= 365 real bars exist
+    const mvrvHistory = realCyclePoints
+      .map((p) => p.mvrv)
+      .filter((v): v is number => Number.isFinite(v) && v > 0);
+    let mvrvPercentile4y: number | null = null;
+    if (mvrvHistory.length >= 365 && Number.isFinite(unified.mvrv) && unified.mvrv > 0) {
+      const window4y = mvrvHistory.slice(-1460);
+      const countLe = window4y.filter((v) => v <= unified.mvrv).length;
+      mvrvPercentile4y = Number(((countLe / window4y.length) * 100).toFixed(1));
+    }
 
     return computeSharedAllocation(
       {
@@ -111,6 +130,11 @@ export function useLiveV3Allocation() {
         skew25dPct: liveSkew25dPct,
         vixIndex: fredMacro?.vixIndex ?? null,
         fedNetLiquidity4wRocPct: fredMacro?.fedNetLiquidity4wRocPct ?? null,
+        usSpotPremiumPct,
+        ivTermSlope7d30dPct,
+        oiChange3dPct,
+        funding8hPct,
+        mvrvPercentile4y,
       },
       periodBaseBudget
     );
@@ -131,7 +155,10 @@ export function useLiveV3Allocation() {
     fredMacro?.vixIndex,
     fredMacro?.fedNetLiquidity4wRocPct,
     deribitOptions?.putCall25DeltaSkewPct,
+    deribitOptions?.ivTermSlope7d30dPct,
     institutionalDerivatives,
+    onchainFlows,
+    realCyclePoints,
     periodBaseBudget,
   ]);
 

@@ -30,6 +30,11 @@ export interface PointInTimeMarketFrame {
   skew25dPct: number | null;
   vixIndex?: number | null;
   fedNetLiquidity4wRocPct?: number | null;
+  usSpotPremiumPct?: number | null;
+  ivTermSlope7d30dPct?: number | null;
+  oiChange3dPct?: number | null;
+  funding8hPct?: number | null;
+  mvrvPercentile4y?: number | null;
 }
 
 export interface AllocationOrderTranche {
@@ -77,7 +82,11 @@ export function computeSharedAllocation(
   // ---------------------------------------------------------------------------
   // AXIS A: Valuation Sizing M_val(t) = min(M_pillar(t), M_Kelly(t), M_gate(t))
   // ---------------------------------------------------------------------------
-  const isGateLocked = frame.mvrvRatio > 1.05 && frame.rsi14w > 35;
+  const isPercentileCapitulation =
+    frame.mvrvPercentile4y != null &&
+    Number.isFinite(frame.mvrvPercentile4y) &&
+    frame.mvrvPercentile4y <= 12;
+  const isGateLocked = frame.mvrvRatio > 1.05 && frame.rsi14w > 35 && !isPercentileCapitulation;
   const maxGateCap = isGateLocked ? 1.85 : 2.50;
 
   const mPillar = clip(Number.isFinite(frame.pillarMultiplier) ? frame.pillarMultiplier : 1.0, 0, 2.5);
@@ -100,12 +109,22 @@ export function computeSharedAllocation(
     activeHeadwindSignals.push(`HMM_BEARISH:${(s1 * 100).toFixed(1)}%`);
   }
 
-  // s_2(t): 7D US Spot ETF Net Outflow Pressure (alpha_2 = 0.25)
+  // s_2(t): 7D US Spot ETF Net Outflow Pressure (alpha_2 = 0.25) with Basis-Unwind vs Directional filter
   if (frame.etfAbsorb7dRatio !== null && Number.isFinite(frame.etfAbsorb7dRatio)) {
-    const s2 = clip(-frame.etfAbsorb7dRatio / 3.0, 0, 1);
+    let s2 = clip(-frame.etfAbsorb7dRatio / 3.0, 0, 1);
+    let tag = `ETF_OUTFLOW:${(s2 * 100).toFixed(1)}%`;
+    if (s2 > 0 && frame.usSpotPremiumPct != null && Number.isFinite(frame.usSpotPremiumPct)) {
+      if (frame.usSpotPremiumPct >= -0.05 && (frame.vixIndex == null || frame.vixIndex < 22)) {
+        s2 = Number((s2 * 0.55).toFixed(4));
+        tag = `ETF_BASIS_UNWIND_ATTEN:${(s2 * 100).toFixed(1)}%`;
+      } else if (frame.usSpotPremiumPct <= -0.15) {
+        s2 = Number(clip(s2 * 1.15, 0, 1).toFixed(4));
+        tag = `ETF_DIRECTIONAL_SELL:${(s2 * 100).toFixed(1)}%`;
+      }
+    }
     weightedSignalSum += 0.25 * s2;
     activeAlphaSum += 0.25;
-    activeHeadwindSignals.push(`ETF_OUTFLOW:${(s2 * 100).toFixed(1)}%`);
+    activeHeadwindSignals.push(tag);
   }
 
   // s_3(t): Proximity to Long Liquidation Magnet 1.5% - 6.0% below Spot (alpha_3 = 0.20)
@@ -155,8 +174,31 @@ export function computeSharedAllocation(
     );
   }
 
-  const headwindIndex =
-    activeAlphaSum > 1e-6 ? Number(clip(weightedSignalSum / activeAlphaSum, 0, 1).toFixed(4)) : 0;
+  // s_7(t): Deribit 7D-30D Options IV Term Structure Inversion (alpha_7 = 0.20)
+  if (frame.ivTermSlope7d30dPct != null && Number.isFinite(frame.ivTermSlope7d30dPct)) {
+    const s7 = sigmoid((frame.ivTermSlope7d30dPct - 1.5) / 2.5);
+    weightedSignalSum += 0.20 * s7;
+    activeAlphaSum += 0.20;
+    activeHeadwindSignals.push(
+      `IV_TERM_SLOPE:${frame.ivTermSlope7d30dPct >= 0 ? '+' : ''}${frame.ivTermSlope7d30dPct.toFixed(1)}%`
+    );
+  }
+
+  let rawHeadwind =
+    activeAlphaSum > 1e-6 ? clip(weightedSignalSum / activeAlphaSum, 0, 1) : 0;
+
+  // Post-cascade leverage reset relief (arXiv 2025/2026: >=18% 3D OI clear + neutral/negative funding)
+  if (
+    frame.oiChange3dPct != null &&
+    Number.isFinite(frame.oiChange3dPct) &&
+    frame.oiChange3dPct <= -18 &&
+    (frame.funding8hPct == null || frame.funding8hPct <= 0.005)
+  ) {
+    rawHeadwind = clip(rawHeadwind * 0.72, 0, 1);
+    activeHeadwindSignals.push(`OI_FLUSH_RESET:${frame.oiChange3dPct.toFixed(1)}%`);
+  }
+
+  const headwindIndex = Number(rawHeadwind.toFixed(4));
 
   // ---------------------------------------------------------------------------
   // 3. Deterministic 3-Tier Order Split

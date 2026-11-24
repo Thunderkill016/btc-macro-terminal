@@ -49,6 +49,17 @@ export interface CachedMacroPayload {
     putCall25DeltaSkewPct?: number;
     maxPainStrikeUsd?: number;
     putCallOiRatio?: number;
+    atmIv7dPct?: number | null;
+    ivTermSlope7d30dPct?: number | null;
+    butterfly25dPct?: number | null;
+    termStructureRegime?: string;
+  };
+}
+
+export interface CachedFlowsPayload {
+  coinbasePremium?: {
+    currentPct?: number | null;
+    avg24hPct?: number | null;
   };
 }
 
@@ -68,6 +79,8 @@ export interface CachedDerivPayload {
     annualized_funding_pct?: number;
     avg_basis_bps?: number;
     long_short_ratio?: number | null;
+    oi_change_3d_pct?: number | null;
+    post_cascade_oi_reset?: boolean;
     divergence_code?: string;
     divergence_label_vi?: string;
     divergence_label_en?: string;
@@ -89,6 +102,10 @@ export interface CachedDerivPayload {
     put_call_25d_skew_pct?: number;
     max_pain_strike_usd?: number;
     put_call_oi_ratio?: number;
+    atm_iv_7d_pct?: number | null;
+    iv_term_slope_7d_30d_pct?: number | null;
+    butterfly_25d_pct?: number | null;
+    term_structure_regime?: string;
   };
 }
 
@@ -175,12 +192,13 @@ export async function loadEdgeTelegramState(
   const periodBaseBudget = computePeriodBaseBudget(monthlyBudgetUsd, dcaFrequency);
   const now = Date.now();
 
-  const [terminalCache, macroCache, etfCache, derivCache, anchorCache] = await Promise.all([
+  const [terminalCache, macroCache, etfCache, derivCache, anchorCache, flowsCache] = await Promise.all([
     readD1EdgeCache<CachedTerminalState>(env.DB, 'terminal_state_v4').catch(() => null),
     readD1EdgeCache<CachedMacroPayload>(env.DB, 'macro_live_v9').catch(() => null),
     readD1EdgeCache<CachedEtfPayload>(env.DB, 'etf_flows_live_v2').catch(() => null),
     readD1EdgeCache<CachedDerivPayload>(env.DB, 'derivatives_inst_live_v5').catch(() => null),
     readD1EdgeCache<V3DailyLimitAnchor>(env.DB, 'v3_limit_targets_v1').catch(() => null),
+    readD1EdgeCache<CachedFlowsPayload>(env.DB, 'onchain_flows_v3').catch(() => null),
   ]);
 
   const macroData = macroCache?.data ?? null;
@@ -306,6 +324,13 @@ export async function loadEdgeTelegramState(
     derivData?.options_surface?.put_call_25d_skew_pct ??
     macroData?.deribitOptions?.putCall25DeltaSkewPct ??
     null;
+  const ivTermSlope7d30dPct =
+    derivData?.options_surface?.iv_term_slope_7d_30d_pct ??
+    macroData?.deribitOptions?.ivTermSlope7d30dPct ??
+    null;
+  const oiChange3dPct = derivData?.summary?.oi_change_3d_pct ?? null;
+  const funding8hPct = derivData?.summary?.avg_funding_8h_pct ?? null;
+  const usSpotPremiumPct = flowsCache?.data?.coinbasePremium?.currentPct ?? null;
   const etfAbsorb7dRatio =
     etf7dUsdM !== null && live.price > 1000
       ? Number(((etf7dUsdM * 1_000_000) / live.price / (7 * 450)).toFixed(2))
@@ -337,6 +362,10 @@ export async function loadEdgeTelegramState(
       skew25dPct,
       vixIndex: macroData?.fred?.vixIndex ?? null,
       fedNetLiquidity4wRocPct: macroData?.fred?.fedNetLiquidity4wRocPct ?? null,
+      usSpotPremiumPct,
+      ivTermSlope7d30dPct,
+      oiChange3dPct,
+      funding8hPct,
     },
     periodBaseBudget
   );

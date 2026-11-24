@@ -78,6 +78,9 @@ export interface ExogenousTailRiskWalkForwardReport {
   aciGamma: number;
   latestPredictedTailRiskPct: number | null;
   garchEvtTail: GarchEvtTailSummary | null;
+  lowerTailMissRatePct?: number | null;
+  upperTailMissRatePct?: number | null;
+  conformalMode?: 'har_rs_conformal_pid';
 }
 
 function sigmoid(z: number): number {
@@ -283,6 +286,40 @@ function computeCausalGjrGarchDailyVol(closes: number[]): number[] {
 }
 
 /**
+ * Computes strictly causal HAR-RS (Heterogeneous Autoregressive Realized Downside Semivariance)
+ * across 7D, 30D, and 90D horizons, scaled by sqrt(2) to match full-volatility units.
+ */
+function computeCausalHarRsDailyVol(closes: number[]): number[] {
+  const n = closes.length;
+  const harVol = new Array<number>(n).fill(0.03);
+  if (n < 5) return harVol;
+
+  const negSqPrefix = new Float64Array(n);
+  for (let i = 1; i < n; i++) {
+    const prev = closes[i - 1];
+    const curr = closes[i];
+    const r = prev > 0 && curr > 0 ? Math.log(curr / prev) : 0;
+    negSqPrefix[i] = negSqPrefix[i - 1] + (r < 0 ? r * r : 0);
+  }
+
+  const rsWindow = (t: number, w: number): number => {
+    const startIdx = Math.max(0, t - w);
+    const count = t - startIdx;
+    if (count < 1) return 0.03;
+    const meanNegSq = (negSqPrefix[t] - negSqPrefix[startIdx]) / count;
+    return Math.sqrt(Math.max(1e-8, meanNegSq * 2));
+  };
+
+  for (let t = 1; t < n; t++) {
+    const rs7 = rsWindow(t, 7);
+    const rs30 = rsWindow(t, 30);
+    const rs90 = rsWindow(t, 90);
+    harVol[t] = clip(0.40 * rs7 + 0.40 * rs30 + 0.20 * rs90, 0.01, 0.12);
+  }
+  return harVol;
+}
+
+/**
  * Runs strictly causal (zero-lookahead) walk-forward evaluation of `exogenous_tail_l2`
  * targeting 30D drawdown <= -15% with 30D Purge-Gap inner validation, recency decay,
  * Conformal PID Anti-Windup 80% CI, and GARCH-EVT GPD Expected Shortfall.
@@ -341,6 +378,7 @@ export function evaluateExogenousTailRiskWalkForward(
 
   const closes = valid.map((b) => b.close);
   const gjrDailyVol = computeCausalGjrGarchDailyVol(closes);
+  const harRsDailyVol = computeCausalHarRsDailyVol(closes);
   const genesisMs = Date.UTC(2009, 0, 3);
 
   // Build strictly causal, level-preserving parsimonious feature vector at bar t (only data <= t)
@@ -363,11 +401,12 @@ export function evaluateExogenousTailRiskWalkForward(
     }
     const rv30AnnPct = rvCnt >= 10 ? Math.sqrt((rvSqSum / rvCnt) * 365) * 100 : 55;
 
-    const sigmaDaily = gjrDailyVol[t];
+    // Asymmetric vol blend: 60% GJR-GARCH(1,1) + 40% HAR-RS Downside Semivariance
+    const sigmaDaily = 0.60 * gjrDailyVol[t] + 0.40 * harRsDailyVol[t];
     let volSum = 0;
     let volCnt = 0;
     for (let k = Math.max(1, t - 179); k <= t; k++) {
-      volSum += gjrDailyVol[k];
+      volSum += 0.60 * gjrDailyVol[k] + 0.40 * harRsDailyVol[k];
       volCnt++;
     }
     const volMean = volCnt > 0 ? volSum / volCnt : 0.03;
@@ -453,6 +492,8 @@ export function evaluateExogenousTailRiskWalkForward(
   const outcomes: number[] = [];
   const preds: number[] = [];
   let in80Count = 0;
+  let lowMissCount = 0;
+  let highMissCount = 0;
 
   const warmupExtra = valid.length >= 300 ? 60 : 30;
   const startIdx = lookback + warmupExtra;
@@ -529,8 +570,9 @@ export function evaluateExogenousTailRiskWalkForward(
       let bestShrink = 0.25;
 
       // Campbell-Thompson (2008) directional sign priors on cross-asset stress covariates:
-      // idx 3 = VRP (DVOL - RV30), idx 4 = VIX fear, idx 5 = Stablecoin contraction, idx 6 = Fed NetLiq drain
-      const directionalStressIndices = [3, 4, 5, 6] as const;
+      // idx 3 (VRP) left unconstrained per Almeida et al. (arXiv:2410.15195 — high BVRP occurs in low-vol regimes);
+      // enforce non-negative stress priors on idx 4 (VIX fear), idx 5 (Stablecoin contraction), idx 6 (Fed NetLiq drain).
+      const directionalStressIndices = [4, 5, 6] as const;
 
       for (const lam of lambdas) {
         const cand = fitWeightedL2Logistic(trainX, trainY, trainW, lam, 32, directionalStressIndices);
@@ -579,6 +621,10 @@ export function evaluateExogenousTailRiskWalkForward(
     const realizedDd15 = futureClose <= spotT * 0.85 ? 1 : 0;
     if (futureClose >= p10 && futureClose <= p90) {
       in80Count++;
+    } else if (futureClose < p10) {
+      lowMissCount++;
+    } else {
+      highMissCount++;
     }
 
     sqErrors.push((pForecast - realizedDd15) ** 2);
@@ -610,6 +656,9 @@ export function evaluateExogenousTailRiskWalkForward(
       aciGamma,
       latestPredictedTailRiskPct: null,
       garchEvtTail: null,
+      lowerTailMissRatePct: null,
+      upperTailMissRatePct: null,
+      conformalMode: 'har_rs_conformal_pid',
     };
   }
 
@@ -658,5 +707,8 @@ export function evaluateExogenousTailRiskWalkForward(
     aciGamma,
     latestPredictedTailRiskPct: Number((latestPred * 100).toFixed(1)),
     garchEvtTail,
+    lowerTailMissRatePct: Number(((lowMissCount / nEval) * 100).toFixed(1)),
+    upperTailMissRatePct: Number(((highMissCount / nEval) * 100).toFixed(1)),
+    conformalMode: 'har_rs_conformal_pid',
   };
 }

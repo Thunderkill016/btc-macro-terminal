@@ -56,7 +56,10 @@ export const OnchainCyclesPage: React.FC = () => {
   const loadFlows = async (force = false) => {
     setLoadingFlows(true);
     const res = await fetchInstitutionalOnchainFlows(force);
-    if (res) setFlowsData(res);
+    if (res) {
+      setFlowsData(res);
+      useTerminalStore.getState().setOnchainFlows(res);
+    }
     setLoadingFlows(false);
   };
 

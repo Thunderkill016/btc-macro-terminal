@@ -564,6 +564,32 @@ export async function handleInstitutionalDerivativesEndpoint(
     aggregatedOiUsd > 0 ? aggregatedOiUsd : 18_000_000_000
   );
 
+  // Zero-socket 3-day D1 OI Flush detector (arXiv 2025/2026: post-cascade >=18% OI clear + neutral/negative funding)
+  let oiChange3dPct: number | null = null;
+  let postCascadeOiReset = false;
+  if (env.DB && aggregatedOiUsd > 0) {
+    try {
+      const todayUtc = nowIso.slice(0, 10);
+      const oiRows = await env.DB.prepare(
+        'SELECT snapshot_date, aggregated_oi_usd FROM telemetry_snapshots WHERE aggregated_oi_usd IS NOT NULL ORDER BY snapshot_date DESC LIMIT 4'
+      ).all<{ snapshot_date?: string; aggregated_oi_usd?: number }>();
+      let priorPeakOiUsd = 0;
+      for (const row of oiRows?.results || []) {
+        const dStr = String(row.snapshot_date || '').slice(0, 10);
+        const val = Number(row.aggregated_oi_usd);
+        if (dStr && dStr < todayUtc && Number.isFinite(val) && val > priorPeakOiUsd) {
+          priorPeakOiUsd = val;
+        }
+      }
+      if (priorPeakOiUsd > 0) {
+        oiChange3dPct = Number((((aggregatedOiUsd - priorPeakOiUsd) / priorPeakOiUsd) * 100).toFixed(2));
+        postCascadeOiReset = oiChange3dPct <= -18 && avgFunding8hPct <= 0.005;
+      }
+    } catch {
+      // Non-fatal in mock or uninitialized D1 environments
+    }
+  }
+
   return new Response(
     JSON.stringify({
       asset: 'BTC/USDT',
@@ -582,12 +608,18 @@ export async function handleInstitutionalDerivativesEndpoint(
         futures_basis_bps: avgBasisBps,
         long_short_ratio: lsRatio,
         derivatives_pillar_z: fundingZ,
+        oi_change_3d_pct: oiChange3dPct,
+        post_cascade_oi_reset: postCascadeOiReset,
       },
       options_surface: {
         source: deribitOptions.source,
         freshness_status: deribitOptions.source === 'deribit_public_v2' ? 'live' : 'degraded',
         dvol_index: deribitOptions.dvolIndex,
         atm_iv_pct: deribitOptions.avgAtmIvPct,
+        atm_iv_7d_pct: deribitOptions.atmIv7dPct ?? null,
+        iv_term_slope_7d_30d_pct: deribitOptions.ivTermSlope7d30dPct ?? null,
+        butterfly_25d_pct: deribitOptions.butterfly25dPct ?? null,
+        term_structure_regime: deribitOptions.termStructureRegime ?? 'UNAVAILABLE',
         put_call_oi_ratio: deribitOptions.putCallOiRatio,
         put_call_25d_skew_pct: deribitOptions.putCall25DeltaSkewPct,
         max_pain_usd: deribitOptions.maxPainStrikeUsd,

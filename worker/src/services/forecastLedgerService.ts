@@ -162,23 +162,6 @@ export interface WalkForwardBrierAudit {
   methodologyEn: string;
 }
 
-function erfApproxShared(x: number): number {
-  const sign = x >= 0 ? 1 : -1;
-  const ax = Math.abs(x);
-  const t = 1 / (1 + 0.3275911 * ax);
-  return (
-    sign *
-    (1 -
-      (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) *
-        t) *
-        Math.exp(-ax * ax))
-  );
-}
-
-function normCdfShared(z: number): number {
-  return 0.5 * (1 + erfApproxShared(z / Math.SQRT2));
-}
-
 /**
  * Strictly causal (zero-lookahead) 30-day rolling walk-forward probabilistic audit
  * with Online Adaptive Conformal Inference (ACI) + Student-t fat-tail calibration.
@@ -232,7 +215,9 @@ export function computeCausalWalkForwardBrierAudit(
   const pastSettledDd15: number[] = [];
   const settledX: number[][] = [];
   const settledY: number[] = [];
+  const settledTimeIdx: number[] = [];
   const pending: Array<{
+    issueIdx: number;
     settleIdx: number;
     spot: number;
     sigma30: number;
@@ -241,12 +226,31 @@ export function computeCausalWalkForwardBrierAudit(
     p90: number;
   }> = [];
 
+  // Precompute strictly causal HAR-RS (Realized Downside Semivariance) prefix sum
+  const negSqPrefix = new Float64Array(valid.length);
+  for (let i = 1; i < valid.length; i++) {
+    const prev = valid[i - 1].close;
+    const curr = valid[i].close;
+    const r = prev > 0 && curr > 0 ? Math.log(curr / prev) : 0;
+    negSqPrefix[i] = negSqPrefix[i - 1] + (r < 0 ? r * r : 0);
+  }
+  const rsWindowDaily = (tIdx: number, w: number): number => {
+    const startW = Math.max(0, tIdx - w);
+    const cnt = tIdx - startW;
+    if (cnt < 1) return 0.03;
+    return Math.sqrt(Math.max(1e-8, ((negSqPrefix[tIdx] - negSqPrefix[startW]) / cnt) * 2));
+  };
+
   // Conformal PID Control with Anti-Windup (Angelopoulos et al., 2024) over Gibbs-Candes Online ACI (target 80% CI)
   const aciGamma = 0.05;
   const alphaTarget = 0.20;
   let aciAlphaT = alphaTarget;
 
-  // Regularized exogenous 30D tail-risk L2 classifier state (strictly causal)
+  // 365-day exponential recency-weighted L2 classifier state (strictly causal)
+  const decayLambda = Math.LN2 / 365;
+  const recencyWeights = (indices: number[], currentT: number): number[] =>
+    indices.map((idx) => Math.exp(-decayLambda * Math.max(0, currentT - idx)));
+
   let tailWeights = [0, 0, 0, 0];
   let tailBias = -2.0;
   let tailLambda = 16.0;
@@ -254,24 +258,33 @@ export function computeCausalWalkForwardBrierAudit(
   let lastRefitCount = 0;
 
   const sigmoidLocal = (z: number) => 1 / (1 + Math.exp(-Math.max(-18, Math.min(18, z))));
-  const fitTailL2 = (X: number[][], y: number[], lam: number) => {
+  const fitTailL2 = (X: number[][], y: number[], sampleW: number[], lam: number) => {
     const n = X.length;
     if (n < 20) return { w: [0, 0, 0, 0], b: -2.0 };
     const w = [0, 0, 0, 0];
-    const pBar = Math.max(0.02, Math.min(0.98, y.reduce((a, b) => a + b, 0) / n));
+    let wSum = 0;
+    let ySum = 0;
+    for (let i = 0; i < n; i++) {
+      const wi = sampleW[i] ?? 1;
+      wSum += wi;
+      ySum += wi * y[i];
+    }
+    wSum = Math.max(1e-6, wSum);
+    const pBar = Math.max(0.02, Math.min(0.98, ySum / wSum));
     let b = Math.log(pBar / (1 - pBar));
-    for (let step = 0; step < 26; step++) {
+    for (let step = 0; step < 30; step++) {
       const gw = [0, 0, 0, 0];
       let gb = 0;
       for (let i = 0; i < n; i++) {
         const row = X[i];
-        const err = sigmoidLocal(b + w[0] * row[0] + w[1] * row[1] + w[2] * row[2] + w[3] * row[3]) - y[i];
+        const wi = sampleW[i] ?? 1;
+        const err = (sigmoidLocal(b + w[0] * row[0] + w[1] * row[1] + w[2] * row[2] + w[3] * row[3]) - y[i]) * wi;
         gb += err;
         for (let j = 0; j < 4; j++) gw[j] += err * row[j];
       }
-      b -= (0.25 * gb) / n;
+      b -= (0.25 * gb) / wSum;
       for (let j = 0; j < 4; j++) {
-        w[j] = Math.max(-2.0, Math.min(2.0, w[j] - (0.25 * (gw[j] + lam * w[j])) / n));
+        w[j] = Math.max(-2.0, Math.min(2.0, w[j] - (0.25 * (gw[j] + lam * w[j])) / wSum));
       }
     }
     return { w, b };
@@ -283,23 +296,6 @@ export function computeCausalWalkForwardBrierAudit(
   const endIdx = valid.length - horizon - 1;
 
   for (let t = lookback; t <= endIdx; t++) {
-    // 1. Settle matured historical forecasts whose outcome occurred on or before day t
-    while (pending.length > 0 && pending[0].settleIdx <= t) {
-      const item = pending.shift()!;
-      const realizedClose = valid[item.settleIdx].close;
-      const logRet30 = Math.log(realizedClose / item.spot);
-      const absZ = Math.abs(logRet30) / Math.max(0.02, item.sigma30);
-      const yDd15 = realizedClose <= item.spot * 0.85 ? 1 : 0;
-      pastSettledAbsZ.push(absZ);
-      pastSettledDd15.push(yDd15);
-      settledX.push(item.vec);
-      settledY.push(yDd15);
-
-      // Conformal PID Control with anti-windup on the ACTUAL issued interval [item.p10, item.p90]
-      const errT = realizedClose < item.p10 || realizedClose > item.p90 ? 1 : 0;
-      aciAlphaT = Math.max(-0.25, Math.min(0.32, aciAlphaT + aciGamma * (alphaTarget - errT)));
-    }
-
     const logReturns: number[] = [];
     for (let k = t - lookback + 1; k <= t; k++) {
       const prev = valid[k - 1].close;
@@ -313,7 +309,12 @@ export function computeCausalWalkForwardBrierAudit(
     const meanR = logReturns.reduce((a, b) => a + b, 0) / logReturns.length;
     const variance =
       logReturns.reduce((s, r) => s + (r - meanR) * (r - meanR), 0) / Math.max(1, logReturns.length - 1);
-    const dailyVol = Math.sqrt(Math.max(1e-8, variance));
+    const rvDailyVol = Math.sqrt(Math.max(1e-8, variance));
+    const harRsVol = Math.max(
+      0.01,
+      Math.min(0.12, 0.40 * rsWindowDaily(t, 7) + 0.40 * rsWindowDaily(t, 30) + 0.20 * rsWindowDaily(t, 90))
+    );
+    const dailyVol = 0.55 * rvDailyVol + 0.45 * harRsVol;
     const annVol = Math.max(0.2, Math.min(1.5, dailyVol * Math.sqrt(365)));
     const sigma30 = annVol * Math.sqrt(horizon / 365);
 
@@ -331,6 +332,24 @@ export function computeCausalWalkForwardBrierAudit(
     const volFeature = Math.max(-2.0, Math.min(2.5, (annVol - 0.55) / 0.25));
     const vec = [valStretch, ret30Past, ddFromHigh, volFeature];
 
+    // 1. Settle matured historical forecasts whose outcome occurred on or before day t
+    while (pending.length > 0 && pending[0].settleIdx <= t) {
+      const item = pending.shift()!;
+      const realizedClose = valid[item.settleIdx].close;
+      const logRet30 = Math.log(realizedClose / item.spot);
+      const absZ = Math.abs(logRet30) / Math.max(0.02, item.sigma30);
+      const yDd15 = realizedClose <= item.spot * 0.85 ? 1 : 0;
+      pastSettledAbsZ.push(absZ);
+      pastSettledDd15.push(yDd15);
+      settledX.push(item.vec);
+      settledY.push(yDd15);
+      settledTimeIdx.push(item.issueIdx);
+
+      // Conformal PID Control with anti-windup on the ACTUAL issued interval [item.p10, item.p90]
+      const errT = realizedClose < item.p10 || realizedClose > item.p90 ? 1 : 0;
+      aciAlphaT = Math.max(-0.25, Math.min(0.32, aciAlphaT + aciGamma * (alphaTarget - errT)));
+    }
+
     // 2. Online Adaptive Conformal 80% quantile multiplier strictly from past settled residuals
     let q80 = 1.48;
     if (pastSettledAbsZ.length >= 20) {
@@ -347,30 +366,33 @@ export function computeCausalWalkForwardBrierAudit(
     const p10 = spotT * Math.exp(-q80 * sigma30);
     const p90 = spotT * Math.exp(q80 * sigma30);
 
-    pending.push({ settleIdx: t + horizon, spot: spotT, sigma30, vec, p10, p90 });
+    pending.push({ issueIdx: t, settleIdx: t + horizon, spot: spotT, sigma30, vec, p10, p90 });
     if (t < startIdx) continue;
 
-    // Periodic inner chronological tuning of L2 penalty lambda & shrinkage blend with strict 30D Purge Gap
+    // Periodic inner chronological tuning of recency-weighted L2 penalty lambda & shrinkage blend with strict 30D Purge Gap
     if (settledX.length >= 90 && settledX.length - lastRefitCount >= 30) {
       lastRefitCount = settledX.length;
       const split = Math.floor(settledX.length * 0.70);
       const trainEnd = Math.max(20, split - horizon); // 30-day purge gap prevents target-horizon overlap
       const trX = settledX.slice(0, trainEnd);
       const trY = settledY.slice(0, trainEnd);
+      const trIdx = settledTimeIdx.slice(0, trainEnd);
       const vaX = settledX.slice(split);
       const vaY = settledY.slice(split);
-      const trClim = trY.length > 0 ? trY.reduce((a, b) => a + b, 0) / trY.length : 0.11;
+      const trW = recencyWeights(trIdx, trIdx[trIdx.length - 1] ?? t);
+      const trWSum = trW.reduce((a, b) => a + b, 0) || 1;
+      const trBase = trY.length > 0 ? trY.reduce((s, yi, i) => s + yi * trW[i], 0) / trWSum : 0.11;
       let bestBrier = Number.POSITIVE_INFINITY;
-      let bestLam = 20.0;
+      let bestLam = 15.0;
       let bestShrink = 0.25;
-      for (const lam of [4.0, 16.0, 40.0]) {
-        const cand = fitTailL2(trX, trY, lam);
-        for (const eta of [0.15, 0.35, 0.60]) {
+      for (const lam of [5.0, 15.0, 40.0]) {
+        const cand = fitTailL2(trX, trY, trW, lam);
+        for (const eta of [0.0, 0.25, 0.50, 0.75]) {
           let errSum = 0;
           for (let i = 0; i < vaX.length; i++) {
             const row = vaX[i];
             const pRaw = sigmoidLocal(cand.b + cand.w[0] * row[0] + cand.w[1] * row[1] + cand.w[2] * row[2] + cand.w[3] * row[3]);
-            const pBlend = eta * pRaw + (1 - eta) * trClim;
+            const pBlend = eta * pRaw + (1 - eta) * trBase;
             errSum += (pBlend - vaY[i]) ** 2;
           }
           const vb = vaX.length > 0 ? errSum / vaX.length : Number.POSITIVE_INFINITY;
@@ -383,15 +405,22 @@ export function computeCausalWalkForwardBrierAudit(
       }
       tailLambda = bestLam;
       tailShrink = bestShrink;
-      const refit = fitTailL2(settledX, settledY, tailLambda);
+      const fullW = recencyWeights(settledTimeIdx, t);
+      const refit = fitTailL2(settledX, settledY, fullW, tailLambda);
       tailWeights = refit.w;
       tailBias = refit.b;
     }
 
-    // 3. Causal exogenous_tail_l2 forecast shrunk toward strictly causal expanding base rate
+    // 3. Causal exogenous_tail_l2 forecast shrunk toward 365D recency-weighted base rate (scored vs expanding climatology)
     const pastN = pastSettledDd15.length;
     const pastSum = pastSettledDd15.reduce((a, b) => a + b, 0);
     const pCausalClim = pastN > 0 ? pastSum / pastN : 0.11;
+    let recentBase = pCausalClim;
+    if (pastN >= 30) {
+      const wAll = recencyWeights(settledTimeIdx, t);
+      const wSum = wAll.reduce((a, b) => a + b, 0) || 1;
+      recentBase = pastSettledDd15.reduce((s, yi, i) => s + yi * wAll[i], 0) / wSum;
+    }
     const pRawModel =
       settledX.length >= 60
         ? sigmoidLocal(
@@ -401,8 +430,8 @@ export function computeCausalWalkForwardBrierAudit(
               tailWeights[2] * vec[2] +
               tailWeights[3] * vec[3]
           )
-        : Math.max(0.02, Math.min(0.65, normCdfShared((Math.log(0.85) + 0.5 * (sigma30 * 1.1) ** 2) / (sigma30 * 1.1))));
-    const pForecast = Math.max(0.015, Math.min(0.65, tailShrink * pRawModel + (1 - tailShrink) * pCausalClim));
+        : recentBase;
+    const pForecast = Math.max(0.015, Math.min(0.65, tailShrink * pRawModel + (1 - tailShrink) * recentBase));
 
     // 4. Strictly out-of-sample realization at t + 30
     const futureClose = valid[t + horizon].close;
@@ -471,8 +500,8 @@ export function computeCausalWalkForwardBrierAudit(
     coverageGapPct: covGap,
     dataSource,
     computedAtUtc: nowIso,
-    methodologyVi: `Kiểm định Walk-Forward 30 ngày nhân quả hoàn toàn (Online Adaptive Conformal + Student-t, không nhìn trước tương lai) trên ${nEval.toLocaleString()} cửa sổ giá đóng cửa BTC thật qua nhiều pha tăng/giảm (${dateStart} → ${dateEnd}, nguồn ${dataSource}).`,
-    methodologyEn: `Strictly causal zero-lookahead 30D walk-forward audit (Online Adaptive Conformal + Student-t) across ${nEval.toLocaleString()} realized BTC windows spanning bull & bear regimes (${dateStart} → ${dateEnd}, ${dataSource}).`,
+    methodologyVi: `Kiểm định Walk-Forward 30 ngày nhân quả hoàn toàn (HAR-RS + Conformal PID + Trọng số suy giảm 365D, không nhìn trước tương lai) trên ${nEval.toLocaleString()} cửa sổ giá đóng cửa BTC thật qua nhiều pha tăng/giảm (${dateStart} → ${dateEnd}, nguồn ${dataSource}).`,
+    methodologyEn: `Strictly causal zero-lookahead 30D walk-forward audit (HAR-RS + Conformal PID + 365D Recency L2) across ${nEval.toLocaleString()} realized BTC windows spanning bull & bear regimes (${dateStart} → ${dateEnd}, ${dataSource}).`,
   };
 }
 
