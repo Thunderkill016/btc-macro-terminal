@@ -59,7 +59,7 @@ export async function handleDataHealthEndpoint(
           ingested_at?: string;
           options_surface?: { source?: string; freshness_status?: string; fetched_at_utc?: string };
           liquidations_24h?: { freshness_status?: string; fetched_at_utc?: string; total_liq_24h_usd?: number | null };
-        }>(env.DB, 'derivatives_inst_live_v5').catch(() => null),
+        }>(env.DB, 'derivatives_inst_live_v8').catch(() => null),
         readD1EdgeCache<{
           source?: string;
           dvolIndex?: number;

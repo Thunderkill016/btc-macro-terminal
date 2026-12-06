@@ -64,7 +64,7 @@ export async function computeEdgeV3AllocationPlan(
         put_call_25d_skew_pct?: number | null;
         iv_term_slope_7d_30d_pct?: number | null;
       };
-    }>(env.DB, 'derivatives_inst_live_v5').catch(() => null),
+    }>(env.DB, 'derivatives_inst_live_v8').catch(() => null),
     readD1EdgeCache<{ flow7dMillionsUSD?: number | null; rolling7dNetFlowMillionsUSD?: number | null }>(
       env.DB,
       'etf_flows_live_v2'

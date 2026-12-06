@@ -901,7 +901,7 @@ export default {
       return serveJsonWithSWR({
         db: env.DB,
         ctx,
-        cacheKey: 'derivatives_inst_live_v5',
+        cacheKey: 'derivatives_inst_live_v8',
         freshTtlMs: 90_000,
         maxStaleMs: 6 * 3600_000,
         bypassCache: bypassSwr,
@@ -910,12 +910,38 @@ export default {
         shouldCache: (data: any) =>
           (data?.summary?.aggregated_oi_usd ?? 0) > 10e9 &&
           (data?.summary?.tracked_venues_count ?? 0) >= 8 &&
+          (data?.options_surface?.total_options_oi_btc ?? 0) > 0 &&
           (data?.liquidation_heatmap?.candle_hours ?? 0) >= 24,
         producer: async () => {
+          const cachedState = await readD1EdgeCache<{
+            live?: {
+              price?: number;
+              priceChange24h?: number;
+              volume24h?: number;
+              fundingRate?: number;
+              fearGreed?: { value?: number; classification?: string; labelVi?: string; labelEn?: string };
+            };
+          }>(env.DB, 'terminal_state_v4').catch(() => null);
+          const cachedLive = cachedState?.data?.live;
+          const liveSummary =
+            cachedLive && Number(cachedLive.price) > 1000
+              ? {
+                  price: Number(cachedLive.price),
+                  priceChange24h: Number(cachedLive.priceChange24h) || 0,
+                  volume24h: Number(cachedLive.volume24h) || 0,
+                  fundingRate: Number(cachedLive.fundingRate) || 0,
+                  fearGreed: {
+                    value: Number(cachedLive.fearGreed?.value) || 50,
+                    classification: cachedLive.fearGreed?.classification,
+                    labelVi: cachedLive.fearGreed?.labelVi,
+                    labelEn: cachedLive.fearGreed?.labelEn,
+                  },
+                }
+              : await getLiveMarketSnapshot();
           const res = await handleInstitutionalDerivativesEndpoint(
             env,
             url,
-            await getLiveMarketSnapshot(),
+            liveSummary,
             corsHeaders
           );
           return await res.json();

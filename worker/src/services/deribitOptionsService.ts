@@ -399,27 +399,21 @@ export function parseDeribitOptionBooks(
 }
 
 
-async function fetchDeribitJsonRetry<T>(url: string, timeoutMs: number): Promise<T | null> {
-  const first = await fetchJsonSafe<T>(url, timeoutMs);
-  if (first) return first;
-  await new Promise((r) => setTimeout(r, 250));
-  return await fetchJsonSafe<T>(url, timeoutMs);
-}
-
 export async function fetchLiveDeribitOptionsSurface(
   spotPriceFallback = 75900,
   db?: D1Database
 ): Promise<LiveDeribitOptionsSnapshot> {
   const endTs = Date.now();
   const startTs = endTs - 24 * 60 * 60 * 1000;
+  // Single-attempt probes keep outbound subrequests minimal under Cloudflare's 50-subrequest limit
   const [booksRes, dvolRes] = await Promise.all([
-    fetchDeribitJsonRetry<{ result?: DeribitBookItem[] }>(
+    fetchJsonSafe<{ result?: DeribitBookItem[] }>(
       'https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option',
-      6500
+      2800
     ),
-    fetchDeribitJsonRetry<{ result?: { data?: number[][] } }>(
+    fetchJsonSafe<{ result?: { data?: number[][] } }>(
       `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&start_timestamp=${startTs}&end_timestamp=${endTs}&resolution=3600`,
-      4500
+      2500
     ),
   ]);
 
@@ -435,27 +429,29 @@ export async function fetchLiveDeribitOptionsSurface(
   const books = booksRes?.result || [];
   if (books.length > 0) {
     const parsed = parseDeribitOptionBooks(books, spotPriceFallback, dvolIndex);
-    const liveSnap: LiveDeribitOptionsSnapshot = {
-      ...parsed,
-      source: 'deribit_public_v2',
-      fetchedAtUtc: new Date().toISOString(),
-    };
-    if (db) {
-      await writeD1EdgeCache(db, 'deribit_options_fallback_v1', liveSnap).catch(() => {});
+    if (parsed.totalOpenInterestBtc > 0) {
+      const liveSnap: LiveDeribitOptionsSnapshot = {
+        ...parsed,
+        source: 'deribit_public_v2',
+        fetchedAtUtc: new Date().toISOString(),
+      };
+      if (db) {
+        await writeD1EdgeCache(db, 'deribit_options_fallback_v1', liveSnap).catch(() => {});
+      }
+      return liveSnap;
     }
-    return liveSnap;
   }
 
   // Secondary live options venue fallback: OKX BTC-USD Options Surface (geo-unrestricted from US Edge)
   const okxOptionsSnap = await fetchOkxPublicOptionsFallback(spotPriceFallback);
-  if (okxOptionsSnap) {
+  if (okxOptionsSnap && okxOptionsSnap.totalOpenInterestBtc > 0) {
     if (db) {
       await writeD1EdgeCache(db, 'deribit_options_fallback_v1', okxOptionsSnap).catch(() => {});
     }
     return okxOptionsSnap;
   }
 
-  // Fallback to D1 6-hour cache preserving its latest valid fetchedAtUtc timestamp
+  // Fallback to D1 6-hour cache preserving its latest valid non-zero fetchedAtUtc snapshot
   if (db) {
     const cached = await readD1EdgeCache<LiveDeribitOptionsSnapshot>(
       db,
@@ -464,6 +460,7 @@ export async function fetchLiveDeribitOptionsSurface(
     if (
       cached &&
       cached.data &&
+      (cached.data.totalOpenInterestBtc ?? 0) > 0 &&
       (cached.data.source === 'deribit_public_v2' ||
         cached.data.source === 'okx_options_v5' ||
         cached.data.source === 'd1_cached_options') &&

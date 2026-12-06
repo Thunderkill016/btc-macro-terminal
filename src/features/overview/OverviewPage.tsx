@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   PlusCircle,
   ShieldAlert,
@@ -129,7 +130,7 @@ export const OverviewPage: React.FC = () => {
       ? `${Math.round(usd * p2pRate).toLocaleString('vi-VN')} ₫`
       : `$${Math.round(usd).toLocaleString('en-US')}`;
 
-  // 5 Core Institutional Research Questions mapped directly to dedicated pages
+  // 5 Core Institutional Research Questions rendered as a spacious 1-column Accordion
   const coreQuestions = [
     {
       num: '01',
@@ -137,6 +138,8 @@ export const OverviewPage: React.FC = () => {
       qEn: 'Is Bitcoin cheap or expensive today?',
       aVi: valCopy.headline,
       aEn: valCopy.headline,
+      detailVi: `Giá hiện tại đang chênh ${formatSignedPct(valPct, 1)} so với mô hình Power Law ($${Math.round(unified.powerLawFairValue).toLocaleString('en-US')}). Bạn có thể kiểm tra chi tiết nến ngày/tuần và các dải định giá lịch sử trên trang Thị Trường.`,
+      detailEn: `Spot trades ${formatSignedPct(valPct, 1)} relative to Power Law fair value ($${Math.round(unified.powerLawFairValue).toLocaleString('en-US')}). Inspect full historical bands on Market.`,
       tone: (valPct <= -10 ? 'positive' : valPct <= 20 ? 'info' : 'warning') as SignalTone,
       targetTab: 'candles' as const,
     },
@@ -150,6 +153,8 @@ export const OverviewPage: React.FC = () => {
       aEn: isPro
         ? `MVRV − 1: ${formatSignedPct(mvrvGainPct, 0)} · NUPL: ${formatSignedPct(nuplPct, 0)}`
         : mvrvCopy.headline,
+      detailVi: `Chỉ số MVRV hiện ở ${unified.mvrv.toFixed(2)}× (Realized Price ~$${Math.round(unified.realizedPrice).toLocaleString('en-US')}), giá vốn nhóm ngắn hạn STH ~$${Math.round(unified.sthCostBasis).toLocaleString('en-US')}. Xem 7 đồng hồ nhiệt Bitbo và đồ thị 365D trên Chu Kỳ & On-Chain.`,
+      detailEn: `MVRV sits at ${unified.mvrv.toFixed(2)}x (Realized Price ~$${Math.round(unified.realizedPrice).toLocaleString('en-US')}) with STH cost basis near $${Math.round(unified.sthCostBasis).toLocaleString('en-US')}.`,
       tone: (sthUnderWater ? 'warning' : unified.mvrv <= 1.5 ? 'positive' : 'warning') as SignalTone,
       targetTab: 'models' as const,
     },
@@ -166,6 +171,8 @@ export const OverviewPage: React.FC = () => {
           ? 'Lành mạnh / Không quá nóng'
           : 'Healthy leverage',
       aEn: fundingPct > 0.03 ? 'Heated Longs' : 'Healthy leverage',
+      detailVi: `Funding Rate trung bình 8h hiện ở ${fundingPct >= 0 ? '+' : ''}${fundingPct.toFixed(4)}%. Theo dõi tổng Open Interest toàn cầu (Binance + CME + Hyperliquid), tỷ lệ Put/Call và bản đồ cụm thanh lý ở trang Phái Sinh.`,
+      detailEn: `Average 8H Funding sits at ${fundingPct >= 0 ? '+' : ''}${fundingPct.toFixed(4)}%. Inspect global Open Interest and liquidation magnets on Derivatives.`,
       tone: (fundingPct > 0.03 ? 'warning' : 'positive') as SignalTone,
       targetTab: 'derivatives' as const,
     },
@@ -187,6 +194,8 @@ export const OverviewPage: React.FC = () => {
             instDesk.cone90d.p90
           ).toLocaleString()} (P50 ${formatSignedPct(coneMedianDriftPct, 1)})`
         : `${formatMoney(instDesk.cone90d.p10)}–${formatMoney(instDesk.cone90d.p90)}`,
+      detailVi: `Biên độ tin cậy 80% theo Ornstein-Uhlenbeck & Student-t Monte Carlo tại kỳ hạn 90 ngày (chỉ mang tính tham chiếu kịch bản định lượng, trọng số hồi quy < 20% theo chuẩn v6.2).`,
+      detailEn: `80% confidence interval across 90-day Ornstein-Uhlenbeck & Student-t simulations (kept strictly < 20% weight in v6.2 Hard Gate sizing).`,
       tone: 'info' as SignalTone,
       targetTab: 'quant' as const,
     },
@@ -196,6 +205,8 @@ export const OverviewPage: React.FC = () => {
       qEn: 'Is live SHA-256 Proof-of-Alpha verified?',
       aVi: isVi ? 'Xem Proof-of-Alpha & D1' : 'View Live Proof-of-Alpha',
       aEn: 'View Live Proof-of-Alpha',
+      detailVi: `Toàn bộ dự báo hằng ngày và lịch sử chuyển trạng thái Hard Gate được niêm phong bằng chuỗi SHA-256 + Merkle Root và neo lên Bitcoin Mainnet (OpenTimestamps).`,
+      detailEn: `Daily out-of-sample forecasts and Hard Gate transitions are sealed via SHA-256 + Merkle Root and anchored via OpenTimestamps.`,
       tone: 'positive' as SignalTone,
       targetTab: 'verify' as const,
     },
@@ -274,11 +285,11 @@ export const OverviewPage: React.FC = () => {
         </div>
       )}
 
-      {/* ROW 1: HERO DAILY ACTION + 5 FUNDAMENTAL RESEARCH QUESTIONS + COLLAPSIBLE AI SIDEBAR */}
+      {/* ROW 1: HERO DAILY ACTION + COLLAPSIBLE AI SIDEBAR */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
         {/* Hero Verdict & DCA Sizing Card */}
         <SectionCard
-          className={aiRailOpen ? 'xl:col-span-5' : 'xl:col-span-7'}
+          className={aiRailOpen ? 'xl:col-span-8' : 'xl:col-span-12'}
           title={
             <span className="text-balance">
               {isVi ? 'Hôm Nay Nên Làm Gì Với Bitcoin?' : 'What Should You Do With Bitcoin Today?'}
@@ -290,28 +301,41 @@ export const OverviewPage: React.FC = () => {
               : 'Live synthesis across valuation floors, on-chain profit/loss, and market sentiment.'
           }
           action={
-            isColdLoading ? (
-              <div
-                aria-label={isVi ? 'Đang đồng bộ điểm cơ hội' : 'Syncing opportunity score'}
-                className="h-7 w-48 rounded-full bg-[var(--bg-subtle)] animate-pulse"
-              />
-            ) : (
-              <TrafficLightBadge tone={scoreTone} wrap>
-                {isPro
-                  ? isVi
-                    ? 'Điểm Định Giá Tích Sản (Contrarian)'
-                    : 'Contrarian Valuation'
-                  : isVi
-                  ? 'Điểm Cơ Hội Mua'
-                  : 'Buy Opportunity Score'}{' '}
-                · {score}/100
-                {isLoadingRealData && !isQuantPipelineInitialized && (
-                  <span className="ml-1 opacity-80 font-normal">
-                    · {isVi ? 'Đang đồng bộ...' : 'Syncing...'}
-                  </span>
-                )}
-              </TrafficLightBadge>
-            )
+            <div className="flex flex-wrap items-center gap-2">
+              {isColdLoading ? (
+                <div
+                  aria-label={isVi ? 'Đang đồng bộ điểm cơ hội' : 'Syncing opportunity score'}
+                  className="h-7 w-48 rounded-full bg-[var(--bg-subtle)] animate-pulse"
+                />
+              ) : (
+                <TrafficLightBadge tone={scoreTone} wrap>
+                  {isPro
+                    ? isVi
+                      ? 'Điểm Định Giá Tích Sản (Contrarian)'
+                      : 'Contrarian Valuation'
+                    : isVi
+                    ? 'Điểm Cơ Hội Mua'
+                    : 'Buy Opportunity Score'}{' '}
+                  · {score}/100
+                  {isLoadingRealData && !isQuantPipelineInitialized && (
+                    <span className="ml-1 opacity-80 font-normal">
+                      · {isVi ? 'Đang đồng bộ...' : 'Syncing...'}
+                    </span>
+                  )}
+                </TrafficLightBadge>
+              )}
+              {!aiRailOpen && (
+                <button
+                  type="button"
+                  data-testid="overview-ai-expand-btn"
+                  onClick={() => setAiRailOpen(true)}
+                  className="px-2.5 py-1 rounded-lg border border-[#2563EB]/30 bg-[#2563EB]/10 text-[11px] font-bold text-[#2563EB] dark:text-blue-300 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Sparkles className="w-3 h-3" aria-hidden="true" />
+                  <span>{isVi ? 'Mở AI ←' : 'Open AI ←'}</span>
+                </button>
+              )}
+            </div>
           }
         >
           <div className="space-y-5">
@@ -331,23 +355,23 @@ export const OverviewPage: React.FC = () => {
                 className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 space-y-3"
               >
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2.5 space-y-1">
+                  <div className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2.5 space-y-1.5">
                     <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
                       {dualSynthesis.cycleTier.horizonLabel}
                     </div>
                     <TrafficLightBadge tone={dualSynthesis.cycleTier.tone} wrap className="flex-wrap max-w-full">
-                      {dualSynthesis.cycleTier.badgeText}
+                      {isPro ? dualSynthesis.cycleTier.badgeText : dualSynthesis.cycleTier.shortBadgeText}
                     </TrafficLightBadge>
                     <div className="text-[11px] text-[var(--text-secondary)]">
                       {dualSynthesis.cycleTier.purpose}
                     </div>
                   </div>
-                  <div className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2.5 space-y-1">
+                  <div className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2.5 space-y-1.5">
                     <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
                       {dualSynthesis.momentumTier.horizonLabel}
                     </div>
                     <TrafficLightBadge tone={dualSynthesis.momentumTier.tone} wrap className="flex-wrap max-w-full">
-                      {dualSynthesis.momentumTier.badgeText}
+                      {isPro ? dualSynthesis.momentumTier.badgeText : dualSynthesis.momentumTier.shortBadgeText}
                     </TrafficLightBadge>
                     <div className="text-[11px] text-[var(--text-secondary)]">
                       {dualSynthesis.momentumTier.purpose}
@@ -403,14 +427,17 @@ export const OverviewPage: React.FC = () => {
                     ? 'Hệ số áp dụng sau Khóa an toàn (Hard Gate)'
                     : 'Hard Gate Applied Multiplier'}
                 </div>
-                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 mt-1 min-w-0">
+                <div className="flex flex-col gap-0.5 mt-1 min-w-0">
                   <span
                     data-testid="hard-gate-applied-mult"
                     className="text-2xl font-extrabold text-[#2563EB] dark:text-blue-400 tabular-nums shrink-0"
                   >
                     {mult.toFixed(2)}×
                   </span>
-                  <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums whitespace-normal break-words">
+                  <span
+                    data-testid="hard-gate-optimal-kelly"
+                    className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums whitespace-normal break-words"
+                  >
                     {isVi ? 'Optimal Kelly:' : 'Optimal Kelly:'} {v61HardGate.rawOptimalKelly.toFixed(2)}×
                   </span>
                 </div>
@@ -611,63 +638,11 @@ export const OverviewPage: React.FC = () => {
           </div>
         </SectionCard>
 
-        {/* 5 Core Questions Navigator */}
-        <SectionCard
-          className={aiRailOpen ? 'xl:col-span-4' : 'xl:col-span-5'}
-          title={isVi ? '5 Câu Hỏi Cốt Lõi Về Thị Trường' : '5 Core Market Research Questions'}
-          subtitle={
-            isVi
-              ? 'Bấm vào từng dòng để đi thẳng tới trang phân tích chuyên sâu.'
-              : 'Click any row to open its dedicated analytical workspace.'
-          }
-          action={
-            !aiRailOpen ? (
-              <button
-                type="button"
-                data-testid="overview-ai-expand-btn"
-                onClick={() => setAiRailOpen(true)}
-                className="px-2.5 py-1 rounded-lg border border-[#2563EB]/30 bg-[#2563EB]/10 text-[11px] font-bold text-[#2563EB] dark:text-blue-300 inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Sparkles className="w-3 h-3" aria-hidden="true" />
-                <span>{isVi ? 'Mở AI ←' : 'Open AI ←'}</span>
-              </button>
-            ) : undefined
-          }
-        >
-          <div className="divide-y divide-[var(--border-card)] -my-1">
-            {coreQuestions.map((item) => (
-              <button
-                key={item.num}
-                type="button"
-                onClick={() => navigateToTab(item.targetTab)}
-                className="w-full py-2.5 flex flex-col gap-1.5 text-left group hover:bg-[var(--bg-elevated)] -mx-2 px-2 rounded-lg transition-colors cursor-pointer"
-              >
-                <div className="flex items-start justify-between gap-2 w-full">
-                  <div className="flex items-start gap-2 min-w-0 flex-1">
-                    <span className="text-[10px] font-mono font-bold text-[var(--text-muted)] shrink-0 mt-0.5">
-                      {item.num}
-                    </span>
-                    <span className="text-xs font-semibold text-[var(--text-primary)] leading-snug">
-                      {isVi ? item.qVi : item.qEn}
-                    </span>
-                  </div>
-                  <ArrowRight className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--text-muted)] group-hover:text-[#2563EB] transition-colors" />
-                </div>
-                <div className="pl-6 flex flex-wrap items-center max-w-full">
-                  <TrafficLightBadge tone={item.tone} showDot={false} wrap>
-                    {isVi ? item.aVi : item.aEn}
-                  </TrafficLightBadge>
-                </div>
-              </button>
-            ))}
-          </div>
-        </SectionCard>
-
         {/* Collapsible Right AI Column (reads live D1 snapshot + 3 suggested 1-tap prompts) */}
         {aiRailOpen && (
           <section
             data-testid="overview-ai-sidebar"
-            className="xl:col-span-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-[var(--shadow-card)] flex flex-col justify-between"
+            className="xl:col-span-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-[var(--shadow-card)] flex flex-col justify-between"
           >
             <div>
               <div className="px-4 py-3 border-b border-[var(--border-card)] flex items-center justify-between gap-2">
@@ -750,6 +725,57 @@ export const OverviewPage: React.FC = () => {
           </section>
         )}
       </div>
+
+      {/* ROW 1.5: 5 CORE MARKET QUESTIONS (WIDE 1-COLUMN ACCORDION — SPEC v6.2) */}
+      <SectionCard
+        title={isVi ? '5 Câu Hỏi Cốt Lõi Về Thị Trường' : '5 Core Market Research Questions'}
+        subtitle={
+          isVi
+            ? 'Bấm vào từng dòng để mở giải thích nhanh hoặc đi thẳng tới trang phân tích chuyên sâu.'
+            : 'Expand any row for a concise explanation or jump directly to its analytical workspace.'
+        }
+      >
+        <div data-testid="core-questions-accordion" className="space-y-2">
+          {coreQuestions.map((item) => (
+            <details
+              key={item.num}
+              data-testid={`core-question-${item.num}`}
+              className="group rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)]/40 open:bg-[var(--bg-elevated)] transition-colors"
+            >
+              <summary className="list-none cursor-pointer px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 select-none">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <span className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-card)] text-[10px] font-mono font-bold text-[var(--text-muted)] shrink-0">
+                    {item.num}
+                  </span>
+                  <span className="text-xs sm:text-[13px] font-semibold text-[var(--text-primary)] leading-snug">
+                    {isVi ? item.qVi : item.qEn}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0 pl-8 sm:pl-0">
+                  <TrafficLightBadge tone={item.tone} showDot={false} wrap>
+                    {isVi ? item.aVi : item.aEn}
+                  </TrafficLightBadge>
+                  <ChevronDown
+                    className="w-4 h-4 text-[var(--text-muted)] shrink-0 transition-transform group-open:rotate-180"
+                    aria-hidden="true"
+                  />
+                </div>
+              </summary>
+              <div className="px-3.5 pb-3 pt-2 border-t border-[var(--border-card)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-[var(--text-secondary)] leading-relaxed">
+                <p className="min-w-0 flex-1">{isVi ? item.detailVi : item.detailEn}</p>
+                <button
+                  type="button"
+                  onClick={() => navigateToTab(item.targetTab)}
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#2563EB]/30 bg-[#2563EB]/10 hover:bg-[#2563EB]/15 text-[11px] font-bold text-[#2563EB] dark:text-blue-300 transition-colors cursor-pointer self-start sm:self-center"
+                >
+                  <span>{isVi ? 'Mở trang phân tích' : 'Open Workspace'}</span>
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </details>
+          ))}
+        </div>
+      </SectionCard>
 
       {/* COMPACT LIVE MACRO PLUMBING & PROOF-OF-ALPHA STRIP (v5.4.0) */}
       {fredMacro && (

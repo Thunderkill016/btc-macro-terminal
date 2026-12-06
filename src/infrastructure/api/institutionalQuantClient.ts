@@ -234,6 +234,9 @@ export interface InstitutionalDerivativesResponse {
   price_change_24h_pct: number;
   summary: {
     aggregated_oi_usd: number | null;
+    aggregated_oi_btc?: number | null;
+    oi_change_24h_pct?: number | null;
+    includes_binance_and_cme?: boolean;
     tracked_venues_count?: number;
     tracked_venues_names?: string[];
     oi_coverage_note_vi?: string;
@@ -297,6 +300,8 @@ export interface InstitutionalDerivativesResponse {
     venue_category?: 'cex' | 'onchain' | 'institutional';
     status: string;
     open_interest_usd: number | null;
+    open_interest_btc?: number | null;
+    oi_change_24h_pct?: number | null;
     funding_8h_pct: number | null;
     annualized_funding_pct: number | null;
     basis_bps: number | null;

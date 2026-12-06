@@ -33,8 +33,8 @@ interface MetricConfig {
 const METRIC_CONFIGS: MetricConfig[] = [
   {
     id: 'mvrv_zscore',
-    labelVi: 'MVRV Z-Score',
-    labelEn: 'MVRV Z-Score',
+    labelVi: 'MVRV Z-Score (365D)',
+    labelEn: 'MVRV Z-Score (365D)',
     bottomThreshold: 0.5,
     topThreshold: 2.5,
     bottomLabelVi: 'Vùng Tích Lũy (<0.5σ)',
@@ -647,6 +647,11 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-3 h-0.5 inline-block border-t border-dashed border-[#94A3B8]" />
                   {isVi ? 'Giá Spot BTC (Nét đứt)' : 'BTC Spot Overlay (Dashed)'}
+                </span>
+              )}
+              {metric === 'mvrv_zscore' && (
+                <span className="px-2 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[10px]">
+                  {isVi ? 'Rolling 365D σ (khác thang All-Time σ của Bitbo)' : '365D Rolling σ (vs Bitbo All-Time σ)'}
                 </span>
               )}
             </div>

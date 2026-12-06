@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildDualHorizonSynthesis } from '../domain/quant/dualHorizonSynthesis';
 import { evaluateCrossExchangeStatus } from '../features/market/crossExchangeStatus';
 
 describe('Phase 23 QA Bugfixes — Cross-Exchange Spread Guard & UI Invariants', () => {
@@ -61,5 +62,21 @@ describe('Phase 23 QA Bugfixes — Cross-Exchange Spread Guard & UI Invariants',
     expect(wide.tone).toBe('warning');
     expect(wide.badgeText).toBe('Lệch cao');
     expect(wide.valueText).toBe('+0.682%');
+  });
+
+  it('provides concise shortBadgeText (<32 chars) for Simple Mode Dual-Horizon pills', () => {
+    const res = buildDualHorizonSynthesis({
+      cycleScore: 92,
+      dcaMultiplier: 0.5,
+      bmaProbUpPct: 30.1,
+      bmaBias: 'BEARISH',
+      headwindIndex: 0.72,
+      markovRegimeLabelVi: 'Gấu',
+      markovRegimeLabelEn: 'Bear',
+      isVi: true,
+    });
+    expect(res.cycleTier.shortBadgeText.length).toBeLessThan(32);
+    expect(res.momentumTier.shortBadgeText.length).toBeLessThan(32);
+    expect(res.momentumTier.shortBadgeText).toContain('BMA 30%');
   });
 });

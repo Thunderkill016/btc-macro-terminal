@@ -132,13 +132,20 @@ export const OnchainCyclesPage: React.FC = () => {
       ? ((dynPiTop - unified.livePrice) / dynPiTop) * 100
       : 45;
 
-  // 5 Plain-Language Traffic-Light Market Heat Gauges
+  const liveSopr =
+    onchainData?.metrics?.find((m) => m.key === 'sopr')?.value ??
+    onchainData?.cointime_utxo?.sthSopr ??
+    null;
+  const liveSupplyProfitPct = onchainData?.cointime_utxo?.supplyInProfitPct ?? null;
+
+  // 7 Bitbo-style Traffic-Light & Gauge On-Chain Indicators
   const gauges: Array<{
     id: string;
     label: string;
     value: string;
     tone: SignalTone;
     badge: string;
+    gaugePct: number;
     plain: string;
     tech: string;
   }> = [
@@ -150,15 +157,16 @@ export const OnchainCyclesPage: React.FC = () => {
       badge:
         unified.livePrice < unified.sthCostBasis
           ? isVi
-            ? `MVRV−1: ${mvrvGainText} · NUPL Tức Thời: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
-            : `MVRV−1: ${mvrvGainText} · Live Spot NUPL: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
+            ? `MVRV−1: ${mvrvGainText} · NUPL: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
+            : `MVRV−1: ${mvrvGainText} · Live NUPL: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
           : unified.mvrv < 1.5
           ? isVi
-            ? `Vùng gom · NUPL (Spot): ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
-            : `Buy Zone · Live Spot NUPL: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
+            ? `Vùng gom · NUPL: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
+            : `Buy Zone · NUPL: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
           : isVi
-          ? `Nóng · NUPL (Spot): ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
-          : `Overheated · Live Spot NUPL: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`,
+          ? `Nóng · NUPL: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`
+          : `Overheated · NUPL: ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`,
+      gaugePct: Math.max(0, Math.min(100, ((unified.mvrv - 0.5) / 3.0) * 100)),
       plain:
         unified.mvrv < 1.5
           ? isVi
@@ -194,6 +202,7 @@ export const OnchainCyclesPage: React.FC = () => {
           : isVi
           ? 'Tăng quá nóng'
           : 'Stretched',
+      gaugePct: Math.max(0, Math.min(100, ((unified.mayerMultiple - 0.4) / 2.2) * 100)),
       plain:
         unified.mayerMultiple <= 1.1
           ? isVi
@@ -225,6 +234,7 @@ export const OnchainCyclesPage: React.FC = () => {
           : isVi
           ? 'Quá mua'
           : 'Overbought',
+      gaugePct: Math.max(0, Math.min(100, weeklyRsi)),
       plain:
         weeklyRsi <= 40
           ? isVi
@@ -249,6 +259,7 @@ export const OnchainCyclesPage: React.FC = () => {
       value: `${piGapPct.toFixed(0)}%`,
       tone: piGapPct > 25 ? 'positive' : piGapPct > 10 ? 'warning' : 'negative',
       badge: piGapPct > 25 ? (isVi ? 'Cách xa đỉnh' : 'Far from Top') : isVi ? 'Áp sát vùng đỉnh' : 'Near Top',
+      gaugePct: Math.max(0, Math.min(100, 100 - piGapPct)),
       plain: isVi
         ? `Giá còn cách rất xa ngưỡng đỉnh động chu kỳ 4 (~$${dynPiTop.toLocaleString()} · 111DMA hiện ở $${Math.round(unified.sma111d).toLocaleString()}).`
         : `Price remains well below the Epoch-4 dynamic Pi Cycle Top (~$${dynPiTop.toLocaleString()} · 111DMA at $${Math.round(unified.sma111d).toLocaleString()}).`,
@@ -271,6 +282,7 @@ export const OnchainCyclesPage: React.FC = () => {
           : isVi
           ? 'Tham lam'
           : 'Greed',
+      gaugePct: Math.max(0, Math.min(100, fng)),
       plain:
         fng <= 35
           ? isVi
@@ -280,6 +292,77 @@ export const OnchainCyclesPage: React.FC = () => {
           ? 'Tâm lý đang hưng phấn dần — luôn giữ kỷ luật, không dùng đòn bẩy quá mức.'
           : 'Crowd optimism is rising — maintain strict discipline and avoid chasing.',
       tech: 'Alternative.me Daily Sentiment Index (0 = Extreme Fear, 100 = Extreme Greed)',
+    },
+    {
+      id: 'sopr',
+      label: isVi ? 'Chỉ Số Chốt Lời Thực (SOPR)' : 'Spent Output Profit Ratio (SOPR)',
+      value: liveSopr != null ? liveSopr.toFixed(4) : '—',
+      tone: liveSopr == null ? 'info' : liveSopr < 1.0 ? 'positive' : liveSopr <= 1.04 ? 'info' : 'negative',
+      badge:
+        liveSopr == null
+          ? isVi
+            ? 'Đang đồng bộ'
+            : 'Syncing'
+          : liveSopr < 1.0
+          ? isVi
+            ? 'Cắt lỗ / Vùng đáy'
+            : 'Loss / Bottom Zone'
+          : liveSopr <= 1.04
+          ? isVi
+            ? 'Cân bằng'
+            : 'Balanced'
+          : isVi
+          ? 'Chốt lời mạnh'
+          : 'Heavy Profit',
+      gaugePct: liveSopr != null ? Math.max(0, Math.min(100, ((liveSopr - 0.9) / 0.2) * 100)) : 50,
+      plain:
+        liveSopr != null && liveSopr < 1.0
+          ? isVi
+            ? `SOPR < 1.00 (${liveSopr.toFixed(4)}) cho thấy đồng BTC giao dịch trên chuỗi đang chấp nhận bán dưới giá vốn — tín hiệu xả cạn kiệt lực bán điển hình ở đáy chu kỳ.`
+            : `SOPR < 1.00 (${liveSopr.toFixed(4)}) shows spent coins realizing losses on-chain — classic late-capitulation exhaustion.`
+          : isVi
+          ? 'Đo tỷ lệ giá bán ra so với giá mua vào của toàn bộ UTXO di chuyển trong ngày trên blockchain Bitcoin.'
+          : 'Ratio of realized USD value vs creation value for daily spent Bitcoin outputs.',
+      tech: 'BGeometrics UTXO SOPR / STH-SOPR · Break-even pivot = 1.0000',
+    },
+    {
+      id: 'supply_profit',
+      label: isVi ? 'Nguồn Cung Đang Có Lãi (%)' : 'Percent Supply in Profit (%)',
+      value: liveSupplyProfitPct != null ? `${liveSupplyProfitPct.toFixed(1)}%` : '—',
+      tone:
+        liveSupplyProfitPct == null
+          ? 'info'
+          : liveSupplyProfitPct < 55
+          ? 'positive'
+          : liveSupplyProfitPct <= 85
+          ? 'info'
+          : 'negative',
+      badge:
+        liveSupplyProfitPct == null
+          ? isVi
+            ? 'Đang đồng bộ'
+            : 'Syncing'
+          : liveSupplyProfitPct < 55
+          ? isVi
+            ? 'Chiết khấu sâu'
+            : 'Deep Value'
+          : liveSupplyProfitPct <= 85
+          ? isVi
+            ? 'Cân bằng'
+            : 'Balanced'
+          : isVi
+          ? 'Hưng phấn cao'
+          : 'High Euphoria',
+      gaugePct: liveSupplyProfitPct != null ? Math.max(0, Math.min(100, liveSupplyProfitPct)) : 50,
+      plain:
+        liveSupplyProfitPct != null && liveSupplyProfitPct < 55
+          ? isVi
+            ? `Chỉ còn ${liveSupplyProfitPct.toFixed(1)}% tổng nguồn cung Bitcoin đang có lời so với lúc di chuyển gần nhất — vùng tích lũy giá trị lịch sử.`
+            : `Only ${liveSupplyProfitPct.toFixed(1)}% of circulating supply sits in unrealized profit — historically a deep cycle value band.`
+          : isVi
+          ? 'Tỷ lệ nguồn cung BTC lưu hành có giá vốn UTXO thấp hơn giá thị trường hiện tại (đối chiếu chuẩn Bitbo Panels).'
+          : 'Share of circulating UTXOs with cost basis below current spot price.',
+      tech: `BGeometrics Real UTXO Supply in Profit (${onchainData?.cointime_utxo?.supplyInProfitDate || 'Live UTXO'})`,
     },
   ];
 
@@ -410,21 +493,21 @@ export const OnchainCyclesPage: React.FC = () => {
         </div>
       </SectionCard>
 
-      {/* Block 2: 5 Traffic-Light Heat Gauges */}
+      {/* Block 2: 7 Bitbo-style Traffic-Light & Gauge On-Chain Indicators */}
       <SectionCard
-        title={isVi ? '5 Đèn Giao Thông Đo Độ Nóng Thị Trường' : '5 Market Temperature Traffic Lights'}
+        title={isVi ? '7 Đèn Giao Thông & Đồng Hồ On-Chain (Chuẩn Bitbo)' : '7 On-Chain Temperature Gauges (Bitbo Style)'}
         subtitle={
           isVi
-            ? 'Chỉ khi từ 3/5 đèn trở lên chuyển Đỏ, thị trường mới thực sự vào vùng bong bóng rủi ro cao.'
-            : 'Historical cycle peaks only occur when 3 or more of these 5 gauges flash Red simultaneously.'
+            ? 'Chỉ khi nhiều đèn đồng thời chuyển Đỏ, thị trường mới thực sự vào vùng bong bóng rủi ro cao.'
+            : 'Cycle euphoria peaks occur when multiple on-chain temperature gauges flash Red simultaneously.'
         }
         action={
           <TrafficLightBadge tone={hotWarnings >= 3 ? 'negative' : hotWarnings >= 1 ? 'warning' : 'positive'}>
-            {hotWarnings}/5 {isVi ? 'đèn cảnh báo nóng' : 'overheat alerts'}
+            {hotWarnings}/7 {isVi ? 'đèn cảnh báo nóng' : 'overheat alerts'}
           </TrafficLightBadge>
         }
       >
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+        <div data-testid="onchain-heat-gauges" className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {gauges.map((g) => (
             <MetricKpiCard
               key={g.id}
@@ -432,6 +515,7 @@ export const OnchainCyclesPage: React.FC = () => {
               value={g.value}
               tone={g.tone}
               badgeText={g.badge}
+              gaugePct={g.gaugePct}
               plainExplanation={g.plain}
               alertPreset={
                 g.id === 'mvrv'

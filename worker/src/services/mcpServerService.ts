@@ -37,7 +37,7 @@ export const MCP_READONLY_TOOLS: readonly McpToolDefinition[] = [
 export async function buildPublicSnapshotData(env: Env): Promise<Record<string, unknown>> {
   const [term, deriv, macro, etf, cointime, gateEvents] = await Promise.all([
     readD1EdgeCache<any>(env.DB, 'terminal_state_v4').catch(() => null),
-    readD1EdgeCache<any>(env.DB, 'derivatives_inst_live_v5').catch(() => null),
+    readD1EdgeCache<any>(env.DB, 'derivatives_inst_live_v8').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'macro_live_v9').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'etf_flows_live_v2').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'cointime_utxo_v1').catch(() => null),
@@ -152,7 +152,7 @@ export async function handleMcpJsonRpcRequest(
       const term = await readD1EdgeCache<any>(env.DB, 'terminal_state_v4').catch(() => null);
       toolResult = term?.data ?? { status: 'cache_warming' };
     } else if (toolName === 'get_derivatives_risk') {
-      const deriv = await readD1EdgeCache<any>(env.DB, 'derivatives_inst_live_v5').catch(() => null);
+      const deriv = await readD1EdgeCache<any>(env.DB, 'derivatives_inst_live_v8').catch(() => null);
       toolResult = deriv?.data ?? { status: 'cache_warming' };
     } else if (toolName === 'get_onchain_etf_flows') {
       const [etf, cointime, macro] = await Promise.all([

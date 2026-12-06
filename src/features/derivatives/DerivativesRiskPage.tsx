@@ -218,13 +218,22 @@ export const DerivativesRiskPage: React.FC = () => {
         />
 
         <MetricKpiCard
-          label={isVi ? 'OI Các Sàn Theo Dõi (Tracked OI)' : 'Tracked Venues Open Interest'}
+          label={isVi ? 'OI Toàn Thị Trường Theo Dõi (Tracked OI)' : 'Global Tracked Open Interest'}
           value={oiBillions != null ? `$${oiBillions.toFixed(2)}B` : '—'}
-          delta={
-            derivData?.liquidations_24h?.total_liq_24h_usd != null
-              ? `OKX Liq (${derivData.liquidations_24h.window_hours ? `~${derivData.liquidations_24h.window_hours}h` : 'sample'}): $${(derivData.liquidations_24h.total_liq_24h_usd / 1e6).toFixed(2)}M`
-              : undefined
-          }
+          delta={(() => {
+            if (oiBillions == null) return undefined;
+            const oiBtcK =
+              derivData?.summary?.aggregated_oi_btc != null
+                ? derivData.summary.aggregated_oi_btc / 1000
+                : unified.livePrice > 1000
+                ? (oiBillions * 1e9) / unified.livePrice / 1000
+                : null;
+            const chg24h = derivData?.summary?.oi_change_24h_pct ?? null;
+            const btcText = oiBtcK != null ? `${oiBtcK.toFixed(1)}K BTC` : '';
+            const chgText =
+              chg24h != null ? ` (${chg24h >= 0 ? '+' : ''}${chg24h.toFixed(1)}% 24h)` : '';
+            return btcText ? `${btcText}${chgText}` : undefined;
+          })()}
           tone={oiBillions != null ? 'info' : 'neutral'}
           badgeText={
             oiBillions == null
@@ -246,9 +255,9 @@ export const DerivativesRiskPage: React.FC = () => {
           plainExplanation={
             isVi
               ? derivData?.summary?.oi_coverage_note_vi ||
-                'Tổng OI các sàn công khai đang theo dõi (OKX, Bitget, Gate.io, Hyperliquid, Deribit); không bao gồm CME & Binance Futures bị chặn địa lý US Edge.'
+                'Tổng OI hợp nhất từ các sàn công khai lớn (Binance Futures, CME Bitcoin Futures, Bybit, OKX, Bitget, Gate.io, Hyperliquid, Deribit...).'
               : derivData?.summary?.oi_coverage_note_en ||
-                'Live Open Interest across tracked public venues (OKX, Bitget, Gate.io, Hyperliquid, Deribit); excludes CME & geo-blocked Binance Futures.'
+                'Consolidated live Open Interest across Binance Futures, CME Bitcoin Futures, Bybit, OKX, Bitget, Gate.io, Hyperliquid & Deribit.'
           }
           defaultOpenTechnical={isPro}
           technicalDetails={
@@ -261,7 +270,7 @@ export const DerivativesRiskPage: React.FC = () => {
                   : formatFreshnessStatusLabel(derivData?.liquidations_24h?.freshness_status, isVi)}
                 ):{' '}
                 {derivData?.liquidations_24h?.total_liq_24h_usd != null
-                  ? `Long $${Math.round((derivData.liquidations_24h.long_liq_24h_usd ?? 0) / 1e3).toLocaleString()}K / Short $${Math.round((derivData.liquidations_24h.short_liq_24h_usd ?? 0) / 1e3).toLocaleString()}K`
+                  ? `$${(derivData.liquidations_24h.total_liq_24h_usd / 1e6).toFixed(2)}M (Long $${Math.round((derivData.liquidations_24h.long_liq_24h_usd ?? 0) / 1e3).toLocaleString()}K / Short $${Math.round((derivData.liquidations_24h.short_liq_24h_usd ?? 0) / 1e3).toLocaleString()}K)`
                   : '--'}
               </div>
             </>
@@ -323,13 +332,23 @@ export const DerivativesRiskPage: React.FC = () => {
         <MetricKpiCard
           label={isVi ? 'Tỷ Lệ Quyền Bán / Mua (Put/Call)' : 'Options Put/Call & Max Pain'}
           value={putCall ? putCall.toFixed(2) : '—'}
-          delta={maxPain > 0 ? `Max Pain $${Math.round(maxPain).toLocaleString()}` : undefined}
+          delta={(() => {
+            const optOiBtc = derivData?.options_surface?.total_options_oi_btc ?? 0;
+            const optPart =
+              optOiBtc > 0
+                ? optOiBtc >= 1000
+                  ? `OI ${(optOiBtc / 1000).toFixed(1)}K BTC`
+                  : `OI ${Math.round(optOiBtc).toLocaleString()} BTC`
+                : '';
+            const mpPart = maxPain > 0 ? `Max Pain $${Math.round(maxPain).toLocaleString()}` : '';
+            return [mpPart, optPart].filter(Boolean).join(' · ') || undefined;
+          })()}
           tone={putCall > 0.9 ? 'warning' : 'positive'}
           badgeText={putCall > 0.9 ? (isVi ? 'Phòng thủ cao' : 'Defensive') : isVi ? 'Cân bằng' : 'Balanced'}
           plainExplanation={
             isVi
-              ? 'Chỉ số cao (> 0.9) cho thấy nhiều tổ chức đang mua bảo hiểm phòng giảm giá; mức thấp hơn cho thấy kỳ vọng ổn định.'
-              : 'Higher Put/Call (> 0.9) reflects heavier downside hedging demand on Deribit.'
+              ? `Tổng Options OI: ${Math.round(derivData?.options_surface?.total_options_oi_btc ?? 0).toLocaleString()} BTC (${derivData?.options_surface?.total_contracts?.toLocaleString() ?? 0} hợp đồng). Chỉ số > 0.9 cho thấy lực mua bảo hiểm giảm giá cao.`
+              : `Total Options OI: ${Math.round(derivData?.options_surface?.total_options_oi_btc ?? 0).toLocaleString()} BTC. Higher Put/Call (> 0.9) reflects heavier downside hedging demand.`
           }
           defaultOpenTechnical={isPro}
           technicalDetails={
@@ -419,29 +438,31 @@ export const DerivativesRiskPage: React.FC = () => {
             })()}
 
           {derivData.exchanges && derivData.exchanges.length > 0 && (() => {
-            const totalLiveOiUsd = derivData.exchanges.reduce(
-              (acc, ex) => acc + (ex.status === 'live' && ex.open_interest_usd ? ex.open_interest_usd : 0),
+            const liveExchanges = derivData.exchanges.filter(
+              (ex) => (ex.status === 'live' || ex.status === 'delayed') && ex.open_interest_usd != null && ex.open_interest_usd > 0
+            );
+            const totalLiveOiUsd = liveExchanges.reduce(
+              (acc, ex) => acc + (ex.open_interest_usd || 0),
               0
             );
-            const liveExchanges = derivData.exchanges.filter(
-              (ex) => ex.status === 'live' && ex.open_interest_usd != null
-            );
-            const filteredVenues = derivData.exchanges.filter((ex) => {
-              const cat = resolveVenueCategory(ex.exchange, ex.venue_category);
-              if (oiTab === 'all') {
-                return ex.status === 'live' && ex.open_interest_usd != null;
-              }
-              if (oiTab === 'institutional') {
-                return cat === 'institutional';
-              }
-              return cat === oiTab && ex.status === 'live' && ex.open_interest_usd != null;
-            });
+            const filteredVenues = derivData.exchanges
+              .filter((ex) => {
+                const cat = resolveVenueCategory(ex.exchange, ex.venue_category);
+                if (oiTab === 'all') {
+                  return (ex.status === 'live' || ex.status === 'delayed') && ex.open_interest_usd != null && ex.open_interest_usd > 0;
+                }
+                if (oiTab === 'institutional') {
+                  return cat === 'institutional';
+                }
+                return cat === oiTab && (ex.status === 'live' || ex.status === 'delayed') && ex.open_interest_usd != null && ex.open_interest_usd > 0;
+              })
+              .sort((a, b) => (b.open_interest_usd ?? 0) - (a.open_interest_usd ?? 0));
             const unavailableExchanges = derivData.exchanges.filter(
               (ex) =>
                 resolveVenueCategory(ex.exchange, ex.venue_category) !== 'institutional' &&
-                (ex.status !== 'live' || ex.open_interest_usd == null)
+                ((ex.status !== 'live' && ex.status !== 'delayed') || ex.open_interest_usd == null || ex.open_interest_usd <= 0)
             );
-            const shareForCategory = (cat: 'cex' | 'onchain') => {
+            const shareForCategory = (cat: 'cex' | 'onchain' | 'institutional') => {
               if (totalLiveOiUsd <= 0) return 0;
               const sumCat = liveExchanges
                 .filter((e) => resolveVenueCategory(e.exchange, e.venue_category) === cat)
@@ -450,6 +471,7 @@ export const DerivativesRiskPage: React.FC = () => {
             };
             const cexShare = shareForCategory('cex');
             const onchainShare = shareForCategory('onchain');
+            const instShare = shareForCategory('institutional');
 
             return (
               <div className="mt-4 pt-4 border-t border-[var(--border-card)] space-y-3" data-testid="oi-venue-table">
@@ -465,7 +487,7 @@ export const DerivativesRiskPage: React.FC = () => {
                         { id: 'all', label: isVi ? 'Tất cả (100%)' : 'All (100%)' },
                         { id: 'cex', label: `CEX (${cexShare}%)` },
                         { id: 'onchain', label: `On-chain (${onchainShare}%)` },
-                        { id: 'institutional', label: isVi ? 'Tổ chức (CME)' : 'Institutional (CME)' },
+                        { id: 'institutional', label: isVi ? `Tổ chức / CME (${instShare}%)` : `CME (${instShare}%)` },
                       ] as const
                     ).map((t) => (
                       <button
@@ -492,7 +514,7 @@ export const DerivativesRiskPage: React.FC = () => {
                       <tr className="border-b border-[var(--border-card)] text-[10.5px] font-bold uppercase text-[var(--text-muted)]">
                         <th className="py-2 px-3">{isVi ? 'Sàn giao dịch' : 'Venue'}</th>
                         <th className="py-2 px-3">{isVi ? 'Phân loại' : 'Category'}</th>
-                        <th className="py-2 px-3 text-right">Open Interest</th>
+                        <th className="py-2 px-3 text-right">{isVi ? 'Open Interest (USD / BTC)' : 'Open Interest (USD / BTC)'}</th>
                         <th className="py-2 px-3 min-w-[140px]">{isVi ? 'Tỷ trọng (Share %)' : 'Share (%)'}</th>
                         <th className="py-2 px-3 text-right">Funding 8H</th>
                         <th className="py-2 px-3 text-right">Basis</th>
@@ -504,8 +526,8 @@ export const DerivativesRiskPage: React.FC = () => {
                           <td colSpan={6} className="py-4 px-3 text-center text-[var(--text-muted)]">
                             {oiTab === 'institutional'
                               ? isVi
-                                ? 'CME Bitcoin Futures: Dữ liệu hợp đồng tương lai tổ chức theo phiên thanh toán cuối ngày (cần kết nối nguồn CME/CoinGlass trả phí để xem real-time).'
-                                : 'CME Bitcoin Futures: End-of-day institutional reference (live intraday requires COINGLASS_API_KEY).'
+                                ? 'CME Bitcoin Futures: Dữ liệu hợp đồng tương lai tổ chức đang được cập nhật.'
+                                : 'CME Bitcoin Futures: Institutional futures OI updating.'
                               : isVi
                               ? 'Không có sàn nào khả dụng trong nhóm này.'
                               : 'No venues active in this tab.'}
@@ -518,6 +540,12 @@ export const DerivativesRiskPage: React.FC = () => {
                             totalLiveOiUsd > 0 && ex.open_interest_usd != null
                               ? (ex.open_interest_usd / totalLiveOiUsd) * 100
                               : 0;
+                          const btcOi =
+                            ex.open_interest_btc != null
+                              ? ex.open_interest_btc
+                              : ex.open_interest_usd != null && unified.livePrice > 1000
+                              ? Math.round(ex.open_interest_usd / unified.livePrice)
+                              : null;
                           return (
                             <tr key={ex.exchange} className="hover:bg-[var(--bg-elevated)]/60">
                               <td className="py-2 px-3 font-semibold text-[var(--text-primary)] whitespace-nowrap">
@@ -535,23 +563,48 @@ export const DerivativesRiskPage: React.FC = () => {
                                   ? 'On-chain'
                                   : cat === 'institutional'
                                   ? isVi
-                                    ? 'Tổ chức'
+                                    ? 'Tổ chức (CME)'
                                     : 'Institutional'
                                   : 'CEX'}
                               </td>
-                              <td className="py-2 px-3 text-right font-mono font-bold tabular-nums">
-                                {ex.open_interest_usd != null
-                                  ? ex.open_interest_usd >= 1e9
-                                    ? `$${(ex.open_interest_usd / 1e9).toFixed(2)}B`
-                                    : `$${(ex.open_interest_usd / 1e6).toFixed(1)}M`
-                                  : 'Theo dõi cuối ngày'}
+                              <td className="py-2 px-3 text-right font-mono tabular-nums">
+                                <div className="font-bold text-[var(--text-primary)]">
+                                  {ex.open_interest_usd != null
+                                    ? ex.open_interest_usd >= 1e9
+                                      ? `$${(ex.open_interest_usd / 1e9).toFixed(2)}B`
+                                      : `$${(ex.open_interest_usd / 1e6).toFixed(1)}M`
+                                    : 'Đang cập nhật'}
+                                </div>
+                                {btcOi != null && btcOi > 0 && (
+                                  <div className="text-[10.5px] text-[var(--text-muted)]">
+                                    {btcOi >= 1000
+                                      ? `${(btcOi / 1000).toFixed(1)}K BTC`
+                                      : `${btcOi.toLocaleString()} BTC`}
+                                    {ex.oi_change_24h_pct != null && (
+                                      <span
+                                        className={`ml-1.5 font-semibold ${
+                                          ex.oi_change_24h_pct >= 0
+                                            ? 'text-[#16865C] dark:text-emerald-400'
+                                            : 'text-[#DC5757] dark:text-rose-400'
+                                        }`}
+                                      >
+                                        {ex.oi_change_24h_pct >= 0 ? '+' : ''}
+                                        {ex.oi_change_24h_pct.toFixed(1)}%
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-2 px-3">
                                 <div className="flex items-center gap-2">
                                   <div className="flex-1 h-2 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
                                     <div
                                       className={`h-full rounded-full ${
-                                        cat === 'onchain' ? 'bg-[#7C3AED]' : 'bg-[#2563EB]'
+                                        cat === 'onchain'
+                                          ? 'bg-[#7C3AED]'
+                                          : cat === 'institutional'
+                                          ? 'bg-[#D97706]'
+                                          : 'bg-[#2563EB]'
                                       }`}
                                       style={{ width: `${Math.min(100, sharePct).toFixed(1)}%` }}
                                     />

@@ -1,5 +1,10 @@
 import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
 import { fetchLiveDeribitOptionsSurface } from './deribitOptionsService';
+import {
+  computeOi24hChanges,
+  fetchCmeBitcoinFuturesOi,
+  fetchCoinGeckoBtcDerivativesFallback,
+} from './globalOiEnrichmentService';
 import { fetchLiveEstimatedLiquidationHeatmap } from './liquidationHeatmapService';
 import { upsertD1TelemetrySnapshot } from './instResearchStorageService';
 import {
@@ -86,7 +91,7 @@ export async function handleInstitutionalDerivativesEndpoint(
   const nowIso = new Date().toISOString();
   const spot = Number.isFinite(live.price) && live.price > 1000 ? live.price : 68000;
 
-  const retry = <T>(url: string, timeoutMs = 2500, retries = 1) =>
+  const retry = <T>(url: string, timeoutMs = 2500, retries = 0) =>
     fetchJsonWithRetry<T>(url, { timeoutMs, retries });
 
   // Split upstream derivatives fetches into <= 4 concurrent sockets per batch with backoff retries
@@ -179,14 +184,18 @@ export async function handleInstitutionalDerivativesEndpoint(
     }>('https://api.bybit.com/v5/market/tickers?category=linear&symbol=BTCUSDT', { timeoutMs: 2000, retries: 0 }),
   ]);
 
-  const [binanceOiRetry, binancePremRetry, okxLiqUsdtRetry, okxLiqUsdRetry] = await Promise.all([
-    fetchJsonWithRetry<{ openInterest?: string }>(
-      'https://fapi.binance.com/fapi/v1/openInterest?symbol=BTCUSDT',
-      { timeoutMs: 2000, retries: 0 }
-    ),
-    fetchJsonWithRetry<{ markPrice?: string; lastFundingRate?: string }>(
-      'https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT',
-      { timeoutMs: 2000, retries: 0 }
+  const [whitebitDirectRetry, okxFutOiRetry, okxLiqUsdtRetry, okxLiqUsdRetry] = await Promise.all([
+    fetchJsonWithRetry<{
+      result?: Array<{
+        ticker_id?: string;
+        open_interest?: string | number;
+        mark_price?: string | number;
+        funding_rate?: string | number;
+      }>;
+    }>('https://whitebit.com/api/v4/public/futures', { timeoutMs: 3000, retries: 0 }),
+    fetchJsonWithRetry<{ data?: Array<{ oiUsd?: string; oiCcy?: string }> }>(
+      'https://www.okx.com/api/v5/public/open-interest?instType=FUTURES&uly=BTC-USD',
+      { timeoutMs: 2500, retries: 0 }
     ),
     retry<{
       data?: Array<{
@@ -220,12 +229,11 @@ export async function handleInstitutionalDerivativesEndpoint(
   const bingxOiRes = bingxOiRetry.data;
   const krakenTickersRes = krakenTickerRetry.data;
   const bybitTickerRes = bybitTickerRetry.data;
-  const binanceOiRes = binanceOiRetry.data;
-  const binancePremRes = binancePremRetry.data;
   const okxLiqUsdtRes = okxLiqUsdtRetry.data;
   const okxLiqUsdRes = okxLiqUsdRetry.data;
 
-  // Batch 5.5 (<= 3 sockets): dYdX v4 On-Chain Indexer, Bitget OI endpoint & Optional Non-US Relay Proxy
+  // Batch 5.5 (<= 3 sockets): dYdX v4 On-Chain Indexer, conditional Bitget OI fallback & Optional Non-US Relay Proxy
+  const hasBitgetHolding = Number(bitgetTickerRes?.data?.[0]?.holdingAmount) > 0;
   const [dydxRetry, bitgetOiFallbackRetry, relayRes] = await Promise.all([
     retry<{
       markets?: Record<
@@ -237,14 +245,16 @@ export async function handleInstitutionalDerivativesEndpoint(
         }
       >;
     }>('https://indexer.dydx.trade/v4/perpetualMarkets?ticker=BTC-USD', 2800),
-    retry<{
-      data?: {
-        openInterestList?: Array<{ size?: string; symbol?: string }>;
-      };
-    }>(
-      'https://api.bitget.com/api/v2/mix/market/open-interest?symbol=BTCUSDT&productType=USDT-FUTURES',
-      2500
-    ),
+    hasBitgetHolding
+      ? Promise.resolve({ data: null, status: null, geoBlocked: false })
+      : retry<{
+          data?: {
+            openInterestList?: Array<{ size?: string; symbol?: string }>;
+          };
+        }>(
+          'https://api.bitget.com/api/v2/mix/market/open-interest?symbol=BTCUSDT&productType=USDT-FUTURES',
+          2500
+        ),
     env.DERIV_RELAY_URL
       ? fetchJsonWithRetry<{
           binance?: { openInterestUsd?: number; funding8h?: number; markPrice?: number };
@@ -259,7 +269,23 @@ export async function handleInstitutionalDerivativesEndpoint(
       : Promise.resolve(null),
   ]);
 
-  // Batch 6 (2 internal sockets + D1 180s fallback): Deribit Options Surface & DVOL
+  // Batch 5.6 (<= 4 sockets): CME Institutional OI, CoinGecko Global OI fallback (Binance/Deribit/WhiteBIT), Bitfinex Perp, Bybit Inverse
+  const [cmeSnap, cgMap, bitfinexRetry, bybitInverseRetry] = await Promise.all([
+    fetchCmeBitcoinFuturesOi(env.DB, spot),
+    fetchCoinGeckoBtcDerivativesFallback(env.DB),
+    fetchJsonWithRetry<Array<unknown[]>>(
+      'https://api-pub.bitfinex.com/v2/status/deriv?keys=tBTCF0:USTF0',
+      { timeoutMs: 2800, retries: 0 }
+    ),
+    fetchJsonWithRetry<{
+      result?: { list?: Array<{ openInterestValue?: string }> };
+    }>('https://api.bybit.com/v5/market/tickers?category=inverse&symbol=BTCUSD', {
+      timeoutMs: 2200,
+      retries: 0,
+    }),
+  ]);
+
+  // Batch 6 (2 internal sockets + OKX v5 + D1 6h fallback): Deribit / OKX Options Surface & DVOL
   const deribitOptions = await fetchLiveDeribitOptionsSurface(spot, env.DB);
 
   let longLiqUsd = 0;
@@ -308,15 +334,25 @@ export async function handleInstitutionalDerivativesEndpoint(
       : null;
 
   const okxOiUsd = Number(okxOiRes?.data?.[0]?.oiUsd) || (Number(okxOiRes?.data?.[0]?.oiCcy) || 0) * spot;
-  const okxCoinOiUsd =
+  const okxCoinSwapUsd =
     Number(okxCoinOiRes?.data?.[0]?.oiUsd) || (Number(okxCoinOiRes?.data?.[0]?.oiCcy) || 0) * spot;
+  const okxQuarterlyUsd = (okxFutOiRetry.data?.data || []).reduce(
+    (sum, r) => sum + (Number(r.oiUsd) || (Number(r.oiCcy) || 0) * spot),
+    0
+  );
+  const okxCoinOiUsd = okxCoinSwapUsd + okxQuarterlyUsd;
   const okxFunding = Number(okxFundingRes?.data?.[0]?.fundingRate);
   const okxMark = Number(okxMarkRes?.data?.[0]?.markPx);
   const okxLsRatio = Number(okxLsRes?.data?.[0]?.[1]);
 
   const deribitBook = deribitPerpRes?.result;
-  const deribitOiUsd = Number(deribitBook?.open_interest) || 0;
-  const deribitFunding = Number(deribitBook?.funding_8h);
+  const deribitCg = cgMap['Deribit'];
+  const deribitOiUsd = Number(deribitBook?.open_interest) || deribitCg?.openInterestUsd || 0;
+  const deribitFunding = Number.isFinite(Number(deribitBook?.funding_8h))
+    ? Number(deribitBook?.funding_8h)
+    : deribitCg?.funding8hPct != null
+    ? deribitCg.funding8hPct / 100
+    : NaN;
   const deribitMark = Number(deribitBook?.mark_price);
 
   const bitgetRow = bitgetTickerRes?.data?.[0];
@@ -372,14 +408,19 @@ export async function handleInstitutionalDerivativesEndpoint(
   const mexcFunding = Number(mexcData?.fundingRate);
 
   const kcData = kucoinContractRes?.data;
+  const kcCg = cgMap['KuCoin Futures'];
   const kcMark = Number(kcData?.markPrice);
   const kcMult = Number(kcData?.multiplier) || 0.001;
   const kcOi = Number(kcData?.openInterest);
   const kcOiUsd =
     Number.isFinite(kcOi) && kcOi > 0
       ? kcOi * kcMult * (Number.isFinite(kcMark) && kcMark > 1000 ? kcMark : spot)
-      : 0;
-  const kcFunding = Number(kcData?.fundingFeeRate);
+      : kcCg?.openInterestUsd || 0;
+  const kcFunding = Number.isFinite(Number(kcData?.fundingFeeRate))
+    ? Number(kcData?.fundingFeeRate)
+    : kcCg?.funding8hPct != null
+    ? kcCg.funding8hPct / 100
+    : NaN;
 
   const htxRow = htxOiRes?.data?.[0];
   const htxOiUsd = Number(htxRow?.value) || (Number(htxRow?.amount) || 0) * spot;
@@ -391,30 +432,60 @@ export async function handleInstitutionalDerivativesEndpoint(
     krakenTickersRes?.ticker?.symbol === 'PF_XBTUSD' || krakenTickersRes?.ticker?.openInterest
       ? krakenTickersRes.ticker
       : (krakenTickersRes?.tickers || []).find((t) => t?.symbol === 'PF_XBTUSD');
+  const krakenCg = cgMap['Kraken (Futures)'];
   const krakenMark = Number(krakenBtc?.markPrice);
   const krakenOiBtc = Number(krakenBtc?.openInterest);
   const krakenOiUsd =
     Number.isFinite(krakenOiBtc) && krakenOiBtc > 0
       ? krakenOiBtc * (Number.isFinite(krakenMark) && krakenMark > 1000 ? krakenMark : spot)
-      : 0;
+      : krakenCg?.openInterestUsd || 0;
 
   const bybitRow = bybitTickerRes?.result?.list?.[0];
+  const bybitInvRow = bybitInverseRetry.data?.result?.list?.[0];
+  const bybitInverseUsd = Number(bybitInvRow?.openInterestValue) || 0;
+  const bybitDirectUsd = (Number(bybitRow?.openInterestValue) || 0) + bybitInverseUsd;
   const bybitOiUsd =
-    Number(bybitRow?.openInterestValue) || Number(relayRes?.bybit?.openInterestUsd) || 0;
+    bybitDirectUsd > 0
+      ? bybitDirectUsd
+      : Number(relayRes?.bybit?.openInterestUsd) || cgMap['Bybit (Futures)']?.openInterestUsd || 0;
   const bybitFunding = Number.isFinite(Number(bybitRow?.fundingRate))
     ? Number(bybitRow?.fundingRate)
     : Number(relayRes?.bybit?.funding8h);
   const bybitMark = Number(bybitRow?.markPrice) || Number(relayRes?.bybit?.markPrice);
 
-  const binanceOiBtc = Number(binanceOiRes?.openInterest);
+  const binanceCg = cgMap['Binance (Futures)'];
   const binanceOiUsd =
-    Number.isFinite(binanceOiBtc) && binanceOiBtc > 0
-      ? binanceOiBtc * spot
-      : Number(relayRes?.binance?.openInterestUsd) || 0;
-  const binanceFunding = Number.isFinite(Number(binancePremRes?.lastFundingRate))
-    ? Number(binancePremRes?.lastFundingRate)
-    : Number(relayRes?.binance?.funding8h);
-  const binanceMark = Number(binancePremRes?.markPrice) || Number(relayRes?.binance?.markPrice);
+    Number(relayRes?.binance?.openInterestUsd) ||
+    binanceCg?.openInterestUsd ||
+    0;
+  const binanceFunding = Number.isFinite(Number(relayRes?.binance?.funding8h))
+    ? Number(relayRes?.binance?.funding8h)
+    : binanceCg?.funding8hPct != null
+    ? binanceCg.funding8hPct / 100
+    : NaN;
+  const binanceMark = Number(relayRes?.binance?.markPrice);
+
+  const bfxRow = Array.isArray(bitfinexRetry.data) ? bitfinexRetry.data[0] : null;
+  const bfxOiBtc = Array.isArray(bfxRow) ? Number(bfxRow[18]) : NaN;
+  const bfxFunding = Array.isArray(bfxRow) ? Number(bfxRow[12]) : NaN;
+  const bfxOiUsd = Number.isFinite(bfxOiBtc) && bfxOiBtc > 0 ? bfxOiBtc * spot : 0;
+
+  const whitebitRow = (whitebitDirectRetry.data?.result || []).find((r) => r?.ticker_id === 'BTC_PERP');
+  const whitebitMark = Number(whitebitRow?.mark_price);
+  const whitebitOiBtcDirect = Number(whitebitRow?.open_interest);
+  const whitebitDirectUsd =
+    Number.isFinite(whitebitOiBtcDirect) && whitebitOiBtcDirect > 0
+      ? whitebitOiBtcDirect * (Number.isFinite(whitebitMark) && whitebitMark > 1000 ? whitebitMark : spot)
+      : 0;
+  const whitebitDirectFunding8hPct = Number.isFinite(Number(whitebitRow?.funding_rate))
+    ? Number((Number(whitebitRow!.funding_rate) * 100).toFixed(4))
+    : null;
+  const whitebitCg = cgMap['WhiteBIT Futures'];
+  const whitebitOiUsd = whitebitDirectUsd > 0 ? Math.round(whitebitDirectUsd) : whitebitCg?.openInterestUsd || 0;
+  const whitebitFunding8hPct = whitebitDirectFunding8hPct ?? whitebitCg?.funding8hPct ?? null;
+  const bitmexCg = cgMap['BitMEX'];
+  const coinbaseDerivCg = cgMap['Coinbase Derivatives'];
+  const cryptoComCg = cgMap['Crypto.com Exchange'];
 
   const dydxMarket = dydxRetry.data?.markets?.['BTC-USD'];
   const dydxOracle = Number(dydxMarket?.oraclePrice);
@@ -431,6 +502,8 @@ export async function handleInstitutionalDerivativesEndpoint(
     venue_category: 'cex' | 'onchain' | 'institutional';
     status: string;
     open_interest_usd: number | null;
+    open_interest_btc: number | null;
+    oi_change_24h_pct: number | null;
     funding_8h_pct: number | null;
     annualized_funding_pct: number | null;
     basis_bps: number | null;
@@ -441,6 +514,8 @@ export async function handleInstitutionalDerivativesEndpoint(
       venue_category: 'cex',
       status: okxOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: okxOiUsd > 0 ? Math.round(okxOiUsd) : null,
+      open_interest_btc: okxOiUsd > 0 ? Math.round(okxOiUsd / spot) : null,
+      oi_change_24h_pct: null,
       funding_8h_pct: Number.isFinite(okxFunding) ? Number((okxFunding * 100).toFixed(4)) : null,
       annualized_funding_pct: Number.isFinite(okxFunding)
         ? Number((okxFunding * 3 * 365 * 100).toFixed(2))
@@ -456,6 +531,8 @@ export async function handleInstitutionalDerivativesEndpoint(
       venue_category: 'cex',
       status: okxCoinOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: okxCoinOiUsd > 0 ? Math.round(okxCoinOiUsd) : null,
+      open_interest_btc: okxCoinOiUsd > 0 ? Math.round(okxCoinOiUsd / spot) : null,
+      oi_change_24h_pct: null,
       funding_8h_pct: null,
       annualized_funding_pct: null,
       basis_bps: null,
@@ -466,6 +543,8 @@ export async function handleInstitutionalDerivativesEndpoint(
       venue_category: 'cex',
       status: bitgetOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: bitgetOiUsd > 0 ? Math.round(bitgetOiUsd) : null,
+      open_interest_btc: bitgetOiUsd > 0 ? Math.round(bitgetOiUsd / spot) : null,
+      oi_change_24h_pct: null,
       funding_8h_pct: Number.isFinite(bitgetFunding) ? Number((bitgetFunding * 100).toFixed(4)) : null,
       annualized_funding_pct: Number.isFinite(bitgetFunding)
         ? Number((bitgetFunding * 3 * 365 * 100).toFixed(2))
@@ -481,6 +560,8 @@ export async function handleInstitutionalDerivativesEndpoint(
       venue_category: 'cex',
       status: mexcOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: mexcOiUsd > 0 ? Math.round(mexcOiUsd) : null,
+      open_interest_btc: mexcOiUsd > 0 ? Math.round(mexcOiUsd / spot) : null,
+      oi_change_24h_pct: null,
       funding_8h_pct: Number.isFinite(mexcFunding) ? Number((mexcFunding * 100).toFixed(4)) : null,
       annualized_funding_pct: Number.isFinite(mexcFunding)
         ? Number((mexcFunding * 3 * 365 * 100).toFixed(2))
@@ -496,6 +577,8 @@ export async function handleInstitutionalDerivativesEndpoint(
       venue_category: 'cex',
       status: gateOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: gateOiUsd > 0 ? Math.round(gateOiUsd) : null,
+      open_interest_btc: gateOiUsd > 0 ? Math.round(gateOiUsd / spot) : null,
+      oi_change_24h_pct: null,
       funding_8h_pct: Number.isFinite(gateFunding) ? Number((gateFunding * 100).toFixed(4)) : null,
       annualized_funding_pct: Number.isFinite(gateFunding)
         ? Number((gateFunding * 3 * 365 * 100).toFixed(2))
@@ -511,6 +594,8 @@ export async function handleInstitutionalDerivativesEndpoint(
       venue_category: 'onchain',
       status: hlOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: hlOiUsd > 0 ? Math.round(hlOiUsd) : null,
+      open_interest_btc: hlOiUsd > 0 ? Math.round(hlOiUsd / spot) : null,
+      oi_change_24h_pct: null,
       funding_8h_pct: Number.isFinite(hlFunding8h) ? Number((hlFunding8h * 100).toFixed(4)) : null,
       annualized_funding_pct: Number.isFinite(hlFunding8h)
         ? Number((hlFunding8h * 3 * 365 * 100).toFixed(2))
@@ -526,6 +611,8 @@ export async function handleInstitutionalDerivativesEndpoint(
       venue_category: 'onchain',
       status: dydxOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: dydxOiUsd > 0 ? Math.round(dydxOiUsd) : null,
+      open_interest_btc: dydxOiUsd > 0 ? Math.round(dydxOiUsd / spot) : null,
+      oi_change_24h_pct: null,
       funding_8h_pct: Number.isFinite(dydxFunding8h)
         ? Number((dydxFunding8h * 100).toFixed(4))
         : null,
@@ -543,6 +630,8 @@ export async function handleInstitutionalDerivativesEndpoint(
       venue_category: 'cex',
       status: deribitOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: deribitOiUsd > 0 ? Math.round(deribitOiUsd) : null,
+      open_interest_btc: deribitOiUsd > 0 ? Math.round(deribitOiUsd / spot) : null,
+      oi_change_24h_pct: null,
       funding_8h_pct: Number.isFinite(deribitFunding) ? Number((deribitFunding * 100).toFixed(4)) : null,
       annualized_funding_pct: Number.isFinite(deribitFunding)
         ? Number((deribitFunding * 3 * 365 * 100).toFixed(2))
@@ -550,7 +639,7 @@ export async function handleInstitutionalDerivativesEndpoint(
       basis_bps:
         Number.isFinite(deribitMark) && deribitMark > 1000
           ? Number((((deribitMark - spot) / spot) * 10000).toFixed(2))
-          : null,
+          : deribitCg?.basisBps ?? null,
       long_short_ratio: null,
     },
     {
@@ -558,6 +647,8 @@ export async function handleInstitutionalDerivativesEndpoint(
       venue_category: 'cex',
       status: htxOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: htxOiUsd > 0 ? Math.round(htxOiUsd) : null,
+      open_interest_btc: htxOiUsd > 0 ? Math.round(htxOiUsd / spot) : null,
+      oi_change_24h_pct: null,
       funding_8h_pct: null,
       annualized_funding_pct: null,
       basis_bps: null,
@@ -568,6 +659,8 @@ export async function handleInstitutionalDerivativesEndpoint(
       venue_category: 'cex',
       status: kcOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: kcOiUsd > 0 ? Math.round(kcOiUsd) : null,
+      open_interest_btc: kcOiUsd > 0 ? Math.round(kcOiUsd / spot) : null,
+      oi_change_24h_pct: null,
       funding_8h_pct: Number.isFinite(kcFunding) ? Number((kcFunding * 100).toFixed(4)) : null,
       annualized_funding_pct: Number.isFinite(kcFunding)
         ? Number((kcFunding * 3 * 365 * 100).toFixed(2))
@@ -575,7 +668,7 @@ export async function handleInstitutionalDerivativesEndpoint(
       basis_bps:
         Number.isFinite(kcMark) && kcMark > 1000
           ? Number((((kcMark - spot) / spot) * 10000).toFixed(2))
-          : null,
+          : kcCg?.basisBps ?? null,
       long_short_ratio: null,
     },
     {
@@ -583,6 +676,8 @@ export async function handleInstitutionalDerivativesEndpoint(
       venue_category: 'cex',
       status: bingxOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: bingxOiUsd > 0 ? Math.round(bingxOiUsd) : null,
+      open_interest_btc: bingxOiUsd > 0 ? Math.round(bingxOiUsd / spot) : null,
+      oi_change_24h_pct: null,
       funding_8h_pct: null,
       annualized_funding_pct: null,
       basis_bps: null,
@@ -593,19 +688,24 @@ export async function handleInstitutionalDerivativesEndpoint(
       venue_category: 'cex',
       status: krakenOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: krakenOiUsd > 0 ? Math.round(krakenOiUsd) : null,
-      funding_8h_pct: null,
-      annualized_funding_pct: null,
+      open_interest_btc: krakenOiUsd > 0 ? Math.round(krakenOiUsd / spot) : null,
+      oi_change_24h_pct: null,
+      funding_8h_pct: krakenCg?.funding8hPct ?? null,
+      annualized_funding_pct:
+        krakenCg?.funding8hPct != null ? Number((krakenCg.funding8hPct * 3 * 365).toFixed(2)) : null,
       basis_bps:
         Number.isFinite(krakenMark) && krakenMark > 1000
           ? Number((((krakenMark - spot) / spot) * 10000).toFixed(2))
-          : null,
+          : krakenCg?.basisBps ?? null,
       long_short_ratio: null,
     },
     {
-      exchange: 'Bybit Linear',
+      exchange: 'Bybit Futures',
       venue_category: 'cex',
       status: bybitOiUsd > 0 ? 'live' : bybitTickerRetry.geoBlocked ? 'maintenance_geo' : 'degraded',
       open_interest_usd: bybitOiUsd > 0 ? Math.round(bybitOiUsd) : null,
+      open_interest_btc: bybitOiUsd > 0 ? Math.round(bybitOiUsd / spot) : null,
+      oi_change_24h_pct: null,
       funding_8h_pct: Number.isFinite(bybitFunding) ? Number((bybitFunding * 100).toFixed(4)) : null,
       annualized_funding_pct: Number.isFinite(bybitFunding)
         ? Number((bybitFunding * 3 * 365 * 100).toFixed(2))
@@ -619,8 +719,10 @@ export async function handleInstitutionalDerivativesEndpoint(
     {
       exchange: 'Binance Futures',
       venue_category: 'cex',
-      status: binanceOiUsd > 0 ? 'live' : binanceOiRetry.geoBlocked ? 'maintenance_geo' : 'degraded',
+      status: binanceOiUsd > 0 ? 'live' : 'maintenance_geo',
       open_interest_usd: binanceOiUsd > 0 ? Math.round(binanceOiUsd) : null,
+      open_interest_btc: binanceOiUsd > 0 ? Math.round(binanceOiUsd / spot) : null,
+      oi_change_24h_pct: null,
       funding_8h_pct: Number.isFinite(binanceFunding) ? Number((binanceFunding * 100).toFixed(4)) : null,
       annualized_funding_pct: Number.isFinite(binanceFunding)
         ? Number((binanceFunding * 3 * 365 * 100).toFixed(2))
@@ -628,19 +730,115 @@ export async function handleInstitutionalDerivativesEndpoint(
       basis_bps:
         Number.isFinite(binanceMark) && binanceMark > 1000
           ? Number((((binanceMark - spot) / spot) * 10000).toFixed(2))
-          : null,
+          : binanceCg?.basisBps ?? null,
       long_short_ratio: null,
     },
     {
       exchange: 'CME Bitcoin Futures',
       venue_category: 'institutional',
-      status: 'delayed',
-      open_interest_usd: null,
+      status: cmeSnap && cmeSnap.openInterestUsd > 0 ? cmeSnap.status : 'delayed',
+      open_interest_usd: cmeSnap && cmeSnap.openInterestUsd > 0 ? cmeSnap.openInterestUsd : null,
+      open_interest_btc: cmeSnap && cmeSnap.openInterestBtc > 0 ? cmeSnap.openInterestBtc : null,
+      oi_change_24h_pct: null,
       funding_8h_pct: null,
       annualized_funding_pct: null,
-      basis_bps: null,
+      basis_bps: cmeSnap?.basisBps ?? null,
       long_short_ratio: null,
     },
+    ...(whitebitOiUsd > 0
+      ? [
+          {
+            exchange: 'WhiteBIT Futures',
+            venue_category: 'cex' as const,
+            status: 'live',
+            open_interest_usd: whitebitOiUsd,
+            open_interest_btc: Math.round(whitebitOiUsd / spot),
+            oi_change_24h_pct: null,
+            funding_8h_pct: whitebitFunding8hPct,
+            annualized_funding_pct:
+              whitebitFunding8hPct != null
+                ? Number((whitebitFunding8hPct * 3 * 365).toFixed(2))
+                : null,
+            basis_bps: whitebitCg?.basisBps ?? null,
+            long_short_ratio: null,
+          },
+        ]
+      : []),
+    ...(bfxOiUsd > 0
+      ? [
+          {
+            exchange: 'Bitfinex Perp',
+            venue_category: 'cex' as const,
+            status: 'live',
+            open_interest_usd: Math.round(bfxOiUsd),
+            open_interest_btc: Math.round(bfxOiUsd / spot),
+            oi_change_24h_pct: null,
+            funding_8h_pct: Number.isFinite(bfxFunding) ? Number((bfxFunding * 100).toFixed(4)) : null,
+            annualized_funding_pct: Number.isFinite(bfxFunding)
+              ? Number((bfxFunding * 3 * 365 * 100).toFixed(2))
+              : null,
+            basis_bps: null,
+            long_short_ratio: null,
+          },
+        ]
+      : []),
+    ...(bitmexCg && bitmexCg.openInterestUsd > 0
+      ? [
+          {
+            exchange: 'BitMEX Futures',
+            venue_category: 'cex' as const,
+            status: 'live',
+            open_interest_usd: bitmexCg.openInterestUsd,
+            open_interest_btc: Math.round(bitmexCg.openInterestUsd / spot),
+            oi_change_24h_pct: null,
+            funding_8h_pct: bitmexCg.funding8hPct,
+            annualized_funding_pct:
+              bitmexCg.funding8hPct != null
+                ? Number((bitmexCg.funding8hPct * 3 * 365).toFixed(2))
+                : null,
+            basis_bps: bitmexCg.basisBps,
+            long_short_ratio: null,
+          },
+        ]
+      : []),
+    ...(coinbaseDerivCg && coinbaseDerivCg.openInterestUsd > 0
+      ? [
+          {
+            exchange: 'Coinbase Derivatives',
+            venue_category: 'institutional' as const,
+            status: 'live',
+            open_interest_usd: coinbaseDerivCg.openInterestUsd,
+            open_interest_btc: Math.round(coinbaseDerivCg.openInterestUsd / spot),
+            oi_change_24h_pct: null,
+            funding_8h_pct: coinbaseDerivCg.funding8hPct,
+            annualized_funding_pct:
+              coinbaseDerivCg.funding8hPct != null
+                ? Number((coinbaseDerivCg.funding8hPct * 3 * 365).toFixed(2))
+                : null,
+            basis_bps: coinbaseDerivCg.basisBps,
+            long_short_ratio: null,
+          },
+        ]
+      : []),
+    ...(cryptoComCg && cryptoComCg.openInterestUsd > 0
+      ? [
+          {
+            exchange: 'Crypto.com Exchange',
+            venue_category: 'cex' as const,
+            status: 'live',
+            open_interest_usd: cryptoComCg.openInterestUsd,
+            open_interest_btc: Math.round(cryptoComCg.openInterestUsd / spot),
+            oi_change_24h_pct: null,
+            funding_8h_pct: cryptoComCg.funding8hPct,
+            annualized_funding_pct:
+              cryptoComCg.funding8hPct != null
+                ? Number((cryptoComCg.funding8hPct * 3 * 365).toFixed(2))
+                : null,
+            basis_bps: cryptoComCg.basisBps,
+            long_short_ratio: null,
+          },
+        ]
+      : []),
   ];
 
   // D1 180s per-venue resilience cache: if a previously live non-geo venue hits a transient timeout,
@@ -670,6 +868,22 @@ export async function handleInstitutionalDerivativesEndpoint(
 
   const liveExchanges = exchanges.filter((e) => e.open_interest_usd !== null);
   const aggregatedOiUsd = liveExchanges.reduce((s, e) => s + (e.open_interest_usd || 0), 0);
+  const aggregatedOiBtc = aggregatedOiUsd > 0 ? Math.round(aggregatedOiUsd / spot) : null;
+  const venueOiMap: Record<string, number> = {};
+  for (const ex of liveExchanges) {
+    if (ex.open_interest_usd) venueOiMap[ex.exchange] = ex.open_interest_usd;
+  }
+  const oi24hDeltas = await computeOi24hChanges(env.DB, aggregatedOiUsd, venueOiMap);
+  for (const ex of exchanges) {
+    if (ex.open_interest_usd && ex.open_interest_btc == null) {
+      ex.open_interest_btc = Math.round(ex.open_interest_usd / spot);
+    }
+    ex.oi_change_24h_pct = oi24hDeltas.venueChanges24hPct[ex.exchange] ?? null;
+  }
+
+  const hasBinance = liveExchanges.some((e) => e.exchange === 'Binance Futures');
+  const hasCme = liveExchanges.some((e) => e.exchange === 'CME Bitcoin Futures');
+  const includesBinanceAndCme = hasBinance && hasCme;
   const trackedVenuesNames = liveExchanges.map((e) => e.exchange);
   const fundingValues = exchanges.map((e) => e.funding_8h_pct).filter((v): v is number => v !== null);
   const avgFunding8hPct =
@@ -820,15 +1034,23 @@ export async function handleInstitutionalDerivativesEndpoint(
     JSON.stringify({
       asset: 'BTC/USDT',
       mode,
+      v62_oi_enriched: true,
       ingested_at: nowIso,
       spot_price_usd: spot,
       price_change_24h_pct: live.priceChange24h,
       summary: {
         aggregated_oi_usd: aggregatedOiUsd > 0 ? aggregatedOiUsd : null,
+        aggregated_oi_btc: aggregatedOiBtc,
+        oi_change_24h_pct: oi24hDeltas.totalChange24hPct,
+        includes_binance_and_cme: includesBinanceAndCme,
         tracked_venues_count: liveExchanges.length,
         tracked_venues_names: trackedVenuesNames,
-        oi_coverage_note_vi: `Tổng OI thực tế từ ${liveExchanges.length} sàn công khai (${trackedVenuesNames.join(', ')}); không bao gồm CME & Binance Futures bị chặn địa lý US Edge.`,
-        oi_coverage_note_en: `Live Open Interest across ${liveExchanges.length} tracked public venues (${trackedVenuesNames.join(', ')}); excludes CME & geo-blocked Binance Futures.`,
+        oi_coverage_note_vi: includesBinanceAndCme
+          ? `Tổng OI toàn cầu hợp nhất từ ${liveExchanges.length} sàn (bao gồm Binance Futures, CME Bitcoin Futures, Bybit, OKX, Hyperliquid, Bitget, Deribit...).`
+          : `Tổng OI thực tế từ ${liveExchanges.length} sàn công khai (${trackedVenuesNames.join(', ')}).`,
+        oi_coverage_note_en: includesBinanceAndCme
+          ? `Consolidated global Open Interest across ${liveExchanges.length} live venues (including Binance Futures, CME Bitcoin Futures, Bybit, OKX, Hyperliquid, Bitget & Deribit).`
+          : `Live Open Interest across ${liveExchanges.length} tracked public venues (${trackedVenuesNames.join(', ')}).`,
         avg_funding_8h_pct: avgFunding8hPct,
         annualized_funding_pct: annualizedFundingPct,
         futures_basis_bps: avgBasisBps,

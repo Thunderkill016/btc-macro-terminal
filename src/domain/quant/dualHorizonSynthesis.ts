@@ -18,6 +18,7 @@ export interface DualHorizonSynthesisResult {
     horizonLabel: string;
     title: string;
     badgeText: string;
+    shortBadgeText: string;
     tone: SignalTone;
     purpose: string;
   };
@@ -25,6 +26,7 @@ export interface DualHorizonSynthesisResult {
     horizonLabel: string;
     title: string;
     badgeText: string;
+    shortBadgeText: string;
     probUpPct: number;
     bias: 'BULLISH' | 'NEUTRAL' | 'BEARISH';
     isEstimatedFromHeadwind: boolean;
@@ -168,11 +170,60 @@ export function buildDualHorizonSynthesis(
       : `Maintain disciplined ${mult.toFixed(2)}× periodic accumulation with unlevered spot capital.`;
   }
 
+  const shortCycleBadge = input.hardGateDecision
+    ? input.hardGateDecision.gateState === 'DEEP_DISCOUNT_UNCONFIRMED'
+      ? isVi
+        ? `${score}/100 · Chiết khấu sâu`
+        : `${score}/100 · Deep Discount`
+      : input.hardGateDecision.gateState === 'ACCUMULATION_STABILIZING'
+      ? isVi
+        ? `${score}/100 · Tích lũy ổn định`
+        : `${score}/100 · Stabilizing`
+      : input.hardGateDecision.gateState === 'CONFIRMED_INFLOW_ACCUMULATION'
+      ? isVi
+        ? `${score}/100 · Gom dòng tiền`
+        : `${score}/100 · Flow Confirmed`
+      : input.hardGateDecision.gateState === 'DISTRIBUTION_TAKE_PROFIT'
+      ? isVi
+        ? `${score}/100 · Chốt lời`
+        : `${score}/100 · Take Profit`
+      : isVi
+      ? `${score}/100 · Gom đều`
+      : `${score}/100 · Fair DCA`
+    : isVi
+    ? cycleIsDeepValue
+      ? `${score}/100 · Chiết khấu sâu`
+      : cycleIsFair
+      ? `${score}/100 · Gom đều`
+      : score >= 30
+      ? `${score}/100 · Trung tính`
+      : `${score}/100 · Quá nóng`
+    : cycleIsDeepValue
+    ? `${score}/100 · Deep Value`
+    : cycleIsFair
+    ? `${score}/100 · Fair DCA`
+    : score >= 30
+    ? `${score}/100 · Caution`
+    : `${score}/100 · Overheated`;
+
+  const shortMomentumBadge = isVi
+    ? resolvedBias === 'BEARISH'
+      ? `Thận trọng · BMA ${resolvedProbUp.toFixed(0)}%`
+      : resolvedBias === 'BULLISH'
+      ? `Thuận đà · BMA ${resolvedProbUp.toFixed(0)}%`
+      : `Đi ngang · BMA ${resolvedProbUp.toFixed(0)}%`
+    : resolvedBias === 'BEARISH'
+    ? `Risk-Off · BMA ${resolvedProbUp.toFixed(0)}%`
+    : resolvedBias === 'BULLISH'
+    ? `Bullish · BMA ${resolvedProbUp.toFixed(0)}%`
+    : `Neutral · BMA ${resolvedProbUp.toFixed(0)}%`;
+
   return {
     cycleTier: {
       horizonLabel: isVi ? 'Tầng 1 · Chu Kỳ Dài Hạn (1–3 Năm)' : 'Tier 1 · Cycle Valuation (1–3Y)',
       title: isVi ? 'Định giá tích sản' : 'Valuation Sizing Basis',
       badgeText: cycleBadge,
+      shortBadgeText: shortCycleBadge,
       tone: cycleTone,
       purpose: isVi
         ? `Quyết định hệ số vốn DCA: ${mult.toFixed(2)}×`
@@ -182,6 +233,7 @@ export function buildDualHorizonSynthesis(
       horizonLabel: isVi ? 'Tầng 2 · Xung Lượng Ngắn Hạn (30 Ngày)' : 'Tier 2 · Short-Term Flow (30D)',
       title: isVi ? 'Áp lực xu hướng 30D' : '30D Momentum & Risk',
       badgeText: momentumBadge,
+      shortBadgeText: shortMomentumBadge,
       probUpPct: resolvedProbUp,
       bias: resolvedBias,
       isEstimatedFromHeadwind: !hasRealBma,

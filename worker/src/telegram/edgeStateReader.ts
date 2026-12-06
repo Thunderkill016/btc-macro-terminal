@@ -198,7 +198,7 @@ export async function loadEdgeTelegramState(
     readD1EdgeCache<CachedTerminalState>(env.DB, 'terminal_state_v4').catch(() => null),
     readD1EdgeCache<CachedMacroPayload>(env.DB, 'macro_live_v9').catch(() => null),
     readD1EdgeCache<CachedEtfPayload>(env.DB, 'etf_flows_live_v2').catch(() => null),
-    readD1EdgeCache<CachedDerivPayload>(env.DB, 'derivatives_inst_live_v5').catch(() => null),
+    readD1EdgeCache<CachedDerivPayload>(env.DB, 'derivatives_inst_live_v8').catch(() => null),
     readD1EdgeCache<V3DailyLimitAnchor>(env.DB, 'v3_limit_targets_v1').catch(() => null),
     readD1EdgeCache<CachedFlowsPayload>(env.DB, 'onchain_flows_v3').catch(() => null),
   ]);

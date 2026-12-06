@@ -624,6 +624,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
               put_call_oi_ratio?: number;
               put_call_25d_skew_pct?: number;
               max_pain_usd?: number;
+              total_options_oi_btc?: number;
             };
             liquidation_heatmap?: {
               candle_hours?: number;
@@ -636,10 +637,11 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
           if (
             (drvJson?.summary?.aggregated_oi_usd ?? 0) > 10e9 &&
             (drvJson?.summary?.tracked_venues_count ?? 0) >= 8 &&
+            (drvJson?.options_surface?.total_options_oi_btc ?? 0) > 0 &&
             (drvJson?.liquidation_heatmap?.candle_hours ?? 0) >= 24
           ) {
             const nowUtc = new Date().toISOString();
-            await writeD1EdgeCache(env.DB, 'derivatives_inst_live_v5', drvJson);
+            await writeD1EdgeCache(env.DB, 'derivatives_inst_live_v8', drvJson);
             await upsertD1PitFeatureSnapshot(env.DB, {
               featureDate: nowUtc.slice(0, 10),
               availableAtUtc: nowUtc,

@@ -185,10 +185,10 @@ export async function handleHybridOnchainEndpoint(
     {
       key: 'mvrv_zscore',
       section: 'valuation',
-      label_vi: 'MVRV Z-Score (Chuẩn 1Y σ)',
-      label_en: 'MVRV Z-Score (1Y Rolling σ)',
+      label_vi: 'MVRV Z-Score (365D σ)',
+      label_en: 'MVRV Z-Score (365D Rolling σ)',
       value: latestMvrvZ,
-      unit: '1Y σ',
+      unit: '365D σ',
       change_30d_pct:
         latestMvrvZ !== null && ago30
           ? pctChange(latestMvrvZ, mvrvZSeries[Math.max(0, mvrvZSeries.length - 31)])
