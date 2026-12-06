@@ -165,6 +165,14 @@ export default {
       env.ENVIRONMENT === 'test' || (url.searchParams.get('nocache') === '1' && isAdminReq);
 
     // 1. Live Terminal State (D1 SWR <150ms + live D1 historical metrics & macro shocks)
+    if (url.pathname === '/api/v1/mcp' && (request.method === 'GET' || request.method === 'POST')) {
+      const { handleMcpJsonRpcRequest } = await import('./services/mcpServerService');
+      return handleMcpJsonRpcRequest(request, env, corsHeaders);
+    }
+    if (url.pathname === '/api/v1/public/snapshot' && request.method === 'GET') {
+      const { handlePublicSnapshotEndpoint } = await import('./services/mcpServerService');
+      return handlePublicSnapshotEndpoint(env, corsHeaders);
+    }
     if (url.pathname === '/api/terminal-state' && request.method === 'GET') {
       try {
         const coreRes = await serveJsonWithSWR({

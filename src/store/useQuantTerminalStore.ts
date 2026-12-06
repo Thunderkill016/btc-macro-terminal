@@ -406,6 +406,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     manualDryPowderUsd: 0,
     addTransactionModalOpen: false,
     editingTransaction: null,
+    activeAlertPreset: null,
     liveCoinMetrics: {
       realizedPrice: bootRealizedPrice,
       mvrv: parseFloat((bootPrice / Math.max(1, bootRealizedPrice)).toFixed(3)),

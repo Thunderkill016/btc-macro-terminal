@@ -877,6 +877,16 @@ export interface LpplsBubbleIndicatorResult {
   summaryEn: string;
 }
 
+export interface TelegramAlertPreset {
+  id: string;
+  metricKey: 'mvrv' | 'coinbase_premium' | 'usdt_p2p' | 'mempool_fee' | 'valuation_discount';
+  labelVi: string;
+  labelEn: string;
+  conditionVi: string;
+  conditionEn: string;
+  botCommand: string;
+}
+
 export interface ModernForecastSuiteResult {
   calibration: WalkForwardCalibrationResult;
   monteCarlo: MonteCarloStudentTResult;

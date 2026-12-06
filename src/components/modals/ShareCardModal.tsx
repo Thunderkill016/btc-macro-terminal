@@ -86,6 +86,9 @@ export const ShareCardModal: React.FC = () => {
       const dataUrl = await toPng(cardRef.current, {
         cacheBust: true,
         pixelRatio: 2,
+        style: {
+          fontFamily: '"Inter", "Be Vietnam Pro", system-ui, -apple-system, sans-serif',
+        },
       });
       const link = document.createElement('a');
       link.download = `BTC_Macro_Alpha_Card_${Date.now()}.png`;
@@ -313,8 +316,10 @@ export const ShareCardModal: React.FC = () => {
           </div>
 
           {/* Footer Watermark */}
-          <div className="mt-3 pt-3 border-t border-gray-100 flex items-center justify-between text-[10px] text-gray-400 relative z-10 font-sans">
-            <span>{locale === 'vi' ? 'Thiết kế cho Nhà Tích Sản Bitcoin Thế Hệ' : 'Built for Sovereign Bitcoin Wealth Accumulators'}</span>
+          <div className="mt-3 pt-3 border-t border-gray-100 flex items-center justify-between text-[10px] text-gray-500 relative z-10 font-sans">
+            <span>
+              btc.thunderkill016.workers.dev · Hard Gate {v3Allocation.valuationMultiplier.toFixed(2)}×
+            </span>
             <span>@AtorynBot • /verify</span>
           </div>
         </div>

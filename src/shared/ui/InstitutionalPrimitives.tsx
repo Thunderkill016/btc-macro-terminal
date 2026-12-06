@@ -1,6 +1,8 @@
 import React from 'react';
-import { ArrowRight, ChevronDown, Info } from 'lucide-react';
+import { ArrowRight, Bell, ChevronDown, Info } from 'lucide-react';
 import { inferGlossaryIdFromLabel, openMetricGlossary } from '../../lib/glossaryEvents';
+import type { TelegramAlertPreset } from '../../types';
+import { useQuantTerminalStore } from '../../store/useQuantTerminalStore';
 
 export type SignalTone = 'positive' | 'negative' | 'warning' | 'info' | 'neutral';
 
@@ -133,6 +135,7 @@ export const MetricKpiCard: React.FC<{
   glossaryId?: string;
   gaugePct?: number;
   chartCta?: { label: string; onClick: () => void };
+  alertPreset?: TelegramAlertPreset;
 }> = ({
   label,
   value,
@@ -146,6 +149,7 @@ export const MetricKpiCard: React.FC<{
   glossaryId,
   gaugePct,
   chartCta,
+  alertPreset,
 }) => {
   const resolvedGlossaryId = glossaryId ?? inferGlossaryIdFromLabel(label);
   return (
@@ -164,6 +168,18 @@ export const MetricKpiCard: React.FC<{
               className="inline-flex items-center justify-center w-4 h-4 rounded-full text-[var(--text-muted)] hover:text-[#2563EB] hover:bg-[#2563EB]/10 transition-colors cursor-pointer shrink-0"
             >
               <Info className="w-3 h-3" aria-hidden="true" />
+            </button>
+          )}
+          {alertPreset && (
+            <button
+              type="button"
+              onClick={() => useQuantTerminalStore.getState().openTelegramAlertWithPreset(alertPreset)}
+              aria-label={`Đặt cảnh báo Telegram @AtorynBot cho ${label}`}
+              title={`Đặt cảnh báo 1 chạm: ${alertPreset.conditionVi}`}
+              data-testid={`kpi-bell-${alertPreset.id}`}
+              className="inline-flex items-center justify-center w-4 h-4 rounded-full text-[var(--text-muted)] hover:text-[#D97706] hover:bg-amber-500/12 transition-colors cursor-pointer shrink-0"
+            >
+              <Bell className="w-3 h-3" aria-hidden="true" />
             </button>
           )}
         </span>

@@ -433,6 +433,19 @@ export const OnchainCyclesPage: React.FC = () => {
               tone={g.tone}
               badgeText={g.badge}
               plainExplanation={g.plain}
+              alertPreset={
+                g.id === 'mvrv'
+                  ? {
+                      id: 'onchain_mvrv_below_1',
+                      metricKey: 'mvrv',
+                      labelVi: 'Cảnh báo MVRV < 1.0',
+                      labelEn: 'MVRV < 1.0 Alert',
+                      conditionVi: 'MVRV < 1.0 (Vùng giá vốn On-Chain)',
+                      conditionEn: 'MVRV < 1.0 (On-Chain Cost Basis)',
+                      botCommand: '/caidat',
+                    }
+                  : undefined
+              }
               defaultOpenTechnical={isPro}
               technicalDetails={<div>{g.tech}</div>}
             />

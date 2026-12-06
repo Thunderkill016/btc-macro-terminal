@@ -201,6 +201,33 @@ async function readEdgeSsrSnapshot(env: FrontendWorkerEnv): Promise<EdgeSsrBoots
   );
 }
 
+const ROUTE_OG_MAP: Record<string, { title: string; desc: string }> = {
+  '/': {
+    title: 'BTC Quant Analytics — Định Lượng & Tích Sản Bitcoin',
+    desc: 'Phân tích chu kỳ, dòng tiền ETF, Hard Gate v6.1 & Sổ SHA-256 trên Bitcoin Block.',
+  },
+  '/onchain': {
+    title: 'Chu Kỳ 4 Năm, MVRV & US Spot ETF Cost Basis | BTC Quant',
+    desc: 'Đồng hồ chu kỳ Halving, Cointime UTXO và giá vốn trung bình 11 quỹ Spot ETF Mỹ.',
+  },
+  '/market': {
+    title: 'Biểu Đồ Giá BTC & Thanh Khoản 60/40 | BTC Quant',
+    desc: 'Thang log đối chiếu 200W MA, Realized Price và bộ dao động MVRV trực quan.',
+  },
+  '/derivatives': {
+    title: 'Phái Sinh Đa Sàn, Hyperliquid/dYdX & Bản Đồ Thanh Lý | BTC Quant',
+    desc: 'Bảng Open Interest chuẩn CoinGlass, cường độ thanh lý 0–100 và mô phỏng sốc.',
+  },
+  '/portfolio': {
+    title: 'Danh Mục, Vàng SJC & Ví Lạnh Read-Only | BTC Quant',
+    desc: 'Theo dõi giá vốn BTC so với Vàng SJC, tiết kiệm VND và ví lạnh Watch-Only.',
+  },
+  '/verify': {
+    title: 'Xác Minh Công Khai SHA-256 & Bitcoin Block | BTC Quant',
+    desc: 'Tự kiểm chứng chuỗi SHA-256, Merkle Root & Hard Gate v6.1 ngay trên trình duyệt.',
+  },
+};
+
 export default {
   async fetch(request: Request, env: FrontendWorkerEnv): Promise<Response> {
     const assetResponse = await env.ASSETS.fetch(request);
@@ -209,6 +236,7 @@ export default {
       return assetResponse;
     }
 
+    const reqUrl = new URL(request.url);
     const ssrSnapshot = await readEdgeSsrSnapshot(env);
     if (!ssrSnapshot) {
       const headers = new Headers(assetResponse.headers);
@@ -220,11 +248,44 @@ export default {
       });
     }
 
+    const routeMeta = ROUTE_OG_MAP[reqUrl.pathname] ?? ROUTE_OG_MAP['/'];
+    const liveSpotText = `$${Math.round(ssrSnapshot.price).toLocaleString('en-US')}`;
+    const mvrvText = ssrSnapshot.mvrv != null ? ` · MVRV ${ssrSnapshot.mvrv.toFixed(2)}×` : '';
+    const scoreText = ssrSnapshot.score != null ? ` · Điểm ${ssrSnapshot.score}/100` : '';
+    const dynamicOgTitle = `BTC ${liveSpotText}${scoreText} | ${routeMeta.title}`;
+    const dynamicOgDesc = `${routeMeta.desc} Spot ${liveSpotText}${mvrvText} (${ssrSnapshot.spotSources?.join(', ') || 'Composite'}).`;
+    const canonicalUrl = `${reqUrl.origin}${reqUrl.pathname}`;
+
     const scriptTag = `<script type="application/json" id="btc-ssr-snapshot">${safeJsonForHtmlScript(ssrSnapshot)}</script>`;
     const transformed = new HTMLRewriter()
       .on('head', {
         element(el) {
           el.prepend(scriptTag, { html: true });
+        },
+      })
+      .on('meta[property="og:title"]', {
+        element(el) {
+          el.setAttribute('content', dynamicOgTitle);
+        },
+      })
+      .on('meta[property="og:description"]', {
+        element(el) {
+          el.setAttribute('content', dynamicOgDesc);
+        },
+      })
+      .on('meta[property="og:url"]', {
+        element(el) {
+          el.setAttribute('content', canonicalUrl);
+        },
+      })
+      .on('meta[name="twitter:title"]', {
+        element(el) {
+          el.setAttribute('content', dynamicOgTitle);
+        },
+      })
+      .on('meta[name="twitter:description"]', {
+        element(el) {
+          el.setAttribute('content', dynamicOgDesc);
         },
       })
       .transform(assetResponse);

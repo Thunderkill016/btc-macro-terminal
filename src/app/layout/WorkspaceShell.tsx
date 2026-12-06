@@ -833,15 +833,20 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
           <BearTrapBanner />
           {children}
 
-          <footer className="pt-6 border-t border-[var(--border-card)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-            <div>
-              <strong className="text-[var(--text-secondary)]">BTC Quant Analytics</strong> ·{' '}
-              {isVi
-                ? 'Công cụ nghiên cứu & định lượng dữ liệu thị trường Bitcoin. Không phải lời khuyên đầu tư tài chính.'
-                : 'Quantitative Bitcoin research and analytics platform. For educational and research use only — not financial advice.'}
-            </div>
-            <div className="font-mono text-[10.5px]">
-              SSOT Quant Engine · Cloudflare Edge + D1 · @AtorynBot
+          <footer
+            data-testid="global-legal-disclaimer"
+            className="pt-6 border-t border-[var(--border-card)] flex flex-col gap-2 text-[11px] text-[var(--text-muted)]"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <strong className="text-[var(--text-secondary)]">BTC Quant Analytics v6.1</strong> ·{' '}
+                {isVi
+                  ? 'Tuyên bố miễn trừ pháp lý: BTC QUANT là nền tảng phần mềm cung cấp dữ liệu công khai và công cụ phân tích định lượng độc lập (chỉ đọc). Nền tảng không cung cấp dịch vụ tư vấn đầu tư cá nhân hóa, không môi giới, không nhận ký quỹ và không thực thi giao dịch hộ người dùng.'
+                  : 'Legal Disclaimer: BTC QUANT is an independent read-only public data and quantitative analytics software platform. It does not provide personalized investment advice, brokerage, custody, or trade execution.'}
+              </div>
+              <div className="font-mono text-[10.5px] shrink-0">
+                SSOT Quant Engine · Cloudflare Edge + D1 · @AtorynBot
+              </div>
             </div>
           </footer>
         </main>

@@ -2,14 +2,19 @@ import React, { useState } from 'react';
 import {
   Bell,
   BookOpen,
+  Check,
+  Copy,
   FileCheck2,
   Key,
   Moon,
   Monitor,
   Share2,
   SlidersHorizontal,
+  Sparkles,
   Sun,
+  Terminal,
 } from 'lucide-react';
+import { useLiveV3Allocation } from '../../lib/useLiveV3Allocation';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { ExecutionFrequency, ThemePreference } from '../../types';
 import { ResearchReportsAndHealthPanel } from '../../components/research/institutional/ResearchReportsAndHealthPanel';
@@ -42,6 +47,39 @@ export const SettingsSystemPage: React.FC = () => {
 
   const isVi = locale === 'vi';
   const [budgetInput, setBudgetInput] = useState(String(userBaseBudget));
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [copiedMcp, setCopiedMcp] = useState(false);
+  const { livePrice, unified, v61HardGate } = useLiveV3Allocation();
+
+  const mcpEndpointUrl = 'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/mcp';
+  const publicSnapshotUrl = 'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/public/snapshot';
+  const mcpConfigJson = JSON.stringify(
+    {
+      mcpServers: {
+        'btc-quant-analytics': {
+          type: 'http',
+          url: mcpEndpointUrl,
+        },
+      },
+    },
+    null,
+    2
+  );
+  const aiAnalysisPrompt = isVi
+    ? `Hãy đọc dữ liệu chỉ đọc từ BTC Quant MCP (${mcpEndpointUrl}) hoặc Snapshot JSON (${publicSnapshotUrl}). Dữ liệu hiện tại: Spot $${Math.round(livePrice).toLocaleString('en-US')}, MVRV ${unified.mvrv.toFixed(2)}×, Trạng thái Hard Gate v6.1: "${v61HardGate.labelVi}" (Hệ số ${v61HardGate.appliedMultiplier.toFixed(2)}×, Kelly lý thuyết ${v61HardGate.rawOptimalKelly.toFixed(2)}×). Hãy phân tích rủi ro bắt dao rơi và đề xuất kế hoạch DCA bảo toàn vốn cho 30 ngày tới.`
+    : `Connect to BTC Quant read-only MCP (${mcpEndpointUrl}) or Public Snapshot (${publicSnapshotUrl}). Current reading: Spot $${Math.round(livePrice).toLocaleString('en-US')}, MVRV ${unified.mvrv.toFixed(2)}x, Hard Gate v6.1: "${v61HardGate.labelEn}" (Applied ${v61HardGate.appliedMultiplier.toFixed(2)}x vs Optimal Kelly ${v61HardGate.rawOptimalKelly.toFixed(2)}x). Evaluate 30-day downside risk and capital-preserving DCA pacing.`;
+
+  const handleCopyPrompt = () => {
+    navigator.clipboard.writeText(aiAnalysisPrompt);
+    setCopiedPrompt(true);
+    setTimeout(() => setCopiedPrompt(false), 2000);
+  };
+
+  const handleCopyMcp = () => {
+    navigator.clipboard.writeText(mcpConfigJson);
+    setCopiedMcp(true);
+    setTimeout(() => setCopiedMcp(false), 2000);
+  };
 
   const handleSaveBudget = (e: React.FormEvent) => {
     e.preventDefault();
@@ -334,6 +372,70 @@ export const SettingsSystemPage: React.FC = () => {
           </div>
         </SectionCard>
       </div>
+
+      {/* Row 1.5: Read-Only JSON API & MCP Server (Pro Integration) */}
+      <SectionCard
+        title={
+          <span data-testid="mcp-api-panel" className="inline-flex items-center gap-2">
+            <Terminal className="w-4 h-4 text-[#2563EB]" aria-hidden="true" />
+            <span>
+              {isVi
+                ? 'JSON API & MCP Server Đọc D1 Trực Tiếp (Chỉ Đọc · Pro)'
+                : 'Read-Only JSON API & MCP Server (D1 Direct · Pro)'}
+            </span>
+          </span>
+        }
+        subtitle={
+          isVi
+            ? 'Kết nối trực tiếp Claude Desktop, Antigravity hoặc Cursor vào bộ nhớ đệm D1 của BTC Quant (100% chỉ đọc, không chứa khóa bí mật).'
+            : 'Connect Claude, Antigravity, or Cursor directly to BTC Quant D1 read-only endpoints.'
+        }
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="copy-ai-prompt-btn"
+              onClick={handleCopyPrompt}
+              className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {copiedPrompt ? <Check className="w-3.5 h-3.5" /> : <Sparkles className="w-3.5 h-3.5" />}
+              <span>{copiedPrompt ? (isVi ? 'Đã chép Prompt!' : 'Copied Prompt!') : (isVi ? 'Copy Prompt cho AI' : 'Copy AI Prompt')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyMcp}
+              className="px-3 py-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {copiedMcp ? <Check className="w-3.5 h-3.5 text-[#16865C]" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedMcp ? (isVi ? 'Đã chép JSON!' : 'Copied JSON!') : 'Copy MCP JSON'}</span>
+            </button>
+          </div>
+        }
+      >
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+          <div className="space-y-2">
+            <div className="font-bold text-[var(--text-primary)]">
+              {isVi ? 'Điểm cuối công khai (Chỉ đọc GET/POST):' : 'Public Read-Only Endpoints:'}
+            </div>
+            <div className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] font-mono text-[11px] break-all space-y-1">
+              <div>
+                <span className="text-[#16865C] font-bold">MCP JSON-RPC:</span> {mcpEndpointUrl}
+              </div>
+              <div>
+                <span className="text-[#2563EB] font-bold">Public Snapshot:</span> {publicSnapshotUrl}
+              </div>
+            </div>
+          </div>
+          <div className="space-y-2">
+            <div className="font-bold text-[var(--text-primary)]">
+              {isVi ? 'Cấu hình MCP Client (`mcpServers`):' : 'MCP Client Configuration:'}
+            </div>
+            <pre className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] font-mono text-[10.5px] overflow-x-auto text-[var(--text-secondary)]">
+              {mcpConfigJson}
+            </pre>
+          </div>
+        </div>
+      </SectionCard>
 
       {/* Row 2: Live Provider Data Health & Persistent Research Reports Archive */}
       <ResearchReportsAndHealthPanel />

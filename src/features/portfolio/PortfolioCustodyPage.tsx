@@ -1,15 +1,24 @@
 import React, { useId, useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  Download,
   ExternalLink,
   HardDrive,
   Key,
   Lock,
   PlusCircle,
   RefreshCw,
+  Share2,
   Shield,
   Trash2,
+  Upload,
 } from 'lucide-react';
+import {
+  buildPortfolioUtf8Csv,
+  compareUserPortfolioVsVnBenchmarks,
+  computeVietnamAssetsInBtc,
+  parsePortfolioCsvImport,
+} from '../../domain/quant/vietnamWealthMetrics';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { selectUnifiedMetrics } from '../../lib/metricsSelector';
 import {
@@ -63,8 +72,31 @@ export const PortfolioCustodyPage: React.FC = () => {
   const setAddTransactionModalOpen = useTerminalStore((s) => s.setAddTransactionModalOpen);
   const setBinanceModalOpen = useTerminalStore((s) => s.setBinanceModalOpen);
   const setSelfCustodyModalOpen = useTerminalStore((s) => s.setSelfCustodyModalOpen);
+  const setShareCardModalOpen = useTerminalStore((s) => s.setShareCardModalOpen);
+  const addTransaction = useTerminalStore((s) => s.addTransaction);
   const deleteTransaction = useTerminalStore((s) => s.deleteTransaction);
   const fetchBinancePortfolio = useTerminalStore((s) => s.fetchBinancePortfolio);
+
+  const XPUB_STORAGE_KEY = 'btc_terminal_xpub_vaults_v1';
+  interface LocalXpubVaultEntry {
+    id: string;
+    label: string;
+    kind: string;
+    maskedKey: string;
+    addedAt: number;
+  }
+  const [xpubVaults, setXpubVaults] = useState<LocalXpubVaultEntry[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem(XPUB_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [customVnAssetTrieuVnd, setCustomVnAssetTrieuVnd] = useState<number>(500);
+  const [csvImportMsg, setCsvImportMsg] = useState<string | null>(null);
 
   const isVi = locale === 'vi';
   const walletFormId = useId();
@@ -81,14 +113,17 @@ export const PortfolioCustodyPage: React.FC = () => {
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
   const BTC_MAINNET_PATTERN =
-    '^(bc1q[ac-hj-np-z02-9]{38,58}|bc1p[ac-hj-np-z02-9]{58}|1[1-9A-HJ-NP-Za-km-z]{25,34}|3[1-9A-HJ-NP-Za-km-z]{25,34})$';
-  const btcAddressRegex = useMemo(() => new RegExp(BTC_MAINNET_PATTERN), []);
+    '^(bc1q[ac-hj-np-z02-9]{38,58}|bc1p[ac-hj-np-z02-9]{58}|1[1-9A-HJ-NP-Za-km-z]{25,34}|3[1-9A-HJ-NP-Za-km-z]{25,34}|(xpub|ypub|zpub|tpub)[1-9A-HJ-NP-Za-km-z]{90,120})$';
+  const btcAddressRegex = useMemo(
+    () => /^(bc1q[ac-hj-np-z02-9]{38,58}|bc1p[ac-hj-np-z02-9]{58}|1[1-9A-HJ-NP-Za-km-z]{25,34}|3[1-9A-HJ-NP-Za-km-z]{25,34})$/,
+    []
+  );
   const xpubRegex = useMemo(() => /^(xpub|ypub|zpub|tpub)[1-9A-HJ-NP-Za-km-z]{90,120}$/, []);
 
   const trimmedAddr = walletAddressInput.trim();
   const isXpubAttempt = xpubRegex.test(trimmedAddr);
   const isValidBtcAddr = btcAddressRegex.test(trimmedAddr.startsWith('BC1') ? trimmedAddr.toLowerCase() : trimmedAddr);
-  const showAddressClientError = addressTouched && !isValidBtcAddr;
+  const showAddressClientError = addressTouched && !isValidBtcAddr && !isXpubAttempt;
 
   const watchOnlyTotalBtc = useMemo(
     () =>
@@ -106,11 +141,27 @@ export const PortfolioCustodyPage: React.FC = () => {
     setWalletServerError(null);
 
     if (isXpubAttempt) {
-      const msg = isVi
-        ? 'Vì bảo mật quyền riêng tư on-chain, hệ thống không gửi khóa công khai mở rộng (xpub/ypub/zpub) qua API bên thứ ba. Hãy dán từng địa chỉ ví lạnh (bc1q.../bc1p...).'
-        : 'For on-chain privacy, extended public keys (xpub/ypub/zpub) are never relayed to external lookup servers. Track individual cold vault addresses (bc1q.../bc1p...) instead.';
-      setWalletServerError(msg);
-      setLiveAnnouncement(msg);
+      const kind = trimmedAddr.slice(0, 4).toUpperCase();
+      const entry: LocalXpubVaultEntry = {
+        id: `xpub-${Date.now()}`,
+        label: walletLabelInput.trim() || `${kind} Cold Descriptor`,
+        kind,
+        maskedKey: `${trimmedAddr.slice(0, 10)}…${trimmedAddr.slice(-8)}`,
+        addedAt: Date.now(),
+      };
+      const next = [entry, ...xpubVaults];
+      setXpubVaults(next);
+      try {
+        window.localStorage.setItem(XPUB_STORAGE_KEY, JSON.stringify(next));
+      } catch {}
+      setWalletLabelInput('');
+      setWalletAddressInput('');
+      setAddressTouched(false);
+      setLiveAnnouncement(
+        isVi
+          ? `Đã lưu khóa mở rộng ${kind} chỉ đọc cục bộ trên trình duyệt (tuyệt đối không gửi ra máy chủ).`
+          : `Saved read-only ${kind} descriptor locally in browser (never transmitted externally).`
+      );
       return;
     }
 
@@ -246,17 +297,69 @@ export const PortfolioCustodyPage: React.FC = () => {
     ]
   );
 
+  const vnBenchmarkComparison = useMemo(
+    () =>
+      compareUserPortfolioVsVnBenchmarks({
+        transactions,
+        liveSpotUsd: livePrice,
+        p2pUsdtVnd: p2pRate,
+      }),
+    [transactions, livePrice, p2pRate]
+  );
+
+  const vnAssetsInBtc = useMemo(
+    () =>
+      computeVietnamAssetsInBtc({
+        liveSpotUsd: livePrice,
+        p2pUsdtVnd: p2pRate,
+        customAssetVnd: customVnAssetTrieuVnd * 1_000_000,
+      }),
+    [livePrice, p2pRate, customVnAssetTrieuVnd]
+  );
+
+  const handleImportCsv = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const rows = parsePortfolioCsvImport(text);
+      for (const r of rows) {
+        addTransaction(r);
+      }
+      setCsvImportMsg(
+        isVi
+          ? `Đã nhập ${rows.length} giao dịch từ CSV vào sổ cục bộ.`
+          : `Imported ${rows.length} rows from CSV.`
+      );
+    } catch {
+      setCsvImportMsg(isVi ? 'Không đọc được tệp CSV.' : 'Failed to read CSV file.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleExportUtf8Csv = () => {
+    const csv = buildPortfolioUtf8Csv(transactions, livePrice, p2pRate);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `btc-quant-portfolio-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="space-y-6" data-testid="portfolio-custody-page">
       <PlainGuideBanner
         title={isVi ? 'Quản Lý Giá Vốn, Kế Hoạch Chốt Lời & Rút Ví Lạnh' : 'Cost-Basis Ledger, 5-Tier Exit Plan & Cold Storage'}
         description={
           isVi
-            ? 'Ghi lại các lần mua hoặc kết nối Binance Read-Only (chỉ đọc, không quyền rút) để biết chính xác giá vốn trung bình và các mốc giá nên chốt lời từng phần khi chu kỳ tăng nóng.'
-            : 'Track weighted-average cost basis, sync Binance read-only balances, and follow a disciplined 5-tier scale-out plan.'
+            ? 'Ghi lại các lần mua, nhập CSV/XPUB chỉ đọc cục bộ hoặc kết nối Binance Read-Only để so sánh danh mục với Vàng SJC, Tiết kiệm VND và xuất thẻ Alpha PNG.'
+            : 'Track weighted-average cost basis, import CSV or local read-only xpub, compare vs SJC Gold & VND savings, and export Alpha PNG cards.'
         }
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setAddTransactionModalOpen(true)}
@@ -264,6 +367,28 @@ export const PortfolioCustodyPage: React.FC = () => {
             >
               <PlusCircle className="w-3.5 h-3.5" />
               <span>{isVi ? 'Thêm giao dịch' : 'Add Transaction'}</span>
+            </button>
+            <label className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-card)] hover:border-[#2563EB]/40 text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer">
+              <Upload className="w-3.5 h-3.5 text-[#16865C]" />
+              <span>{isVi ? 'Nhập CSV' : 'Import CSV'}</span>
+              <input type="file" accept=".csv,text/csv" onChange={handleImportCsv} className="sr-only" />
+            </label>
+            <button
+              type="button"
+              onClick={handleExportUtf8Csv}
+              className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-card)] hover:border-[#2563EB]/40 text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-[#2563EB]" />
+              <span>{isVi ? 'Tải CSV' : 'Export CSV'}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="portfolio-share-alpha-btn"
+              onClick={() => setShareCardModalOpen(true)}
+              className="px-2.5 py-1.5 rounded-lg bg-[#7C3AED]/10 border border-[#7C3AED]/30 hover:bg-[#7C3AED]/15 text-xs font-bold text-[#7C3AED] dark:text-[#C4B5FD] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>{isVi ? 'Thẻ Alpha PNG' : 'Alpha PNG'}</span>
             </button>
             <button
               type="button"
@@ -276,6 +401,12 @@ export const PortfolioCustodyPage: React.FC = () => {
           </div>
         }
       />
+
+      {csvImportMsg && (
+        <div className="rounded-lg border border-[#16865C]/30 bg-[#16865C]/10 px-4 py-2 text-xs font-semibold text-[#16865C] dark:text-emerald-300">
+          {csvImportMsg}
+        </div>
+      )}
 
       {/* Row 1: 4 Portfolio KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -372,6 +503,128 @@ export const PortfolioCustodyPage: React.FC = () => {
               : 'Liquid stablecoin reserve ready for high-confluence limit orders during market flushes.'
           }
         />
+      </div>
+
+      {/* Row 1.5: Personal Portfolio vs SJC Gold & VND Bank Savings + Vietnam Assets in BTC */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <SectionCard
+          className="lg:col-span-6"
+          title={
+            <span data-testid="portfolio-vn-benchmark-card">
+              {isVi
+                ? 'Hiệu Suất Danh Mục Cá Nhân vs Vàng SJC & Gửi Tiết Kiệm VND'
+                : 'Personal Portfolio vs SJC Gold & VND Bank Deposit'}
+            </span>
+          }
+          subtitle={
+            vnBenchmarkComparison.isSamplePreview
+              ? isVi
+                ? 'Đang minh họa theo 2 lệnh mẫu (thêm lệnh mua của bạn để đo hiệu suất thật).'
+                : 'Sample preview shown until you log your own spot buy entries.'
+              : isVi
+              ? 'So sánh cùng dòng tiền giải ngân nếu đặt vào Vàng SJC hoặc gửi ngân hàng VND.'
+              : 'Compares your exact cashflow timestamps if allocated into SJC Gold or VND bank deposits.'
+          }
+          action={
+            <TrafficLightBadge tone={vnBenchmarkComparison.btcRoiPct >= 0 ? 'positive' : 'warning'}>
+              BTC ROI: {vnBenchmarkComparison.btcRoiPct >= 0 ? '+' : ''}
+              {vnBenchmarkComparison.btcRoiPct.toFixed(1)}%
+            </TrafficLightBadge>
+          }
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="rounded-xl border border-[#2563EB]/30 bg-[#2563EB]/[0.05] p-3 space-y-1">
+              <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                {isVi ? 'Danh Mục Bitcoin Của Bạn' : 'Your BTC Portfolio'}
+              </div>
+              <div className="text-lg font-extrabold font-mono text-[var(--text-primary)] tabular-nums">
+                {Math.round(vnBenchmarkComparison.currentBtcValueVnd / 1e6).toLocaleString('vi-VN')} tr ₫
+              </div>
+              <div className="font-mono text-[11px] text-[#2563EB] font-bold">
+                {vnBenchmarkComparison.btcRoiPct >= 0 ? '+' : ''}
+                {vnBenchmarkComparison.btcRoiPct.toFixed(1)}%
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.05] p-3 space-y-1">
+              <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                {isVi ? 'Nếu Mua Vàng SJC Cùng Ngày' : 'If SJC Gold Same Dates'}
+              </div>
+              <div className="text-lg font-extrabold font-mono text-[var(--text-primary)] tabular-nums">
+                {Math.round(vnBenchmarkComparison.simulatedGoldValueVnd / 1e6).toLocaleString('vi-VN')} tr ₫
+              </div>
+              <div className="font-mono text-[11px] text-[#D97706] font-bold">
+                +{vnBenchmarkComparison.goldRoiPct.toFixed(1)}% ({isVi ? 'Chênh' : 'Diff'}:{' '}
+                {vnBenchmarkComparison.alphaVsGoldPct >= 0 ? '+' : ''}
+                {vnBenchmarkComparison.alphaVsGoldPct.toFixed(1)}%)
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3 space-y-1">
+              <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                {isVi ? 'Nếu Gửi Tiết Kiệm (6%/năm)' : 'If VND Bank Deposit (6%/y)'}
+              </div>
+              <div className="text-lg font-extrabold font-mono text-[var(--text-primary)] tabular-nums">
+                {Math.round(vnBenchmarkComparison.simulatedBankValueVnd / 1e6).toLocaleString('vi-VN')} tr ₫
+              </div>
+              <div className="font-mono text-[11px] text-[#16865C] font-bold">
+                +{vnBenchmarkComparison.bankRoiPct.toFixed(1)}% ({isVi ? 'Chênh' : 'Diff'}:{' '}
+                {vnBenchmarkComparison.alphaVsBankPct >= 0 ? '+' : ''}
+                {vnBenchmarkComparison.alphaVsBankPct.toFixed(1)}%)
+              </div>
+            </div>
+          </div>
+        </SectionCard>
+
+        <SectionCard
+          className="lg:col-span-6"
+          title={
+            <span data-testid="vietnam-assets-btc-card">
+              {isVi ? 'Định Giá Tài Sản Việt Bằng Bitcoin (BTC & Sats)' : 'Vietnam Real Assets Priced in Bitcoin'}
+            </span>
+          }
+          subtitle={
+            isVi
+              ? 'Quy đổi tức thời giá Vàng SJC, rổ VN-Index và bất động sản theo đơn vị BTC/Satoshis.'
+              : 'Live purchasing power conversion of SJC gold, VN equities & city condos in BTC.'
+          }
+          action={
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-mono">
+              <span className="text-[var(--text-muted)]">{isVi ? 'Thử (tr ₫):' : 'Custom (M):'}</span>
+              <input
+                type="number"
+                min={1}
+                max={1000000}
+                value={customVnAssetTrieuVnd}
+                onChange={(e) => setCustomVnAssetTrieuVnd(Math.max(1, Number(e.target.value) || 100))}
+                className="w-20 px-2 py-0.5 rounded border border-[var(--border-card)] bg-[var(--bg-elevated)] text-right font-bold text-[var(--text-primary)]"
+              />
+            </label>
+          }
+        >
+          <div className="divide-y divide-[var(--border-card)] text-xs">
+            {vnAssetsInBtc.map((row) => (
+              <div key={row.id} className="py-2 flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-[var(--text-primary)]">
+                    {isVi ? row.labelVi : row.labelEn}
+                  </div>
+                  <div className="text-[10.5px] text-[var(--text-muted)]">
+                    {isVi ? row.provenanceNoteVi : row.provenanceNoteEn}
+                  </div>
+                </div>
+                <div className="text-right font-mono tabular-nums">
+                  <div className="font-extrabold text-[#2563EB] dark:text-blue-400">
+                    {row.priceBtc.toFixed(4)} BTC
+                  </div>
+                  <div className="text-[10.5px] text-[var(--text-muted)]">
+                    {(row.priceSats / 1e6).toFixed(2)}M sats
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </SectionCard>
       </div>
 
       {/* Row 2: 8-Col Left (Scale-Out Plan + Transaction Ledger) + 4-Col Sticky Right (Cold Wallet Guide) */}
@@ -652,8 +905,8 @@ export const PortfolioCustodyPage: React.FC = () => {
                     </label>
                     <span id={`${walletFormId}-addr-hint`} className="block text-[10.5px] text-[var(--text-muted)]">
                       {isVi
-                        ? 'Định dạng: bc1q... (SegWit), bc1p... (Taproot), 1... hoặc 3... (không gửi xpub)'
-                        : 'Format: bc1q... (SegWit), bc1p... (Taproot), 1..., or 3... (never paste xpub)'}
+                        ? 'Hỗ trợ bc1q..., bc1p..., 1..., 3... (tra Mempool.space) hoặc xpub/ypub/zpub (chỉ đọc cục bộ 100%)'
+                        : 'Supports bc1q..., bc1p..., 1..., 3... (Mempool lookup) or local-only xpub/ypub/zpub'}
                     </span>
                     <div className="flex flex-col sm:flex-row gap-2">
                       <input
@@ -677,7 +930,7 @@ export const PortfolioCustodyPage: React.FC = () => {
                             ? `${walletFormId}-addr-hint ${walletFormId}-addr-error`
                             : `${walletFormId}-addr-hint`
                         }
-                        placeholder="bc1q..."
+                        placeholder="bc1q... hoặc xpub..."
                         spellCheck={false}
                         autoComplete="off"
                         className={`validated-field flex-1 px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] text-xs font-mono text-[var(--text-primary)] outline-none focus:border-[#2563EB] ${
@@ -722,6 +975,44 @@ export const PortfolioCustodyPage: React.FC = () => {
                   </div>
                 </div>
               </form>
+
+              {xpubVaults.length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-[var(--border-card)]" data-testid="xpub-local-vault-list">
+                  <div className="text-[11px] font-bold text-[#16865C] dark:text-emerald-400">
+                    {isVi
+                      ? `Khóa Mở Rộng Read-Only Cục Bộ (${xpubVaults.length} · Không gửi ra ngoài):`
+                      : `Local Read-Only Extended Public Keys (${xpubVaults.length} · Zero External Transmission):`}
+                  </div>
+                  <div className="divide-y divide-[var(--border-card)] rounded-xl border border-[var(--border-card)] overflow-hidden">
+                    {xpubVaults.map((xv) => (
+                      <div key={xv.id} className="p-2.5 bg-[var(--bg-surface)] flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                            <span>{xv.label}</span>
+                            <span className="px-1.5 py-0.5 text-[9.5px] font-mono rounded bg-[#16865C]/12 text-[#16865C]">
+                              {xv.kind} · Local Read-Only
+                            </span>
+                          </div>
+                          <div className="font-mono text-[10.5px] text-[var(--text-muted)]">{xv.maskedKey}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = xpubVaults.filter((item) => item.id !== xv.id);
+                            setXpubVaults(next);
+                            try {
+                              window.localStorage.setItem(XPUB_STORAGE_KEY, JSON.stringify(next));
+                            } catch {}
+                          }}
+                          className="p-1.5 rounded-lg border border-[var(--border-card)] text-[var(--text-muted)] hover:text-[#DC5757] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {watchOnlyWallets.length > 0 && (
                 <div className="space-y-3 pt-2 border-t border-[var(--border-card)]">

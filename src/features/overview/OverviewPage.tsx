@@ -849,6 +849,15 @@ export const OverviewPage: React.FC = () => {
             label: isVi ? 'Xem biểu đồ' : 'View chart',
             onClick: () => navigateToTab('candles'),
           }}
+          alertPreset={{
+            id: 'valuation_discount',
+            metricKey: 'valuation_discount',
+            labelVi: 'Chiết Khấu Giá Trị Sâu',
+            labelEn: 'Deep Valuation Discount',
+            conditionVi: 'Chiết khấu vs Power Law < -20% & MVRV <= 1.0',
+            conditionEn: 'Discount vs Power Law < -20% & MVRV <= 1.0',
+            botCommand: '/radar',
+          }}
           defaultOpenTechnical={isPro}
           technicalLabel={isVi ? 'Xem công thức Power Law & AHR999' : 'Power Law & AHR999 Details'}
           technicalDetails={
@@ -895,6 +904,15 @@ export const OverviewPage: React.FC = () => {
             label: isVi ? 'Xem biểu đồ' : 'View chart',
             onClick: () => navigateToTab('models'),
           }}
+          alertPreset={{
+            id: 'mvrv_below_1',
+            metricKey: 'mvrv',
+            labelVi: 'Cảnh báo MVRV < 1.0',
+            labelEn: 'MVRV < 1.0 Capitulation Alert',
+            conditionVi: 'MVRV < 1.0 (Toàn mạng lưới chạm giá vốn thực)',
+            conditionEn: 'MVRV < 1.0 (Network cost-basis entry zone)',
+            botCommand: '/caidat',
+          }}
           technicalLabel={isVi ? 'Xem Realized & Giá vốn cung hoạt động' : 'Cost-Basis Anchors'}
           technicalDetails={
             <>
@@ -927,6 +945,15 @@ export const OverviewPage: React.FC = () => {
           chartCta={{
             label: isVi ? 'Xem biểu đồ' : 'View chart',
             onClick: () => navigateToTab('derivatives'),
+          }}
+          alertPreset={{
+            id: 'coinbase_premium_flip',
+            metricKey: 'coinbase_premium',
+            labelVi: 'Coinbase Premium >= 0%',
+            labelEn: 'Coinbase Premium >= 0%',
+            conditionVi: 'Coinbase Premium >= 0% (Dòng tiền Mỹ dương trở lại)',
+            conditionEn: 'Coinbase Premium >= 0% (US institutional inflow)',
+            botCommand: '/radar',
           }}
           technicalLabel={isVi ? 'Xem trạng thái Markov & Biến động' : 'Markov & Volatility'}
           technicalDetails={
@@ -962,6 +989,15 @@ export const OverviewPage: React.FC = () => {
           chartCta={{
             label: isVi ? 'Xem biểu đồ' : 'View chart',
             onClick: () => navigateToTab('portfolio'),
+          }}
+          alertPreset={{
+            id: 'mempool_and_p2p',
+            metricKey: 'mempool_fee',
+            labelVi: 'Phí Mempool < 3 sat/vB · P2P > 2%',
+            labelEn: 'Mempool < 3 sat/vB · P2P > 2%',
+            conditionVi: 'Phí Mempool < 3 sat/vB (Rút ví lạnh) hoặc USDT P2P > 2%',
+            conditionEn: 'Mempool Fee < 3 sat/vB or USDT P2P > 2%',
+            botCommand: '/caidat',
           }}
           technicalLabel={isVi ? 'Chi tiết phí giao dịch & tỷ giá' : 'Mempool & FX Details'}
           technicalDetails={

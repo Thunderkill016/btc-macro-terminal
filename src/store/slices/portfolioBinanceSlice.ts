@@ -62,6 +62,7 @@ export type PortfolioAndBinanceSliceKeys =
   | 'setBacktestParams'
   | 'triggerBacktest'
   | 'setTelegramModalOpen'
+  | 'openTelegramAlertWithPreset'
   | 'setSelfCustodyModalOpen'
   | 'setShareCardModalOpen'
   | 'setInstitutionalModalOpen'
@@ -394,7 +395,16 @@ export function createPortfolioAndBinanceActions(
       set({ backtestResult: result });
     },
 
-    setTelegramModalOpen: (open) => set({ telegramModalOpen: open }),
+    setTelegramModalOpen: (open) =>
+      set((s) => ({
+        telegramModalOpen: open,
+        activeAlertPreset: open ? s.activeAlertPreset : null,
+      })),
+    openTelegramAlertWithPreset: (preset) =>
+      set({
+        activeAlertPreset: preset,
+        telegramModalOpen: true,
+      }),
     setSelfCustodyModalOpen: (open) => set({ selfCustodyModalOpen: open }),
     setShareCardModalOpen: (open) => set({ shareCardModalOpen: open }),
     setInstitutionalModalOpen: (open, tab) =>

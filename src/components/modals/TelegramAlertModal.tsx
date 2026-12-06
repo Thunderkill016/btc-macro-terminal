@@ -64,6 +64,7 @@ function isNumericChatId(raw: string): boolean {
 export const TelegramAlertModal: React.FC = () => {
   const isOpen = useTerminalStore((s) => s.telegramModalOpen);
   const setIsOpen = useTerminalStore((s) => s.setTelegramModalOpen);
+  const activeAlertPreset = useTerminalStore((s) => s.activeAlertPreset);
   const locale = useTerminalStore((s) => s.locale);
   const experienceMode = useTerminalStore((s) => s.experienceMode);
   const mempool = useTerminalStore((s) => s.mempool);
@@ -104,14 +105,31 @@ export const TelegramAlertModal: React.FC = () => {
         setChatIdInput('');
       }
       const rawPrefs = window.localStorage.getItem(CHANNELS_STORAGE_KEY);
+      let baseChannels = DEFAULT_CHANNELS;
       if (rawPrefs) {
         const parsed = JSON.parse(rawPrefs);
         if (parsed && typeof parsed === 'object') {
-          setChannels({ ...DEFAULT_CHANNELS, ...parsed });
+          baseChannels = { ...DEFAULT_CHANNELS, ...parsed };
         }
       }
+      if (activeAlertPreset) {
+        if (activeAlertPreset.metricKey === 'mempool_fee') {
+          baseChannels = { ...baseChannels, alertFeeSniper: true, maxMempoolFee: 3 };
+        } else if (
+          activeAlertPreset.metricKey === 'mvrv' ||
+          activeAlertPreset.metricKey === 'valuation_discount'
+        ) {
+          baseChannels = { ...baseChannels, alertLimitTier: true, minConfluenceScore: 75 };
+        } else if (
+          activeAlertPreset.metricKey === 'coinbase_premium' ||
+          activeAlertPreset.metricKey === 'usdt_p2p'
+        ) {
+          baseChannels = { ...baseChannels, alertDailyBriefing: true };
+        }
+      }
+      setChannels(baseChannels);
     } catch {}
-  }, [isOpen]);
+  }, [isOpen, activeAlertPreset]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -292,6 +310,36 @@ export const TelegramAlertModal: React.FC = () => {
         </div>
 
         <form onSubmit={handleSave} className="p-4 sm:p-5 overflow-y-auto space-y-5">
+          {activeAlertPreset && (
+            <div
+              data-testid="telegram-preset-banner"
+              className="rounded-xl border border-[#2563EB]/30 bg-[#2563EB]/8 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+            >
+              <div className="space-y-1">
+                <div className="font-extrabold text-[#2563EB] dark:text-blue-300 flex items-center gap-1.5">
+                  <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>
+                    {isVi ? 'Đăng Ký Nhanh 1 Chạm (< 30s): ' : '1-Tap Quick Rule (< 30s): '}
+                    {isVi ? activeAlertPreset.labelVi : activeAlertPreset.labelEn}
+                  </span>
+                </div>
+                <div className="text-[var(--text-secondary)] font-mono text-[11px]">
+                  {isVi ? activeAlertPreset.conditionVi : activeAlertPreset.conditionEn} ·{' '}
+                  <code>{activeAlertPreset.botCommand}</code>
+                </div>
+              </div>
+              <a
+                href={`https://t.me/AtorynBot?start=${encodeURIComponent(activeAlertPreset.id)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold text-[11px] inline-flex items-center gap-1.5 shrink-0"
+              >
+                <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                <span>{isVi ? 'Mở @AtorynBot Ngay' : 'Open @AtorynBot'}</span>
+              </a>
+            </div>
+          )}
+
           {/* Numeric Chat ID Connect Step */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">

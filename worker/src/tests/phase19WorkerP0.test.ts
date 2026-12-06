@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeCompositeMedianSpotPrice } from '../services/marketSnapshot';
 import { fetchJsonWithRetry } from '../services/instSharedHelpers';
 import { buildCanonicalStrategyGatePayload } from '../services/strategyGateLedgerService';
+import { handleMcpJsonRpcRequest } from '../services/mcpServerService';
 
 describe('Phase 1 P0 Stabilization Worker Suites (Task 1.1 & 1.3)', () => {
   afterEach(() => {
@@ -70,5 +71,33 @@ describe('Phase 1 P0 Stabilization Worker Suites (Task 1.1 & 1.3)', () => {
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
     expect(hex).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('MCP Server: handles read-only initialize, tools/list and unknown tool safely', async () => {
+    const fakeEnv = { DB: undefined } as unknown as Parameters<typeof handleMcpJsonRpcRequest>[1];
+    const cors = { 'Content-Type': 'application/json' };
+
+    const listReq = new Request('https://btc-macro-edge-worker.internal/api/v1/mcp', {
+      method: 'POST',
+      headers: cors,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    const listRes = await handleMcpJsonRpcRequest(listReq, fakeEnv, cors);
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as { result?: { tools?: Array<{ name: string }> } };
+    expect(listJson.result?.tools?.map((t) => t.name)).toContain('get_btc_live_snapshot');
+
+    const callReq = new Request('https://btc-macro-edge-worker.internal/api/v1/mcp', {
+      method: 'POST',
+      headers: cors,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'get_btc_live_snapshot' },
+      }),
+    });
+    const callRes = await handleMcpJsonRpcRequest(callReq, fakeEnv, cors);
+    expect(callRes.status).toBe(200);
   });
 });

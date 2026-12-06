@@ -27,6 +27,7 @@ import type {
   PortfolioTransaction,
   RadarSubTab,
   ResolvedTheme,
+  TelegramAlertPreset,
   ThemePreference,
   TickerData,
   WatchOnlyColdWalletEntry,
@@ -212,6 +213,8 @@ export interface QuantTerminalState {
   triggerBacktest: () => void;
 
   // Modal actions
+  activeAlertPreset: TelegramAlertPreset | null;
+  openTelegramAlertWithPreset: (preset: TelegramAlertPreset) => void;
   setTelegramModalOpen: (open: boolean) => void;
   setSelfCustodyModalOpen: (open: boolean) => void;
   setShareCardModalOpen: (open: boolean) => void;
