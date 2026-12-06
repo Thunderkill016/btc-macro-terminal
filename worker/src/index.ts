@@ -812,12 +812,14 @@ export default {
       return serveJsonWithSWR({
         db: env.DB,
         ctx,
-        cacheKey: 'data_health_v2',
+        cacheKey: 'data_health_v3',
         freshTtlMs: 60_000,
         maxStaleMs: 15 * 60_000,
         bypassCache: bypassSwr,
         corsHeaders,
         browserCacheMaxAgeSec: 30,
+        shouldCache: (d: any) =>
+          (d?.cross_exchange_consistency?.valid_venues_count ?? 0) >= 2,
         producer: async () => {
           const res = await handleDataHealthEndpoint(env, await getLiveMarketSnapshot(), corsHeaders);
           return await res.json();

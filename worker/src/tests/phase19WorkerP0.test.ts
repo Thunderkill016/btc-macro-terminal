@@ -3,6 +3,7 @@ import { computeCompositeMedianSpotPrice } from '../services/marketSnapshot';
 import { fetchJsonWithRetry } from '../services/instSharedHelpers';
 import { buildCanonicalStrategyGatePayload } from '../services/strategyGateLedgerService';
 import { handleMcpJsonRpcRequest } from '../services/mcpServerService';
+import { convertOkxOptionsToBookItems, parseDeribitOptionBooks } from '../services/deribitOptionsService';
 
 describe('Phase 1 P0 Stabilization Worker Suites (Task 1.1 & 1.3)', () => {
   afterEach(() => {
@@ -99,5 +100,34 @@ describe('Phase 1 P0 Stabilization Worker Suites (Task 1.1 & 1.3)', () => {
     });
     const callRes = await handleMcpJsonRpcRequest(callReq, fakeEnv, cors);
     expect(callRes.status).toBe(200);
+  });
+
+  it('OKX Options Fallback: converts BTC-USD & BTC-USD_UM options to Deribit-compatible book items', () => {
+    const nowMs = Date.UTC(2026, 11, 1, 0, 0, 0);
+    const items = convertOkxOptionsToBookItems(
+      [
+        { instId: 'BTC-USD-261225-50000-C', markVol: '0.58', fwdPx: '44200' },
+        { instId: 'BTC-USD_UM-261225-40000-P', markVol: '0.64', fwdPx: '44200' },
+        { instId: 'BTC-USD-261225-44000-C', markVol: '0.55', fwdPx: '44200' },
+      ],
+      [
+        { instId: 'BTC-USD-261225-50000-C', oiCcy: '125.5' },
+        { instId: 'BTC-USD-261225-40000-P', oiCcy: '98.0' },
+        { instId: 'BTC-USD-261225-44000-C', oiCcy: '60.0' },
+      ],
+      44000
+    );
+
+    expect(items).toHaveLength(3);
+    expect(items[0].instrument_name).toBe('BTC-25DEC26-50000-C');
+    expect(items[1].instrument_name).toBe('BTC-25DEC26-40000-P');
+    expect(items[1].open_interest).toBe(98);
+
+    const parsed = parseDeribitOptionBooks(items, 44000, 56, nowMs);
+    expect(parsed.totalContracts).toBe(3);
+    expect(parsed.totalOpenInterestBtc).toBeCloseTo(283.5, 1);
+    expect(parsed.callOpenInterestBtc).toBeCloseTo(185.5, 1);
+    expect(parsed.putOpenInterestBtc).toBeCloseTo(98.0, 1);
+    expect(parsed.avgAtmIvPct).toBeGreaterThan(40);
   });
 });

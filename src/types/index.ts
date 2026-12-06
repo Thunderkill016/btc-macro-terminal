@@ -776,7 +776,7 @@ export interface LiveDeribitOptionsSnapshot {
   ivTermSlope7d30dPct?: number | null;
   butterfly25dPct?: number | null;
   termStructureRegime?: 'INVERTED_STRESS' | 'FLAT' | 'CONTANGO' | 'UNAVAILABLE';
-  source: 'deribit_public_v2' | 'fallback_model';
+  source: 'deribit_public_v2' | 'okx_options_v5' | 'd1_cached_options' | 'fallback_model';
   fetchedAtUtc: string;
 }
 

@@ -716,6 +716,39 @@ export async function handleInstitutionalDerivativesEndpoint(
       aggregated_oi_usd: aggregatedOiUsd > 0 ? aggregatedOiUsd : null,
       funding_8h_pct: avgFunding8hPct,
     });
+    if (env.DB) {
+      await writeD1EdgeCache(env.DB, 'okx_liq_fallback_v1', {
+        long_liq_24h_usd: Math.round(longLiqUsd),
+        short_liq_24h_usd: Math.round(shortLiqUsd),
+        total_liq_24h_usd: totalOkxLiqUsd,
+        window_hours: liqWindowHours,
+        order_count: liqOrderCount,
+        window_label: liqWindowHours
+          ? `~${liqWindowHours}h sample (${liqOrderCount} OKX fills)`
+          : `recent sample (${liqOrderCount} OKX fills)`,
+        fetched_at_utc: nowIso,
+      }).catch(() => {});
+    }
+  }
+
+  interface OkxLiqCachePayload {
+    long_liq_24h_usd: number;
+    short_liq_24h_usd: number;
+    total_liq_24h_usd: number;
+    window_hours: number | null;
+    order_count: number;
+    window_label?: string;
+    fetched_at_utc: string;
+  }
+  let cachedOkxLiq: OkxLiqCachePayload | null = null;
+  if (mode === 'live' && totalOkxLiqUsd === 0 && env.DB) {
+    const cached = await readD1EdgeCache<OkxLiqCachePayload>(
+      env.DB,
+      'okx_liq_fallback_v1'
+    ).catch(() => null);
+    if (cached?.data && cached.data.total_liq_24h_usd > 0 && Date.now() - cached.updatedAt <= 6 * 3600_000) {
+      cachedOkxLiq = cached.data;
+    }
   }
 
   // Free sweep-decayed 10x/25x/50x/100x liquidation cluster estimate from live 168h 1H candles & tracked OI
@@ -806,7 +839,13 @@ export async function handleInstitutionalDerivativesEndpoint(
       },
       options_surface: {
         source: deribitOptions.source,
-        freshness_status: deribitOptions.source === 'deribit_public_v2' ? 'live' : 'degraded',
+        freshness_status:
+          deribitOptions.source === 'deribit_public_v2' || deribitOptions.source === 'okx_options_v5'
+            ? 'live'
+            : deribitOptions.source === 'd1_cached_options'
+            ? 'delayed'
+            : 'degraded',
+        fetched_at_utc: deribitOptions.fetchedAtUtc,
         dvol_index: deribitOptions.dvolIndex,
         atm_iv_pct: deribitOptions.avgAtmIvPct,
         atm_iv_7d_pct: deribitOptions.atmIv7dPct ?? null,
@@ -837,6 +876,7 @@ export async function handleInstitutionalDerivativesEndpoint(
           ? {
               freshness_status: 'live' as FreshnessStatus,
               is_simulated: false,
+              fetched_at_utc: nowIso,
               source: 'OKX Public Liquidation Stream (Recent Filled Orders Sample)',
               long_liq_24h_usd: Math.round(longLiqUsd),
               short_liq_24h_usd: Math.round(shortLiqUsd),
@@ -848,6 +888,21 @@ export async function handleInstitutionalDerivativesEndpoint(
                 ? `~${liqWindowHours}h sample (${liqOrderCount} OKX fills)`
                 : `recent sample (${liqOrderCount} OKX fills)`,
               note: `Recent single-venue OKX sample (${liqOrderCount} fills across ~${liqWindowHours ?? '?'}h) — NOT global 24H liquidations.`,
+            }
+          : cachedOkxLiq
+          ? {
+              freshness_status: 'delayed' as FreshnessStatus,
+              is_simulated: false,
+              fetched_at_utc: cachedOkxLiq.fetched_at_utc,
+              source: 'OKX Public Liquidation Stream (D1 Cached Snapshot)',
+              long_liq_24h_usd: cachedOkxLiq.long_liq_24h_usd,
+              short_liq_24h_usd: cachedOkxLiq.short_liq_24h_usd,
+              total_liq_24h_usd: cachedOkxLiq.total_liq_24h_usd,
+              window_hours: cachedOkxLiq.window_hours,
+              order_count: cachedOkxLiq.order_count,
+              is_partial_window: true,
+              window_label: cachedOkxLiq.window_label || `cached (${cachedOkxLiq.order_count} OKX fills)`,
+              note: `Using recent D1 cached OKX liquidation snapshot (${cachedOkxLiq.fetched_at_utc}) while OKX endpoint recovers.`,
             }
           : {
               freshness_status: env.COINGLASS_API_KEY ? ('live' as FreshnessStatus) : ('unavailable' as FreshnessStatus),

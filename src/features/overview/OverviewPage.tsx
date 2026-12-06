@@ -296,7 +296,7 @@ export const OverviewPage: React.FC = () => {
                 className="h-7 w-48 rounded-full bg-[var(--bg-subtle)] animate-pulse"
               />
             ) : (
-              <TrafficLightBadge tone={scoreTone}>
+              <TrafficLightBadge tone={scoreTone} wrap>
                 {isPro
                   ? isVi
                     ? 'Điểm Định Giá Tích Sản (Contrarian)'
@@ -331,22 +331,22 @@ export const OverviewPage: React.FC = () => {
                 className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 space-y-3"
               >
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2.5 space-y-1">
+                  <div className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2.5 space-y-1">
                     <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
                       {dualSynthesis.cycleTier.horizonLabel}
                     </div>
-                    <TrafficLightBadge tone={dualSynthesis.cycleTier.tone}>
+                    <TrafficLightBadge tone={dualSynthesis.cycleTier.tone} wrap className="flex-wrap max-w-full">
                       {dualSynthesis.cycleTier.badgeText}
                     </TrafficLightBadge>
                     <div className="text-[11px] text-[var(--text-secondary)]">
                       {dualSynthesis.cycleTier.purpose}
                     </div>
                   </div>
-                  <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2.5 space-y-1">
+                  <div className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2.5 space-y-1">
                     <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
                       {dualSynthesis.momentumTier.horizonLabel}
                     </div>
-                    <TrafficLightBadge tone={dualSynthesis.momentumTier.tone}>
+                    <TrafficLightBadge tone={dualSynthesis.momentumTier.tone} wrap className="flex-wrap max-w-full">
                       {dualSynthesis.momentumTier.badgeText}
                     </TrafficLightBadge>
                     <div className="text-[11px] text-[var(--text-secondary)]">
@@ -370,7 +370,7 @@ export const OverviewPage: React.FC = () => {
 
             {/* Suggested Periodic Buy Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5">
+              <div className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5">
                 <div className="text-[11px] font-semibold text-[var(--text-muted)]">
                   {isVi ? `Số tiền gợi ý mua ${periodLabelVi}` : `Suggested Buy ${periodLabelEn}`}
                 </div>
@@ -395,7 +395,7 @@ export const OverviewPage: React.FC = () => {
               </div>
 
               <div
-                className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5"
+                className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5"
                 title={v3Allocation.formulaBreakdown}
               >
                 <div className="text-[11px] font-semibold text-[var(--text-muted)]">
@@ -403,14 +403,14 @@ export const OverviewPage: React.FC = () => {
                     ? 'Hệ số áp dụng sau Khóa an toàn (Hard Gate)'
                     : 'Hard Gate Applied Multiplier'}
                 </div>
-                <div className="flex items-baseline gap-2 mt-1">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 mt-1 min-w-0">
                   <span
                     data-testid="hard-gate-applied-mult"
-                    className="text-2xl font-extrabold text-[#2563EB] dark:text-blue-400 tabular-nums"
+                    className="text-2xl font-extrabold text-[#2563EB] dark:text-blue-400 tabular-nums shrink-0"
                   >
                     {mult.toFixed(2)}×
                   </span>
-                  <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+                  <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums whitespace-normal break-words">
                     {isVi ? 'Optimal Kelly:' : 'Optimal Kelly:'} {v61HardGate.rawOptimalKelly.toFixed(2)}×
                   </span>
                 </div>
@@ -421,7 +421,7 @@ export const OverviewPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5">
+              <div className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5">
                 <div className="text-[11px] font-semibold text-[var(--text-muted)]">
                   {isVi ? '200W MA (Tham chiếu dài hạn)' : '200W MA (Long-Term Reference)'}
                 </div>
@@ -640,10 +640,10 @@ export const OverviewPage: React.FC = () => {
                 key={item.num}
                 type="button"
                 onClick={() => navigateToTab(item.targetTab)}
-                className="w-full py-2.5 flex items-center justify-between gap-3 text-left group hover:bg-[var(--bg-elevated)] -mx-2 px-2 rounded-lg transition-colors cursor-pointer"
+                className="w-full py-2.5 flex flex-col gap-1.5 text-left group hover:bg-[var(--bg-elevated)] -mx-2 px-2 rounded-lg transition-colors cursor-pointer"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-start gap-2">
+                <div className="flex items-start justify-between gap-2 w-full">
+                  <div className="flex items-start gap-2 min-w-0 flex-1">
                     <span className="text-[10px] font-mono font-bold text-[var(--text-muted)] shrink-0 mt-0.5">
                       {item.num}
                     </span>
@@ -651,12 +651,12 @@ export const OverviewPage: React.FC = () => {
                       {isVi ? item.qVi : item.qEn}
                     </span>
                   </div>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--text-muted)] group-hover:text-[#2563EB] transition-colors" />
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <TrafficLightBadge tone={item.tone} showDot={false}>
+                <div className="pl-6 flex flex-wrap items-center max-w-full">
+                  <TrafficLightBadge tone={item.tone} showDot={false} wrap>
                     {isVi ? item.aVi : item.aEn}
                   </TrafficLightBadge>
-                  <ArrowRight className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[#2563EB] transition-colors" />
                 </div>
               </button>
             ))}

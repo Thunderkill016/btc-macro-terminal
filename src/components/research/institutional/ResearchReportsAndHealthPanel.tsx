@@ -70,7 +70,6 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
   }, []);
 
   const risk = useMemo(() => computeInstitutionalRiskSuite(candles, 180, 100000), [candles]);
-  const models = useMemo(() => evaluateQuantModelRegistry(candles), [candles]);
   const volumeProfile = useMemo(() => computePriceVolumeProfile(candles.slice(-180), 14), [candles]);
 
   const dqAudit = useMemo(() => {
@@ -93,6 +92,7 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
     setSaving(true);
     setStatusMsg(null);
     try {
+      const models = evaluateQuantModelRegistry(candles);
       const hmm = models.find((m) => m.key === 'hmm_3state');
       const garch = models.find((m) => m.key === 'garch_11');
       const created = await saveInstitutionalReport({
@@ -410,26 +410,42 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
           tabIndex={0}
           role="region"
           aria-labelledby={`${idBase}-providers-heading`}
-          className="quant-table-wrapper"
+          className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] overflow-hidden"
         >
-          <table className="text-xs">
+          <table data-testid="live-provenance-table" className="w-full table-fixed text-xs border-collapse">
             <thead>
-              <tr className="border-b border-[var(--border-card)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                <th scope="col" className="px-3 py-2 text-left font-bold">Provider</th>
-                <th scope="col" className="px-3 py-2 text-left font-bold">{isVi ? 'Trạng Thái' : 'Status'}</th>
-                <th scope="col" className="px-3 py-2 text-left font-bold">{isVi ? 'Tần Suất' : 'Cadence'}</th>
-                <th scope="col" className="px-3 py-2 text-left font-bold">{isVi ? 'Ghi Chú & Secret' : 'Provenance Note'}</th>
+              <tr className="border-b border-[var(--border-card)] bg-[var(--bg-elevated)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                <th scope="col" className="w-[54%] px-3 py-2 text-left font-bold">
+                  {isVi ? 'Nguồn dữ liệu & Ghi chú' : 'Provider & Provenance Note'}
+                </th>
+                <th scope="col" className="w-[18%] px-3 py-2 text-left font-bold">
+                  {isVi ? 'Trạng Thái' : 'Status'}
+                </th>
+                <th scope="col" className="w-[28%] px-3 py-2 text-left font-bold">
+                  {isVi ? 'Tần Suất' : 'Cadence'}
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-card)]">
               {(health?.providers || []).map((p) => (
-                <tr key={p.id} className="hover:bg-[var(--bg-elevated)]/60">
-                  <th scope="row" className="px-3 py-2 text-left font-bold text-[var(--text-primary)] whitespace-nowrap">
-                    {p.name}
+                <tr key={p.id} className="hover:bg-[var(--bg-elevated)]/60 align-top">
+                  <th scope="row" className="px-3 py-2.5 text-left font-bold text-[var(--text-primary)] whitespace-normal break-words">
+                    <div className="leading-snug">{p.name}</div>
+                    <p className="mt-1 text-[11px] font-normal text-[var(--text-muted)] leading-relaxed whitespace-normal break-words">
+                      {p.note}
+                    </p>
+                    {p.requires_env && !p.configured && (
+                      <div className="mt-1.5 inline-flex flex-wrap items-center gap-1 text-[10px] font-normal text-[var(--text-secondary)]">
+                        <span className="font-semibold text-[var(--text-muted)]">Secret:</span>
+                        <code className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[10px] font-mono text-[var(--text-primary)] break-all">
+                          {p.requires_env}
+                        </code>
+                      </div>
+                    )}
                   </th>
-                  <td className="px-3 py-2 whitespace-nowrap">
+                  <td className="px-3 py-2.5 whitespace-normal break-words">
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-mono uppercase border ${
+                      className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-mono uppercase border whitespace-normal break-words ${
                         p.status === 'live'
                           ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
                           : p.status === 'delayed'
@@ -440,19 +456,21 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
                       {p.id === 'coinmetrics_community' && p.status === 'live'
                         ? 'T-1 LIVE'
                         : p.id === 'bgeometrics_onchain' && p.status === 'live'
-                        ? 'T-1 LIVE / T-7 FREE'
+                        ? 'T-1 LIVE'
                         : p.status}
                     </span>
+                    {p.status === 'delayed' && p.observed_at && (
+                      <div className="mt-1 text-[10px] font-mono text-[var(--text-muted)] leading-tight break-all">
+                        {p.observed_at.slice(0, 16).replace('T', ' ')}Z
+                      </div>
+                    )}
                   </td>
-                  <td className="px-3 py-2 text-[11px] font-mono text-[var(--text-secondary)] whitespace-nowrap">
-                    {p.update_frequency}
-                  </td>
-                  <td className="px-3 py-2 text-[11px] text-[var(--text-muted)] whitespace-normal break-words max-w-xs min-w-[200px] leading-relaxed">
-                    {p.note}
-                    {p.requires_env && !p.configured && (
-                      <code className="ml-1.5 px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[10px] text-[var(--text-primary)] break-all">
-                        {p.requires_env}
-                      </code>
+                  <td className="px-3 py-2.5 text-[11px] font-mono text-[var(--text-secondary)] whitespace-normal break-words leading-relaxed">
+                    <div>{p.update_frequency}</div>
+                    {p.status === 'delayed' && p.observed_at && (
+                      <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                        Cache: {p.observed_at.slice(11, 16)} UTC
+                      </div>
                     )}
                   </td>
                 </tr>

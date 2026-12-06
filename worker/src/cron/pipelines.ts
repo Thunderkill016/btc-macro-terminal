@@ -448,7 +448,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         try {
           const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY);
           const [deribitOptions, p2pQuote, fxJson, stablecoinLiquidity] = await Promise.all([
-            fetchLiveDeribitOptionsSurface(live.price),
+            fetchLiveDeribitOptionsSurface(live.price, env.DB),
             fetchLiveVietnamP2PQuote(25603),
             fetch('https://open.er-api.com/v6/latest/USD')
               .then((r) => (r.ok ? r.json() : null))

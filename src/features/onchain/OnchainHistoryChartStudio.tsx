@@ -144,7 +144,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
   const W = 900;
   const H = 260;
   const PAD_L = 56;
-  const PAD_R = 56;
+  const PAD_R = 64;
   const PAD_T = 18;
   const PAD_B = 28;
   const chartW = W - PAD_L - PAD_R;
@@ -196,6 +196,10 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
 
     // Secondary overlay: BTC Spot Price (for oscillators) OR Realized Price curve (for cost_basis)
     let secondaryPath: string | null = null;
+    let rightYTicks: Array<{ v: number; y: number }> = [];
+    let toPxY: ((v: number) => number) | null = null;
+    let pxSpanUsd = 0;
+
     if (metric === 'cost_basis') {
       const rpPts = series
         .map((pt, i) => (pt.realizedPriceUsd ? { i, v: pt.realizedPriceUsd } : null))
@@ -213,10 +217,15 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
         const pxMin = Math.min(...pxPts.map((p) => p.v)) * 0.96;
         const pxMax = Math.max(...pxPts.map((p) => p.v)) * 1.04;
         const pxRange = Math.max(1, pxMax - pxMin);
-        const toPxY = (v: number) => PAD_T + chartH - ((v - pxMin) / pxRange) * chartH;
+        pxSpanUsd = pxRange;
+        toPxY = (v: number) => PAD_T + chartH - ((v - pxMin) / pxRange) * chartH;
         secondaryPath = pxPts
-          .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${toX(p.i).toFixed(1)},${toPxY(p.v).toFixed(1)}`)
+          .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${toX(p.i).toFixed(1)},${toPxY!(p.v).toFixed(1)}`)
           .join(' ');
+        rightYTicks = [0, 0.25, 0.5, 0.75, 1].map((frac) => {
+          const v = pxMin + frac * pxRange;
+          return { v, y: toPxY!(v) };
+        });
       }
     }
 
@@ -232,10 +241,13 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
       yMax,
       toX,
       toY,
+      toPxY,
+      pxSpanUsd,
       primaryPath,
       areaPath,
       secondaryPath,
       yTicks,
+      rightYTicks,
       xLabelIdxs,
     };
   }, [series, metric, floorSma200w, trueMarketMean, sthCostBasis, realizedPrice, livePrice, chartW, chartH]);
@@ -416,6 +428,46 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
               </g>
             ))}
 
+            {/* Right Y Axis (BTC Spot USD Price Scale for Oscillator Dual Y-Axis) */}
+            {geometry.rightYTicks.length > 0 && (
+              <g data-testid="onchain-right-price-scale">
+                <line
+                  x1={PAD_L + chartW}
+                  y1={PAD_T}
+                  x2={PAD_L + chartW}
+                  y2={PAD_T + chartH}
+                  stroke="var(--border-card)"
+                  strokeWidth="1"
+                />
+                <text
+                  x={PAD_L + chartW + 8}
+                  y={PAD_T - 5}
+                  textAnchor="start"
+                  fontSize="9"
+                  fontWeight="700"
+                  fontFamily="ui-monospace, monospace"
+                  fill="#64748B"
+                >
+                  BTC Spot
+                </text>
+                {geometry.rightYTicks.map((t, i) => (
+                  <text
+                    key={`ry-${i}`}
+                    x={PAD_L + chartW + 8}
+                    y={t.y + 3.5}
+                    textAnchor="start"
+                    fontSize="10"
+                    fontFamily="ui-monospace, monospace"
+                    fill="#64748B"
+                  >
+                    {geometry.pxSpanUsd < 15000
+                      ? `$${(t.v / 1000).toFixed(1)}k`
+                      : `$${Math.round(t.v / 1000)}k`}
+                  </text>
+                ))}
+              </g>
+            )}
+
             {/* Threshold Reference Lines */}
             {metric !== 'cost_basis' ? (
               <>
@@ -538,6 +590,16 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
                   strokeWidth="1"
                   strokeDasharray="2 2"
                 />
+                {activePoint.priceUsd != null && geometry.toPxY && (
+                  <circle
+                    cx={geometry.toX(activeIdx)}
+                    cy={geometry.toPxY(activePoint.priceUsd)}
+                    r="3.2"
+                    fill="#FFFFFF"
+                    stroke="#64748B"
+                    strokeWidth="1.6"
+                  />
+                )}
                 <circle
                   cx={geometry.toX(activeIdx)}
                   cy={geometry.toY(activePoint.val)}

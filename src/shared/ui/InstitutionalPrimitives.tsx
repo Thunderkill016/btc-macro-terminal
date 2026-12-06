@@ -31,13 +31,16 @@ export const TrafficLightBadge: React.FC<{
   tone: SignalTone;
   children: React.ReactNode;
   showDot?: boolean;
+  wrap?: boolean;
   className?: string;
-}> = ({ tone, children, showDot = true, className = '' }) => (
+}> = ({ tone, children, showDot = true, wrap = false, className = '' }) => (
   <span
-    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold whitespace-nowrap ${TONE_BADGE_CLASSES[tone]} ${className}`}
+    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${
+      wrap ? 'whitespace-normal leading-snug text-left max-w-full' : 'whitespace-nowrap'
+    } ${TONE_BADGE_CLASSES[tone]} ${className}`}
   >
     {showDot && <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${TONE_DOT_CLASSES[tone]}`} aria-hidden="true" />}
-    <span>{children}</span>
+    <span className={wrap ? 'min-w-0 break-words' : undefined}>{children}</span>
   </span>
 );
 

@@ -1,6 +1,6 @@
 import { readD1EdgeCache, recordD1DataQualityEvent } from '../core/edgeCache';
 import { getOrRefreshCointimeUtxo } from './cointimeUtxoService';
-import { fetchJsonTimed, postJsonTimed, type InstitutionalEnv, type LiveSnapshotSummary } from './instSharedHelpers';
+import { fetchJsonWithRetry, postJsonTimed, type InstitutionalEnv, type LiveSnapshotSummary } from './instSharedHelpers';
 
 export async function handleDataHealthEndpoint(
   env: InstitutionalEnv,
@@ -10,63 +10,111 @@ export async function handleDataHealthEndpoint(
   const nowIso = new Date().toISOString();
   const t0 = Date.now();
 
-  const [coinbaseTicker, okxTicker, coinMetricsProbe, deribitProbe, hlProbe] = await Promise.all([
-    fetchJsonTimed<{ price?: string; volume?: string; time?: string }>(
+  // Batch 1 (3 sockets): Coinbase, OKX, Kraken spot probes with browser-compatible User-Agent & retry
+  const [coinbaseRetry, okxRetry, krakenRetry] = await Promise.all([
+    fetchJsonWithRetry<{ price?: string; volume?: string; time?: string }>(
       'https://api.exchange.coinbase.com/products/BTC-USD/ticker',
-      3500
+      { timeoutMs: 3800, retries: 1 }
     ),
-    fetchJsonTimed<{ data?: Array<{ last?: string; volCcy24h?: string }> }>(
+    fetchJsonWithRetry<{ data?: Array<{ last?: string; volCcy24h?: string }> }>(
       'https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT',
-      3500
+      { timeoutMs: 3800, retries: 1 }
     ),
-    fetchJsonTimed<{ data?: Array<{ time?: string; CapMrktCurUSD?: string }> }>(
+    fetchJsonWithRetry<{ result?: { XXBTZUSD?: { c?: string[] } } }>(
+      'https://api.kraken.com/0/public/Ticker?pair=XBTUSD',
+      { timeoutMs: 3800, retries: 1 }
+    ),
+  ]);
+
+  // Batch 2 (3 sockets): CoinMetrics, Deribit Index, Hyperliquid OI
+  const [coinMetricsRetry, deribitRetry, hlProbe] = await Promise.all([
+    fetchJsonWithRetry<{ data?: Array<{ time?: string; CapMrktCurUSD?: string }> }>(
       'https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMrktCurUSD&page_size=2',
-      4000
+      { timeoutMs: 4200, retries: 1 }
     ),
-    fetchJsonTimed<{ result?: { index_price?: number } }>(
+    fetchJsonWithRetry<{ result?: { index_price?: number } }>(
       'https://www.deribit.com/api/v2/public/get_index_price?index_name=btc_usd',
-      3500
+      { timeoutMs: 3800, retries: 1 }
     ),
     postJsonTimed<[unknown, Array<{ markPx?: string; openInterest?: string }>]>(
       'https://api.hyperliquid.xyz/info',
       { type: 'metaAndAssetCtxs' },
-      3500
+      3800
     ),
   ]);
 
-  const [cachedMacro, cachedDeriv] = env.DB
+  const coinbaseTicker = coinbaseRetry.data;
+  const okxTicker = okxRetry.data;
+  const krakenTicker = krakenRetry.data;
+  const coinMetricsProbe = coinMetricsRetry.data;
+  const deribitProbe = deribitRetry.data;
+
+  const [cachedMacro, cachedDeriv, cachedOptionsFallback, cachedOkxLiqFallback] = env.DB
     ? await Promise.all([
-        readD1EdgeCache<{ deribitOptions?: { source?: string; dvolIndex?: number } }>(
-          env.DB,
-          'macro_live_v9'
-        ).catch(() => null),
         readD1EdgeCache<{
-          options_surface?: { source?: string };
-          liquidations_24h?: { freshness_status?: string };
+          cachedAtUtc?: string;
+          deribitOptions?: { source?: string; dvolIndex?: number; fetchedAtUtc?: string };
+        }>(env.DB, 'macro_live_v9').catch(() => null),
+        readD1EdgeCache<{
+          ingested_at?: string;
+          options_surface?: { source?: string; freshness_status?: string; fetched_at_utc?: string };
+          liquidations_24h?: { freshness_status?: string; fetched_at_utc?: string; total_liq_24h_usd?: number | null };
         }>(env.DB, 'derivatives_inst_live_v5').catch(() => null),
+        readD1EdgeCache<{
+          source?: string;
+          dvolIndex?: number;
+          fetchedAtUtc?: string;
+        }>(env.DB, 'deribit_options_fallback_v1').catch(() => null),
+        readD1EdgeCache<{
+          total_liq_24h_usd?: number;
+          fetched_at_utc?: string;
+        }>(env.DB, 'okx_liq_fallback_v1').catch(() => null),
       ])
-    : [null, null];
+    : [null, null, null, null];
 
   const latencyMs = Date.now() - t0;
   const coinbasePrice = Number(coinbaseTicker?.price);
   const okxPrice = Number(okxTicker?.data?.[0]?.last);
   const deribitIndex = Number(deribitProbe?.result?.index_price);
+  const krakenPrice = Number(krakenTicker?.result?.XXBTZUSD?.c?.[0]);
   const hlOiBtc = Array.isArray(hlProbe) && Array.isArray(hlProbe[1]) ? Number(hlProbe[1]?.[0]?.openInterest) : NaN;
+
+  const isLiveOptionsSource = (src?: string) => src === 'deribit_public_v2' || src === 'okx_options_v5';
+  const freshDerivAgeOk = Boolean(cachedDeriv && Date.now() - cachedDeriv.updatedAt <= 30 * 60_000);
   const hasFreshMacroDeribit =
-    Boolean(cachedMacro?.data?.deribitOptions?.source === 'deribit_public_v2') &&
-    Date.now() - (cachedMacro?.updatedAt || 0) <= 15 * 60_000;
+    Boolean(isLiveOptionsSource(cachedMacro?.data?.deribitOptions?.source)) &&
+    Date.now() - (cachedMacro?.updatedAt || 0) <= 30 * 60_000;
+  const hasFreshDerivOptions =
+    Boolean(isLiveOptionsSource(cachedDeriv?.data?.options_surface?.source)) && freshDerivAgeOk;
+  const hasD1CachedOptions =
+    Boolean(
+      cachedOptionsFallback?.data?.fetchedAtUtc &&
+        (isLiveOptionsSource(cachedOptionsFallback.data.source) ||
+          cachedOptionsFallback.data.source === 'd1_cached_options')
+    ) && Date.now() - (cachedOptionsFallback?.updatedAt || 0) <= 6 * 3600_000;
   const hasFreshDerivOkx =
-    Boolean(cachedDeriv?.data?.liquidations_24h?.freshness_status === 'live') &&
-    Date.now() - (cachedDeriv?.updatedAt || 0) <= 15 * 60_000;
+    Boolean(cachedDeriv?.data?.liquidations_24h?.freshness_status === 'live') && freshDerivAgeOk;
+  const hasD1CachedOkxLiq =
+    Boolean(cachedOkxLiqFallback?.data?.fetched_at_utc && (cachedOkxLiqFallback.data.total_liq_24h_usd || 0) > 0) &&
+    Date.now() - (cachedOkxLiqFallback?.updatedAt || 0) <= 6 * 3600_000;
+
+  const validVenues: number[] = [];
+  if (Number.isFinite(coinbasePrice) && coinbasePrice > 1000) validVenues.push(coinbasePrice);
+  if (Number.isFinite(okxPrice) && okxPrice > 1000) validVenues.push(okxPrice);
+  if (Number.isFinite(deribitIndex) && deribitIndex > 1000) validVenues.push(deribitIndex);
+  if (Number.isFinite(krakenPrice) && krakenPrice > 1000) validVenues.push(krakenPrice);
+  const validVenuesCount = validVenues.length;
 
   const primarySpot = Number.isFinite(live.price) && live.price > 1000 ? live.price : okxPrice;
   const counterSpot =
     Number.isFinite(okxPrice) && okxPrice > 1000
       ? okxPrice
-      : Number.isFinite(deribitIndex) && deribitIndex > 1000
-        ? deribitIndex
-        : NaN;
-  // When Binance is geo-blocked and live.price fell back to Coinbase, compare Coinbase vs OKX/Deribit
+      : Number.isFinite(krakenPrice) && krakenPrice > 1000
+        ? krakenPrice
+        : Number.isFinite(deribitIndex) && deribitIndex > 1000
+          ? deribitIndex
+          : NaN;
+  // When Binance is geo-blocked and live.price fell back to Coinbase, compare Coinbase vs OKX/Kraken/Deribit
   // instead of comparing Coinbase to itself (which produced a misleading 0.000% spread).
   const referenceSpot =
     Number.isFinite(coinbasePrice) &&
@@ -76,7 +124,7 @@ export async function handleDataHealthEndpoint(
       ? counterSpot
       : primarySpot;
   const crossExchangeSpreadPct =
-    Number.isFinite(referenceSpot) && Number.isFinite(coinbasePrice) && coinbasePrice > 1000
+    validVenuesCount >= 2 && Number.isFinite(referenceSpot) && Number.isFinite(coinbasePrice) && coinbasePrice > 1000
       ? Number((((referenceSpot - coinbasePrice) / coinbasePrice) * 100).toFixed(4))
       : null;
 
@@ -92,6 +140,10 @@ export async function handleDataHealthEndpoint(
   const tmmIsLive = Boolean(
     cointime?.trueMarketMeanUtxoUsd && (cointime.tmmAgeDays === null || cointime.tmmAgeDays <= 3)
   );
+
+  const bgTmmLag = cointime?.tmmAgeDays ?? 1;
+  const bgLthLag = cointime?.lthAgeDays ?? 2;
+  const bgSthLag = cointime?.sthAgeDays ?? 7;
 
   const providers = [
     {
@@ -129,14 +181,28 @@ export async function handleDataHealthEndpoint(
     },
     {
       id: 'deribit_options',
-      name: 'Deribit Options & DVOL',
+      name: 'Deribit / OKX Options & DVOL',
       category: 'derivatives',
-      status: (Number.isFinite(deribitIndex) && deribitIndex > 1000) || hasFreshMacroDeribit ? 'live' : 'degraded',
+      status:
+        (Number.isFinite(deribitIndex) && deribitIndex > 1000) || hasFreshMacroDeribit || hasFreshDerivOptions
+          ? 'live'
+          : hasD1CachedOptions
+          ? 'delayed'
+          : 'degraded',
       configured: true,
-      update_frequency: 'Real-time REST + D1 180s Guard',
-      observed_at: nowIso,
+      update_frequency: 'Real-time REST + OKX v5 Fallback + D1 Cache',
+      observed_at:
+        (hasD1CachedOptions && cachedOptionsFallback?.data?.fetchedAtUtc) ||
+        cachedDeriv?.data?.options_surface?.fetched_at_utc ||
+        nowIso,
       reference_price_usd: Number.isFinite(deribitIndex) ? Number(deribitIndex.toFixed(2)) : null,
-      note: 'Live BTC options surface (ATM IV, 25D Skew, Put/Call OI, Max Pain, DVOL) with D1 cache guard.',
+      note:
+        !(Number.isFinite(deribitIndex) && deribitIndex > 1000) &&
+        !hasFreshMacroDeribit &&
+        !hasFreshDerivOptions &&
+        hasD1CachedOptions
+          ? `Serving D1 cached options snapshot (${cachedOptionsFallback?.data?.fetchedAtUtc}) while Deribit recovers.`
+          : 'Live BTC options surface (ATM IV, 25D Skew, Put/Call OI, Max Pain, DVOL) via Deribit v2 with OKX v5 & D1 fallback.',
     },
     {
       id: 'coinmetrics_community',
@@ -151,25 +217,36 @@ export async function handleDataHealthEndpoint(
     },
     {
       id: 'bgeometrics_onchain',
-      name: 'BGeometrics Cointime UTXO (TMM T-1 LIVE • STH T-7 FREE TIER)',
+      name: `BGeometrics Cointime UTXO (TMM T-${bgTmmLag} LIVE • STH T-${bgSthLag} FREE TIER)`,
       category: 'onchain',
       status: tmmIsLive ? 'live' : cointime?.trueMarketMeanUtxoUsd ? 'delayed' : 'degraded',
       configured: true,
-      update_frequency: `TMM: T-${cointime?.tmmAgeDays ?? 1} LIVE • STH: T-${cointime?.sthAgeDays ?? 7} FREE TIER`,
+      update_frequency: `TMM: T-${bgTmmLag} LIVE • STH: T-${bgSthLag} FREE TIER`,
       observed_at: cointime?.trueMarketMeanUtxoDate || coinMetricsLatestTime || nowIso,
       reference_price_usd: cointime?.trueMarketMeanUtxoUsd ?? null,
-      note: `Zero-key UTXO True Market Mean ($${cointime?.trueMarketMeanUtxoUsd?.toLocaleString() ?? '78,318'}, T-1 LIVE), LTH ($${cointime?.lthRealizedPriceUtxoUsd?.toLocaleString() ?? '48,532'}, T-2 LIVE), STH ($${cointime?.sthRealizedPriceUtxoUsd?.toLocaleString() ?? '75,457'}, T-7 Free Tier).`,
+      note: `Zero-key UTXO True Market Mean ($${cointime?.trueMarketMeanUtxoUsd?.toLocaleString() ?? '78,318'}, T-${bgTmmLag} LIVE), LTH ($${cointime?.lthRealizedPriceUtxoUsd?.toLocaleString() ?? '48,532'}, T-${bgLthLag} LIVE), STH ($${cointime?.sthRealizedPriceUtxoUsd?.toLocaleString() ?? '75,457'}, T-${bgSthLag} Free Tier).`,
     },
     {
       id: 'okx_liquidations',
       name: 'OKX Public Liquidation Stream (Free)',
       category: 'derivatives',
-      status: (Number.isFinite(okxPrice) && okxPrice > 1000) || hasFreshDerivOkx ? 'live' : 'degraded',
+      status:
+        (Number.isFinite(okxPrice) && okxPrice > 1000) || hasFreshDerivOkx
+          ? 'live'
+          : hasD1CachedOkxLiq
+          ? 'delayed'
+          : 'degraded',
       configured: true,
-      update_frequency: 'Real-time REST',
-      observed_at: nowIso,
+      update_frequency: 'Real-time REST + D1 6h Cache',
+      observed_at:
+        cachedDeriv?.data?.liquidations_24h?.fetched_at_utc ||
+        cachedOkxLiqFallback?.data?.fetched_at_utc ||
+        nowIso,
       reference_price_usd: null,
-      note: 'Live recent filled BTC-USDT & BTC-USD SWAP liquidation sample (explicit window hours & fill count; not global 24H total).',
+      note:
+        !(Number.isFinite(okxPrice) && okxPrice > 1000) && !hasFreshDerivOkx && hasD1CachedOkxLiq
+          ? `Serving D1 cached OKX liquidation snapshot (${cachedOkxLiqFallback?.data?.fetched_at_utc}) while OKX recovers.`
+          : 'Live recent filled BTC-USDT & BTC-USD SWAP liquidation sample (explicit window hours & fill count; not global 24H total).',
     },
     {
       id: 'fred_macro',
@@ -286,9 +363,11 @@ export async function handleDataHealthEndpoint(
         coinbase_spot_usd: Number.isFinite(coinbasePrice) ? Number(coinbasePrice.toFixed(2)) : null,
         okx_spot_usd: Number.isFinite(okxPrice) ? Number(okxPrice.toFixed(2)) : null,
         deribit_index_usd: Number.isFinite(deribitIndex) ? Number(deribitIndex.toFixed(2)) : null,
+        kraken_spot_usd: Number.isFinite(krakenPrice) ? Number(krakenPrice.toFixed(2)) : null,
+        valid_venues_count: validVenuesCount,
         spread_pct: crossExchangeSpreadPct,
         status:
-          crossExchangeSpreadPct === null
+          crossExchangeSpreadPct === null || validVenuesCount < 2
             ? 'warn'
             : Math.abs(crossExchangeSpreadPct) <= 0.5
             ? 'pass'

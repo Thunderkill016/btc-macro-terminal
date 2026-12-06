@@ -29,38 +29,48 @@ export const ResearchMacroPage: React.FC = () => {
     id: ResearchSectionId;
     labelVi: string;
     labelEn: string;
+    bannerTitleVi: string;
+    bannerTitleEn: string;
     descVi: string;
     descEn: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
     {
       id: 'backtest',
-      labelVi: '1. Backtest Lịch Sử & So Sánh',
-      labelEn: '1. Historical Backtest & Tearsheet',
+      labelVi: '1. Backtest & SJC',
+      labelEn: '1. Backtest & Gold',
+      bannerTitleVi: '1. Backtest Lịch Sử & So Sánh SJC',
+      bannerTitleEn: '1. Historical Backtest & Tearsheet',
       descVi: 'So sánh mua tích sản Bitcoin với Vàng SJC và Gửi tiết kiệm (đã trừ trượt giá lạm phát).',
       descEn: 'Compare DCA accumulation vs SJC Gold, Bank Savings, and Lump-Sum Buy & Hold.',
       icon: BarChart3,
     },
     {
       id: 'stat_lab',
-      labelVi: '2. Phòng Lab 10 Kiểm Định Thống Kê',
-      labelEn: '2. 10-Method Statistical Lab',
+      labelVi: '2. 10 Kiểm Định',
+      labelEn: '2. 10 Stat Tests',
+      bannerTitleVi: '2. Phòng Lab 10 Kiểm Định Thống Kê',
+      bannerTitleEn: '2. 10-Method Statistical Lab',
       descVi: 'Chạy kiểm định hồi quy OLS, tính dừng ADF, nhân quả Granger, tự tương quan và lưu kết quả.',
       descEn: 'Run OLS regression, ADF stationarity, Granger causality, ACF, and event studies.',
       icon: FlaskConical,
     },
     {
       id: 'ledger',
-      labelVi: '3. Sổ Dự Báo Bất Biến & Kiểm Chứng',
-      labelEn: '3. Forecast Ledger & Leakage Audit',
+      labelVi: '3. Sổ Dự Báo',
+      labelEn: '3. Forecast Ledger',
+      bannerTitleVi: '3. Sổ Dự Báo Bất Biến & Kiểm Chứng',
+      bannerTitleEn: '3. Forecast Ledger & Leakage Audit',
       descVi: 'Kiểm chứng Out-of-Sample không nhìn trước tương lai và chuỗi hash SHA-256 trên Cloudflare D1.',
       descEn: 'Zero-lookahead walk-forward audit and SHA-256 hash-chained forecast ledger.',
       icon: ShieldCheck,
     },
     {
       id: 'macro_news',
-      labelVi: '4. Fed Net Liq, VIX, M2, ETF & Tin',
-      labelEn: '4. Fed Liquidity, VIX, M2, ETFs & News',
+      labelVi: '4. Vĩ Mô & ETF',
+      labelEn: '4. Macro & ETFs',
+      bannerTitleVi: '4. Fed Net Liq, VIX, M2, ETF & Tin',
+      bannerTitleEn: '4. Fed Liquidity, VIX, M2, ETFs & News',
       descVi: 'Theo dõi thanh khoản ròng Fed (WALCL−TGA−RRP), đường cong 10Y−2Y, CBOE VIX, M2 toàn cầu, 11 quỹ ETF Mỹ và tin tức chọn lọc.',
       descEn: 'Track True Fed Net Liquidity, 10Y−2Y yield curve, CBOE VIX, Global M2 liquidity, 11 US Spot Bitcoin ETFs, and curated macro news.',
       icon: Globe,
@@ -89,7 +99,7 @@ export const ResearchMacroPage: React.FC = () => {
                 aria-selected={isSelected}
                 data-testid={`research-tab-${tab.id}`}
                 onClick={() => setActiveSection(tab.id)}
-                className={`px-3.5 py-2.5 rounded-lg text-left transition-colors cursor-pointer flex items-center gap-2.5 ${
+                className={`px-3 py-2.5 rounded-lg text-left transition-colors cursor-pointer flex items-center gap-2 ${
                   isSelected
                     ? 'bg-[#2563EB] text-white font-bold shadow-xs'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] font-semibold'
@@ -100,7 +110,7 @@ export const ResearchMacroPage: React.FC = () => {
                     isSelected ? 'text-white' : 'text-[#2563EB]'
                   }`}
                 />
-                <span className="text-xs truncate">{isVi ? tab.labelVi : tab.labelEn}</span>
+                <span className="text-xs whitespace-nowrap">{isVi ? tab.labelVi : tab.labelEn}</span>
               </button>
             );
           })}
@@ -108,7 +118,7 @@ export const ResearchMacroPage: React.FC = () => {
       </div>
 
       <PlainGuideBanner
-        title={isVi ? currentTabMeta.labelVi : currentTabMeta.labelEn}
+        title={isVi ? currentTabMeta.bannerTitleVi : currentTabMeta.bannerTitleEn}
         description={isVi ? currentTabMeta.descVi : currentTabMeta.descEn}
       />
 

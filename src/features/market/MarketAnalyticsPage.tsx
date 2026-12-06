@@ -6,6 +6,7 @@ import {
   DataHealthResponse,
   fetchInstitutionalDataHealth,
 } from '../../infrastructure/api/institutionalQuantClient';
+import { evaluateCrossExchangeStatus } from './crossExchangeStatus';
 import { AppleCycleChart as InteractiveCycleChart } from './InteractiveCycleChart';
 import {
   MetricKpiCard,
@@ -48,7 +49,7 @@ export const MarketAnalyticsPage: React.FC = () => {
       ? `${((usd * p2pRate) / 1e9).toFixed(2)} tỷ ₫`
       : `$${Math.round(usd).toLocaleString('en-US')}`;
   const change24h = Number.isFinite(ticker.change24h) ? ticker.change24h : 0;
-  const spreadPct = health?.cross_exchange_consistency?.spread_pct;
+  const crossExchangeEval = evaluateCrossExchangeStatus(health?.cross_exchange_consistency, isVi);
   const imbPct = orderbookDepth?.bidAskImbalancePct ?? 0;
   const highLowRangeUsd = Math.max(
     livePrice * 0.01,
@@ -99,17 +100,9 @@ export const MarketAnalyticsPage: React.FC = () => {
               ? 'Chênh Lệch Liên Sàn (Coinbase / OKX / Deribit)'
               : 'Cross-Exchange Spread (Coinbase / OKX / Deribit)'
           }
-          value={spreadPct != null ? `${spreadPct.toFixed(3)}%` : '—'}
-          tone={spreadPct != null && spreadPct > 0.5 ? 'warning' : 'positive'}
-          badgeText={
-            spreadPct != null && spreadPct > 0.5
-              ? isVi
-                ? 'Lệch cao'
-                : 'Wide spread'
-              : isVi
-              ? 'Đồng bộ tốt'
-              : 'Synced'
-          }
+          value={crossExchangeEval.valueText}
+          tone={crossExchangeEval.tone}
+          badgeText={crossExchangeEval.badgeText}
           plainExplanation={
             isVi
               ? 'Kiểm tra độ khớp giá giữa sàn Mỹ (Coinbase) và sàn quốc tế. Chênh lệch nhỏ chứng tỏ thanh khoản thị trường bình thường.'
@@ -121,6 +114,9 @@ export const MarketAnalyticsPage: React.FC = () => {
               <div>Coinbase: {health?.cross_exchange_consistency?.coinbase_spot_usd ? `$${health.cross_exchange_consistency.coinbase_spot_usd.toLocaleString()}` : '--'}</div>
               <div>OKX: {health?.cross_exchange_consistency?.okx_spot_usd ? `$${health.cross_exchange_consistency.okx_spot_usd.toLocaleString()}` : '--'}</div>
               <div>Deribit Index: {health?.cross_exchange_consistency?.deribit_index_usd ? `$${health.cross_exchange_consistency.deribit_index_usd.toLocaleString()}` : '--'}</div>
+              {health?.cross_exchange_consistency?.kraken_spot_usd && (
+                <div>Kraken: ${health.cross_exchange_consistency.kraken_spot_usd.toLocaleString()}</div>
+              )}
             </>
           }
         />

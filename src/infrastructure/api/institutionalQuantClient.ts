@@ -24,6 +24,8 @@ export interface DataHealthResponse {
     coinbase_spot_usd: number | null;
     okx_spot_usd: number | null;
     deribit_index_usd: number | null;
+    kraken_spot_usd?: number | null;
+    valid_venues_count?: number;
     spread_pct: number | null;
     status: 'pass' | 'warn' | 'fail';
   };
@@ -247,6 +249,7 @@ export interface InstitutionalDerivativesResponse {
   options_surface: {
     source: string;
     freshness_status: FreshnessStatus;
+    fetched_at_utc?: string;
     dvol_index: number;
     atm_iv_pct: number;
     atm_iv_7d_pct?: number | null;
@@ -262,6 +265,7 @@ export interface InstitutionalDerivativesResponse {
   liquidations_24h: {
     freshness_status: FreshnessStatus;
     is_simulated: boolean;
+    fetched_at_utc?: string;
     source: string;
     requires_env?: string;
     long_liq_24h_usd: number | null;

@@ -19,17 +19,119 @@ export interface LiveDeribitOptionsSnapshot {
   ivTermSlope7d30dPct?: number | null;
   butterfly25dPct?: number | null;
   termStructureRegime?: 'INVERTED_STRESS' | 'FLAT' | 'CONTANGO' | 'UNAVAILABLE';
-  source: 'deribit_public_v2' | 'fallback_model';
+  source: 'deribit_public_v2' | 'okx_options_v5' | 'd1_cached_options' | 'fallback_model';
   fetchedAtUtc: string;
 }
 
 
-interface DeribitBookItem {
+export interface DeribitBookItem {
   instrument_name?: string;
   open_interest?: number;
   volume?: number;
   mark_iv?: number;
   underlying_price?: number;
+}
+
+export interface OkxOptSummaryRow {
+  instId?: string;
+  markVol?: string;
+  fwdPx?: string;
+}
+
+export interface OkxOptOiRow {
+  instId?: string;
+  oiCcy?: string;
+  oi?: string;
+}
+
+const OKX_MONTH_CODES = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+/**
+ * Converts OKX Public Option Summary + Option Open Interest rows into Deribit-compatible
+ * option book items so `parseDeribitOptionBooks` computes Skew, Max Pain & Term Structure cleanly
+ * even when Deribit endpoints throttle or block Cloudflare Edge IPs.
+ */
+export function convertOkxOptionsToBookItems(
+  summaryRows: OkxOptSummaryRow[],
+  oiRows: OkxOptOiRow[],
+  spotPriceFallback: number
+): DeribitBookItem[] {
+  if (!Array.isArray(summaryRows) || summaryRows.length === 0) return [];
+  const oiMap = new Map<string, number>();
+  for (const r of oiRows || []) {
+    if (!r?.instId) continue;
+    const normalizedId = r.instId.replace('BTC-USD_UM-', 'BTC-USD-');
+    const ccy = Number(r.oiCcy);
+    if (Number.isFinite(ccy) && ccy > 0) {
+      oiMap.set(normalizedId, (oiMap.get(normalizedId) || 0) + ccy);
+    }
+  }
+
+  const out: DeribitBookItem[] = [];
+  for (const row of summaryRows) {
+    const rawId = row?.instId || '';
+    const match = /^BTC-USD(?:_UM)?-(\d{6})-(\d+)-([CP])$/i.exec(rawId);
+    if (!match) continue;
+    const yymmdd = match[1];
+    const yy = yymmdd.slice(0, 2);
+    const mmIdx = Number(yymmdd.slice(2, 4)) - 1;
+    const dd = Number(yymmdd.slice(4, 6));
+    const mon = OKX_MONTH_CODES[mmIdx];
+    if (!mon || !Number.isFinite(dd) || dd < 1 || dd > 31) continue;
+
+    const strike = Number(match[2]);
+    const cp = match[3].toUpperCase();
+    const deribitName = `BTC-${dd}${mon}${yy}-${strike}-${cp}`;
+
+    const normalizedId = rawId.replace('BTC-USD_UM-', 'BTC-USD-');
+    const oiCcy = oiMap.get(normalizedId) ?? 0;
+    const markVolDec = Number(row.markVol);
+    const markIv = Number.isFinite(markVolDec) && markVolDec > 0.05 && markVolDec < 3 ? markVolDec * 100 : 0;
+    const fwd = Number(row.fwdPx);
+    const underlyingPrice = Number.isFinite(fwd) && fwd > 1000 ? fwd : spotPriceFallback;
+
+    if (oiCcy <= 0 && markIv <= 0) continue;
+    out.push({
+      instrument_name: deribitName,
+      open_interest: oiCcy,
+      volume: 0,
+      mark_iv: markIv,
+      underlying_price: underlyingPrice,
+    });
+  }
+  return out;
+}
+
+async function fetchOkxPublicOptionsFallback(
+  spotPriceFallback: number
+): Promise<LiveDeribitOptionsSnapshot | null> {
+  const [summaryRes, oiRes] = await Promise.all([
+    fetchJsonSafe<{ data?: OkxOptSummaryRow[] }>(
+      'https://www.okx.com/api/v5/public/opt-summary?uly=BTC-USD',
+      5500
+    ),
+    fetchJsonSafe<{ data?: OkxOptOiRow[] }>(
+      'https://www.okx.com/api/v5/public/open-interest?instType=OPTION&uly=BTC-USD',
+      4500
+    ),
+  ]);
+  const summaryRows = summaryRes?.data || [];
+  const oiRows = oiRes?.data || [];
+  const bookItems = convertOkxOptionsToBookItems(summaryRows, oiRows, spotPriceFallback);
+  if (bookItems.length === 0) return null;
+
+  const initialParsed = parseDeribitOptionBooks(bookItems, spotPriceFallback, 55);
+  const proxyDvol =
+    Number.isFinite(initialParsed.avgAtmIvPct) && initialParsed.avgAtmIvPct > 5 && initialParsed.avgAtmIvPct < 200
+      ? Number(initialParsed.avgAtmIvPct.toFixed(2))
+      : 55;
+  const parsed = parseDeribitOptionBooks(bookItems, spotPriceFallback, proxyDvol);
+  return {
+    ...parsed,
+    dvolIndex: proxyDvol,
+    source: 'okx_options_v5',
+    fetchedAtUtc: new Date().toISOString(),
+  };
 }
 
 const DERIBIT_MONTHS: Record<string, number> = {
@@ -313,11 +415,11 @@ export async function fetchLiveDeribitOptionsSurface(
   const [booksRes, dvolRes] = await Promise.all([
     fetchDeribitJsonRetry<{ result?: DeribitBookItem[] }>(
       'https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option',
-      6000
+      6500
     ),
     fetchDeribitJsonRetry<{ result?: { data?: number[][] } }>(
       `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&start_timestamp=${startTs}&end_timestamp=${endTs}&resolution=3600`,
-      4000
+      4500
     ),
   ]);
 
@@ -344,7 +446,16 @@ export async function fetchLiveDeribitOptionsSurface(
     return liveSnap;
   }
 
-  // Fallback to D1 180s cache when Deribit transient timeout occurs
+  // Secondary live options venue fallback: OKX BTC-USD Options Surface (geo-unrestricted from US Edge)
+  const okxOptionsSnap = await fetchOkxPublicOptionsFallback(spotPriceFallback);
+  if (okxOptionsSnap) {
+    if (db) {
+      await writeD1EdgeCache(db, 'deribit_options_fallback_v1', okxOptionsSnap).catch(() => {});
+    }
+    return okxOptionsSnap;
+  }
+
+  // Fallback to D1 6-hour cache preserving its latest valid fetchedAtUtc timestamp
   if (db) {
     const cached = await readD1EdgeCache<LiveDeribitOptionsSnapshot>(
       db,
@@ -352,10 +463,16 @@ export async function fetchLiveDeribitOptionsSurface(
     ).catch(() => null);
     if (
       cached &&
-      cached.data?.source === 'deribit_public_v2' &&
-      Date.now() - cached.updatedAt <= 180_000
+      cached.data &&
+      (cached.data.source === 'deribit_public_v2' ||
+        cached.data.source === 'okx_options_v5' ||
+        cached.data.source === 'd1_cached_options') &&
+      Date.now() - cached.updatedAt <= 6 * 3600_000
     ) {
-      return cached.data;
+      return {
+        ...cached.data,
+        source: 'd1_cached_options',
+      };
     }
   }
 
