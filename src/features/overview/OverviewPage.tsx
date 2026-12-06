@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
+  ChevronRight,
   PlusCircle,
   ShieldAlert,
   ShieldCheck,
@@ -48,6 +49,7 @@ export const OverviewPage: React.FC = () => {
   const setAddTransactionModalOpen = useTerminalStore((s) => s.setAddTransactionModalOpen);
   const setBudgetModalOpen = useTerminalStore((s) => s.setBudgetModalOpen);
   const openAiWithPrompt = useTerminalStore((s) => s.openAiWithPrompt);
+  const [aiRailOpen, setAiRailOpen] = useState(true);
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
@@ -272,11 +274,11 @@ export const OverviewPage: React.FC = () => {
         </div>
       )}
 
-      {/* ROW 1: HERO DAILY ACTION + 5 FUNDAMENTAL RESEARCH QUESTIONS */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Hero Verdict & DCA Sizing Card (7 cols) */}
+      {/* ROW 1: HERO DAILY ACTION + 5 FUNDAMENTAL RESEARCH QUESTIONS + COLLAPSIBLE AI SIDEBAR */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+        {/* Hero Verdict & DCA Sizing Card */}
         <SectionCard
-          className="lg:col-span-7"
+          className={aiRailOpen ? 'xl:col-span-5' : 'xl:col-span-7'}
           title={
             <span className="text-balance">
               {isVi ? 'Hôm Nay Nên Làm Gì Với Bitcoin?' : 'What Should You Do With Bitcoin Today?'}
@@ -609,14 +611,27 @@ export const OverviewPage: React.FC = () => {
           </div>
         </SectionCard>
 
-        {/* 5 Core Questions Navigator (5 cols) */}
+        {/* 5 Core Questions Navigator */}
         <SectionCard
-          className="lg:col-span-5"
+          className={aiRailOpen ? 'xl:col-span-4' : 'xl:col-span-5'}
           title={isVi ? '5 Câu Hỏi Cốt Lõi Về Thị Trường' : '5 Core Market Research Questions'}
           subtitle={
             isVi
               ? 'Bấm vào từng dòng để đi thẳng tới trang phân tích chuyên sâu.'
               : 'Click any row to open its dedicated analytical workspace.'
+          }
+          action={
+            !aiRailOpen ? (
+              <button
+                type="button"
+                data-testid="overview-ai-expand-btn"
+                onClick={() => setAiRailOpen(true)}
+                className="px-2.5 py-1 rounded-lg border border-[#2563EB]/30 bg-[#2563EB]/10 text-[11px] font-bold text-[#2563EB] dark:text-blue-300 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Sparkles className="w-3 h-3" aria-hidden="true" />
+                <span>{isVi ? 'Mở AI ←' : 'Open AI ←'}</span>
+              </button>
+            ) : undefined
           }
         >
           <div className="divide-y divide-[var(--border-card)] -my-1">
@@ -647,6 +662,93 @@ export const OverviewPage: React.FC = () => {
             ))}
           </div>
         </SectionCard>
+
+        {/* Collapsible Right AI Column (reads live D1 snapshot + 3 suggested 1-tap prompts) */}
+        {aiRailOpen && (
+          <section
+            data-testid="overview-ai-sidebar"
+            className="xl:col-span-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-[var(--shadow-card)] flex flex-col justify-between"
+          >
+            <div>
+              <div className="px-4 py-3 border-b border-[var(--border-card)] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Sparkles className="w-4 h-4 text-[#2563EB] shrink-0" aria-hidden="true" />
+                  <h2 className="text-xs font-extrabold text-[var(--text-primary)] truncate">
+                    {isVi ? 'Trợ Lý AI (Snapshot D1)' : 'AI Analyst (D1 Live)'}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  data-testid="overview-ai-collapse-btn"
+                  onClick={() => setAiRailOpen(false)}
+                  className="px-2 py-0.5 rounded-md border border-[var(--border-card)] bg-[var(--bg-elevated)] text-[10.5px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                >
+                  <span>{isVi ? 'Thu gọn' : 'Collapse'}</span>
+                  <ChevronRight className="w-3 h-3" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-3 text-xs">
+                <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-2.5 space-y-1 font-mono text-[11px]">
+                  <div className="flex justify-between text-[var(--text-secondary)]">
+                    <span>Spot / MVRV:</span>
+                    <strong className="text-[var(--text-primary)]">
+                      {isColdLoading ? '—' : `$${Math.round(livePrice).toLocaleString('en-US')} (${unified.mvrv.toFixed(2)}×)`}
+                    </strong>
+                  </div>
+                  <div className="flex justify-between text-[var(--text-secondary)]">
+                    <span>Hard Gate / BMA:</span>
+                    <strong className="text-[#2563EB] dark:text-blue-400">
+                      {v61HardGate.appliedMultiplier.toFixed(2)}× · {dualSynthesis.momentumTier.probUpPct.toFixed(0)}%
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="text-[11px] font-bold text-[var(--text-muted)] uppercase tracking-wider">
+                  {isVi ? '3 Câu Hỏi Nhanh 1 Chạm' : '3 One-Tap Prompts'}
+                </div>
+                <div className="space-y-1.5">
+                  {[
+                    isVi
+                      ? `Tại sao Hard Gate đang giữ mức ${v61HardGate.appliedMultiplier.toFixed(2)}× dù MVRV = ${unified.mvrv.toFixed(2)}×?`
+                      : `Why does Hard Gate cap sizing at ${v61HardGate.appliedMultiplier.toFixed(2)}x with MVRV ${unified.mvrv.toFixed(2)}x?`,
+                    isVi
+                      ? 'Điều kiện nào để dòng tiền ETF & Coinbase xác nhận mở khóa 1.25×–1.85×?'
+                      : 'What triggers unlock 1.25x–1.85x accumulation?',
+                    isVi
+                      ? 'So sánh tích sản Bitcoin với Vàng SJC & gửi tiết kiệm VND hiện tại'
+                      : 'Compare BTC accumulation vs SJC Gold & VND savings today',
+                  ].map((promptText, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => openAiWithPrompt(promptText)}
+                      className="w-full text-left px-2.5 py-2 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] hover:border-[#2563EB]/40 hover:bg-[#2563EB]/[0.04] text-[11px] font-medium text-[var(--text-primary)] leading-snug transition-colors cursor-pointer"
+                    >
+                      {promptText}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-4 py-2.5 border-t border-[var(--border-card)] bg-[var(--bg-elevated)]/50 rounded-b-xl">
+              <button
+                type="button"
+                onClick={() =>
+                  openAiWithPrompt(
+                    isVi
+                      ? 'Tóm tắt nhanh trạng thái thị trường hôm nay từ dữ liệu D1 hiện tại'
+                      : 'Summarize current live D1 market regime and action plan'
+                  )
+                }
+                className="w-full py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-bold text-center cursor-pointer"
+              >
+                {isVi ? 'Mở Hộp Thoại AI Đầy Đủ →' : 'Open Full AI Copilot →'}
+              </button>
+            </div>
+          </section>
+        )}
       </div>
 
       {/* COMPACT LIVE MACRO PLUMBING & PROOF-OF-ALPHA STRIP (v5.4.0) */}
@@ -742,6 +844,11 @@ export const OverviewPage: React.FC = () => {
           tone={valPct <= -10 ? 'positive' : valPct <= 25 ? 'info' : 'warning'}
           badgeText={valCopy.headline}
           plainExplanation={valCopy.detail}
+          gaugePct={Math.max(5, Math.min(95, Math.round(50 - valPct * 0.8)))}
+          chartCta={{
+            label: isVi ? 'Xem biểu đồ' : 'View chart',
+            onClick: () => navigateToTab('candles'),
+          }}
           defaultOpenTechnical={isPro}
           technicalLabel={isVi ? 'Xem công thức Power Law & AHR999' : 'Power Law & AHR999 Details'}
           technicalDetails={
@@ -783,6 +890,11 @@ export const OverviewPage: React.FC = () => {
                 }.`
           }
           defaultOpenTechnical={isPro}
+          gaugePct={Math.max(5, Math.min(95, Math.round(((unified.mvrv - 0.6) / 2.2) * 100)))}
+          chartCta={{
+            label: isVi ? 'Xem biểu đồ' : 'View chart',
+            onClick: () => navigateToTab('models'),
+          }}
           technicalLabel={isVi ? 'Xem Realized & Giá vốn cung hoạt động' : 'Cost-Basis Anchors'}
           technicalDetails={
             <>
@@ -811,6 +923,11 @@ export const OverviewPage: React.FC = () => {
           badgeText={fngCopy.headline}
           plainExplanation={fngCopy.detail}
           defaultOpenTechnical={isPro}
+          gaugePct={Math.max(0, Math.min(100, Math.round(fngVal)))}
+          chartCta={{
+            label: isVi ? 'Xem biểu đồ' : 'View chart',
+            onClick: () => navigateToTab('derivatives'),
+          }}
           technicalLabel={isVi ? 'Xem trạng thái Markov & Biến động' : 'Markov & Volatility'}
           technicalDetails={
             <>
@@ -841,6 +958,11 @@ export const OverviewPage: React.FC = () => {
           badgeText={feeCopy.status}
           plainExplanation={feeCopy.detail}
           defaultOpenTechnical={isPro}
+          gaugePct={Math.max(10, Math.min(95, Math.round(100 - Math.min(90, feeSat * 2.2))))}
+          chartCta={{
+            label: isVi ? 'Xem biểu đồ' : 'View chart',
+            onClick: () => navigateToTab('portfolio'),
+          }}
           technicalLabel={isVi ? 'Chi tiết phí giao dịch & tỷ giá' : 'Mempool & FX Details'}
           technicalDetails={
             <>

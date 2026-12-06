@@ -7,6 +7,7 @@ import { StatisticalResearchLab } from '../../components/research/institutional/
 import { PublicForecastLedgerSection } from '../../components/research/PublicForecastLedgerSection';
 import { GlobalM2LiquidityTracker } from '../../components/research/GlobalM2LiquidityTracker';
 import { UsSpotEtfFlowDashboard } from '../../components/research/UsSpotEtfFlowDashboard';
+import { CorporateTreasuryMnavPanel } from '../../components/research/CorporateTreasuryMnavPanel';
 import { FedNetLiquidityAndMacroRadar } from '../../components/research/FedNetLiquidityAndMacroRadar';
 import { LiveNewsFeed } from './LiveNewsFeed';
 import {
@@ -203,6 +204,7 @@ export const ResearchMacroPage: React.FC = () => {
             <GlobalM2LiquidityTracker />
             <UsSpotEtfFlowDashboard />
           </div>
+          <CorporateTreasuryMnavPanel />
           <LiveNewsFeed />
         </div>
       )}

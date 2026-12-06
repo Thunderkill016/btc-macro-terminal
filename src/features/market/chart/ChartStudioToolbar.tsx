@@ -1,8 +1,12 @@
 import React from 'react';
 import {
   Activity,
+  Bell,
+  Camera,
   CandlestickChart,
   Compass,
+  Download,
+  Info,
   Maximize2,
   Minimize2,
   TrendingUp,
@@ -43,6 +47,11 @@ export interface ChartStudioToolbarProps {
     sthCostBasis?: number;
     piCycleTop?: number;
   };
+  showInfo: boolean;
+  setShowInfo: React.Dispatch<React.SetStateAction<boolean>>;
+  onExportPng: () => void;
+  onExportCsv: () => void;
+  onAddAlert: () => void;
 }
 
 export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
@@ -72,6 +81,11 @@ export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
   toggleAllModels,
   setExperienceMode,
   overlayReadout,
+  showInfo,
+  setShowInfo,
+  onExportPng,
+  onExportCsv,
+  onAddAlert,
 }) => {
   const hoverData = hoverTime ? { time: hoverTime } : null;
   return (
@@ -163,29 +177,98 @@ export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
               <span className="hidden sm:inline">{isVi ? 'Mốc Halving' : 'Halvings'}</span>
             </button>
 
-            {/* Fullscreen Expand Toggle */}
+            {/* 2-Cluster Utility Toolbar: [PNG | Toàn màn hình] + [CSV | Cảnh báo @AtorynBot | Info On] */}
+            <div className="inline-flex rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-0.5 text-[11px] font-semibold">
+              <button
+                type="button"
+                data-testid="chart-export-png"
+                onClick={onExportPng}
+                title={isVi ? 'Chụp ảnh PNG biểu đồ' : 'Save PNG Screenshot'}
+                className="px-2 py-1 rounded-md inline-flex items-center gap-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+              >
+                <Camera className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden md:inline">PNG</span>
+              </button>
+              <button
+                type="button"
+                data-testid="chart-fullscreen-btn"
+                aria-pressed={isFullscreen}
+                aria-label={isFullscreen ? (isVi ? 'Thu gọn biểu đồ' : 'Exit fullscreen') : (isVi ? 'Mở rộng toàn màn hình' : 'Fullscreen chart')}
+                onClick={() => setIsFullscreen((v) => !v)}
+                className="px-2 py-1 rounded-md inline-flex items-center gap-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+              >
+                {isFullscreen ? (
+                  <>
+                    <Minimize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="hidden md:inline">{isVi ? 'Thu gọn' : 'Exit'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="hidden md:inline">{isVi ? 'Toàn màn hình' : 'Expand'}</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div className="inline-flex rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-0.5 text-[11px] font-semibold">
+              <button
+                type="button"
+                data-testid="chart-export-csv"
+                onClick={onExportCsv}
+                title={isVi ? 'Tải dữ liệu CSV' : 'Download CSV Data'}
+                className="px-2 py-1 rounded-md inline-flex items-center gap-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden md:inline">CSV</span>
+              </button>
+              <button
+                type="button"
+                data-testid="chart-add-alert"
+                onClick={onAddAlert}
+                title={isVi ? 'Đặt cảnh báo @AtorynBot' : 'Add @AtorynBot Alert'}
+                className="px-2 py-1 rounded-md inline-flex items-center gap-1 text-[#2563EB] dark:text-blue-400 hover:bg-[#2563EB]/10 cursor-pointer transition-colors"
+              >
+                <Bell className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden md:inline">{isVi ? 'Cảnh báo' : 'Alert'}</span>
+              </button>
+            </div>
+
             <button
               type="button"
-              data-testid="chart-fullscreen-btn"
-              aria-pressed={isFullscreen}
-              aria-label={isFullscreen ? (isVi ? 'Thu gọn biểu đồ' : 'Exit fullscreen') : (isVi ? 'Mở rộng toàn màn hình' : 'Fullscreen chart')}
-              onClick={() => setIsFullscreen((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-subtle)] text-[11px] font-semibold cursor-pointer transition-colors"
+              data-testid="chart-info-toggle"
+              aria-expanded={showInfo}
+              onClick={() => setShowInfo((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                showInfo
+                  ? 'bg-[#2563EB]/10 text-[#2563EB] dark:text-blue-300 border-[#2563EB]/30'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-card)]'
+              }`}
             >
-              {isFullscreen ? (
-                <>
-                  <Minimize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span className="hidden sm:inline">{isVi ? 'Thu gọn' : 'Exit'}</span>
-                </>
-              ) : (
-                <>
-                  <Maximize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span className="hidden sm:inline">{isVi ? 'Toàn màn hình' : 'Expand'}</span>
-                </>
-              )}
+              <Info className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{showInfo ? 'Info On ▼' : 'Info Off ▲'}</span>
             </button>
           </div>
         </div>
+        {showInfo && (
+          <div
+            data-testid="chart-academic-info-panel"
+            className="px-4 sm:px-5 py-2.5 border-b border-[var(--border-card)] bg-[#2563EB]/[0.04] text-[11.5px] text-[var(--text-secondary)] leading-relaxed flex flex-wrap gap-x-6 gap-y-1"
+          >
+            <span>
+              <strong className="text-[var(--text-primary)]">MVRV:</strong>{' '}
+              {isVi
+                ? 'Vốn hóa thị trường / Giá vốn thực tế (≤ 1.0 vùng xanh tích lũy; ≥ 2.4 vùng đỏ nóng).'
+                : 'Market Cap / Realized Cap (<= 1.0 accumulation band; >= 2.4 overheat band).'}
+            </span>
+            <span>
+              <strong className="text-[var(--text-primary)]">200W MA & Realized:</strong>{' '}
+              {isVi
+                ? 'Các mốc tham chiếu giá vốn dài hạn chu kỳ 4 năm.'
+                : 'Long-term 4-year cycle cost-basis reference anchors.'}
+            </span>
+          </div>
+        )}
 
         {/* 2. Studio Controls Bar: Timeframe, Scale, Zoom, Oscillator & Overlays */}
         <div className="px-4 sm:px-5 py-2.5 border-b border-[var(--border-card)] bg-[var(--bg-elevated)] flex flex-wrap items-center justify-between gap-2.5 text-xs font-medium shrink-0">

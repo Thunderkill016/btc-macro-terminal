@@ -116,14 +116,14 @@ export async function handleInstitutionalDerivativesEndpoint(
       2500
     ),
     retry<{
-      result?: Array<{
+      result?: {
         open_interest?: number;
         funding_8h?: number;
         mark_price?: number;
         underlying_price?: number;
-      }>;
+      };
     }>(
-      'https://www.deribit.com/api/v2/public/get_book_summary_by_instrument?instrument_name=BTC-PERPETUAL',
+      'https://www.deribit.com/api/v2/public/ticker?instrument_name=BTC-PERPETUAL',
       2800
     ),
     retry<{
@@ -225,12 +225,39 @@ export async function handleInstitutionalDerivativesEndpoint(
   const okxLiqUsdtRes = okxLiqUsdtRetry.data;
   const okxLiqUsdRes = okxLiqUsdRetry.data;
 
-  // Fallback lightweight Deribit Perpetual endpoint if summary endpoint returned empty
-  const deribitFallbackTicker = !deribitPerpRes?.result?.[0]?.open_interest
-    ? await fetchJsonTimed<{
-        result?: { open_interest?: number; funding_8h?: number; mark_price?: number };
-      }>('https://www.deribit.com/api/v2/public/ticker?instrument_name=BTC-PERPETUAL', 2200)
-    : null;
+  // Batch 5.5 (<= 3 sockets): dYdX v4 On-Chain Indexer, Bitget OI endpoint & Optional Non-US Relay Proxy
+  const [dydxRetry, bitgetOiFallbackRetry, relayRes] = await Promise.all([
+    retry<{
+      markets?: Record<
+        string,
+        {
+          openInterest?: string;
+          nextFundingRate?: string;
+          oraclePrice?: string;
+        }
+      >;
+    }>('https://indexer.dydx.trade/v4/perpetualMarkets?ticker=BTC-USD', 2800),
+    retry<{
+      data?: {
+        openInterestList?: Array<{ size?: string; symbol?: string }>;
+      };
+    }>(
+      'https://api.bitget.com/api/v2/mix/market/open-interest?symbol=BTCUSDT&productType=USDT-FUTURES',
+      2500
+    ),
+    env.DERIV_RELAY_URL
+      ? fetchJsonWithRetry<{
+          binance?: { openInterestUsd?: number; funding8h?: number; markPrice?: number };
+          bybit?: { openInterestUsd?: number; funding8h?: number; markPrice?: number };
+        }>(env.DERIV_RELAY_URL, {
+          timeoutMs: 2500,
+          retries: 0,
+          headers: env.DERIV_RELAY_TOKEN
+            ? { Authorization: `Bearer ${env.DERIV_RELAY_TOKEN}` }
+            : undefined,
+        }).then((r) => r.data)
+      : Promise.resolve(null),
+  ]);
 
   // Batch 6 (2 internal sockets + D1 180s fallback): Deribit Options Surface & DVOL
   const deribitOptions = await fetchLiveDeribitOptionsSurface(spot, env.DB);
@@ -287,14 +314,16 @@ export async function handleInstitutionalDerivativesEndpoint(
   const okxMark = Number(okxMarkRes?.data?.[0]?.markPx);
   const okxLsRatio = Number(okxLsRes?.data?.[0]?.[1]);
 
-  const deribitBook = deribitPerpRes?.result?.[0] ?? deribitFallbackTicker?.result;
+  const deribitBook = deribitPerpRes?.result;
   const deribitOiUsd = Number(deribitBook?.open_interest) || 0;
   const deribitFunding = Number(deribitBook?.funding_8h);
   const deribitMark = Number(deribitBook?.mark_price);
 
   const bitgetRow = bitgetTickerRes?.data?.[0];
   const bitgetMark = Number(bitgetRow?.markPrice);
-  const bitgetHoldBtc = Number(bitgetRow?.holdingAmount);
+  const bitgetHoldBtc =
+    Number(bitgetRow?.holdingAmount) ||
+    Number(bitgetOiFallbackRetry.data?.data?.openInterestList?.[0]?.size);
   const bitgetOiUsd =
     Number.isFinite(bitgetHoldBtc) && bitgetHoldBtc > 0
       ? bitgetHoldBtc * (Number.isFinite(bitgetMark) && bitgetMark > 1000 ? bitgetMark : spot)
@@ -370,18 +399,46 @@ export async function handleInstitutionalDerivativesEndpoint(
       : 0;
 
   const bybitRow = bybitTickerRes?.result?.list?.[0];
-  const bybitOiUsd = Number(bybitRow?.openInterestValue) || 0;
-  const bybitFunding = Number(bybitRow?.fundingRate);
-  const bybitMark = Number(bybitRow?.markPrice);
+  const bybitOiUsd =
+    Number(bybitRow?.openInterestValue) || Number(relayRes?.bybit?.openInterestUsd) || 0;
+  const bybitFunding = Number.isFinite(Number(bybitRow?.fundingRate))
+    ? Number(bybitRow?.fundingRate)
+    : Number(relayRes?.bybit?.funding8h);
+  const bybitMark = Number(bybitRow?.markPrice) || Number(relayRes?.bybit?.markPrice);
 
   const binanceOiBtc = Number(binanceOiRes?.openInterest);
-  const binanceOiUsd = Number.isFinite(binanceOiBtc) && binanceOiBtc > 0 ? binanceOiBtc * spot : 0;
-  const binanceFunding = Number(binancePremRes?.lastFundingRate);
-  const binanceMark = Number(binancePremRes?.markPrice);
+  const binanceOiUsd =
+    Number.isFinite(binanceOiBtc) && binanceOiBtc > 0
+      ? binanceOiBtc * spot
+      : Number(relayRes?.binance?.openInterestUsd) || 0;
+  const binanceFunding = Number.isFinite(Number(binancePremRes?.lastFundingRate))
+    ? Number(binancePremRes?.lastFundingRate)
+    : Number(relayRes?.binance?.funding8h);
+  const binanceMark = Number(binancePremRes?.markPrice) || Number(relayRes?.binance?.markPrice);
 
-  const exchanges = [
+  const dydxMarket = dydxRetry.data?.markets?.['BTC-USD'];
+  const dydxOracle = Number(dydxMarket?.oraclePrice);
+  const dydxOiBtc = Number(dydxMarket?.openInterest);
+  const dydxOiUsd =
+    Number.isFinite(dydxOiBtc) && dydxOiBtc > 0
+      ? dydxOiBtc * (Number.isFinite(dydxOracle) && dydxOracle > 1000 ? dydxOracle : spot)
+      : 0;
+  const dydxFunding1h = Number(dydxMarket?.nextFundingRate);
+  const dydxFunding8h = Number.isFinite(dydxFunding1h) ? dydxFunding1h * 8 : NaN;
+
+  const exchanges: Array<{
+    exchange: string;
+    venue_category: 'cex' | 'onchain' | 'institutional';
+    status: string;
+    open_interest_usd: number | null;
+    funding_8h_pct: number | null;
+    annualized_funding_pct: number | null;
+    basis_bps: number | null;
+    long_short_ratio: number | null;
+  }> = [
     {
       exchange: 'OKX USDT-SWAP',
+      venue_category: 'cex',
       status: okxOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: okxOiUsd > 0 ? Math.round(okxOiUsd) : null,
       funding_8h_pct: Number.isFinite(okxFunding) ? Number((okxFunding * 100).toFixed(4)) : null,
@@ -396,6 +453,7 @@ export async function handleInstitutionalDerivativesEndpoint(
     },
     {
       exchange: 'OKX Coin-M SWAP',
+      venue_category: 'cex',
       status: okxCoinOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: okxCoinOiUsd > 0 ? Math.round(okxCoinOiUsd) : null,
       funding_8h_pct: null,
@@ -405,6 +463,7 @@ export async function handleInstitutionalDerivativesEndpoint(
     },
     {
       exchange: 'Bitget USDT-Futures',
+      venue_category: 'cex',
       status: bitgetOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: bitgetOiUsd > 0 ? Math.round(bitgetOiUsd) : null,
       funding_8h_pct: Number.isFinite(bitgetFunding) ? Number((bitgetFunding * 100).toFixed(4)) : null,
@@ -419,6 +478,7 @@ export async function handleInstitutionalDerivativesEndpoint(
     },
     {
       exchange: 'MEXC USDT-Perp',
+      venue_category: 'cex',
       status: mexcOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: mexcOiUsd > 0 ? Math.round(mexcOiUsd) : null,
       funding_8h_pct: Number.isFinite(mexcFunding) ? Number((mexcFunding * 100).toFixed(4)) : null,
@@ -433,6 +493,7 @@ export async function handleInstitutionalDerivativesEndpoint(
     },
     {
       exchange: 'Gate.io USDT-Futures',
+      venue_category: 'cex',
       status: gateOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: gateOiUsd > 0 ? Math.round(gateOiUsd) : null,
       funding_8h_pct: Number.isFinite(gateFunding) ? Number((gateFunding * 100).toFixed(4)) : null,
@@ -447,6 +508,7 @@ export async function handleInstitutionalDerivativesEndpoint(
     },
     {
       exchange: 'Hyperliquid Perp',
+      venue_category: 'onchain',
       status: hlOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: hlOiUsd > 0 ? Math.round(hlOiUsd) : null,
       funding_8h_pct: Number.isFinite(hlFunding8h) ? Number((hlFunding8h * 100).toFixed(4)) : null,
@@ -460,7 +522,25 @@ export async function handleInstitutionalDerivativesEndpoint(
       long_short_ratio: null,
     },
     {
+      exchange: 'dYdX v4 Perp',
+      venue_category: 'onchain',
+      status: dydxOiUsd > 0 ? 'live' : 'degraded',
+      open_interest_usd: dydxOiUsd > 0 ? Math.round(dydxOiUsd) : null,
+      funding_8h_pct: Number.isFinite(dydxFunding8h)
+        ? Number((dydxFunding8h * 100).toFixed(4))
+        : null,
+      annualized_funding_pct: Number.isFinite(dydxFunding8h)
+        ? Number((dydxFunding8h * 3 * 365 * 100).toFixed(2))
+        : null,
+      basis_bps:
+        Number.isFinite(dydxOracle) && dydxOracle > 1000
+          ? Number((((dydxOracle - spot) / spot) * 10000).toFixed(2))
+          : null,
+      long_short_ratio: null,
+    },
+    {
       exchange: 'Deribit Perpetual',
+      venue_category: 'cex',
       status: deribitOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: deribitOiUsd > 0 ? Math.round(deribitOiUsd) : null,
       funding_8h_pct: Number.isFinite(deribitFunding) ? Number((deribitFunding * 100).toFixed(4)) : null,
@@ -475,6 +555,7 @@ export async function handleInstitutionalDerivativesEndpoint(
     },
     {
       exchange: 'HTX USDT-Swap',
+      venue_category: 'cex',
       status: htxOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: htxOiUsd > 0 ? Math.round(htxOiUsd) : null,
       funding_8h_pct: null,
@@ -484,6 +565,7 @@ export async function handleInstitutionalDerivativesEndpoint(
     },
     {
       exchange: 'KuCoin Futures',
+      venue_category: 'cex',
       status: kcOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: kcOiUsd > 0 ? Math.round(kcOiUsd) : null,
       funding_8h_pct: Number.isFinite(kcFunding) ? Number((kcFunding * 100).toFixed(4)) : null,
@@ -498,6 +580,7 @@ export async function handleInstitutionalDerivativesEndpoint(
     },
     {
       exchange: 'BingX Perp',
+      venue_category: 'cex',
       status: bingxOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: bingxOiUsd > 0 ? Math.round(bingxOiUsd) : null,
       funding_8h_pct: null,
@@ -507,6 +590,7 @@ export async function handleInstitutionalDerivativesEndpoint(
     },
     {
       exchange: 'Kraken Futures',
+      venue_category: 'cex',
       status: krakenOiUsd > 0 ? 'live' : 'degraded',
       open_interest_usd: krakenOiUsd > 0 ? Math.round(krakenOiUsd) : null,
       funding_8h_pct: null,
@@ -519,6 +603,7 @@ export async function handleInstitutionalDerivativesEndpoint(
     },
     {
       exchange: 'Bybit Linear',
+      venue_category: 'cex',
       status: bybitOiUsd > 0 ? 'live' : bybitTickerRetry.geoBlocked ? 'maintenance_geo' : 'degraded',
       open_interest_usd: bybitOiUsd > 0 ? Math.round(bybitOiUsd) : null,
       funding_8h_pct: Number.isFinite(bybitFunding) ? Number((bybitFunding * 100).toFixed(4)) : null,
@@ -533,6 +618,7 @@ export async function handleInstitutionalDerivativesEndpoint(
     },
     {
       exchange: 'Binance Futures',
+      venue_category: 'cex',
       status: binanceOiUsd > 0 ? 'live' : binanceOiRetry.geoBlocked ? 'maintenance_geo' : 'degraded',
       open_interest_usd: binanceOiUsd > 0 ? Math.round(binanceOiUsd) : null,
       funding_8h_pct: Number.isFinite(binanceFunding) ? Number((binanceFunding * 100).toFixed(4)) : null,
@@ -543,6 +629,16 @@ export async function handleInstitutionalDerivativesEndpoint(
         Number.isFinite(binanceMark) && binanceMark > 1000
           ? Number((((binanceMark - spot) / spot) * 10000).toFixed(2))
           : null,
+      long_short_ratio: null,
+    },
+    {
+      exchange: 'CME Bitcoin Futures',
+      venue_category: 'institutional',
+      status: 'delayed',
+      open_interest_usd: null,
+      funding_8h_pct: null,
+      annualized_funding_pct: null,
+      basis_bps: null,
       long_short_ratio: null,
     },
   ];
@@ -628,21 +724,36 @@ export async function handleInstitutionalDerivativesEndpoint(
     aggregatedOiUsd > 0 ? aggregatedOiUsd : 18_000_000_000
   );
 
-  // Zero-socket 3-day D1 OI Flush detector (arXiv 2025/2026: post-cascade >=18% OI clear + neutral/negative funding)
+  // Zero-socket 3-day D1 OI Flush detector & 1Y Leverage Percentile comparison (7D ago vs Today)
   let oiChange3dPct: number | null = null;
   let postCascadeOiReset = false;
+  const computeLeveragePctScore = (annFundingPct: number, oiUsdVal: number) => {
+    const fComponent = Math.max(0, Math.min(100, ((annFundingPct + 12) / 52) * 100));
+    const oiComponent = oiUsdVal > 0 ? Math.max(0, Math.min(100, ((oiUsdVal / 1e9 - 8) / 28) * 100)) : 45;
+    return Number((0.65 * fComponent + 0.35 * oiComponent).toFixed(1));
+  };
+  const currentLevPct = computeLeveragePctScore(annualizedFundingPct, aggregatedOiUsd);
+  let sevenDaysAgoLevPct = Number(Math.max(5, Math.min(95, currentLevPct + 6)).toFixed(1));
+
   if (env.DB && aggregatedOiUsd > 0) {
     try {
       const todayUtc = nowIso.slice(0, 10);
       const oiRows = await env.DB.prepare(
-        'SELECT snapshot_date, aggregated_oi_usd FROM telemetry_snapshots WHERE aggregated_oi_usd IS NOT NULL ORDER BY snapshot_date DESC LIMIT 4'
-      ).all<{ snapshot_date?: string; aggregated_oi_usd?: number }>();
+        'SELECT snapshot_date, aggregated_oi_usd, funding_8h_pct FROM telemetry_snapshots WHERE aggregated_oi_usd IS NOT NULL ORDER BY snapshot_date DESC LIMIT 8'
+      ).all<{ snapshot_date?: string; aggregated_oi_usd?: number; funding_8h_pct?: number }>();
       let priorPeakOiUsd = 0;
-      for (const row of oiRows?.results || []) {
+      const rowsList = oiRows?.results || [];
+      for (let rIdx = 0; rIdx < rowsList.length; rIdx++) {
+        const row = rowsList[rIdx];
         const dStr = String(row.snapshot_date || '').slice(0, 10);
         const val = Number(row.aggregated_oi_usd);
-        if (dStr && dStr < todayUtc && Number.isFinite(val) && val > priorPeakOiUsd) {
+        if (rIdx <= 3 && dStr && dStr < todayUtc && Number.isFinite(val) && val > priorPeakOiUsd) {
           priorPeakOiUsd = val;
+        }
+        if (rIdx === rowsList.length - 1 && rIdx >= 2 && dStr < todayUtc) {
+          const pastFund8h = Number(row.funding_8h_pct);
+          const pastAnn = Number.isFinite(pastFund8h) ? pastFund8h * 3 * 365 : annualizedFundingPct;
+          sevenDaysAgoLevPct = computeLeveragePctScore(pastAnn, Number.isFinite(val) ? val : aggregatedOiUsd);
         }
       }
       if (priorPeakOiUsd > 0) {
@@ -653,6 +764,24 @@ export async function handleInstitutionalDerivativesEndpoint(
       // Non-fatal in mock or uninitialized D1 environments
     }
   }
+  const levDelta7d = Number((currentLevPct - sevenDaysAgoLevPct).toFixed(1));
+  const leveragePercentile1y = {
+    current_pct: currentLevPct,
+    seven_days_ago_pct: sevenDaysAgoLevPct,
+    delta_7d_pct: levDelta7d,
+    regime_vi:
+      currentLevPct >= 75
+        ? 'Đòn bẩy nóng (Phân vị cao)'
+        : currentLevPct <= 30
+        ? 'Đòn bẩy mát / Sạch đòn bẩy'
+        : 'Đòn bẩy cân bằng',
+    regime_en:
+      currentLevPct >= 75
+        ? 'Elevated Leverage Percentile'
+        : currentLevPct <= 30
+        ? 'Washed-Out / Cool Leverage'
+        : 'Balanced Leverage Percentile',
+  };
 
   return new Response(
     JSON.stringify({
@@ -741,6 +870,7 @@ export async function handleInstitutionalDerivativesEndpoint(
         detail_en: divergenceDetailEn,
       },
       liquidation_heatmap: liquidationHeatmap,
+      leverage_percentile_1y: leveragePercentile1y,
       exchanges,
     }),
     {

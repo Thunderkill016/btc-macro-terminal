@@ -90,10 +90,15 @@ export function useOscillatorSubChart(params: UseOscillatorSubChartParams): void
       oscSeriesRef.current = null;
     }
 
+    const subHeight = Math.max(
+      170,
+      Math.min(240, Math.floor(subChartContainerRef.current.clientHeight) || 195)
+    );
     const subChart = createChart(
       subChartContainerRef.current,
       buildSubChartOptions({
         width: subChartContainerRef.current.clientWidth,
+        height: subHeight,
         isDarkChart,
       })
     );
@@ -108,6 +113,50 @@ export function useOscillatorSubChart(params: UseOscillatorSubChartParams): void
       latestCyclePoint,
       weeklyRsiRaw,
     });
+
+    // Dual translucent signal zones (Bottom Accumulation Band vs Overheat Band)
+    if (built.oscData.length >= 2) {
+      const greenFloor =
+        activeOscillator === 'mvrv'
+          ? 1.0
+          : activeOscillator === 'rsi'
+          ? 35
+          : activeOscillator === 'mayer'
+          ? 0.85
+          : 0.6;
+      const redCeiling =
+        activeOscillator === 'mvrv'
+          ? 2.4
+          : activeOscillator === 'rsi'
+          ? 72
+          : activeOscillator === 'mayer'
+          ? 2.2
+          : 2.2;
+      const buyZoneSeries = subChart.addAreaSeries({
+        lineColor: 'rgba(22, 134, 92, 0.35)',
+        lineWidth: 1,
+        lineStyle: 2,
+        topColor: 'rgba(22, 134, 92, 0.16)',
+        bottomColor: 'rgba(22, 134, 92, 0.03)',
+        lastValueVisible: false,
+        priceLineVisible: false,
+      });
+      buyZoneSeries.setData(built.oscData.map((pt) => ({ time: pt.time, value: greenFloor })));
+
+      const hotZoneSeries = subChart.addBaselineSeries({
+        baseValue: { type: 'price', price: redCeiling },
+        topLineColor: 'rgba(220, 38, 38, 0.35)',
+        topFillColor1: 'rgba(220, 38, 38, 0.14)',
+        topFillColor2: 'rgba(220, 38, 38, 0.04)',
+        bottomLineColor: 'transparent',
+        bottomFillColor1: 'transparent',
+        bottomFillColor2: 'transparent',
+        lineWidth: 1,
+        lastValueVisible: false,
+        priceLineVisible: false,
+      });
+      hotZoneSeries.setData(built.oscData.map((pt) => ({ time: pt.time, value: Math.max(pt.value, redCeiling) })));
+    }
 
     const oscSeries = subChart.addLineSeries({
       color: built.oscColor,

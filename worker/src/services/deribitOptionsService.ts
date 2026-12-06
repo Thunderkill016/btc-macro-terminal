@@ -313,7 +313,7 @@ export async function fetchLiveDeribitOptionsSurface(
   const [booksRes, dvolRes] = await Promise.all([
     fetchDeribitJsonRetry<{ result?: DeribitBookItem[] }>(
       'https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option',
-      5000
+      6000
     ),
     fetchDeribitJsonRetry<{ result?: { data?: number[][] } }>(
       `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&start_timestamp=${startTs}&end_timestamp=${endTs}&resolution=3600`,

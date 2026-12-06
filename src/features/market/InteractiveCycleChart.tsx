@@ -48,6 +48,7 @@ export const AppleCycleChart: React.FC = () => {
   const userPriceLinesRef = useRef<any[]>([]);
   const lastCandleRef = useRef<LWCandlestickData | null>(null);
   const lastVisibleRangeKeyRef = useRef<string>('');
+  const exportCsvRowsRef = useRef<Array<{ time: string; close: number }>>([]);
 
   const [engineType] = useState<ChartEngineType>('macro_cycle');
   const livePrice = useTerminalStore((s) => s.ticker.price) || 0;
@@ -71,7 +72,9 @@ export const AppleCycleChart: React.FC = () => {
     new Set(['picycle', '200w', 'realized', 'sth', 'cone90d'])
   );
   const [showHalvingMarkers, setShowHalvingMarkers] = useState(true);
+  const [showInfo, setShowInfo] = useState(false);
   const [hoverData, setHoverData] = useState<HoverHUDData | null>(null);
+  const setTelegramModalOpen = useTerminalStore((s) => s.setTelegramModalOpen);
 
   const chartControlsRequest = useTerminalStore((s) => s.chartControlsRequest);
   const realCyclePoints = useTerminalStore((s) => s.realCyclePoints);
@@ -330,6 +333,10 @@ export const AppleCycleChart: React.FC = () => {
 
     if (built.candleData.length > 0) {
       lastCandleRef.current = built.candleData[built.candleData.length - 1];
+      exportCsvRowsRef.current = built.candleData.map((c) => ({
+        time: String(c.time),
+        close: Number(c.close),
+      }));
     }
 
     const timeScale = chartRef.current?.timeScale();
@@ -480,6 +487,39 @@ export const AppleCycleChart: React.FC = () => {
     );
   }, [isDarkChart]);
 
+  const handleExportPng = () => {
+    try {
+      const canvas = chartRef.current?.takeScreenshot?.();
+      if (!canvas) return;
+      const a = document.createElement('a');
+      a.href = canvas.toDataURL('image/png');
+      a.download = `btc-quant-chart-${new Date().toISOString().slice(0, 10)}.png`;
+      a.click();
+    } catch {}
+  };
+
+  const handleExportCsv = () => {
+    try {
+      const rows = exportCsvRowsRef.current;
+      if (!rows || rows.length === 0) return;
+      const header = 'date,close_usd,power_law_usd,sma200w_usd,realized_usd,mvrv\n';
+      const body = rows
+        .slice(-365)
+        .map(
+          (r) =>
+            `${r.time},${Math.round(r.close)},${Math.round(latestFairValue)},${Math.round(latestFloor200w)},${Math.round(latestRealizedPrice)},${liveMvrv.toFixed(3)}`
+        )
+        .join('\n');
+      const blob = new Blob([header + body], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `btc-quant-chart-${resolution.toLowerCase()}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {}
+  };
+
   const hudClose = hoverData?.close ?? metrics.livePrice;
   const hudFair = hoverData?.fairValue ?? latestFairValue;
   const hudDiffPct =
@@ -529,19 +569,26 @@ export const AppleCycleChart: React.FC = () => {
             sthCostBasis: latestSthCostBasis,
             piCycleTop: latestCyclePoint?.sma350d ? Math.round(latestCyclePoint.sma350d * 1.555) : undefined,
           }}
+          showInfo={showInfo}
+          setShowInfo={setShowInfo}
+          onExportPng={handleExportPng}
+          onExportCsv={handleExportCsv}
+          onAddAlert={() => setTelegramModalOpen(true)}
         />
 
-        {/* Dynamic Expanding Studio Canvas */}
+        {/* Dynamic Expanding Studio Canvas (60% Price / 40% Oscillator Split) */}
         <div
           ref={chartContainerRef}
           data-testid="chart-main-canvas"
-          className="w-full h-[400px] md:h-auto md:flex-1 md:min-h-[380px] bg-[var(--bg-surface)] relative"
+          className={`w-full ${
+            activeOscillator !== 'none' ? 'h-[310px] md:h-[60%] md:min-h-[300px]' : 'h-[400px] md:flex-1 md:min-h-[380px]'
+          } bg-[var(--bg-surface)] relative`}
         />
 
-        {/* Sub-Pane Oscillator Canvas (Optional) */}
+        {/* Sub-Pane Oscillator Canvas (40% proportion when active) */}
         {activeOscillator !== 'none' && (
-          <div className="border-t border-[var(--border-card)] bg-[var(--bg-surface)] shrink-0">
-            <div ref={subChartContainerRef} data-testid="chart-osc-canvas" className="w-full h-[130px]" />
+          <div className="border-t border-[var(--border-card)] bg-[var(--bg-surface)] shrink-0 md:h-[40%] md:min-h-[190px]">
+            <div ref={subChartContainerRef} data-testid="chart-osc-canvas" className="w-full h-[195px] md:h-full" />
           </div>
         )}
 

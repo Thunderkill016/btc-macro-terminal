@@ -6,6 +6,12 @@ import {
   formatDivergenceCodeLabel,
   formatFreshnessStatusLabel,
 } from '../../lib/derivativesCopy';
+import {
+  computeHeatmapIntensityIndex,
+  hasOrderbookWallConfluence,
+  resolveVenueCategory,
+  type OiVenueCategoryTab,
+} from '../../domain/quant/derivativesViewHelpers';
 import { calculateInstitutionalCommandDesk } from '../../domain/quant/quantEngine';
 import {
   fetchInstitutionalDerivatives,
@@ -37,6 +43,8 @@ export const DerivativesRiskPage: React.FC = () => {
   const setInstitutionalDerivatives = useTerminalStore((s) => s.setInstitutionalDerivatives);
   const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
   const portfolioSummary = useTerminalStore((s) => s.portfolioSummary);
+  const orderbookDepth = useTerminalStore((s) => s.orderbookDepth);
+  const fetchOrderbookLiquidity = useTerminalStore((s) => s.fetchOrderbookLiquidity);
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
@@ -45,6 +53,9 @@ export const DerivativesRiskPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [shockPct, setShockPct] = useState<number>(-25);
   const [selectedBinIdx, setSelectedBinIdx] = useState<number | null>(null);
+  const [oiTab, setOiTab] = useState<OiVenueCategoryTab>('all');
+  const [minIntensity, setMinIntensity] = useState<number>(0);
+  const [maxIntensity, setMaxIntensity] = useState<number>(100);
 
   const loadDerivatives = async () => {
     setLoading(true);
@@ -56,6 +67,9 @@ export const DerivativesRiskPage: React.FC = () => {
   useEffect(() => {
     if (!institutionalDerivatives) {
       void loadDerivatives();
+    }
+    if (!orderbookDepth?.largestBidWallPrice) {
+      void fetchOrderbookLiquidity();
     }
   }, []);
 
@@ -405,34 +419,162 @@ export const DerivativesRiskPage: React.FC = () => {
             })()}
 
           {derivData.exchanges && derivData.exchanges.length > 0 && (() => {
+            const totalLiveOiUsd = derivData.exchanges.reduce(
+              (acc, ex) => acc + (ex.status === 'live' && ex.open_interest_usd ? ex.open_interest_usd : 0),
+              0
+            );
             const liveExchanges = derivData.exchanges.filter(
               (ex) => ex.status === 'live' && ex.open_interest_usd != null
             );
+            const filteredVenues = derivData.exchanges.filter((ex) => {
+              const cat = resolveVenueCategory(ex.exchange, ex.venue_category);
+              if (oiTab === 'all') {
+                return ex.status === 'live' && ex.open_interest_usd != null;
+              }
+              if (oiTab === 'institutional') {
+                return cat === 'institutional';
+              }
+              return cat === oiTab && ex.status === 'live' && ex.open_interest_usd != null;
+            });
             const unavailableExchanges = derivData.exchanges.filter(
-              (ex) => ex.status !== 'live' || ex.open_interest_usd == null
+              (ex) =>
+                resolveVenueCategory(ex.exchange, ex.venue_category) !== 'institutional' &&
+                (ex.status !== 'live' || ex.open_interest_usd == null)
             );
+            const shareForCategory = (cat: 'cex' | 'onchain') => {
+              if (totalLiveOiUsd <= 0) return 0;
+              const sumCat = liveExchanges
+                .filter((e) => resolveVenueCategory(e.exchange, e.venue_category) === cat)
+                .reduce((a, b) => a + (b.open_interest_usd || 0), 0);
+              return Math.round((sumCat / totalLiveOiUsd) * 100);
+            };
+            const cexShare = shareForCategory('cex');
+            const onchainShare = shareForCategory('onchain');
+
             return (
-              <div className="mt-4 pt-3 border-t border-[var(--border-card)] space-y-2.5">
-                <div className="text-[11px] font-semibold text-[var(--text-muted)]">
-                  {isVi
-                    ? `Phân bổ Open Interest theo sàn công khai (${liveExchanges.length} sàn đang LIVE):`
-                    : `Open Interest breakdown across tracked public venues (${liveExchanges.length} LIVE):`}
+              <div className="mt-4 pt-4 border-t border-[var(--border-card)] space-y-3" data-testid="oi-venue-table">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] font-bold text-[var(--text-primary)]">
+                    {isVi
+                      ? `Bảng Open Interest Đa Sàn Chuẩn CoinGlass (${liveExchanges.length} sàn LIVE)`
+                      : `Multi-Exchange Open Interest Table (${liveExchanges.length} LIVE)`}
+                  </div>
+                  <div className="inline-flex flex-wrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-0.5 text-[11px] font-semibold">
+                    {(
+                      [
+                        { id: 'all', label: isVi ? 'Tất cả (100%)' : 'All (100%)' },
+                        { id: 'cex', label: `CEX (${cexShare}%)` },
+                        { id: 'onchain', label: `On-chain (${onchainShare}%)` },
+                        { id: 'institutional', label: isVi ? 'Tổ chức (CME)' : 'Institutional (CME)' },
+                      ] as const
+                    ).map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        data-testid={`oi-tab-${t.id}`}
+                        aria-pressed={oiTab === t.id}
+                        onClick={() => setOiTab(t.id)}
+                        className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                          oiTab === t.id
+                            ? 'bg-[#2563EB] text-white font-bold'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  {liveExchanges.map((ex) => (
-                    <div
-                      key={ex.exchange}
-                      className="px-2.5 py-1 rounded-lg border text-[11px] font-mono flex items-center gap-1.5 bg-[var(--bg-elevated)] border-[var(--border-card)] text-[var(--text-primary)]"
-                    >
-                      <span className="w-1.5 h-1.5 rounded-full bg-[#16865C]" />
-                      <span className="font-sans font-semibold">{ex.exchange}:</span>
-                      <span>
-                        {ex.open_interest_usd != null
-                          ? `$${(ex.open_interest_usd / 1e9).toFixed(2)}B`
-                          : '—'}
-                      </span>
-                    </div>
-                  ))}
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-[var(--border-card)] text-[10.5px] font-bold uppercase text-[var(--text-muted)]">
+                        <th className="py-2 px-3">{isVi ? 'Sàn giao dịch' : 'Venue'}</th>
+                        <th className="py-2 px-3">{isVi ? 'Phân loại' : 'Category'}</th>
+                        <th className="py-2 px-3 text-right">Open Interest</th>
+                        <th className="py-2 px-3 min-w-[140px]">{isVi ? 'Tỷ trọng (Share %)' : 'Share (%)'}</th>
+                        <th className="py-2 px-3 text-right">Funding 8H</th>
+                        <th className="py-2 px-3 text-right">Basis</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-card)]">
+                      {filteredVenues.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-4 px-3 text-center text-[var(--text-muted)]">
+                            {oiTab === 'institutional'
+                              ? isVi
+                                ? 'CME Bitcoin Futures: Dữ liệu hợp đồng tương lai tổ chức theo phiên thanh toán cuối ngày (cần kết nối nguồn CME/CoinGlass trả phí để xem real-time).'
+                                : 'CME Bitcoin Futures: End-of-day institutional reference (live intraday requires COINGLASS_API_KEY).'
+                              : isVi
+                              ? 'Không có sàn nào khả dụng trong nhóm này.'
+                              : 'No venues active in this tab.'}
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredVenues.map((ex) => {
+                          const cat = resolveVenueCategory(ex.exchange, ex.venue_category);
+                          const sharePct =
+                            totalLiveOiUsd > 0 && ex.open_interest_usd != null
+                              ? (ex.open_interest_usd / totalLiveOiUsd) * 100
+                              : 0;
+                          return (
+                            <tr key={ex.exchange} className="hover:bg-[var(--bg-elevated)]/60">
+                              <td className="py-2 px-3 font-semibold text-[var(--text-primary)] whitespace-nowrap">
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full ${
+                                      ex.status === 'live' ? 'bg-[#16865C]' : 'bg-[#D97706]'
+                                    }`}
+                                  />
+                                  {ex.exchange}
+                                </span>
+                              </td>
+                              <td className="py-2 px-3 text-[11px] font-mono text-[var(--text-muted)]">
+                                {cat === 'onchain'
+                                  ? 'On-chain'
+                                  : cat === 'institutional'
+                                  ? isVi
+                                    ? 'Tổ chức'
+                                    : 'Institutional'
+                                  : 'CEX'}
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono font-bold tabular-nums">
+                                {ex.open_interest_usd != null
+                                  ? ex.open_interest_usd >= 1e9
+                                    ? `$${(ex.open_interest_usd / 1e9).toFixed(2)}B`
+                                    : `$${(ex.open_interest_usd / 1e6).toFixed(1)}M`
+                                  : 'Theo dõi cuối ngày'}
+                              </td>
+                              <td className="py-2 px-3">
+                                <div className="flex items-center gap-2">
+                                  <div className="flex-1 h-2 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+                                    <div
+                                      className={`h-full rounded-full ${
+                                        cat === 'onchain' ? 'bg-[#7C3AED]' : 'bg-[#2563EB]'
+                                      }`}
+                                      style={{ width: `${Math.min(100, sharePct).toFixed(1)}%` }}
+                                    />
+                                  </div>
+                                  <span className="w-10 text-right font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
+                                    {sharePct.toFixed(1)}%
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums">
+                                {ex.funding_8h_pct != null
+                                  ? `${ex.funding_8h_pct >= 0 ? '+' : ''}${ex.funding_8h_pct.toFixed(4)}%`
+                                  : '—'}
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums text-[var(--text-secondary)]">
+                                {ex.basis_bps != null ? `${ex.basis_bps.toFixed(1)} bps` : '—'}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
                 </div>
 
                 {unavailableExchanges.length > 0 && (
@@ -470,41 +612,129 @@ export const DerivativesRiskPage: React.FC = () => {
         </SectionCard>
       )}
 
-      {/* Row 1.5: Free Sweep-Decayed Liquidation Leverage Heatmap (CoinGlass Alternative) */}
+      {/* Row 1.2: 1Y Leverage Percentile Comparison Card (7 Days Ago vs Today) */}
+      {derivData?.leverage_percentile_1y && (
+        <SectionCard
+          title={
+            <span data-testid="leverage-percentile-card">
+              {isVi
+                ? 'Phân Vị Đòn Bẩy 1 Năm (7 Ngày Trước vs Hiện Tại)'
+                : '1Y Leverage Heat Percentile (7 Days Ago vs Today)'}
+            </span>
+          }
+          subtitle={
+            isVi
+              ? 'So sánh độ nóng của Funding & Open Interest tương đối so với lịch sử gần đây để nhận diện vùng quá tải hoặc xả đòn bẩy.'
+              : 'Compares normalized funding & open interest leverage heat over the past 7 days.'
+          }
+          action={
+            <TrafficLightBadge
+              tone={
+                derivData.leverage_percentile_1y.current_pct >= 75
+                  ? 'negative'
+                  : derivData.leverage_percentile_1y.current_pct <= 35
+                  ? 'positive'
+                  : 'info'
+              }
+            >
+              {isVi
+                ? derivData.leverage_percentile_1y.regime_vi
+                : derivData.leverage_percentile_1y.regime_en}
+            </TrafficLightBadge>
+          }
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-[var(--text-muted)]">
+                  {isVi ? '7 Ngày Trước' : '7 Days Ago'}
+                </span>
+                <span className="font-mono font-bold text-[var(--text-primary)] tabular-nums">
+                  P{derivData.leverage_percentile_1y.seven_days_ago_pct.toFixed(0)}/100
+                </span>
+              </div>
+              <div className="h-2.5 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-[var(--text-muted)]"
+                  style={{ width: `${derivData.leverage_percentile_1y.seven_days_ago_pct}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-[var(--text-muted)]">
+                  {isVi ? 'Hiện Tại' : 'Today'}
+                </span>
+                <span className="font-mono font-bold text-[#2563EB] dark:text-blue-400 tabular-nums">
+                  P{derivData.leverage_percentile_1y.current_pct.toFixed(0)}/100 (
+                  {derivData.leverage_percentile_1y.delta_7d_pct >= 0 ? '+' : ''}
+                  {derivData.leverage_percentile_1y.delta_7d_pct.toFixed(1)})
+                </span>
+              </div>
+              <div className="h-2.5 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-[#2563EB]"
+                  style={{ width: `${derivData.leverage_percentile_1y.current_pct}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        </SectionCard>
+      )}
+
+      {/* Row 1.5: CoinGlass-Style Sweep-Decayed Liquidation Intensity Map & Key Levels */}
       {derivData?.liquidation_heatmap && derivData.liquidation_heatmap.bins.length > 0 && (() => {
         const hm = derivData.liquidation_heatmap!;
+        const lowThresh = Math.min(minIntensity, maxIntensity);
+        const highThresh = Math.max(minIntensity, maxIntensity);
+        const topShortLevels = [...hm.bins]
+          .filter((b) => b.midPrice > hm.spot_price_usd && b.dominantSide === 'SHORT_LIQ')
+          .sort((a, b) => b.intensity - a.intensity)
+          .slice(0, 5)
+          .sort((a, b) => b.midPrice - a.midPrice);
+        const topLongLevels = [...hm.bins]
+          .filter((b) => b.midPrice < hm.spot_price_usd && b.dominantSide === 'LONG_LIQ')
+          .sort((a, b) => b.intensity - a.intensity)
+          .slice(0, 5)
+          .sort((a, b) => b.midPrice - a.midPrice);
+
         const activeBin =
           selectedBinIdx != null && hm.bins[selectedBinIdx]
             ? hm.bins[selectedBinIdx]
             : null;
-        const fmtM = (usd: number) =>
-          usd >= 1e9 ? `$${(usd / 1e9).toFixed(2)}B` : `$${(usd / 1e6).toFixed(1)}M`;
+        const maxLongIntensity = topLongLevels.length > 0 ? Math.max(...topLongLevels.map((l) => computeHeatmapIntensityIndex(l.intensity))) : 0;
+        const maxShortIntensity = topShortLevels.length > 0 ? Math.max(...topShortLevels.map((l) => computeHeatmapIntensityIndex(l.intensity))) : 0;
+        const longDominantShare =
+          hm.total_long_cluster_usd + hm.total_short_cluster_usd > 0
+            ? Math.round((hm.total_long_cluster_usd / (hm.total_long_cluster_usd + hm.total_short_cluster_usd)) * 100)
+            : 50;
 
         return (
           <SectionCard
             title={
               isVi
-                ? 'Bản Đồ Ước Tính Cụm Thanh Lý Đòn Bẩy (10×–100× • Thay Thế CoinGlass — $0/Tháng)'
-                : 'Estimated Leverage Liquidation Map (10×–100× • Free CoinGlass Alternative)'
+                ? 'Bản Đồ Cường Độ Cụm Thanh Lý & Mức Trọng Yếu (Chuẩn CoinGlass)'
+                : 'Liquidation Relative Intensity Map & Key Price Levels'
             }
             subtitle={
               isVi
-                ? `Mô hình quét thanh khoản 7 ngày gần nhất (${hm.candle_hours} nến 1H ${hm.candle_source} & OI $${(hm.tracked_oi_usd / 1e9).toFixed(2)}B), tự động loại bỏ các mốc giá đã bị quét để hiển thị cụm đòn bẩy còn tồn đọng.`
-                : `Sweep-decayed 7D leverage cluster model (${hm.candle_hours}h ${hm.candle_source} & $${(hm.tracked_oi_usd / 1e9).toFixed(2)}B tracked OI), clearing crossed levels to expose surviving liquidation magnets.`
+                ? `Thang cường độ tương đối 0–100 tính trên ${hm.candle_hours} nến 1H (${hm.candle_source}) — không gắn ký hiệu tiền tệ ($) vào dữ liệu mô hình ước tính.`
+                : `Relative Intensity Index (0–100) calibrated over ${hm.candle_hours}h 1H bars (${hm.candle_source}).`
             }
             action={
               <TrafficLightBadge tone="warning" showDot={false}>
                 <Flame className="w-3 h-3" />{' '}
-                {isVi ? 'Mô Hình Ước Tính · Không Phải Sổ Sàn' : 'Estimated Model · Not Exchange Book'}
+                {isVi ? 'Thang Cường Độ 0–100 · Mô Hình Ước Tính' : 'Relative Intensity 0–100 · Model'}
               </TrafficLightBadge>
             }
           >
             <div className="space-y-4">
-              {/* Top Magnet Summary Strip */}
+              {/* Top Intensity Summary Strip (No $ currency on estimated pool totals) */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="rounded-xl border border-[#DC5757]/30 bg-[#DC5757]/5 p-3.5">
                   <div className="text-[11px] font-semibold text-[#DC5757]">
-                    {isVi ? 'Nam Châm Quét Long Lớn Nhất (Dưới Spot)' : 'Top Long Liquidation Magnet (Below Spot)'}
+                    {isVi ? 'Mốc Quét Long Chính (Dưới Spot)' : 'Primary Long Sweep Level'}
                   </div>
                   <div className="flex items-baseline justify-between gap-2 mt-1">
                     <span className="text-lg font-extrabold font-mono text-[var(--text-primary)] tabular-nums">
@@ -512,22 +742,18 @@ export const DerivativesRiskPage: React.FC = () => {
                     </span>
                     <span className="text-xs font-mono font-bold text-[#DC5757]">
                       {hm.top_long_magnet
-                        ? `${fmtM(hm.top_long_magnet.estLiqUsd)} (${hm.top_long_magnet.distancePct.toFixed(1)}%)`
+                        ? `Intensity ${maxLongIntensity}/100 (${hm.top_long_magnet.distancePct.toFixed(1)}%)`
                         : '—'}
                     </span>
                   </div>
                   <div className="text-[10.5px] font-mono text-[var(--text-muted)] mt-0.5">
-                    {hm.top_long_magnet
-                      ? `${isVi ? 'Vùng giá' : 'Band'}: ${hm.top_long_magnet.priceRangeLabel}`
-                      : isVi
-                      ? 'Chưa có cụm Long nổi bật'
-                      : 'No active long cluster'}
+                    {hm.top_long_magnet ? `${isVi ? 'Vùng giá' : 'Band'}: ${hm.top_long_magnet.priceRangeLabel}` : '—'}
                   </div>
                 </div>
 
                 <div className="rounded-xl border border-[#16865C]/30 bg-[#16865C]/5 p-3.5">
                   <div className="text-[11px] font-semibold text-[#16865C]">
-                    {isVi ? 'Nam Châm Quét Short Lớn Nhất (Trên Spot)' : 'Top Short Liquidation Magnet (Above Spot)'}
+                    {isVi ? 'Mốc Quét Short Chính (Trên Spot)' : 'Primary Short Squeeze Level'}
                   </div>
                   <div className="flex items-baseline justify-between gap-2 mt-1">
                     <span className="text-lg font-extrabold font-mono text-[var(--text-primary)] tabular-nums">
@@ -535,115 +761,216 @@ export const DerivativesRiskPage: React.FC = () => {
                     </span>
                     <span className="text-xs font-mono font-bold text-[#16865C]">
                       {hm.top_short_magnet
-                        ? `${fmtM(hm.top_short_magnet.estLiqUsd)} (+${hm.top_short_magnet.distancePct.toFixed(1)}%)`
+                        ? `Intensity ${maxShortIntensity}/100 (+${hm.top_short_magnet.distancePct.toFixed(1)}%)`
                         : '—'}
                     </span>
                   </div>
                   <div className="text-[10.5px] font-mono text-[var(--text-muted)] mt-0.5">
-                    {hm.top_short_magnet
-                      ? `${isVi ? 'Vùng giá' : 'Band'}: ${hm.top_short_magnet.priceRangeLabel}`
-                      : isVi
-                      ? 'Chưa có cụm Short nổi bật'
-                      : 'No active short cluster'}
+                    {hm.top_short_magnet ? `${isVi ? 'Vùng giá' : 'Band'}: ${hm.top_short_magnet.priceRangeLabel}` : '—'}
                   </div>
                 </div>
 
                 <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5">
                   <div className="text-[11px] font-semibold text-[var(--text-muted)]">
-                    {isVi ? 'Tổng Cụm Chưa Quét (±14% quanh Spot)' : 'Total Un-Swept Pools (±14% Around Spot)'}
+                    {isVi ? 'Cân Bằng Áp Lực Quét (±14% quanh Spot)' : 'Relative Pool Balance (±14% Spot)'}
                   </div>
                   <div className="flex items-baseline justify-between gap-2 mt-1">
                     <span className="text-sm font-extrabold font-mono text-[#DC5757] tabular-nums">
-                      L: {fmtM(hm.total_long_cluster_usd)}
+                      Long: {longDominantShare}%
                     </span>
                     <span className="text-sm font-extrabold font-mono text-[#16865C] tabular-nums">
-                      S: {fmtM(hm.total_short_cluster_usd)}
+                      Short: {100 - longDominantShare}%
                     </span>
                   </div>
                   <div className="text-[10.5px] font-mono text-[var(--text-muted)] mt-0.5">
-                    Spot: ${hm.spot_price_usd.toLocaleString('en-US')} · 10×/25×/50×/100×
+                    Spot: ${hm.spot_price_usd.toLocaleString('en-US')} · OI ${(hm.tracked_oi_usd / 1e9).toFixed(2)}B
                   </div>
                 </div>
               </div>
 
-              {/* Interactive 24-Bucket Heatmap Bar Chart */}
-              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <span className="font-semibold text-[var(--text-primary)]">
-                    {activeBin
-                      ? `${activeBin.dominantSide === 'LONG_LIQ' ? (isVi ? 'Cụm Quét Long' : 'Long Liq Pool') : (isVi ? 'Cụm Quét Short' : 'Short Liq Pool')}: $${activeBin.priceLow.toLocaleString()}–$${activeBin.priceHigh.toLocaleString()} (${activeBin.distancePct >= 0 ? '+' : ''}${activeBin.distancePct.toFixed(1)}%) → ${fmtM(activeBin.totalLiqEstUsd)}`
-                      : isVi
-                      ? 'Di chuột hoặc bấm vào từng cột giá để xem khối lượng ước tính bị thanh lý'
-                      : 'Hover or click any price bucket to inspect estimated liquidation density'}
-                  </span>
-                  <span className="inline-flex items-center gap-3 text-[10.5px] font-mono text-[var(--text-muted)]">
-                    <span className="inline-flex items-center gap-1">
-                      <span className="w-2 h-2 rounded-xs bg-[#DC5757]" />
-                      {isVi ? 'Long Liq (Dưới Spot)' : 'Long Liq (< Spot)'}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span className="w-2 h-2 rounded-xs bg-[#2563EB]" />
-                      Spot
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span className="w-2 h-2 rounded-xs bg-[#16865C]" />
-                      {isVi ? 'Short Liq (Trên Spot)' : 'Short Liq (> Spot)'}
-                    </span>
-                  </span>
-                </div>
+              {/* Dual-Threshold Intensity Filter Sliders */}
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] px-3.5 py-2.5 flex flex-wrap items-center gap-4 text-[11px]">
+                <span className="font-bold text-[var(--text-primary)]">
+                  {isVi ? `Lọc ngưỡng cường độ (${lowThresh}% – ${highThresh}%):` : `Intensity Filter (${lowThresh}% – ${highThresh}%):`}
+                </span>
+                <label className="inline-flex items-center gap-2 text-[var(--text-secondary)]">
+                  <span>Min</span>
+                  <input
+                    type="range"
+                    data-testid="liq-min-slider"
+                    min={0}
+                    max={90}
+                    step={5}
+                    value={minIntensity}
+                    onChange={(e) => setMinIntensity(Number(e.target.value))}
+                    className="w-24 accent-[#2563EB] cursor-pointer"
+                  />
+                  <span className="font-mono w-7">{minIntensity}%</span>
+                </label>
+                <label className="inline-flex items-center gap-2 text-[var(--text-secondary)]">
+                  <span>Max</span>
+                  <input
+                    type="range"
+                    data-testid="liq-max-slider"
+                    min={10}
+                    max={100}
+                    step={5}
+                    value={maxIntensity}
+                    onChange={(e) => setMaxIntensity(Number(e.target.value))}
+                    className="w-24 accent-[#2563EB] cursor-pointer"
+                  />
+                  <span className="font-mono w-8">{maxIntensity}%</span>
+                </label>
+              </div>
 
-                <div
-                  className="grid gap-1 items-end h-36 pt-2"
-                  style={{ gridTemplateColumns: `repeat(${hm.bins.length}, minmax(0, 1fr))` }}
-                >
-                  {hm.bins.map((bin, idx) => {
-                    const isSpotBin =
-                      hm.spot_price_usd >= bin.priceLow && hm.spot_price_usd <= bin.priceHigh;
-                    const heightPct =
-                      bin.totalLiqEstUsd > 0
-                        ? Math.max(8, Math.round(bin.intensity * 100))
-                        : isSpotBin
+              {/* CoinGlass 2-Column Layout: Left 8 cols Heatmap Chart | Right 4 cols Key Levels + Orderbook Snapping */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                <div className="lg:col-span-8 rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5 flex flex-col justify-between space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      {activeBin
+                        ? `${activeBin.dominantSide === 'LONG_LIQ' ? (isVi ? 'Cụm Long' : 'Long Pool') : (isVi ? 'Cụm Short' : 'Short Pool')}: $${activeBin.priceLow.toLocaleString()}–$${activeBin.priceHigh.toLocaleString()} (${activeBin.distancePct >= 0 ? '+' : ''}${activeBin.distancePct.toFixed(1)}%) → Cường độ ${computeHeatmapIntensityIndex(activeBin.intensity)}/100`
+                        : isVi
+                        ? 'Di chuột hoặc chạm vào cột giá để xem chỉ số cường độ thanh lý (0–100)'
+                        : 'Hover or tap any bucket to inspect relative liquidation intensity (0–100)'}
+                    </span>
+                    <span className="inline-flex items-center gap-3 text-[10.5px] font-mono text-[var(--text-muted)]">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2 h-2 rounded-xs bg-[#DC5757]" />
+                        {isVi ? 'Long (< Spot)' : 'Long (< Spot)'}
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2 h-2 rounded-xs bg-[#2563EB]" />
+                        Spot
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2 h-2 rounded-xs bg-[#16865C]" />
+                        {isVi ? 'Short (> Spot)' : 'Short (> Spot)'}
+                      </span>
+                    </span>
+                  </div>
+
+                  <div
+                    className="grid gap-1 items-end h-48 pt-2"
+                    style={{ gridTemplateColumns: `repeat(${hm.bins.length}, minmax(0, 1fr))` }}
+                  >
+                    {hm.bins.map((bin, idx) => {
+                      const isSpotBin =
+                        hm.spot_price_usd >= bin.priceLow && hm.spot_price_usd <= bin.priceHigh;
+                      const scoreIdx = computeHeatmapIntensityIndex(bin.intensity);
+                      const inRange = isSpotBin || (scoreIdx >= lowThresh && scoreIdx <= highThresh);
+                      const heightPct = isSpotBin
                         ? 100
-                        : 4;
-                    const isSelected = selectedBinIdx === idx;
-                    const barColor = isSpotBin
-                      ? 'bg-[#2563EB]'
-                      : bin.dominantSide === 'LONG_LIQ'
-                      ? bin.intensity > 0.65
-                        ? 'bg-[#DC2626]'
-                        : 'bg-[#DC5757]/80'
-                      : bin.intensity > 0.65
-                      ? 'bg-[#059669]'
-                      : 'bg-[#16865C]/80';
+                        : inRange
+                        ? Math.max(8, scoreIdx)
+                        : 3;
+                      const isSelected = selectedBinIdx === idx;
+                      const barColor = isSpotBin
+                        ? 'bg-[#2563EB]'
+                        : !inRange
+                        ? 'bg-[var(--border-subtle)] opacity-30'
+                        : bin.dominantSide === 'LONG_LIQ'
+                        ? scoreIdx > 65
+                          ? 'bg-[#DC2626]'
+                          : 'bg-[#DC5757]/80'
+                        : scoreIdx > 65
+                        ? 'bg-[#059669]'
+                        : 'bg-[#16865C]/80';
 
-                    return (
-                      <button
-                        key={bin.priceLow}
-                        type="button"
-                        onMouseEnter={() => setSelectedBinIdx(idx)}
-                        onFocus={() => setSelectedBinIdx(idx)}
-                        onClick={() => setSelectedBinIdx(idx)}
-                        aria-label={`$${bin.priceLow.toLocaleString()}–$${bin.priceHigh.toLocaleString()}: ${fmtM(bin.totalLiqEstUsd)}`}
-                        title={`$${bin.priceLow.toLocaleString()}–$${bin.priceHigh.toLocaleString()} (${bin.distancePct >= 0 ? '+' : ''}${bin.distancePct.toFixed(1)}%): ${fmtM(bin.totalLiqEstUsd)}`}
-                        className="flex flex-col items-center justify-end h-full group cursor-pointer focus:outline-none"
-                      >
-                        <div
-                          className={`w-full rounded-t-sm transition-all duration-200 ${barColor} ${
-                            isSelected ? 'ring-2 ring-[#2563EB] opacity-100' : 'opacity-90 group-hover:opacity-100'
-                          }`}
-                          style={{ height: `${heightPct}%` }}
-                        />
-                      </button>
-                    );
-                  })}
+                      return (
+                        <button
+                          key={bin.priceLow}
+                          type="button"
+                          onMouseEnter={() => setSelectedBinIdx(idx)}
+                          onFocus={() => setSelectedBinIdx(idx)}
+                          onClick={() => setSelectedBinIdx(idx)}
+                          aria-label={`$${bin.priceLow.toLocaleString()}–$${bin.priceHigh.toLocaleString()}: Intensity ${scoreIdx}`}
+                          title={`$${bin.priceLow.toLocaleString()}–$${bin.priceHigh.toLocaleString()} (${bin.distancePct >= 0 ? '+' : ''}${bin.distancePct.toFixed(1)}%): Cường độ ${scoreIdx}/100`}
+                          className="flex flex-col items-center justify-end h-full group cursor-pointer focus:outline-none"
+                        >
+                          <div
+                            className={`w-full rounded-t-sm transition-all duration-200 ${barColor} ${
+                              isSelected ? 'ring-2 ring-[#2563EB] opacity-100' : 'opacity-90 group-hover:opacity-100'
+                            }`}
+                            style={{ height: `${heightPct}%` }}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)] pt-1 border-t border-[var(--border-card)]">
+                    <span>${hm.bins[0]?.priceLow.toLocaleString('en-US')} (-14%)</span>
+                    <span className="font-bold text-[#2563EB]">
+                      Spot ${hm.spot_price_usd.toLocaleString('en-US')}
+                    </span>
+                    <span>${hm.bins[hm.bins.length - 1]?.priceHigh.toLocaleString('en-US')} (+14%)</span>
+                  </div>
                 </div>
 
-                <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)] pt-1 border-t border-[var(--border-card)]">
-                  <span>${hm.bins[0]?.priceLow.toLocaleString('en-US')} (-14%)</span>
-                  <span className="font-bold text-[#2563EB]">
-                    Spot ${hm.spot_price_usd.toLocaleString('en-US')}
-                  </span>
-                  <span>${hm.bins[hm.bins.length - 1]?.priceHigh.toLocaleString('en-US')} (+14%)</span>
+                {/* Right Column: Key Liquidation Levels (5 Short + Spot + 5 Long) & Orderbook Snapping */}
+                <div
+                  data-testid="key-liquidation-levels"
+                  className="lg:col-span-4 rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5 flex flex-col justify-between space-y-2 text-[11px]"
+                >
+                  <div className="font-bold text-[var(--text-primary)] border-b border-[var(--border-card)] pb-2">
+                    {isVi ? 'Mức Thanh Lý Trọng Yếu (Key Levels)' : 'Key Liquidation Levels'}
+                  </div>
+
+                  <div className="space-y-1">
+                    {topShortLevels.map((lvl) => {
+                      const intensityIdx = computeHeatmapIntensityIndex(lvl.intensity);
+                      const snap = hasOrderbookWallConfluence(lvl.midPrice, orderbookDepth);
+                      return (
+                        <div
+                          key={`s-${lvl.priceLow}`}
+                          className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#DC5757]/[0.06] font-mono"
+                        >
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                            <span className="w-2 h-2 rounded-full bg-[#DC2626]" />
+                            ${Math.round(lvl.midPrice).toLocaleString('en-US')}
+                          </span>
+                          <span className="text-[10px] text-[#DC5757] flex items-center gap-1">
+                            {snap.matched && (
+                              <span className="px-1 py-0.2 rounded bg-amber-500/20 text-[#B45309] dark:text-amber-300 font-sans font-bold">
+                                {isVi ? 'Hợp lưu OB' : 'OB Snap'}
+                              </span>
+                            )}
+                            +{lvl.distancePct.toFixed(1)}% · I{intensityIdx}
+                          </span>
+                        </div>
+                      );
+                    })}
+
+                    <div className="flex items-center justify-between px-2 py-1.5 rounded bg-[#2563EB]/12 border border-[#2563EB]/30 font-mono font-bold text-[#2563EB] dark:text-blue-300">
+                      <span>SPOT</span>
+                      <span>${hm.spot_price_usd.toLocaleString('en-US')}</span>
+                    </div>
+
+                    {topLongLevels.map((lvl) => {
+                      const intensityIdx = computeHeatmapIntensityIndex(lvl.intensity);
+                      const snap = hasOrderbookWallConfluence(lvl.midPrice, orderbookDepth);
+                      return (
+                        <div
+                          key={`l-${lvl.priceLow}`}
+                          className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#16865C]/[0.07] font-mono"
+                        >
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                            <span className="w-2 h-2 rounded-full bg-[#16865C]" />
+                            ${Math.round(lvl.midPrice).toLocaleString('en-US')}
+                          </span>
+                          <span className="text-[10px] text-[#16865C] dark:text-emerald-400 flex items-center gap-1">
+                            {snap.matched && (
+                              <span className="px-1 py-0.2 rounded bg-amber-500/20 text-[#B45309] dark:text-amber-300 font-sans font-bold">
+                                {isVi ? 'Hợp lưu tường lệnh' : 'OB Wall Snap'}
+                              </span>
+                            )}
+                            {lvl.distancePct.toFixed(1)}% · I{intensityIdx}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 

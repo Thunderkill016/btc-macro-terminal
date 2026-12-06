@@ -39,7 +39,7 @@ export function buildMainChartOptions(params: {
     },
     grid: {
       vertLines: { color: palette.gridColor },
-      horzLines: { color: palette.gridColor },
+      horzLines: { color: palette.gridColor, visible: false },
     },
     crosshair: {
       vertLine: { color: '#94A3B8', width: 1, style: 3 },
@@ -64,12 +64,13 @@ export function buildMainChartOptions(params: {
 
 export function buildSubChartOptions(params: {
   width: number;
+  height?: number;
   isDarkChart: boolean;
 }): DeepPartial<ChartOptions> {
   const palette = getChartThemeColors(params.isDarkChart);
   return {
     width: params.width,
-    height: 130,
+    height: params.height ?? 190,
     layout: {
       background: { type: ColorType.Solid, color: palette.surfaceBg },
       textColor: palette.textColor,
@@ -78,7 +79,7 @@ export function buildSubChartOptions(params: {
     },
     grid: {
       vertLines: { color: palette.gridColor },
-      horzLines: { color: palette.gridColor },
+      horzLines: { color: palette.gridColor, visible: false },
     },
     crosshair: {
       vertLine: { color: '#94A3B8', width: 1, style: 3 },
@@ -305,7 +306,7 @@ export function applyChartThemePalette(
       },
       grid: {
         vertLines: { color: palette.gridColor },
-        horzLines: { color: palette.gridColor },
+        horzLines: { color: palette.gridColor, visible: false },
       },
       rightPriceScale: { borderColor: palette.borderColor },
       timeScale: { borderColor: palette.borderColor },
@@ -328,7 +329,7 @@ export function applyChartThemePalette(
       },
       grid: {
         vertLines: { color: palette.gridColor },
-        horzLines: { color: palette.gridColor },
+        horzLines: { color: palette.gridColor, visible: false },
       },
       rightPriceScale: { borderColor: palette.borderColor },
       timeScale: { borderColor: palette.borderColor },

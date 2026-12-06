@@ -281,8 +281,16 @@ export interface InstitutionalDerivativesResponse {
     detail_en: string;
   };
   liquidation_heatmap?: EstimatedLiquidationHeatmap | null;
+  leverage_percentile_1y?: {
+    current_pct: number;
+    seven_days_ago_pct: number;
+    delta_7d_pct: number;
+    regime_vi: string;
+    regime_en: string;
+  } | null;
   exchanges: Array<{
     exchange: string;
+    venue_category?: 'cex' | 'onchain' | 'institutional';
     status: string;
     open_interest_usd: number | null;
     funding_8h_pct: number | null;

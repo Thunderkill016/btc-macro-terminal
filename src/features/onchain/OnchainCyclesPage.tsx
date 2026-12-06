@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Clock, Database, Layers, RefreshCw } from 'lucide-react';
+import { Clock, Database, Info, Layers, RefreshCw } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { selectUnifiedMetrics } from '../../lib/metricsSelector';
 import { describeCycleStagePlain } from '../../lib/plainQuantCopy';
+import { computeUsSpotEtfCostBasis } from '../../domain/quant/etfAndTreasuryMetrics';
 import {
   fetchHybridOnchain,
   fetchInstitutionalOnchainFlows,
@@ -41,6 +42,7 @@ export const OnchainCyclesPage: React.FC = () => {
   const isPro = experienceMode === 'pro';
 
   const [dataMode, setDataMode] = useState<'live' | 'simulated'>('live');
+  const [showInfo, setShowInfo] = useState(false);
   const [onchainData, setOnchainData] = useState<HybridOnchainResponse | null>(null);
   const [flowsData, setFlowsData] = useState<InstitutionalOnchainFlowsResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -98,6 +100,15 @@ export const OnchainCyclesPage: React.FC = () => {
       deribitOptions,
       modernForecastSuite,
     ]
+  );
+
+  const etfCostBasis = useMemo(
+    () =>
+      computeUsSpotEtfCostBasis({
+        liveSpotUsd: unified.livePrice,
+        flow7dUsdM: macro?.etfNetInflow7dUsd ?? null,
+      }),
+    [unified.livePrice, macro?.etfNetInflow7dUsd]
   );
 
   const daysSinceHalving = Math.max(
@@ -295,6 +306,20 @@ export const OnchainCyclesPage: React.FC = () => {
         }
         action={
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="onchain-info-toggle"
+              aria-expanded={showInfo}
+              onClick={() => setShowInfo((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                showInfo
+                  ? 'bg-[#2563EB]/10 text-[#2563EB] dark:text-blue-300 border-[#2563EB]/30'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-card)]'
+              }`}
+            >
+              <Info className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{showInfo ? 'Info On ▼' : 'Info Off ▲'}</span>
+            </button>
             <TrafficLightBadge tone="info" showDot={false}>
               <Clock className="w-3 h-3" /> {isVi ? `Halving: Ngày ${daysSinceHalving} / ${CYCLE_LENGTH_DAYS}` : `Halving: Day ${daysSinceHalving} / ${CYCLE_LENGTH_DAYS}`}
             </TrafficLightBadge>
@@ -304,6 +329,31 @@ export const OnchainCyclesPage: React.FC = () => {
           </div>
         }
       >
+        {showInfo && (
+          <div
+            data-testid="onchain-academic-info-panel"
+            className="mb-4 rounded-xl border border-[#2563EB]/25 bg-[#2563EB]/[0.04] px-4 py-3 text-xs text-[var(--text-secondary)] leading-relaxed space-y-1.5"
+          >
+            <div>
+              <strong className="text-[var(--text-primary)]">MVRV & Realized Price:</strong>{' '}
+              {isVi
+                ? 'So sánh giá thị trường hiện tại với giá vốn trung bình thực tế của toàn bộ BTC di chuyển lần cuối trên chuỗi.'
+                : 'Compares current market price against aggregate on-chain cost basis across all UTXOs.'}
+            </div>
+            <div>
+              <strong className="text-[var(--text-primary)]">Cointime Economics (True Market Mean & AVIV):</strong>{' '}
+              {isVi
+                ? 'Loại bỏ coin ngủ đông dài hạn/thất lạc để đo chuẩn xác giá vốn của nhóm cung đang lưu thông hoạt động.'
+                : 'Weights UTXO supply by coinblocks destroyed to strip lost coins and capture active economic cost basis.'}
+            </div>
+            <div>
+              <strong className="text-[var(--text-primary)]">US Spot ETF Cost Basis:</strong>{' '}
+              {isVi
+                ? 'Giá vốn bình quân theo dòng tiền vào 11 quỹ ETF Bitcoin Spot Mỹ từ 01/2024 — mốc tâm lý quan trọng của Phố Wall.'
+                : 'Flow-weighted entry price across the 11 US Spot Bitcoin ETFs since launch — institutional breakeven benchmark.'}
+            </div>
+          </div>
+        )}
         <div className="space-y-4">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <div>
@@ -408,6 +458,56 @@ export const OnchainCyclesPage: React.FC = () => {
         loading={loadingFlows}
         onRefresh={() => void loadFlows(true)}
       />
+
+      {/* Block 2.45: US Spot Bitcoin ETF Cost Basis Anchor (v6.1 Task D1) */}
+      <SectionCard
+        title={
+          <span data-testid="us-spot-etf-cost-basis-card">
+            {isVi
+              ? 'Giá Vốn Trung Bình US Spot ETF Mỹ (Wall Street Entry Cost Basis)'
+              : 'US Spot Bitcoin ETF Aggregate Cost Basis'}
+          </span>
+        }
+        subtitle={
+          isVi
+            ? 'Theo dõi mức giá hòa vốn bình quân của dòng tiền ETF Spot Mỹ (IBIT, FBTC, ARKB, BITB...) so với Spot hiện tại.'
+            : 'Tracks cumulative flow-weighted US Spot ETF entry price vs live BTC spot.'
+        }
+        action={
+          <TrafficLightBadge tone={etfCostBasis.isEtfUnderwater ? 'warning' : 'positive'}>
+            {isVi ? etfCostBasis.statusLabelVi : etfCostBasis.statusLabelEn}
+          </TrafficLightBadge>
+        }
+      >
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
+          <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5">
+            <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+              {isVi ? 'Giá Vốn ETF Spot Mỹ (VWAP)' : 'US Spot ETF Avg Cost Basis'}
+            </div>
+            <div className="text-2xl font-extrabold font-mono text-[var(--text-primary)] tabular-nums mt-1">
+              ${etfCostBasis.avgCostBasisUsd.toLocaleString('en-US')}
+            </div>
+          </div>
+          <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5">
+            <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+              {isVi ? 'Chênh Lệch Spot vs Giá Vốn ETF' : 'Spot vs ETF Cost Basis'}
+            </div>
+            <div
+              className={`text-2xl font-extrabold font-mono tabular-nums mt-1 ${
+                etfCostBasis.isEtfUnderwater
+                  ? 'text-[#DC5757] dark:text-rose-400'
+                  : 'text-[#16865C] dark:text-emerald-400'
+              }`}
+            >
+              {etfCostBasis.spotVsEtfCostPct >= 0 ? '+' : ''}
+              {etfCostBasis.spotVsEtfCostPct.toFixed(1)}%
+            </div>
+          </div>
+          <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+            {isVi ? etfCostBasis.noteVi : etfCostBasis.noteEn}
+          </p>
+        </div>
+      </SectionCard>
 
       {/* Block 2.5: Free Real UTXO Cointime Economics (BGeometrics T-7 Anchor + T-1 Live Liveliness & CoinMetrics) */}
       {onchainData?.cointime_utxo && onchainData.cointime_utxo.trueMarketMeanUtxoUsd != null && (() => {

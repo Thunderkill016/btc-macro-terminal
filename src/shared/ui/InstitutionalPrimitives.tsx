@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronDown, Info } from 'lucide-react';
+import { ArrowRight, ChevronDown, Info } from 'lucide-react';
 import { inferGlossaryIdFromLabel, openMetricGlossary } from '../../lib/glossaryEvents';
 
 export type SignalTone = 'positive' | 'negative' | 'warning' | 'info' | 'neutral';
@@ -69,6 +69,57 @@ export const SectionCard: React.FC<{
   </section>
 );
 
+const TONE_HEX: Record<SignalTone, string> = {
+  positive: '#16865C',
+  negative: '#DC5757',
+  warning: '#D97706',
+  info: '#2563EB',
+  neutral: '#64748B',
+};
+
+export const SemiCircleGauge: React.FC<{
+  valuePct: number;
+  tone?: SignalTone;
+  size?: number;
+}> = ({ valuePct, tone = 'info', size = 62 }) => {
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(valuePct) ? valuePct : 50));
+  const r = 24;
+  const cx = 32;
+  const cy = 30;
+  const arcLen = Math.PI * r;
+  const dashOffset = arcLen * (1 - clamped / 100);
+  const strokeColor = TONE_HEX[tone];
+  const height = Math.round(size * 0.56);
+
+  return (
+    <svg
+      width={size}
+      height={height}
+      viewBox="0 0 64 36"
+      aria-hidden="true"
+      className="shrink-0 overflow-visible"
+    >
+      <path
+        d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
+        fill="none"
+        stroke="currentColor"
+        className="text-[var(--border-subtle)] opacity-60"
+        strokeWidth="5.5"
+        strokeLinecap="round"
+      />
+      <path
+        d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
+        fill="none"
+        stroke={strokeColor}
+        strokeWidth="5.5"
+        strokeLinecap="round"
+        strokeDasharray={`${arcLen.toFixed(2)} ${arcLen.toFixed(2)}`}
+        strokeDashoffset={dashOffset.toFixed(2)}
+      />
+    </svg>
+  );
+};
+
 export const MetricKpiCard: React.FC<{
   label: string;
   value: React.ReactNode;
@@ -80,6 +131,8 @@ export const MetricKpiCard: React.FC<{
   defaultOpenTechnical?: boolean;
   technicalLabel?: string;
   glossaryId?: string;
+  gaugePct?: number;
+  chartCta?: { label: string; onClick: () => void };
 }> = ({
   label,
   value,
@@ -91,6 +144,8 @@ export const MetricKpiCard: React.FC<{
   defaultOpenTechnical = false,
   technicalLabel = 'Chi tiết kỹ thuật',
   glossaryId,
+  gaugePct,
+  chartCta,
 }) => {
   const resolvedGlossaryId = glossaryId ?? inferGlossaryIdFromLabel(label);
   return (
@@ -118,42 +173,61 @@ export const MetricKpiCard: React.FC<{
           </div>
         )}
       </div>
-      <div className="flex items-baseline gap-2 flex-wrap">
-        <span className="text-2xl font-extrabold text-[var(--text-primary)] tabular-nums tracking-tight">
-          {value}
-        </span>
-        {delta && (
-          <span
-            className={`text-xs font-semibold tabular-nums ${
-              tone === 'positive'
-                ? 'text-[#16865C] dark:text-emerald-400'
-                : tone === 'negative'
-                ? 'text-[#DC5757] dark:text-rose-400'
-                : tone === 'warning'
-                ? 'text-[#D97706] dark:text-amber-400'
-                : 'text-[var(--text-muted)]'
-            }`}
-          >
-            {delta}
+      <div className="flex items-end justify-between gap-2">
+        <div className="flex items-baseline gap-2 flex-wrap">
+          <span className="text-2xl font-extrabold text-[var(--text-primary)] tabular-nums tracking-tight">
+            {value}
           </span>
-        )}
+          {delta && (
+            <span
+              className={`text-xs font-semibold tabular-nums ${
+                tone === 'positive'
+                  ? 'text-[#16865C] dark:text-emerald-400'
+                  : tone === 'negative'
+                  ? 'text-[#DC5757] dark:text-rose-400'
+                  : tone === 'warning'
+                  ? 'text-[#D97706] dark:text-amber-400'
+                  : 'text-[var(--text-muted)]'
+              }`}
+            >
+              {delta}
+            </span>
+          )}
+        </div>
+        {gaugePct !== undefined && <SemiCircleGauge valuePct={gaugePct} tone={tone} />}
       </div>
       <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{plainExplanation}</p>
     </div>
 
-    {technicalDetails && (
-      <details
-        open={defaultOpenTechnical}
-        className="group pt-2 border-t border-[var(--border-card)] text-[11px] text-[var(--text-muted)]"
-      >
-        <summary className="list-none cursor-pointer flex items-center justify-between font-semibold text-[var(--brand-accent)] select-none">
-          <span>{technicalLabel}</span>
-          <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />
-        </summary>
-        <div className="mt-2 space-y-1 text-[11px] font-mono text-[var(--text-secondary)] leading-relaxed">
-          {technicalDetails}
-        </div>
-      </details>
+    {(technicalDetails || chartCta) && (
+      <div className="pt-2 border-t border-[var(--border-card)] space-y-2">
+        {technicalDetails && (
+          <details
+            open={defaultOpenTechnical}
+            className="group text-[11px] text-[var(--text-muted)]"
+          >
+            <summary className="list-none cursor-pointer flex items-center justify-between font-semibold text-[var(--brand-accent)] select-none">
+              <span>{technicalLabel}</span>
+              <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />
+            </summary>
+            <div className="mt-2 space-y-1 text-[11px] font-mono text-[var(--text-secondary)] leading-relaxed">
+              {technicalDetails}
+            </div>
+          </details>
+        )}
+        {chartCta && (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={chartCta.onClick}
+              className="inline-flex items-center gap-1 text-[11px] font-bold text-[#2563EB] dark:text-blue-400 hover:underline cursor-pointer"
+            >
+              <span>{chartCta.label}</span>
+              <ArrowRight className="w-3 h-3" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>
     )}
   </div>
   );
