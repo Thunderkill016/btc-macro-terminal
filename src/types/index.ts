@@ -838,6 +838,32 @@ export interface WalkForwardCalibrationResult {
   }[];
 }
 
+export interface EdgeSsrBootstrapSnapshot {
+  price: number;
+  change24h: number;
+  high24h: number;
+  low24h: number;
+  volume24h: number;
+  p2pUsdtVndRate: number;
+  officialUsdVndRate: number;
+  lastUpdated: number;
+  realizedPrice: number | null;
+  trueMarketMean: number | null;
+  sthCostBasis: number | null;
+  mvrv: number | null;
+  fngValue: number | null;
+  fngLabel: string | null;
+  usM2YoY: number | null;
+  us10y: number | null;
+  etf7dUsdM: number | null;
+  sma200w: number | null;
+  score: number | null;
+  zoneVi: string | null;
+  zoneEn: string | null;
+  spotSources?: string[];
+  source?: string;
+}
+
 export interface LpplsBubbleIndicatorResult {
   posBubbleConfidencePct: number;
   negBubbleConfidencePct: number;
@@ -856,5 +882,12 @@ export interface ModernForecastSuiteResult {
   monteCarlo: MonteCarloStudentTResult;
   markovRegime: MarkovRegimeAnalysis;
   lppls?: LpplsBubbleIndicatorResult;
+  bmaConsensus?: {
+    bmaProbUpPct: number | null;
+    modelDisagreementSdPct: number;
+    effectiveModelCount: number;
+    consensusBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+    weights: Record<string, number>;
+  };
   computedAt: number;
 }

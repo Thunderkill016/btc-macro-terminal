@@ -447,10 +447,10 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
                   <td className="px-3 py-2 text-[11px] font-mono text-[var(--text-secondary)] whitespace-nowrap">
                     {p.update_frequency}
                   </td>
-                  <td className="px-3 py-2 text-[11px] text-[var(--text-muted)]">
+                  <td className="px-3 py-2 text-[11px] text-[var(--text-muted)] whitespace-normal break-words max-w-xs min-w-[200px] leading-relaxed">
                     {p.note}
                     {p.requires_env && !p.configured && (
-                      <code className="ml-1.5 px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[10px] text-[var(--text-primary)]">
+                      <code className="ml-1.5 px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[10px] text-[var(--text-primary)] break-all">
                         {p.requires_env}
                       </code>
                     )}

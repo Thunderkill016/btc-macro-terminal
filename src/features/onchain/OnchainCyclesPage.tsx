@@ -328,21 +328,34 @@ export const OnchainCyclesPage: React.FC = () => {
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
             {[
-              { n: '1', t: isVi ? 'Tích lũy hậu Halving' : 'Post-Halving Base', r: '0–25%' },
-              { n: '2', t: isVi ? 'Tăng tốc mở rộng' : 'Bull Expansion', r: '25–55%' },
-              { n: '3', t: isVi ? 'Điều chỉnh & Tái tích lũy' : 'Reset & Re-Accumulation', r: '55–80%' },
-              { n: '4', t: isVi ? 'Tạo đáy chuẩn bị chu kỳ mới' : 'Cycle Floor Formation', r: '80–100%' },
-            ].map((st) => (
-              <div
-                key={st.n}
-                className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] px-3 py-2"
-              >
-                <div className="font-bold text-[var(--text-primary)]">
-                  {st.n}. {st.t}
+              { idx: 0, n: '1', t: isVi ? 'Hậu Halving & Tích lũy sơ khởi' : 'Post-Halving Warmup', r: '0–25%' },
+              { idx: 1, n: '2', t: isVi ? 'Tăng trưởng mạnh & Vùng Đỉnh' : 'Main Expansion & Peak', r: '25–55%' },
+              { idx: 2, n: '3', t: isVi ? 'Điều chỉnh & Tái tích lũy' : 'Cooldown & Re-Accumulation', r: '55–80%' },
+              { idx: 3, n: '4', t: isVi ? 'Tiền Halving' : 'Pre-Next-Halving Base', r: '80–100%' },
+            ].map((st) => {
+              const isActive = st.idx === stageInfo.stageIndex;
+              return (
+                <div
+                  key={st.n}
+                  aria-current={isActive ? 'step' : undefined}
+                  className={`rounded-lg border px-3 py-2 transition-colors ${
+                    isActive
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] shadow-xs'
+                      : 'border-[var(--border-card)] bg-[var(--bg-elevated)] opacity-80'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 font-bold text-[var(--text-primary)]">
+                    <span>{st.n}. {st.t}</span>
+                    {isActive && (
+                      <span className="shrink-0 rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[9px] font-bold uppercase text-white">
+                        {isVi ? 'Hiện tại' : 'Now'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="font-mono text-[10px] text-[var(--text-muted)] mt-0.5">{st.r}</div>
                 </div>
-                <div className="font-mono text-[10px] text-[var(--text-muted)]">{st.r}</div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </SectionCard>

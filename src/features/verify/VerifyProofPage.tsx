@@ -42,6 +42,47 @@ interface LocalCryptoVerificationResult {
   verifiedAtIso: string;
 }
 
+interface StrategyGateEventClient {
+  id: number;
+  date_utc: string;
+  timestamp_utc: string;
+  prev_gate_state: string | null;
+  new_gate_state: string;
+  gate_label_vi: string;
+  spot_price: number;
+  mvrv: number;
+  coinbase_premium_pct: number | null;
+  etf_7d_usd_m: number | null;
+  bma_prob_up_pct: number | null;
+  raw_kelly: number;
+  applied_multiplier: number;
+  prev_event_hash: string;
+  event_hash: string;
+  anchor_ledger_hash: string | null;
+}
+
+async function computeStrategyGateSha256Browser(ev: StrategyGateEventClient): Promise<string> {
+  const payload = JSON.stringify({
+    time: ev.timestamp_utc,
+    prev: ev.prev_event_hash,
+    from: ev.prev_gate_state ?? null,
+    to: ev.new_gate_state,
+    spot: Number(ev.spot_price.toFixed(2)),
+    mvrv: Number(ev.mvrv.toFixed(4)),
+    cb: ev.coinbase_premium_pct !== null ? Number(ev.coinbase_premium_pct.toFixed(4)) : null,
+    etf7d: ev.etf_7d_usd_m !== null ? Number(ev.etf_7d_usd_m.toFixed(2)) : null,
+    bma: ev.bma_prob_up_pct !== null ? Number(ev.bma_prob_up_pct.toFixed(2)) : null,
+    kelly: Number(ev.raw_kelly.toFixed(2)),
+    mult: Number(ev.applied_multiplier.toFixed(2)),
+    anchor: ev.anchor_ledger_hash ?? null,
+  });
+  const bytes = new TextEncoder().encode(payload);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 export const VerifyProofPage: React.FC = () => {
   const locale = useTerminalStore((s) => s.locale);
   const edgeForecastLedger = useTerminalStore((s) => s.edgeForecastLedger);
@@ -55,12 +96,33 @@ export const VerifyProofPage: React.FC = () => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [upgradingOts, setUpgradingOts] = useState<boolean>(false);
+  const [gateEvents, setGateEvents] = useState<StrategyGateEventClient[]>([]);
+  const [gateVerifiedCount, setGateVerifiedCount] = useState<number>(0);
 
   const loadProofBundle = async () => {
     setLoading(true);
-    const data = await fetchVerifyProofBundle();
+    const [data, gatesRes] = await Promise.all([
+      fetchVerifyProofBundle(),
+      fetch(`${EDGE_WORKER_BASE}/api/v1/verify/strategy-gates?limit=20`)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ]);
     if (data) {
       setBundle(data);
+    }
+    const evList = Array.isArray((gatesRes as { events?: StrategyGateEventClient[] } | null)?.events)
+      ? ((gatesRes as { events: StrategyGateEventClient[] }).events)
+      : [];
+    setGateEvents(evList);
+    if (evList.length > 0 && typeof crypto !== 'undefined' && crypto.subtle) {
+      let okCount = 0;
+      for (const ev of evList) {
+        const expected = await computeStrategyGateSha256Browser(ev).catch(() => '');
+        if (expected === ev.event_hash) okCount++;
+      }
+      setGateVerifiedCount(okCount);
+    } else {
+      setGateVerifiedCount(0);
     }
     setLoading(false);
   };
@@ -692,6 +754,88 @@ export const VerifyProofPage: React.FC = () => {
                 </div>
               </div>
             )}
+          </div>
+        )}
+      </SectionCard>
+
+      {/* Additive Hard Gate v6.1 SHA-256 Strategy Transitions Log */}
+      <SectionCard
+        data-testid="strategy-gate-sha256-card"
+        title={
+          isVi
+            ? 'Sổ Cái Chuyển Trạng Thái Khóa An Toàn (Hard Gate v6.1 · SHA-256)'
+            : 'Strategy Hard Gate Transition Ledger (v6.1 · SHA-256)'
+        }
+        subtitle={
+          isVi
+            ? 'Ghi nhận tự động mỗi lần Khóa An Toàn 3 lớp chuyển trạng thái (chặn Kelly > 1.0× khi dòng tiền âm) và liên kết mã băm về chuỗi forecast_ledger.'
+            : 'Appends an immutable SHA-256 link whenever the 3-layer Hard Gate changes allocation regime.'
+        }
+        action={
+          <TrafficLightBadge
+            tone={
+              gateEvents.length === 0
+                ? 'info'
+                : gateVerifiedCount === gateEvents.length
+                ? 'positive'
+                : 'negative'
+            }
+          >
+            {gateEvents.length === 0
+              ? isVi
+                ? 'Chờ lần chuyển đầu tiên'
+                : 'Awaiting first transition'
+              : `${isVi ? 'WebCrypto Khớp' : 'WebCrypto Verified'} ${gateVerifiedCount}/${gateEvents.length}`}
+          </TrafficLightBadge>
+        }
+      >
+        {gateEvents.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-[var(--border-card)] bg-[var(--bg-elevated)] px-4 py-4 text-xs text-[var(--text-secondary)]">
+            {isVi
+              ? 'Cron 10 phút trên Edge Worker đang theo dõi trạng thái Hard Gate 3 lớp; bản ghi SHA-256 đầu tiên sẽ tự niêm phong ở kỳ quét kế tiếp.'
+              : 'The 10-minute Edge Worker cron records the next SHA-256 gate transition snapshot automatically.'}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[var(--border-card)] text-[10.5px] font-bold uppercase text-[var(--text-muted)]">
+                  <th className="py-2 px-3">{isVi ? 'Thời gian (UTC)' : 'Time (UTC)'}</th>
+                  <th className="py-2 px-3">{isVi ? 'Trạng thái Hard Gate' : 'Hard Gate Label'}</th>
+                  <th className="py-2 px-3 text-right">Spot</th>
+                  <th className="py-2 px-3 text-right">MVRV</th>
+                  <th className="py-2 px-3 text-right">Kelly → Gate</th>
+                  <th className="py-2 px-3">Event SHA-256</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-card)]">
+                {gateEvents.map((ev) => (
+                  <tr key={ev.id} className="hover:bg-[var(--bg-elevated)]/60">
+                    <td className="py-2 px-3 font-mono text-[11px] text-[var(--text-primary)] whitespace-nowrap">
+                      {ev.timestamp_utc.slice(0, 16).replace('T', ' ')}
+                    </td>
+                    <td className="py-2 px-3 text-[var(--text-primary)] font-semibold">
+                      {ev.gate_label_vi}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums">
+                      ${Math.round(ev.spot_price).toLocaleString('en-US')}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums">
+                      {ev.mvrv.toFixed(2)}×
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                      {ev.raw_kelly.toFixed(2)}× →{' '}
+                      <strong className="text-[#2563EB] dark:text-blue-400">
+                        {ev.applied_multiplier.toFixed(2)}×
+                      </strong>
+                    </td>
+                    <td className="py-2 px-3 font-mono text-[11px] text-[var(--text-secondary)]">
+                      {ev.event_hash.slice(0, 14)}…{ev.event_hash.slice(-6)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </SectionCard>

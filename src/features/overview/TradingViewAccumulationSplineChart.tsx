@@ -580,7 +580,7 @@ export const TradingViewAccumulationSplineChart: React.FC<
           position: 'belowBar',
           color: '#10B981',
           shape: 'arrowUp',
-          text: isVi ? 'Đáy Gom' : 'Floor Trough',
+          text: isVi ? 'Vùng chiết khấu sâu (Chờ dòng tiền)' : 'Deep Discount (Awaiting Flow)',
         });
         lastMarkerIdx = i;
       }

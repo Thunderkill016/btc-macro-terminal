@@ -1,3 +1,4 @@
+import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
 import { fetchJsonSafe } from './edgeHttpHelpers';
 
 export interface LiveDeribitOptionsSnapshot {
@@ -296,19 +297,27 @@ export function parseDeribitOptionBooks(
 }
 
 
+async function fetchDeribitJsonRetry<T>(url: string, timeoutMs: number): Promise<T | null> {
+  const first = await fetchJsonSafe<T>(url, timeoutMs);
+  if (first) return first;
+  await new Promise((r) => setTimeout(r, 250));
+  return await fetchJsonSafe<T>(url, timeoutMs);
+}
+
 export async function fetchLiveDeribitOptionsSurface(
-  spotPriceFallback = 75900
+  spotPriceFallback = 75900,
+  db?: D1Database
 ): Promise<LiveDeribitOptionsSnapshot> {
   const endTs = Date.now();
   const startTs = endTs - 24 * 60 * 60 * 1000;
   const [booksRes, dvolRes] = await Promise.all([
-    fetchJsonSafe<{ result?: DeribitBookItem[] }>(
+    fetchDeribitJsonRetry<{ result?: DeribitBookItem[] }>(
       'https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option',
-      6000
-    ),
-    fetchJsonSafe<{ result?: { data?: number[][] } }>(
-      `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&start_timestamp=${startTs}&end_timestamp=${endTs}&resolution=3600`,
       5000
+    ),
+    fetchDeribitJsonRetry<{ result?: { data?: number[][] } }>(
+      `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&start_timestamp=${startTs}&end_timestamp=${endTs}&resolution=3600`,
+      4000
     ),
   ]);
 
@@ -322,11 +331,38 @@ export async function fetchLiveDeribitOptionsSurface(
   }
 
   const books = booksRes?.result || [];
-  const parsed = parseDeribitOptionBooks(books, spotPriceFallback, dvolIndex);
+  if (books.length > 0) {
+    const parsed = parseDeribitOptionBooks(books, spotPriceFallback, dvolIndex);
+    const liveSnap: LiveDeribitOptionsSnapshot = {
+      ...parsed,
+      source: 'deribit_public_v2',
+      fetchedAtUtc: new Date().toISOString(),
+    };
+    if (db) {
+      await writeD1EdgeCache(db, 'deribit_options_fallback_v1', liveSnap).catch(() => {});
+    }
+    return liveSnap;
+  }
 
+  // Fallback to D1 180s cache when Deribit transient timeout occurs
+  if (db) {
+    const cached = await readD1EdgeCache<LiveDeribitOptionsSnapshot>(
+      db,
+      'deribit_options_fallback_v1'
+    ).catch(() => null);
+    if (
+      cached &&
+      cached.data?.source === 'deribit_public_v2' &&
+      Date.now() - cached.updatedAt <= 180_000
+    ) {
+      return cached.data;
+    }
+  }
+
+  const parsed = parseDeribitOptionBooks([], spotPriceFallback, dvolIndex);
   return {
     ...parsed,
-    source: books.length > 0 ? 'deribit_public_v2' : 'fallback_model',
+    source: 'fallback_model',
     fetchedAtUtc: new Date().toISOString(),
   };
 }

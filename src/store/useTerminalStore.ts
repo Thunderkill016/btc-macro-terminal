@@ -5,6 +5,7 @@ import { QuantTerminalState, useQuantTerminalStore } from './useQuantTerminalSto
 
 export interface TerminalState extends QuantTerminalState {
   ticker: TickerData;
+  isSpotHydrated: boolean;
   isLiveConnected: boolean;
   recalculateQuantState: (customPrice?: number) => void;
 }
@@ -21,6 +22,7 @@ export const useTerminalStore = create<TerminalState>(() => {
   return {
     ...quantInitial,
     ticker: tickerInitial.ticker,
+    isSpotHydrated: tickerInitial.isSpotHydrated,
     isLiveConnected: tickerInitial.isLiveConnected,
     recalculateQuantState: (customPrice?: number) => {
       useQuantTerminalStore
@@ -34,6 +36,7 @@ export const useTerminalStore = create<TerminalState>(() => {
 useTickerStore.subscribe((tickerState) => {
   useTerminalStore.setState({
     ticker: tickerState.ticker,
+    isSpotHydrated: tickerState.isSpotHydrated,
     isLiveConnected: tickerState.isLiveConnected,
   });
 });

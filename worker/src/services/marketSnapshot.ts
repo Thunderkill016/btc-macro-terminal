@@ -209,6 +209,47 @@ export function buildEdgeQuantSnapshot(
 let cachedSnapshot: LiveMarketSnapshot | null = null;
 let lastSnapshotFetchTime = 0;
 
+export interface CompositeSpotResult {
+  medianPrice: number | null;
+  usedVenues: string[];
+  spreadPct: number | null;
+}
+
+/**
+ * Computes outlier-resistant Composite Median Spot Price across >= 3 independent exchanges
+ * (Binance Vision, OKX Spot, Coinbase Exchange, Kraken Spot) so single-venue glitches or
+ * thin liquidity never skew pricing.
+ */
+export function computeCompositeMedianSpotPrice(
+  quotes: Array<{ venue: string; price: number }>
+): CompositeSpotResult {
+  const valid = quotes
+    .filter((q) => typeof q.price === 'number' && Number.isFinite(q.price) && q.price > 1000)
+    .sort((a, b) => a.price - b.price);
+
+  if (valid.length === 0) {
+    return { medianPrice: null, usedVenues: [], spreadPct: null };
+  }
+
+  const mid = Math.floor(valid.length / 2);
+  const medianPrice =
+    valid.length % 2 === 1
+      ? Number(valid[mid].price.toFixed(2))
+      : Number(((valid[mid - 1].price + valid[mid].price) / 2).toFixed(2));
+  const minP = valid[0].price;
+  const maxP = valid[valid.length - 1].price;
+  const spreadPct =
+    medianPrice > 0 && valid.length >= 2
+      ? Number((((maxP - minP) / medianPrice) * 100).toFixed(4))
+      : null;
+
+  return {
+    medianPrice,
+    usedVenues: valid.map((v) => v.venue),
+    spreadPct,
+  };
+}
+
 async function fetchJsonTimed(
   url: string,
   timeoutMs = 3500,
@@ -290,74 +331,97 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       okxTickerRes,
       coinbaseTickerRes,
       coinbaseHourlyRes,
+      krakenTickerRes,
     ] = await Promise.allSettled([
       fetchJsonTimed('https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP', 3000),
       fetchJsonTimed('https://www.deribit.com/api/v2/public/ticker?instrument_name=BTC-PERPETUAL', 3000),
       fetchJsonTimed('https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT', 3000),
       fetchJsonTimed('https://api.exchange.coinbase.com/products/BTC-USD/ticker', 3000),
       fetchJsonTimed('https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=3600', 3000),
+      fetchJsonTimed('https://api.kraken.com/0/public/Ticker?pair=XBTUSD', 3000),
     ]);
 
-    // Parse Spot Ticker (Binance -> OKX Spot -> Coinbase Spot -> Deribit Index -> last good cache)
-    let price = prevGood?.price ?? 75925;
+    // Parse Composite Median Spot Price across Binance Vision, OKX, Coinbase, Kraken & Deribit
+    let price = prevGood?.price ?? 0;
     let priceChange24h = prevGood?.priceChange24h ?? 0;
     let hasTicker24hChange = false;
-    let high24h = prevGood?.high24h ?? 76800;
-    let low24h = prevGood?.low24h ?? 74500;
-    let volume24h = prevGood?.volume24h ?? 32500;
+    let high24h = prevGood?.high24h ?? 0;
+    let low24h = prevGood?.low24h ?? 0;
+    let volume24h = prevGood?.volume24h ?? 0;
 
     const tickerVal = tickerRes.status === 'fulfilled' ? (tickerRes.value as any) : null;
     const okxTickerVal = okxTickerRes.status === 'fulfilled' ? (okxTickerRes.value as any)?.data?.[0] : null;
     const cbTickerVal = coinbaseTickerRes.status === 'fulfilled' ? (coinbaseTickerRes.value as any) : null;
     const deribitVal = deribitFundingRes.status === 'fulfilled' ? (deribitFundingRes.value as any) : null;
+    const krakenVal = krakenTickerRes.status === 'fulfilled' ? (krakenTickerRes.value as any)?.result?.XXBTZUSD : null;
 
-    if (tickerVal?.lastPrice) {
-      price = parseFloat(tickerVal.lastPrice);
+    const spotQuotes: Array<{ venue: string; price: number }> = [];
+    const binancePx = tickerVal?.lastPrice ? parseFloat(tickerVal.lastPrice) : NaN;
+    if (Number.isFinite(binancePx) && binancePx > 1000) {
+      spotQuotes.push({ venue: 'BinanceVision', price: binancePx });
       const binanceChg = parseFloat(tickerVal.priceChangePercent);
       if (Number.isFinite(binanceChg)) {
         priceChange24h = binanceChg;
         hasTicker24hChange = true;
       }
-      high24h = parseFloat(tickerVal.highPrice);
-      low24h = parseFloat(tickerVal.lowPrice);
-      volume24h = parseFloat(tickerVal.volume);
-    } else if (okxTickerVal?.last) {
-      const okxPrice = parseFloat(okxTickerVal.last);
-      const okxOpen = parseFloat(okxTickerVal.open24h);
-      if (Number.isFinite(okxPrice) && okxPrice > 0) {
-        price = okxPrice;
+      high24h = parseFloat(tickerVal.highPrice) || high24h;
+      low24h = parseFloat(tickerVal.lowPrice) || low24h;
+      volume24h = parseFloat(tickerVal.volume) || volume24h;
+    }
+
+    const okxPx = okxTickerVal?.last ? parseFloat(okxTickerVal.last) : NaN;
+    if (Number.isFinite(okxPx) && okxPx > 1000) {
+      spotQuotes.push({ venue: 'OKX', price: okxPx });
+      if (!hasTicker24hChange) {
+        const okxOpen = parseFloat(okxTickerVal.open24h);
         if (Number.isFinite(okxOpen) && okxOpen > 0) {
-          priceChange24h = Number((((okxPrice - okxOpen) / okxOpen) * 100).toFixed(2));
+          priceChange24h = Number((((okxPx - okxOpen) / okxOpen) * 100).toFixed(2));
           hasTicker24hChange = true;
         }
         high24h = parseFloat(okxTickerVal.high24h) || high24h;
         low24h = parseFloat(okxTickerVal.low24h) || low24h;
         volume24h = parseFloat(okxTickerVal.vol24h) || volume24h;
       }
-    } else if (cbTickerVal?.price) {
-      const cbPrice = parseFloat(cbTickerVal.price);
-      if (Number.isFinite(cbPrice) && cbPrice > 0) {
-        price = cbPrice;
+    }
+
+    const cbPx = cbTickerVal?.price ? parseFloat(cbTickerVal.price) : NaN;
+    if (Number.isFinite(cbPx) && cbPx > 1000) {
+      spotQuotes.push({ venue: 'Coinbase', price: cbPx });
+      if (!hasTicker24hChange) {
         const cbOpen = parseFloat(cbTickerVal.open_24h ?? cbTickerVal.open);
         if (Number.isFinite(cbOpen) && cbOpen > 0) {
-          priceChange24h = Number((((cbPrice - cbOpen) / cbOpen) * 100).toFixed(2));
+          priceChange24h = Number((((cbPx - cbOpen) / cbOpen) * 100).toFixed(2));
           hasTicker24hChange = true;
         }
         volume24h = parseFloat(cbTickerVal.volume) || volume24h;
       }
-    } else if (deribitVal?.result?.index_price || deribitVal?.result?.last_price) {
-      const derPrice = Number(deribitVal.result.index_price ?? deribitVal.result.last_price);
-      if (Number.isFinite(derPrice) && derPrice > 0) {
-        price = derPrice;
-        if (Number.isFinite(Number(deribitVal?.result?.stats?.price_change))) {
-          priceChange24h = Number(Number(deribitVal.result.stats.price_change).toFixed(2));
+    }
+
+    const krakenPx = Array.isArray(krakenVal?.c) ? parseFloat(krakenVal.c[0]) : NaN;
+    if (Number.isFinite(krakenPx) && krakenPx > 1000) {
+      spotQuotes.push({ venue: 'Kraken', price: krakenPx });
+      if (!hasTicker24hChange && krakenVal?.o) {
+        const krakenOpen = parseFloat(krakenVal.o);
+        if (Number.isFinite(krakenOpen) && krakenOpen > 0) {
+          priceChange24h = Number((((krakenPx - krakenOpen) / krakenOpen) * 100).toFixed(2));
           hasTicker24hChange = true;
         }
-        high24h = Number(deribitVal?.result?.stats?.high) || high24h;
-        low24h = Number(deribitVal?.result?.stats?.low) || low24h;
-        volume24h = Number(deribitVal?.result?.stats?.volume) || volume24h;
       }
     }
+
+    if (spotQuotes.length < 3) {
+      const derPx = Number(deribitVal?.result?.index_price ?? deribitVal?.result?.last_price);
+      if (Number.isFinite(derPx) && derPx > 1000) {
+        spotQuotes.push({ venue: 'DeribitIndex', price: derPx });
+      }
+    }
+
+    const composite = computeCompositeMedianSpotPrice(spotQuotes);
+    if (composite.medianPrice !== null) {
+      price = composite.medianPrice;
+    }
+    if (high24h <= 0 && price > 0) high24h = price;
+    if (low24h <= 0 && price > 0) low24h = price;
 
     // Parse Funding Rate (Binance Futures primary -> OKX Swap -> Deribit Perp -> neutral positive fallback)
     let fundingRate = prevGood?.fundingRate ?? 0.00005;
@@ -436,7 +500,7 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         : prevGood && prevGood.dailyCloses.length >= 30
           ? prevGood.dailyCloses
           : parsedDailyCloses;
-    if (price === 75925 && dailyCloses.length > 0) {
+    if (price <= 0 && dailyCloses.length > 0) {
       price = dailyCloses[dailyCloses.length - 1];
     }
     if (!hasTicker24hChange) {
@@ -579,6 +643,8 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       coinMetricsRealizedPrice,
       sth155dVwap,
       realizedVol30d,
+      spotSources: composite.usedVenues,
+      spotSpreadPct: composite.spreadPct,
       timestamp: now,
     };
 

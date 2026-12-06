@@ -1,7 +1,15 @@
+import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
 import { fetchLiveDeribitOptionsSurface } from './deribitOptionsService';
 import { fetchLiveEstimatedLiquidationHeatmap } from './liquidationHeatmapService';
 import { upsertD1TelemetrySnapshot } from './instResearchStorageService';
-import { fetchJsonTimed, postJsonTimed, type FreshnessStatus, type InstitutionalEnv, type LiveSnapshotSummary } from './instSharedHelpers';
+import {
+  fetchJsonTimed,
+  fetchJsonWithRetry,
+  postJsonTimed,
+  type FreshnessStatus,
+  type InstitutionalEnv,
+  type LiveSnapshotSummary,
+} from './instSharedHelpers';
 
 export function classifyDerivativesDivergence(params: {
   priceChange24hPct: number;
@@ -78,35 +86,36 @@ export async function handleInstitutionalDerivativesEndpoint(
   const nowIso = new Date().toISOString();
   const spot = Number.isFinite(live.price) && live.price > 1000 ? live.price : 68000;
 
-  // Split 21 external derivatives fetches into 6 sequential batches of <= 4 requests
-  // (accounting for fetchLiveDeribitOptionsSurface's 2 internal fetches) to stay strictly
-  // within Cloudflare Workers' 6-connection concurrent outbound socket cap.
-  const [okxOiRes, okxCoinOiRes, okxFundingRes, okxMarkRes] = await Promise.all([
-    fetchJsonTimed<{ data?: Array<{ oiUsd?: string; oiCcy?: string }> }>(
+  const retry = <T>(url: string, timeoutMs = 2500, retries = 1) =>
+    fetchJsonWithRetry<T>(url, { timeoutMs, retries });
+
+  // Split upstream derivatives fetches into <= 4 concurrent sockets per batch with backoff retries
+  // & HTTP 451 geo-block short-circuiting to stay under Cloudflare Workers' 6-socket cap & avoid timeouts.
+  const [okxOiRetry, okxCoinOiRetry, okxFundingRetry, okxMarkRetry] = await Promise.all([
+    retry<{ data?: Array<{ oiUsd?: string; oiCcy?: string }> }>(
       'https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=BTC-USDT-SWAP',
-      4000
+      2500
     ),
-    fetchJsonTimed<{ data?: Array<{ oiUsd?: string; oiCcy?: string }> }>(
+    retry<{ data?: Array<{ oiUsd?: string; oiCcy?: string }> }>(
       'https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=BTC-USD-SWAP',
-      3500
+      2500
     ),
-    fetchJsonTimed<{ data?: Array<{ fundingRate?: string }> }>(
+    retry<{ data?: Array<{ fundingRate?: string }> }>(
       'https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP',
-      4000
+      2500
     ),
-    fetchJsonTimed<{ data?: Array<{ markPx?: string }> }>(
+    retry<{ data?: Array<{ markPx?: string }> }>(
       'https://www.okx.com/api/v5/public/mark-price?instType=SWAP&instId=BTC-USDT-SWAP',
-      4000
+      2500
     ),
   ]);
 
-  const [okxLsRes, deribitPerpRes, bitgetTickerRes, gateContractRes] = await Promise.all([
-    // Use period=1H (OKX Rubik reliably serves 1H; period=1D frequently returns empty on edge)
-    fetchJsonTimed<{ data?: Array<[string, string]> }>(
+  const [okxLsRetry, deribitPerpRetry, bitgetTickerRetry, gateContractRetry] = await Promise.all([
+    retry<{ data?: Array<[string, string]> }>(
       'https://www.okx.com/api/v5/rubik/stat/contracts/long-short-account-ratio?ccy=BTC&period=1H',
-      4000
+      2500
     ),
-    fetchJsonTimed<{
+    retry<{
       result?: Array<{
         open_interest?: number;
         funding_8h?: number;
@@ -115,9 +124,9 @@ export async function handleInstitutionalDerivativesEndpoint(
       }>;
     }>(
       'https://www.deribit.com/api/v2/public/get_book_summary_by_instrument?instrument_name=BTC-PERPETUAL',
-      4000
+      2800
     ),
-    fetchJsonTimed<{
+    retry<{
       data?: Array<{
         holdingAmount?: string;
         fundingRate?: string;
@@ -125,79 +134,106 @@ export async function handleInstitutionalDerivativesEndpoint(
       }>;
     }>(
       'https://api.bitget.com/api/v2/mix/market/ticker?symbol=BTCUSDT&productType=USDT-FUTURES',
-      4000
+      2500
     ),
-    fetchJsonTimed<{
+    retry<{
       quanto_multiplier?: string;
       funding_rate?: string;
       mark_price?: string;
       position_size?: number;
-    }>('https://api.gateio.ws/api/v4/futures/usdt/contracts/BTC_USDT', 4000),
+    }>('https://api.gateio.ws/api/v4/futures/usdt/contracts/BTC_USDT', 2500),
   ]);
 
-  const [gateStatsRes, hyperliquidRes, mexcTickerRes, kucoinContractRes] = await Promise.all([
+  const [gateStatsRes, hyperliquidRes, mexcTickerRetry, kucoinContractRetry] = await Promise.all([
     fetchJsonTimed<Array<{ lsr_account?: number; lsr_taker?: number }>>(
       'https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract=BTC_USDT&limit=1',
-      3500
+      2500
     ),
     postJsonTimed<
       [
         { universe?: Array<{ name?: string }> },
-        Array<{ openInterest?: string; funding?: string; markPx?: string }>
+        Array<{ openInterest?: string; funding?: string; markPx?: string; dayNtlVlm?: string; premium?: string }>
       ]
-    >('https://api.hyperliquid.xyz/info', { type: 'metaAndAssetCtxs' }, 4000),
-    fetchJsonTimed<{
+    >('https://api.hyperliquid.xyz/info', { type: 'metaAndAssetCtxs' }, 3000),
+    retry<{
       data?: { holdVol?: number; fairPrice?: number; fundingRate?: number };
-    }>('https://contract.mexc.com/api/v1/contract/ticker?symbol=BTC_USDT', 3500),
-    fetchJsonTimed<{
+    }>('https://contract.mexc.com/api/v1/contract/ticker?symbol=BTC_USDT', 2500),
+    retry<{
       data?: { openInterest?: string | number; multiplier?: number; markPrice?: number; fundingFeeRate?: number };
-    }>('https://api-futures.kucoin.com/api/v1/contracts/XBTUSDTM', 3500),
+    }>('https://api-futures.kucoin.com/api/v1/contracts/XBTUSDTM', 2800),
   ]);
 
-  const [htxOiRes, bingxOiRes, krakenTickersRes, bybitTickerRes] = await Promise.all([
-    fetchJsonTimed<{
+  const [htxOiRetry, bingxOiRetry, krakenTickerRetry, bybitTickerRetry] = await Promise.all([
+    retry<{
       data?: Array<{ value?: number; amount?: number }>;
-    }>('https://api.hbdm.com/linear-swap-api/v1/swap_open_interest?contract_code=BTC-USDT', 3500),
-    fetchJsonTimed<{
+    }>('https://api.hbdm.com/linear-swap-api/v1/swap_open_interest?contract_code=BTC-USDT', 2500),
+    retry<{
       data?: { openInterest?: string | number };
-    }>('https://open-api.bingx.com/openApi/swap/v2/quote/openInterest?symbol=BTC-USDT', 3500),
-    fetchJsonTimed<{
+    }>('https://open-api.bingx.com/openApi/swap/v2/quote/openInterest?symbol=BTC-USDT', 2500),
+    retry<{
+      ticker?: { symbol?: string; openInterest?: number; markPrice?: number; fundingRate?: number };
       tickers?: Array<{ symbol?: string; openInterest?: number; markPrice?: number }>;
-    }>('https://futures.kraken.com/derivatives/api/v3/tickers', 3500),
-    fetchJsonTimed<{
+    }>('https://futures.kraken.com/derivatives/api/v3/tickers/PF_XBTUSD', 2800),
+    fetchJsonWithRetry<{
       result?: { list?: Array<{ openInterestValue?: string; fundingRate?: string; markPrice?: string }> };
-    }>('https://api.bybit.com/v5/market/tickers?category=linear&symbol=BTCUSDT', 2500),
+    }>('https://api.bybit.com/v5/market/tickers?category=linear&symbol=BTCUSDT', { timeoutMs: 2000, retries: 0 }),
   ]);
 
-  const [binanceOiRes, binancePremRes, okxLiqUsdtRes, okxLiqUsdRes] = await Promise.all([
-    fetchJsonTimed<{ openInterest?: string }>(
+  const [binanceOiRetry, binancePremRetry, okxLiqUsdtRetry, okxLiqUsdRetry] = await Promise.all([
+    fetchJsonWithRetry<{ openInterest?: string }>(
       'https://fapi.binance.com/fapi/v1/openInterest?symbol=BTCUSDT',
-      2500
+      { timeoutMs: 2000, retries: 0 }
     ),
-    fetchJsonTimed<{ markPrice?: string; lastFundingRate?: string }>(
+    fetchJsonWithRetry<{ markPrice?: string; lastFundingRate?: string }>(
       'https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT',
-      2500
+      { timeoutMs: 2000, retries: 0 }
     ),
-    fetchJsonTimed<{
+    retry<{
       data?: Array<{
         details?: Array<{ posSide?: string; bkPx?: string; sz?: string; ts?: string; time?: number }>;
       }>;
     }>(
       'https://www.okx.com/api/v5/public/liquidation-orders?instType=SWAP&uly=BTC-USDT&state=filled&limit=100',
-      3500
+      2500
     ),
-    fetchJsonTimed<{
+    retry<{
       data?: Array<{
         details?: Array<{ posSide?: string; bkPx?: string; sz?: string; ts?: string; time?: number }>;
       }>;
     }>(
       'https://www.okx.com/api/v5/public/liquidation-orders?instType=SWAP&uly=BTC-USD&state=filled&limit=100',
-      3500
+      2500
     ),
   ]);
 
-  // Batch 6 (2 internal sockets): Deribit Options Surface & DVOL
-  const deribitOptions = await fetchLiveDeribitOptionsSurface(spot);
+  const okxOiRes = okxOiRetry.data;
+  const okxCoinOiRes = okxCoinOiRetry.data;
+  const okxFundingRes = okxFundingRetry.data;
+  const okxMarkRes = okxMarkRetry.data;
+  const okxLsRes = okxLsRetry.data;
+  const deribitPerpRes = deribitPerpRetry.data;
+  const bitgetTickerRes = bitgetTickerRetry.data;
+  const gateContractRes = gateContractRetry.data;
+  const mexcTickerRes = mexcTickerRetry.data;
+  const kucoinContractRes = kucoinContractRetry.data;
+  const htxOiRes = htxOiRetry.data;
+  const bingxOiRes = bingxOiRetry.data;
+  const krakenTickersRes = krakenTickerRetry.data;
+  const bybitTickerRes = bybitTickerRetry.data;
+  const binanceOiRes = binanceOiRetry.data;
+  const binancePremRes = binancePremRetry.data;
+  const okxLiqUsdtRes = okxLiqUsdtRetry.data;
+  const okxLiqUsdRes = okxLiqUsdRetry.data;
+
+  // Fallback lightweight Deribit Perpetual endpoint if summary endpoint returned empty
+  const deribitFallbackTicker = !deribitPerpRes?.result?.[0]?.open_interest
+    ? await fetchJsonTimed<{
+        result?: { open_interest?: number; funding_8h?: number; mark_price?: number };
+      }>('https://www.deribit.com/api/v2/public/ticker?instrument_name=BTC-PERPETUAL', 2200)
+    : null;
+
+  // Batch 6 (2 internal sockets + D1 180s fallback): Deribit Options Surface & DVOL
+  const deribitOptions = await fetchLiveDeribitOptionsSurface(spot, env.DB);
 
   let longLiqUsd = 0;
   let shortLiqUsd = 0;
@@ -251,7 +287,7 @@ export async function handleInstitutionalDerivativesEndpoint(
   const okxMark = Number(okxMarkRes?.data?.[0]?.markPx);
   const okxLsRatio = Number(okxLsRes?.data?.[0]?.[1]);
 
-  const deribitBook = deribitPerpRes?.result?.[0];
+  const deribitBook = deribitPerpRes?.result?.[0] ?? deribitFallbackTicker?.result;
   const deribitOiUsd = Number(deribitBook?.open_interest) || 0;
   const deribitFunding = Number(deribitBook?.funding_8h);
   const deribitMark = Number(deribitBook?.mark_price);
@@ -322,7 +358,10 @@ export async function handleInstitutionalDerivativesEndpoint(
   const bingxOiRaw = Number(bingxOiRes?.data?.openInterest);
   const bingxOiUsd = Number.isFinite(bingxOiRaw) && bingxOiRaw > 0 ? bingxOiRaw : 0;
 
-  const krakenBtc = (krakenTickersRes?.tickers || []).find((t) => t?.symbol === 'PF_XBTUSD');
+  const krakenBtc =
+    krakenTickersRes?.ticker?.symbol === 'PF_XBTUSD' || krakenTickersRes?.ticker?.openInterest
+      ? krakenTickersRes.ticker
+      : (krakenTickersRes?.tickers || []).find((t) => t?.symbol === 'PF_XBTUSD');
   const krakenMark = Number(krakenBtc?.markPrice);
   const krakenOiBtc = Number(krakenBtc?.openInterest);
   const krakenOiUsd =
@@ -480,7 +519,7 @@ export async function handleInstitutionalDerivativesEndpoint(
     },
     {
       exchange: 'Bybit Linear',
-      status: bybitOiUsd > 0 ? 'live' : 'geo_blocked',
+      status: bybitOiUsd > 0 ? 'live' : bybitTickerRetry.geoBlocked ? 'maintenance_geo' : 'degraded',
       open_interest_usd: bybitOiUsd > 0 ? Math.round(bybitOiUsd) : null,
       funding_8h_pct: Number.isFinite(bybitFunding) ? Number((bybitFunding * 100).toFixed(4)) : null,
       annualized_funding_pct: Number.isFinite(bybitFunding)
@@ -494,7 +533,7 @@ export async function handleInstitutionalDerivativesEndpoint(
     },
     {
       exchange: 'Binance Futures',
-      status: binanceOiUsd > 0 ? 'live' : 'geo_blocked',
+      status: binanceOiUsd > 0 ? 'live' : binanceOiRetry.geoBlocked ? 'maintenance_geo' : 'degraded',
       open_interest_usd: binanceOiUsd > 0 ? Math.round(binanceOiUsd) : null,
       funding_8h_pct: Number.isFinite(binanceFunding) ? Number((binanceFunding * 100).toFixed(4)) : null,
       annualized_funding_pct: Number.isFinite(binanceFunding)
@@ -507,6 +546,31 @@ export async function handleInstitutionalDerivativesEndpoint(
       long_short_ratio: null,
     },
   ];
+
+  // D1 180s per-venue resilience cache: if a previously live non-geo venue hits a transient timeout,
+  // retain its <180s observation cleanly so /derivatives avoids spurious N/A flickers.
+  if (env.DB) {
+    type CachedEx = (typeof exchanges)[number];
+    const cachedVenues = await readD1EdgeCache<Record<string, CachedEx>>(
+      env.DB,
+      'deriv_venues_180s_v1'
+    ).catch(() => null);
+    const freshCache =
+      cachedVenues && Date.now() - cachedVenues.updatedAt <= 180_000 ? cachedVenues.data : null;
+    const nextCacheMap: Record<string, CachedEx> = { ...(freshCache || {}) };
+
+    for (let i = 0; i < exchanges.length; i++) {
+      const ex = exchanges[i];
+      if (ex.status === 'live' && ex.open_interest_usd !== null) {
+        nextCacheMap[ex.exchange] = ex;
+      } else if (ex.status !== 'maintenance_geo' && freshCache?.[ex.exchange]?.open_interest_usd) {
+        exchanges[i] = freshCache[ex.exchange];
+      }
+    }
+    if (Object.keys(nextCacheMap).length > 0) {
+      await writeD1EdgeCache(env.DB, 'deriv_venues_180s_v1', nextCacheMap).catch(() => {});
+    }
+  }
 
   const liveExchanges = exchanges.filter((e) => e.open_interest_usd !== null);
   const aggregatedOiUsd = liveExchanges.reduce((s, e) => s + (e.open_interest_usd || 0), 0);

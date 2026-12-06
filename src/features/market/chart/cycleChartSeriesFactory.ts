@@ -143,12 +143,12 @@ export function createMainChartSeries(
     visible: false,
   });
 
-  // 4. Power Law Fair Value (Core Axis Label #2) + secondary bounds excluded from Y autoscale
+  // 4. Power Law Fair Value (axis label moved to horizontal legend to prevent Y-axis pill overlap)
   const powerLawFair = chart.addLineSeries({
     color: '#7C3AED',
     lineWidth: 2,
     title: 'Power Law',
-    lastValueVisible: true,
+    lastValueVisible: false,
     priceLineVisible: false,
   });
 
@@ -172,12 +172,12 @@ export function createMainChartSeries(
     autoscaleInfoProvider: () => null,
   });
 
-  // 5. 200-Week MA Historical Support Band (Core Axis Label #3)
+  // 5. 200-Week MA Historical Support Band
   const ma200w = chart.addLineSeries({
     color: '#F59E0B',
     lineWidth: 2,
     title: '200W MA',
-    lastValueVisible: true,
+    lastValueVisible: false,
     priceLineVisible: false,
   });
 
@@ -187,7 +187,7 @@ export function createMainChartSeries(
     lineWidth: 2,
     lineStyle: 0,
     title: '111 DMA',
-    lastValueVisible: true,
+    lastValueVisible: false,
     priceLineVisible: false,
   });
 
@@ -196,7 +196,7 @@ export function createMainChartSeries(
     lineWidth: 2,
     lineStyle: 0,
     title: '1.555×350DMA',
-    lastValueVisible: true,
+    lastValueVisible: false,
     priceLineVisible: false,
   });
 
@@ -206,7 +206,7 @@ export function createMainChartSeries(
     lineWidth: 2,
     lineStyle: 2,
     title: 'Realized',
-    lastValueVisible: true,
+    lastValueVisible: false,
     priceLineVisible: false,
   });
 
@@ -216,7 +216,7 @@ export function createMainChartSeries(
     lineWidth: 2,
     lineStyle: 2,
     title: 'STH 155D',
-    lastValueVisible: true,
+    lastValueVisible: false,
     priceLineVisible: false,
   });
 
@@ -226,7 +226,7 @@ export function createMainChartSeries(
     lineWidth: 1,
     lineStyle: 2,
     title: 'OU P90',
-    lastValueVisible: true,
+    lastValueVisible: false,
     priceLineVisible: false,
   });
 
@@ -244,7 +244,7 @@ export function createMainChartSeries(
     lineWidth: 2,
     lineStyle: 2,
     title: 'OU P50',
-    lastValueVisible: true,
+    lastValueVisible: false,
     priceLineVisible: false,
   });
 
@@ -262,7 +262,7 @@ export function createMainChartSeries(
     lineWidth: 1,
     lineStyle: 2,
     title: 'OU P10',
-    lastValueVisible: true,
+    lastValueVisible: false,
     priceLineVisible: false,
   });
 

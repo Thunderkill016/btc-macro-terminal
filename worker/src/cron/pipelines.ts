@@ -37,6 +37,7 @@ import {
 } from '../services/otsAnchorService';
 import { fetchLiveStablecoinLiquidity } from '../services/stablecoinLiquidityService';
 import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from '../services/marketSnapshot';
+import { recordStrategyGateTransition } from '../services/strategyGateLedgerService';
 import { getUserProfile } from '../telegram/userRepo';
 import {
   buildDailyLimitAnchor,
@@ -317,6 +318,8 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       fundingRate: live.fundingRate,
       mempool: live.mempool,
       fearGreed: live.fearGreed,
+      spotSources: live.spotSources ?? [],
+      spotSpreadPct: live.spotSpreadPct ?? null,
     },
     quant: {
       daysSinceGenesis: Math.floor(daysSince),
@@ -399,6 +402,40 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     }
   } catch (e) {
     console.error('Self-healing forecast_ledger seal check failed:', e);
+  }
+
+  // Record Hard Gate v6.1 transition state into additive strategy_gate_events SHA-256 log (0 outbound sockets)
+  try {
+    if (live.price > 1000) {
+      const [cachedEtf, cachedOc] = await Promise.all([
+        readD1EdgeCache<{ flow7dMillionsUSD?: number | null; flow30dMillionsUSD?: number | null }>(
+          env.DB,
+          'etf_flows_live_v2'
+        ).catch(() => null),
+        readD1EdgeCache<{ metrics?: Record<string, { value?: number | null }> }>(
+          env.DB,
+          'onchain_hybrid_live_v5'
+        ).catch(() => null),
+      ]);
+      const cbPrem = cachedOc?.data?.metrics?.coinbase_premium_pct?.value ?? null;
+      await recordStrategyGateTransition(env.DB, {
+        spotPrice: live.price,
+        mvrv: activeSnap.mvrv,
+        realizedPrice: activeSnap.realizedPrice,
+        trueMarketMean: activeSnap.trueMarketMean,
+        sthCostBasis: activeSnap.sth155dVwap,
+        sma200w,
+        powerLawFairValue: fairValue,
+        etfNetFlow7dUsdM: cachedEtf?.data?.flow7dMillionsUSD ?? null,
+        etfNetFlow30dUsdM: cachedEtf?.data?.flow30dMillionsUSD ?? null,
+        coinbasePremiumPct: typeof cbPrem === 'number' && Number.isFinite(cbPrem) ? cbPrem : null,
+        bmaProbUpPct: null,
+        rawKellyMultiplier: activeSnap.institutional?.kellyMultiplier ?? conf.multiplier,
+        rawPillarMultiplier: conf.multiplier,
+      });
+    }
+  } catch (e) {
+    console.error('Strategy gate SHA-256 audit log failed:', e);
   }
 
   // Stagger heavy institutional pre-warms across 2 alternating 10-minute slots

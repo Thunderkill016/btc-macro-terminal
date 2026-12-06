@@ -112,7 +112,7 @@ import {
   deleteBinanceVault,
 } from '../infrastructure/security/webCryptoVault';
 import { syncBinancePortfolioClientSide } from '../lib/binanceClientSync';
-import { useTickerStore } from './useTickerStore';
+import { readSsrBootstrapSnapshot, useTickerStore } from './useTickerStore';
 import type { CurrencyCode, ExperienceMode, ResolvedTheme, ThemePreference } from '../types';
 import { getPathForTab, getTabForPath, normalizePathname, updateDocumentRouteMetadata } from '../lib/routePaths';
 import { runQuantWorkerTask } from '../lib/quantWorkerClient';
@@ -212,25 +212,40 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     timeSinceLastBlockSec: 320,
   };
 
+  const ssrSnap = readSsrBootstrapSnapshot();
   const cachedEdgeMacro = readCachedEdgeMacroSnapshot();
   const cachedEtf7d = readCachedEtf7dFlowMillions();
   const cachedCointime = readCachedCointimeUtxo();
   const cachedFng = readCachedFearAndGreed(30);
   const cachedDailyKlines = readCachedDailyKlines(1000);
   const cachedWeeklyKlines = readCachedWeeklyKlines(300);
-  const persistedSpot = useTickerStore.getState().ticker.price;
+  const tickerBootState = useTickerStore.getState();
+  const persistedSpot = tickerBootState.ticker.price;
   const bootPrice = persistedSpot > 1000 ? persistedSpot : initialCurrentPrice;
 
   const initialMacro: MacroData = {
     ...SEED_MACRO_DATA,
-    ...(cachedEdgeMacro?.fred?.us10yYieldPct != null
+    ...(ssrSnap?.us10y != null
+      ? { us10y: ssrSnap.us10y }
+      : cachedEdgeMacro?.fred?.us10yYieldPct != null
       ? { us10y: cachedEdgeMacro.fred.us10yYieldPct }
       : {}),
-    ...(cachedEdgeMacro?.fred?.usM2YoYPct != null
+    ...(ssrSnap?.usM2YoY != null
+      ? { globalM2YoY: ssrSnap.usM2YoY }
+      : cachedEdgeMacro?.fred?.usM2YoYPct != null
       ? { globalM2YoY: cachedEdgeMacro.fred.usM2YoYPct }
       : {}),
-    ...(cachedEtf7d != null ? { etfNetInflow7dUsd: cachedEtf7d } : {}),
-    ...(cachedFng && cachedFng.length > 0 && Number.isFinite(cachedFng[0]?.value)
+    ...(ssrSnap?.etf7dUsdM != null
+      ? { etfNetInflow7dUsd: ssrSnap.etf7dUsdM }
+      : cachedEtf7d != null
+      ? { etfNetInflow7dUsd: cachedEtf7d }
+      : {}),
+    ...(ssrSnap?.fngValue != null && Number.isFinite(ssrSnap.fngValue)
+      ? {
+          fearGreedIndex: ssrSnap.fngValue,
+          fearGreedLabel: (ssrSnap.fngLabel || SEED_MACRO_DATA.fearGreedLabel) as MacroData['fearGreedLabel'],
+        }
+      : cachedFng && cachedFng.length > 0 && Number.isFinite(cachedFng[0]?.value)
       ? {
           fearGreedIndex: cachedFng[0].value,
           fearGreedLabel: cachedFng[0].value_classification as MacroData['fearGreedLabel'],
@@ -239,9 +254,23 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
   };
 
   const bootRealizedPrice =
-    cachedCointime?.realizedPriceUtxoUsd && cachedCointime.realizedPriceUtxoUsd > 10000
+    ssrSnap?.realizedPrice && ssrSnap.realizedPrice > 10000
+      ? ssrSnap.realizedPrice
+      : cachedCointime?.realizedPriceUtxoUsd && cachedCointime.realizedPriceUtxoUsd > 10000
       ? cachedCointime.realizedPriceUtxoUsd
       : 53950;
+  const bootTmmPrice =
+    ssrSnap?.trueMarketMean && ssrSnap.trueMarketMean > 10000
+      ? ssrSnap.trueMarketMean
+      : cachedCointime?.trueMarketMeanUtxoUsd && cachedCointime.trueMarketMeanUtxoUsd > 10000
+      ? cachedCointime.trueMarketMeanUtxoUsd
+      : undefined;
+  const bootSthPrice =
+    ssrSnap?.sthCostBasis && ssrSnap.sthCostBasis > 10000
+      ? ssrSnap.sthCostBasis
+      : cachedCointime?.sthRealizedPriceUtxoUsd && cachedCointime.sthRealizedPriceUtxoUsd > 10000
+      ? cachedCointime.sthRealizedPriceUtxoUsd
+      : undefined;
   const bootDailyKlines =
     cachedDailyKlines && cachedDailyKlines.length > 0
       ? cachedDailyKlines
@@ -251,7 +280,16 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
       ? cachedWeeklyKlines
       : candlesToRawKlines(HISTORICAL_WEEKLY_CANDLES, 300);
   const bootFngList: FearAndGreedItem[] =
-    cachedFng && cachedFng.length > 0
+    ssrSnap?.fngValue != null && Number.isFinite(ssrSnap.fngValue)
+      ? [
+          {
+            value: ssrSnap.fngValue,
+            value_classification: ssrSnap.fngLabel || 'Fear',
+            timestamp: Date.now(),
+            timeStr: new Date().toISOString().slice(0, 10),
+          },
+        ]
+      : cachedFng && cachedFng.length > 0
       ? cachedFng
       : [
           {
@@ -271,10 +309,10 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     Date.now(),
     {
       realizedPrice: bootRealizedPrice,
-      ...(cachedCointime?.trueMarketMeanUtxoUsd
+      ...(bootTmmPrice
         ? {
-            trueMarketMean: cachedCointime.trueMarketMeanUtxoUsd,
-            avivRatio: Number((bootPrice / cachedCointime.trueMarketMeanUtxoUsd).toFixed(2)),
+            trueMarketMean: bootTmmPrice,
+            avivRatio: Number((bootPrice / bootTmmPrice).toFixed(2)),
           }
         : {}),
       fearGreedIndex: bootFngList[0]?.value,
@@ -372,12 +410,8 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
       realizedPrice: bootRealizedPrice,
       mvrv: parseFloat((bootPrice / Math.max(1, bootRealizedPrice)).toFixed(3)),
       priceUsd: bootPrice,
-      ...(cachedCointime?.trueMarketMeanUtxoUsd
-        ? { trueMarketMeanPrice: cachedCointime.trueMarketMeanUtxoUsd }
-        : {}),
-      ...(cachedCointime?.sthRealizedPriceUtxoUsd
-        ? { sthRealizedPrice: cachedCointime.sthRealizedPriceUtxoUsd }
-        : {}),
+      ...(bootTmmPrice ? { trueMarketMeanPrice: bootTmmPrice } : {}),
+      ...(bootSthPrice ? { sthRealizedPrice: bootSthPrice } : {}),
       time: new Date().toISOString(),
     } as any,
     dcaBudget: 500,

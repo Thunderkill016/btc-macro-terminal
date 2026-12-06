@@ -36,6 +36,13 @@ export interface ChartStudioToolbarProps {
   toggleModel: (m: string) => void;
   toggleAllModels: () => void;
   setExperienceMode: (m: ExperienceMode) => void;
+  overlayReadout?: {
+    ma200w?: number;
+    powerLaw?: number;
+    realizedPrice?: number;
+    sthCostBasis?: number;
+    piCycleTop?: number;
+  };
 }
 
 export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
@@ -64,6 +71,7 @@ export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
   toggleModel,
   toggleAllModels,
   setExperienceMode,
+  overlayReadout,
 }) => {
   const hoverData = hoverTime ? { time: hoverTime } : null;
   return (
@@ -314,7 +322,14 @@ export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
                   className="rounded accent-[#10B981]"
                 />
                 <span className="w-2.5 h-0.5 bg-[#10B981] inline-block" />
-                <span>{isVi ? 'Đường sàn dài hạn (200W)' : 'Long-Term Floor (200W)'}</span>
+                <span>
+                  {isVi ? '200W MA (Tham chiếu dài hạn)' : '200W MA (Long-Term Reference)'}
+                  {overlayReadout?.ma200w ? (
+                    <span className="ml-1 font-mono text-[10px] text-[#10B981]">
+                      {formatUSD(overlayReadout.ma200w, 0)}
+                    </span>
+                  ) : null}
+                </span>
               </label>
               <label className="flex items-center gap-1.5 cursor-pointer text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
                 <input
@@ -324,7 +339,14 @@ export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
                   className="rounded accent-[#7C3AED]"
                 />
                 <span className="w-2.5 h-0.5 bg-[#7C3AED] inline-block" />
-                <span>{isVi ? 'Xu hướng giá trị hợp lý' : 'Fair Value Trend'}</span>
+                <span>
+                  {isVi ? 'Xu hướng giá trị hợp lý' : 'Fair Value Trend'}
+                  {overlayReadout?.powerLaw ? (
+                    <span className="ml-1 font-mono text-[10px] text-[#7C3AED] dark:text-[#C4B5FD]">
+                      {formatUSD(overlayReadout.powerLaw, 0)}
+                    </span>
+                  ) : null}
+                </span>
               </label>
               <button
                 type="button"
@@ -344,7 +366,14 @@ export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
                 className="rounded accent-[#F59E0B]"
               />
               <span className="w-2.5 h-0.5 bg-[#F59E0B] inline-block" />
-              <span>{isVi ? 'Pi Cycle Động (111/350×1.555)' : 'Dynamic Pi Cycle (111/350×1.555)'}</span>
+              <span>
+                {isVi ? 'Pi Cycle Động (111/350×1.555)' : 'Dynamic Pi Cycle (111/350×1.555)'}
+                {visibleModels.has('picycle') && overlayReadout?.piCycleTop ? (
+                  <span className="ml-1 font-mono text-[10px] text-[#D97706] dark:text-[#FBBF24]">
+                    {formatUSD(overlayReadout.piCycleTop, 0)}
+                  </span>
+                ) : null}
+              </span>
             </label>
 
             <label className="flex items-center gap-1.5 cursor-pointer hover:text-[var(--text-primary)]">
@@ -355,7 +384,14 @@ export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
                 className="rounded accent-[#10B981]"
               />
               <span className="w-2.5 h-0.5 bg-[#10B981] inline-block" />
-              <span>200W Floor</span>
+              <span>
+                {isVi ? '200W MA (Tham chiếu dài hạn)' : '200W MA (Long-Term Ref)'}
+                {visibleModels.has('200w') && overlayReadout?.ma200w ? (
+                  <span className="ml-1 font-mono text-[10px] text-[#059669] dark:text-[#34D399]">
+                    {formatUSD(overlayReadout.ma200w, 0)}
+                  </span>
+                ) : null}
+              </span>
             </label>
 
             <label className="flex items-center gap-1.5 cursor-pointer hover:text-[var(--text-primary)]">
@@ -366,7 +402,14 @@ export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
                 className="rounded accent-[#7C3AED]"
               />
               <span className="w-2.5 h-0.5 bg-[#7C3AED] inline-block" />
-              <span>Power Law</span>
+              <span>
+                Power Law
+                {visibleModels.has('powerlaw') && overlayReadout?.powerLaw ? (
+                  <span className="ml-1 font-mono text-[10px] text-[#7C3AED] dark:text-[#C4B5FD]">
+                    {formatUSD(overlayReadout.powerLaw, 0)}
+                  </span>
+                ) : null}
+              </span>
             </label>
 
             <label className="flex items-center gap-1.5 cursor-pointer hover:text-[var(--text-primary)]">
@@ -377,7 +420,14 @@ export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
                 className="rounded accent-[#2563EB]"
               />
               <span className="w-2.5 h-0.5 bg-[#2563EB] inline-block" />
-              <span>Realized Price</span>
+              <span>
+                Realized Price
+                {visibleModels.has('realized') && overlayReadout?.realizedPrice ? (
+                  <span className="ml-1 font-mono text-[10px] text-[#2563EB] dark:text-[#60A5FA]">
+                    {formatUSD(overlayReadout.realizedPrice, 0)}
+                  </span>
+                ) : null}
+              </span>
             </label>
 
             <label className="flex items-center gap-1.5 cursor-pointer hover:text-[var(--text-primary)]">
@@ -388,7 +438,14 @@ export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
                 className="rounded accent-[#06B6D4]"
               />
               <span className="w-2.5 h-0.5 bg-[#06B6D4] inline-block" />
-              <span>STH (155D VWAP)</span>
+              <span>
+                STH (155D VWAP)
+                {visibleModels.has('sth') && overlayReadout?.sthCostBasis ? (
+                  <span className="ml-1 font-mono text-[10px] text-[#0891B2] dark:text-[#22D3EE]">
+                    {formatUSD(overlayReadout.sthCostBasis, 0)}
+                  </span>
+                ) : null}
+              </span>
             </label>
 
             <label className="flex items-center gap-1.5 cursor-pointer hover:text-[var(--text-primary)]">

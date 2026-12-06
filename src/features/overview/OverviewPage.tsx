@@ -3,9 +3,12 @@ import {
   ArrowRight,
   CheckCircle2,
   PlusCircle,
+  ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
+import { VIETNAM_FINANCIAL_BENCHMARKS } from '../../data/historicalSeed';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { useLiveV3Allocation } from '../../lib/useLiveV3Allocation';
 import { formatSignedPct } from '../../lib/formatters';
@@ -17,6 +20,7 @@ import {
   describeValuationVsFair,
 } from '../../lib/plainQuantCopy';
 import { navigateToTab } from '../../lib/router';
+import { buildDualHorizonSynthesis } from '../../domain/quant/dualHorizonSynthesis';
 import { TradingViewAccumulationSplineChart } from './TradingViewAccumulationSplineChart';
 import {
   FormulaDisclosure,
@@ -36,6 +40,8 @@ export const OverviewPage: React.FC = () => {
   const macro = useTerminalStore((s) => s.macro);
   const fredMacro = useTerminalStore((s) => s.fredMacro);
   const quantMaster = useTerminalStore((s) => s.quantMaster);
+  const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
+  const isSpotHydrated = useTerminalStore((s) => s.isSpotHydrated);
   const isLoadingRealData = useTerminalStore((s) => s.isLoadingRealData);
   const isQuantPipelineInitialized = useTerminalStore((s) => s.isQuantPipelineInitialized);
   const mempool = useTerminalStore((s) => s.mempool);
@@ -45,6 +51,7 @@ export const OverviewPage: React.FC = () => {
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
+  const isColdLoading = !isSpotHydrated;
   const {
     userBaseBudget,
     dcaFrequency,
@@ -55,8 +62,20 @@ export const OverviewPage: React.FC = () => {
     unified,
     instDesk,
     v3Allocation,
+    v61HardGate,
   } = useLiveV3Allocation();
   const score = Math.round(quantData.masterScore);
+  const dualSynthesis = buildDualHorizonSynthesis({
+    cycleScore: score,
+    dcaMultiplier: v3Allocation.valuationMultiplier,
+    bmaProbUpPct: modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? null,
+    bmaBias: modernForecastSuite?.bmaConsensus?.consensusBias ?? null,
+    headwindIndex: v3Allocation.headwindIndex,
+    markovRegimeLabelVi: instDesk.regimeResult.labelVi,
+    markovRegimeLabelEn: instDesk.regimeResult.labelEn,
+    hardGateDecision: v61HardGate,
+    isVi,
+  });
 
   const periodLabelVi =
     dcaFrequency === 'daily'
@@ -180,47 +199,172 @@ export const OverviewPage: React.FC = () => {
     },
   ];
 
+  const sjcGoldTaelVnd = VIETNAM_FINANCIAL_BENCHMARKS.sjcGoldPriceTrieuVndPerLuong * 1_000_000;
+  const btcInSjcGoldTaels =
+    livePrice > 1000 && p2pRate > 1000 ? (livePrice * p2pRate) / sjcGoldTaelVnd : 0;
+  const p2pPremiumPct = Number.isFinite(ticker.p2pPremiumPercent) ? ticker.p2pPremiumPercent : 0;
+
   return (
     <div className="space-y-6" data-testid="overview-page">
+      {/* P0.1 Trust Bar: SHA-256 Bitcoin Block Verification + BTC vs Vàng SJC / USDT P2P */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] px-4 py-2.5 shadow-card">
+        <button
+          type="button"
+          onClick={() => navigateToTab('verify')}
+          data-testid="overview-sha256-badge"
+          className="inline-flex items-center gap-2 text-xs font-bold text-[#16865C] dark:text-emerald-400 hover:underline cursor-pointer"
+        >
+          <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>
+            {isVi
+              ? 'Xác minh SHA-256 + Bitcoin Block (OpenTimestamps · Read-only)'
+              : 'SHA-256 + Bitcoin Block Verified (OpenTimestamps · Read-only)'}
+          </span>
+          <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        </button>
+
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+          <button
+            type="button"
+            onClick={() => navigateToTab('portfolio')}
+            className="px-2.5 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-primary)] hover:border-[#2563EB]/40 cursor-pointer tabular-nums"
+          >
+            {isColdLoading ? (
+              <span className="inline-block h-3 w-28 rounded bg-[var(--bg-subtle)] animate-pulse align-middle" />
+            ) : (
+              <>
+                {isVi ? '1 BTC ≈ ' : '1 BTC ≈ '}
+                <strong className="text-[#D97706] dark:text-amber-400">
+                  {btcInSjcGoldTaels.toFixed(1)}
+                </strong>{' '}
+                {isVi ? 'lượng SJC' : 'SJC Gold taels'}
+              </>
+            )}
+          </button>
+          <span className="px-2.5 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-secondary)] tabular-nums">
+            USDT/VND P2P:{' '}
+            <strong className="text-[var(--text-primary)]">
+              {Math.round(p2pRate).toLocaleString('vi-VN')}₫
+            </strong>{' '}
+            <span className={p2pPremiumPct > 2.5 ? 'text-[#D97706]' : 'text-[#16865C]'}>
+              ({p2pPremiumPct >= 0 ? '+' : ''}
+              {p2pPremiumPct.toFixed(2)}%)
+            </span>
+          </span>
+        </div>
+      </div>
+
+      {/* Indicator Health Banner (Spec v6.1 Section 3.3) */}
+      {!isColdLoading && v61HardGate.indicatorHealth.alertTextVi && (
+        <div
+          data-testid="indicator-health-banner"
+          className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 flex items-start gap-2.5 text-xs text-[var(--text-primary)]"
+        >
+          <ShieldAlert className="w-4 h-4 text-[#D97706] dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="space-y-0.5">
+            <div className="font-bold text-[#B45309] dark:text-amber-300">
+              {isVi ? 'Cảnh báo Sức Khỏe Chỉ Báo (Indicator Health v6.1)' : 'Indicator Health Warning (v6.1)'}
+            </div>
+            <p className="text-[var(--text-secondary)] leading-relaxed">
+              {isVi ? v61HardGate.indicatorHealth.alertTextVi : v61HardGate.indicatorHealth.alertTextEn}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* ROW 1: HERO DAILY ACTION + 5 FUNDAMENTAL RESEARCH QUESTIONS */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Hero Verdict & DCA Sizing Card (7 cols) */}
         <SectionCard
           className="lg:col-span-7"
-          title={isVi ? 'Hôm Nay Nên Làm Gì Với Bitcoin?' : 'What Should You Do With Bitcoin Today?'}
+          title={
+            <span className="text-balance">
+              {isVi ? 'Hôm Nay Nên Làm Gì Với Bitcoin?' : 'What Should You Do With Bitcoin Today?'}
+            </span>
+          }
           subtitle={
             isVi
               ? 'Kết luận tự động tổng hợp từ 6 trụ cột định giá, dòng tiền và tâm lý thị trường.'
               : 'Live synthesis across valuation floors, on-chain profit/loss, and market sentiment.'
           }
           action={
-            <TrafficLightBadge tone={scoreTone}>
-              {isPro
-                ? isVi
-                  ? 'Điểm Định Giá Tích Sản (Contrarian)'
-                  : 'Contrarian Valuation'
-                : isVi
-                ? 'Điểm Cơ Hội Mua'
-                : 'Buy Opportunity Score'}{' '}
-              · {score}/100
-              {isLoadingRealData && !isQuantPipelineInitialized && (
-                <span className="ml-1 opacity-80 font-normal">
-                  · {isVi ? 'Đang đồng bộ...' : 'Syncing...'}
-                </span>
-              )}
-            </TrafficLightBadge>
+            isColdLoading ? (
+              <div
+                aria-label={isVi ? 'Đang đồng bộ điểm cơ hội' : 'Syncing opportunity score'}
+                className="h-7 w-48 rounded-full bg-[var(--bg-subtle)] animate-pulse"
+              />
+            ) : (
+              <TrafficLightBadge tone={scoreTone}>
+                {isPro
+                  ? isVi
+                    ? 'Điểm Định Giá Tích Sản (Contrarian)'
+                    : 'Contrarian Valuation'
+                  : isVi
+                  ? 'Điểm Cơ Hội Mua'
+                  : 'Buy Opportunity Score'}{' '}
+                · {score}/100
+                {isLoadingRealData && !isQuantPipelineInitialized && (
+                  <span className="ml-1 opacity-80 font-normal">
+                    · {isVi ? 'Đang đồng bộ...' : 'Syncing...'}
+                  </span>
+                )}
+              </TrafficLightBadge>
+            )
           }
         >
           <div className="space-y-5">
-            {/* Plain Verdict Summary */}
-            <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 space-y-1.5">
-              <div className="text-base sm:text-lg font-extrabold text-[var(--text-primary)] tracking-tight">
-                {scoreCopy.verdict}
+            {/* Dual-Horizon Synthesis Card (1-3Y Cycle Value vs 30D Momentum) */}
+            {isColdLoading ? (
+              <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 space-y-2.5">
+                <div className="h-5 w-3/4 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                <div className="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                  <div className="h-16 rounded-lg bg-[var(--bg-subtle)] animate-pulse" />
+                  <div className="h-16 rounded-lg bg-[var(--bg-subtle)] animate-pulse" />
+                </div>
               </div>
-              <p className="text-xs sm:text-[13px] text-[var(--text-secondary)] leading-relaxed">
-                {scoreCopy.shortSummary} {scoreCopy.actionHint}
-              </p>
-            </div>
+            ) : (
+              <div
+                data-testid="dual-horizon-synthesis-card"
+                className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 space-y-3"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2.5 space-y-1">
+                    <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                      {dualSynthesis.cycleTier.horizonLabel}
+                    </div>
+                    <TrafficLightBadge tone={dualSynthesis.cycleTier.tone}>
+                      {dualSynthesis.cycleTier.badgeText}
+                    </TrafficLightBadge>
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {dualSynthesis.cycleTier.purpose}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2.5 space-y-1">
+                    <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                      {dualSynthesis.momentumTier.horizonLabel}
+                    </div>
+                    <TrafficLightBadge tone={dualSynthesis.momentumTier.tone}>
+                      {dualSynthesis.momentumTier.badgeText}
+                    </TrafficLightBadge>
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {dualSynthesis.momentumTier.purpose}
+                    </div>
+                  </div>
+                </div>
+                <div className="space-y-1 pt-0.5">
+                  <div className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] tracking-tight">
+                    {dualSynthesis.synthesizedVerdict}
+                  </div>
+                  <p className="text-xs sm:text-[13px] text-[var(--text-secondary)] leading-relaxed">
+                    <strong className="text-[#2563EB] dark:text-blue-400">
+                      {isVi ? 'Hành động:' : 'Action:'}
+                    </strong>{' '}
+                    {dualSynthesis.executionDirective}
+                  </p>
+                </div>
+              </div>
+            )}
 
             {/* Suggested Periodic Buy Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -228,15 +372,24 @@ export const OverviewPage: React.FC = () => {
                 <div className="text-[11px] font-semibold text-[var(--text-muted)]">
                   {isVi ? `Số tiền gợi ý mua ${periodLabelVi}` : `Suggested Buy ${periodLabelEn}`}
                 </div>
-                <div className="text-2xl font-extrabold text-[#172B45] dark:text-white tabular-nums mt-1">
-                  {formatMoney(suggestedUsd)}
-                </div>
-                <div className="text-[11px] font-mono text-[var(--text-muted)] mt-0.5 tabular-nums">
-                  {currency === 'USD'
-                    ? `≈ ${suggestedVnd.toLocaleString('vi-VN')} ₫`
-                    : `≈ $${suggestedUsd.toLocaleString('en-US')}`}{' '}
-                  · ~{suggestedBtc.toFixed(5)} BTC
-                </div>
+                {isColdLoading ? (
+                  <div className="space-y-2 mt-2">
+                    <div className="h-7 w-28 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                    <div className="h-3.5 w-36 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                  </div>
+                ) : (
+                  <>
+                    <div className="text-2xl font-extrabold text-[#172B45] dark:text-white tabular-nums mt-1">
+                      {formatMoney(suggestedUsd)}
+                    </div>
+                    <div className="text-[11px] font-mono text-[var(--text-muted)] mt-0.5 tabular-nums">
+                      {currency === 'USD'
+                        ? `≈ ${suggestedVnd.toLocaleString('vi-VN')} ₫`
+                        : `≈ $${suggestedUsd.toLocaleString('en-US')}`}{' '}
+                      · ~{suggestedBtc.toFixed(5)} BTC
+                    </div>
+                  </>
+                )}
               </div>
 
               <div
@@ -244,31 +397,31 @@ export const OverviewPage: React.FC = () => {
                 title={v3Allocation.formulaBreakdown}
               >
                 <div className="text-[11px] font-semibold text-[var(--text-muted)]">
-                  {isPro
-                    ? isVi
-                      ? 'Hệ số nhân ngân sách (Kernel v3.0)'
-                      : 'Valuation Sizing Multiplier (v3.0)'
-                    : isVi
-                    ? 'Tỷ lệ so với vốn định kỳ'
-                    : 'Suggested Allocation Ratio'}
+                  {isVi
+                    ? 'Hệ số áp dụng sau Khóa an toàn (Hard Gate)'
+                    : 'Hard Gate Applied Multiplier'}
                 </div>
-                <div className="text-2xl font-extrabold text-[#2563EB] dark:text-blue-400 tabular-nums mt-1">
-                  {mult.toFixed(2)}×
+                <div className="flex items-baseline gap-2 mt-1">
+                  <span
+                    data-testid="hard-gate-applied-mult"
+                    className="text-2xl font-extrabold text-[#2563EB] dark:text-blue-400 tabular-nums"
+                  >
+                    {mult.toFixed(2)}×
+                  </span>
+                  <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+                    {isVi ? 'Optimal Kelly:' : 'Optimal Kelly:'} {v61HardGate.rawOptimalKelly.toFixed(2)}×
+                  </span>
                 </div>
                 <div className="text-[10.5px] text-[var(--text-muted)] mt-0.5 leading-snug">
-                  {isPro
-                    ? isVi
-                      ? `min(Pillar ${quantData.dcaMultiplier.toFixed(2)}×, Kelly ${instDesk.kellyMultiplier.toFixed(2)}×, Trần ${v3Allocation.maxGateCap.toFixed(2)}×)`
-                      : `min(Pillar ${quantData.dcaMultiplier.toFixed(2)}×, Kelly ${instDesk.kellyMultiplier.toFixed(2)}×, Cap ${v3Allocation.maxGateCap.toFixed(2)}×)`
-                    : isVi
-                    ? `Vốn gốc ${periodLabelVi}: ${formatMoney(periodBaseBudget)}`
-                    : `Base ${periodLabelEn.toLowerCase()} budget: ${formatMoney(periodBaseBudget)}`}
+                  {isVi
+                    ? `Trần an toàn [${v61HardGate.minMultiplier.toFixed(1)}×–${v61HardGate.maxMultiplier.toFixed(1)}×] · Hồi quy cũ ${v61HardGate.legacyRegressionWeightPct}% (<20%)`
+                    : `Gate band [${v61HardGate.minMultiplier.toFixed(1)}×–${v61HardGate.maxMultiplier.toFixed(1)}×] · Legacy Reg ${v61HardGate.legacyRegressionWeightPct}%`}
                 </div>
               </div>
 
               <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5">
                 <div className="text-[11px] font-semibold text-[var(--text-muted)]">
-                  {isVi ? 'Mốc hỗ trợ lịch sử (200W MA)' : 'Historical 200W MA Support'}
+                  {isVi ? '200W MA (Tham chiếu dài hạn)' : '200W MA (Long-Term Reference)'}
                 </div>
                 <div
                   className={`text-2xl font-extrabold tabular-nums mt-1 ${
@@ -280,13 +433,19 @@ export const OverviewPage: React.FC = () => {
                   ${Math.round(unified.floorSma200w).toLocaleString('en-US')}
                 </div>
                 <div className="text-[10.5px] text-[var(--text-muted)] mt-0.5 leading-snug">
-                  {livePrice < unified.floorSma200w
-                    ? isVi
-                      ? `Thấp hơn 200W ${Math.abs(dist200wPct).toFixed(1)}% · Hỗ trợ kế: Realized $${(unified.realizedPrice / 1000).toFixed(1)}k`
-                      : `${Math.abs(dist200wPct).toFixed(1)}% below 200W · Support: Realized $${(unified.realizedPrice / 1000).toFixed(1)}k`
-                    : isVi
-                    ? `Cao hơn 200W ${formatSignedPct(dist200wPct, 1)}`
-                    : `${formatSignedPct(dist200wPct, 1)} above 200W MA`}
+                  {isColdLoading ? (
+                    <span className="inline-block h-3.5 w-32 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                  ) : livePrice < unified.floorSma200w ? (
+                    isVi ? (
+                      `Thấp hơn 200W ${Math.abs(dist200wPct).toFixed(1)}% · Hỗ trợ kế: Realized $${(unified.realizedPrice / 1000).toFixed(1)}k`
+                    ) : (
+                      `${Math.abs(dist200wPct).toFixed(1)}% below 200W · Support: Realized $${(unified.realizedPrice / 1000).toFixed(1)}k`
+                    )
+                  ) : isVi ? (
+                    `Cao hơn 200W ${formatSignedPct(dist200wPct, 1)}`
+                  ) : (
+                    `${formatSignedPct(dist200wPct, 1)} above 200W MA`
+                  )}
                 </div>
               </div>
             </div>

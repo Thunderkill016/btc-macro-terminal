@@ -220,6 +220,8 @@ export default {
                 fundingRate: live.fundingRate,
                 mempool: live.mempool,
                 fearGreed: live.fearGreed,
+                spotSources: live.spotSources ?? [],
+                spotSpreadPct: live.spotSpreadPct ?? null,
               },
               quant: {
                 daysSinceGenesis: Math.floor(snap.daysSince),
@@ -1131,6 +1133,27 @@ export default {
       } catch (err: any) {
         return new Response(
           JSON.stringify({ error: err?.message || 'Failed to build proof bundle' }),
+          { status: 500, headers: corsHeaders }
+        );
+      }
+    }
+    if (url.pathname === '/api/v1/verify/strategy-gates' && request.method === 'GET') {
+      try {
+        const { readStrategyGateEvents } = await import('./services/strategyGateLedgerService');
+        const limit = Number(url.searchParams.get('limit') || '30');
+        const events = await readStrategyGateEvents(env.DB, Number.isFinite(limit) ? limit : 30);
+        return new Response(
+          JSON.stringify({
+            events,
+            count: events.length,
+            hash_algorithm: 'SHA-256',
+            writePolicy: 'STRICT_SERVER_CRON_ONLY_READ_ONLY_PUBLIC_API',
+          }),
+          { headers: { ...corsHeaders, 'Cache-Control': 'public, max-age=60' } }
+        );
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ error: err?.message || 'Failed to read strategy gate events' }),
           { status: 500, headers: corsHeaders }
         );
       }

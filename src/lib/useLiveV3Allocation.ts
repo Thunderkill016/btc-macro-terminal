@@ -5,6 +5,7 @@ import {
   useQuantTerminalData,
 } from '../domain/quant/quantEngine';
 import { computeSharedAllocation } from '../domain/quant/v3/sharedAllocationKernel';
+import { evaluateV61HardGate } from '../domain/quant/v61HardGateEngine';
 import { selectUnifiedMetrics } from './metricsSelector';
 
 /**
@@ -13,6 +14,7 @@ import { selectUnifiedMetrics } from './metricsSelector';
  * so score, regime headwind, and deployment multiplier never diverge across components.
  */
 export function useLiveV3Allocation() {
+  const locale = useTerminalStore((s) => s.locale);
   const userBaseBudget = useTerminalStore((s) => s.userBaseBudget);
   const dcaFrequency = useTerminalStore((s) => s.dcaFrequency);
   const ticker = useTerminalStore((s) => s.ticker);
@@ -73,7 +75,7 @@ export function useLiveV3Allocation() {
         ? Math.max(25, Math.round(userBaseBudget / 4.33))
         : Math.max(50, Math.round(userBaseBudget));
 
-  const v3Allocation = useMemo(() => {
+  const rawV3Allocation = useMemo(() => {
     const etf7dUsdM = macro?.etfNetInflow7dUsd ?? null;
     const etfAbsorb7dRatio =
       etf7dUsdM !== null && livePrice > 1000
@@ -162,6 +164,86 @@ export function useLiveV3Allocation() {
     periodBaseBudget,
   ]);
 
+  const v61HardGate = useMemo(() => {
+    const distBearProb = instDesk.regimeResult.probabilities?.DISTRIBUTION_BEAR;
+    const hmmBearishProb =
+      typeof distBearProb === 'number' && Number.isFinite(distBearProb)
+        ? Number((distBearProb > 1 ? distBearProb / 100 : distBearProb).toFixed(3))
+        : instDesk.regimeResult.regime === 'DISTRIBUTION_BEAR'
+          ? Number((instDesk.regimeResult.probabilityPct / 100).toFixed(3))
+          : 0.25;
+
+    return evaluateV61HardGate({
+      spotPrice: livePrice,
+      mvrv: unified.mvrv,
+      realizedPrice: unified.realizedPrice,
+      trueMarketMean: unified.trueMarketMeanPrice,
+      sthCostBasis: unified.sthCostBasis,
+      sma200w: unified.floorSma200w,
+      powerLawFairValue: unified.powerLawFairValue,
+      etfNetFlow7dUsdM: macro?.etfNetInflow7dUsd ?? null,
+      etfNetFlow30dUsdM: null,
+      coinbasePremiumPct: onchainFlows?.coinbasePremium?.currentPct ?? null,
+      fedNetLiquidity4wRocPct: fredMacro?.fedNetLiquidity4wRocPct ?? null,
+      vixIndex: fredMacro?.vixIndex ?? null,
+      yieldCurve10y2y: fredMacro?.yieldCurve10y2yBps ?? null,
+      bmaProbUpPct: modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? null,
+      bmaBias: modernForecastSuite?.bmaConsensus?.consensusBias ?? null,
+      hmmBearishProb,
+      rawKellyMultiplier: instDesk.kellyMultiplier,
+      rawPillarMultiplier: quantData.dcaMultiplier,
+      isVi: locale === 'vi',
+    });
+  }, [
+    livePrice,
+    unified.mvrv,
+    unified.realizedPrice,
+    unified.trueMarketMeanPrice,
+    unified.sthCostBasis,
+    unified.floorSma200w,
+    unified.powerLawFairValue,
+    macro?.etfNetInflow7dUsd,
+    onchainFlows?.coinbasePremium?.currentPct,
+    fredMacro?.fedNetLiquidity4wRocPct,
+    fredMacro?.vixIndex,
+    fredMacro?.yieldCurve10y2yBps,
+    modernForecastSuite?.bmaConsensus?.bmaProbUpPct,
+    modernForecastSuite?.bmaConsensus?.consensusBias,
+    instDesk.regimeResult.probabilities,
+    instDesk.regimeResult.regime,
+    instDesk.regimeResult.probabilityPct,
+    instDesk.kellyMultiplier,
+    quantData.dcaMultiplier,
+    locale,
+  ]);
+
+  // Apply 3-layer v6.1 Hard Gate cap directly to live order sizing while keeping tranche proportions
+  const v3Allocation = useMemo(() => {
+    const appliedMult = v61HardGate.appliedMultiplier;
+    const totalBudgetUsd = Number((periodBaseBudget * appliedMult).toFixed(2));
+    const effectiveDeploymentUsd = Number(
+      (totalBudgetUsd + (rawV3Allocation.recycledReserveUsd ?? 0)).toFixed(2)
+    );
+    const mktUsd = Number((effectiveDeploymentUsd * rawV3Allocation.tranches[0].weight).toFixed(2));
+    const liqUsd = Number((effectiveDeploymentUsd * rawV3Allocation.tranches[1].weight).toFixed(2));
+    const floorUsd = Number(Math.max(0, effectiveDeploymentUsd - mktUsd - liqUsd).toFixed(2));
+
+    return {
+      ...rawV3Allocation,
+      valuationMultiplier: appliedMult,
+      isGateLocked: v61HardGate.isHardGateLocked,
+      maxGateCap: v61HardGate.maxMultiplier,
+      totalBudgetUsd,
+      effectiveDeploymentUsd,
+      tranches: [
+        { ...rawV3Allocation.tranches[0], amountUsd: mktUsd },
+        { ...rawV3Allocation.tranches[1], amountUsd: liqUsd },
+        { ...rawV3Allocation.tranches[2], amountUsd: floorUsd },
+      ] as typeof rawV3Allocation.tranches,
+      formulaBreakdown: `${rawV3Allocation.formulaBreakdown} · v6.1 HardGate=${appliedMult.toFixed(2)}x (${v61HardGate.gateState})`,
+    };
+  }, [rawV3Allocation, v61HardGate, periodBaseBudget]);
+
   return {
     userBaseBudget,
     dcaFrequency,
@@ -172,5 +254,6 @@ export function useLiveV3Allocation() {
     instDesk,
     periodBaseBudget,
     v3Allocation,
+    v61HardGate,
   };
 }

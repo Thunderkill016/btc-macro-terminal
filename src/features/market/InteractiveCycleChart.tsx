@@ -50,7 +50,7 @@ export const AppleCycleChart: React.FC = () => {
   const lastVisibleRangeKeyRef = useRef<string>('');
 
   const [engineType] = useState<ChartEngineType>('macro_cycle');
-  const livePrice = useTerminalStore((s) => s.ticker.price) || 75897;
+  const livePrice = useTerminalStore((s) => s.ticker.price) || 0;
   const locale = useTerminalStore((s) => s.locale);
   const resolvedTheme = useTerminalStore((s) => s.resolvedTheme);
   const isDarkChart = resolvedTheme === 'dark';
@@ -438,7 +438,7 @@ export const AppleCycleChart: React.FC = () => {
         color: '#F59E0B',
         lineWidth: 2,
         lineStyle: 0,
-        axisLabelVisible: true,
+        axisLabelVisible: false,
         title: isVi ? 'VỐN BINANCE' : 'YOUR COST',
       });
       userPriceLinesRef.current.push(avgLine);
@@ -522,6 +522,13 @@ export const AppleCycleChart: React.FC = () => {
           toggleModel={toggleModel}
           toggleAllModels={toggleAllModels}
           setExperienceMode={setExperienceMode}
+          overlayReadout={{
+            ma200w: latestFloor200w,
+            powerLaw: latestFairValue,
+            realizedPrice: latestRealizedPrice,
+            sthCostBasis: latestSthCostBasis,
+            piCycleTop: latestCyclePoint?.sma350d ? Math.round(latestCyclePoint.sma350d * 1.555) : undefined,
+          }}
         />
 
         {/* Dynamic Expanding Studio Canvas */}

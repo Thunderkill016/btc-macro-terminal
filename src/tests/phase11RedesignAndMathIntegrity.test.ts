@@ -62,7 +62,7 @@ describe('Phase 11: Simple/Pro UX Architecture, Budget Sync & Algorithmic Integr
     expect(describeMvrvPlain(1.25, true).headline).toContain('+25%');
     expect(describeMempoolPlain(4, 65000, true).isGoodTime).toBe(true);
     expect(describeMempoolPlain(40, 65000, false).isGoodTime).toBe(false);
-    expect(describeCycleStagePlain(700, true).stageIndex).toBe(2);
+    expect(describeCycleStagePlain(960, true).stageIndex).toBe(2);
   });
 
   it('computes Scale-Out triggerPrice strictly from realizedPrice * mvrvTarget without anchor mismatch', () => {

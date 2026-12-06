@@ -1,5 +1,4 @@
 import { useEffect } from 'react';
-import { flushSync } from 'react-dom';
 import { ActiveTab } from '../types';
 import { useQuantTerminalStore } from '../store/useQuantTerminalStore';
 import {
@@ -56,70 +55,33 @@ function focusMainContent(): void {
   mainEl.focus({ preventScroll: true });
 }
 
+function scrollViewportToTop(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    const mainEl = document.querySelector('main');
+    if (mainEl && typeof mainEl.scrollTo === 'function') {
+      mainEl.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
+  } catch {
+    // Ignore scroll errors in restricted environments
+  }
+}
+
 function runRouteViewTransition(
-  direction: NavigationDirection,
+  _direction: NavigationDirection,
   applyDomUpdate: () => void,
   shouldMoveFocus: boolean
 ): void {
-  if (typeof document === 'undefined') {
-    applyDomUpdate();
-    return;
-  }
-
-  const doc = document as DocumentWithViewTransition;
-  const prefersReducedMotion =
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  if (typeof doc.startViewTransition !== 'function' || prefersReducedMotion) {
-    applyDomUpdate();
-    if (shouldMoveFocus) {
-      queueMicrotask(focusMainContent);
-    }
-    return;
-  }
-
-  const commit = () => {
-    flushSync(() => {
-      applyDomUpdate();
-    });
-  };
-
-  try {
-    const transition = doc.startViewTransition({
-      update: commit,
-      types: [direction],
-    });
-
-    if (transition?.finished && typeof transition.finished.then === 'function') {
-      void transition.finished
-        .catch(() => undefined)
-        .finally(() => {
-          if (shouldMoveFocus) {
-            focusMainContent();
-          }
-        });
-    } else if (shouldMoveFocus) {
-      queueMicrotask(focusMainContent);
-    }
-  } catch {
-    // Fallback for engines expecting callback argument only
-    try {
-      const transition = doc.startViewTransition(commit);
-      void transition?.finished
-        ?.catch(() => undefined)
-        .finally(() => {
-          if (shouldMoveFocus) {
-            focusMainContent();
-          }
-        });
-    } catch {
-      applyDomUpdate();
+  // Execute route swap synchronously without ViewTransition crossfade ghosting + reset scroll to top
+  applyDomUpdate();
+  if (typeof window !== 'undefined') {
+    queueMicrotask(() => {
+      scrollViewportToTop();
       if (shouldMoveFocus) {
-        queueMicrotask(focusMainContent);
+        focusMainContent();
       }
-    }
+    });
   }
 }
 

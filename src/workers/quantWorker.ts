@@ -22,7 +22,10 @@ import {
   runStudentTJumpDiffusionMC,
   runWalkForwardCalibration,
 } from '../domain/quant/modernForecastModels';
-import { evaluateQuantModelRegistry } from '../domain/quant/research/quantModelFamilies';
+import {
+  computeBmaModelRegistryConsensus,
+  evaluateQuantModelRegistry,
+} from '../domain/quant/research/quantModelFamilies';
 import { runStatisticalLabExperiment } from '../domain/quant/research/statisticalLabEngine';
 import { computeCausalLpplsIndicator } from '../domain/quant/lpplsBubbleEngine';
 import type { StatisticalExperimentConfig } from '../domain/quant/research/mathAndFeatures';
@@ -200,11 +203,14 @@ export function executeQuantWorkerTaskSync(req: QuantWorkerRequest): any {
       });
       const markovRegime = computeMarkovRegimeAnalysis(candles, currentMvrvRatio);
       const lppls = computeCausalLpplsIndicator(candles);
+      const registryModels = evaluateQuantModelRegistry(candles);
+      const bmaConsensus = computeBmaModelRegistryConsensus(registryModels);
       return {
         calibration,
         monteCarlo,
         markovRegime,
         lppls,
+        bmaConsensus,
         computedAt: Date.now(),
       };
     }

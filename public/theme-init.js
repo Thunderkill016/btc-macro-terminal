@@ -21,6 +21,14 @@
     root.classList.toggle('light', !resolvedDark);
     root.setAttribute('data-theme', resolvedDark ? 'dark' : 'light');
 
+    const ssrEl = document.getElementById('btc-ssr-snapshot');
+    if (ssrEl && ssrEl.textContent) {
+      const parsed = JSON.parse(ssrEl.textContent);
+      if (parsed && typeof parsed.price === 'number' && parsed.price > 1000) {
+        window.__BTC_INITIAL_SNAPSHOT__ = parsed;
+      }
+    }
+
     const gf = document.getElementById('google-fonts-css');
     if (gf) {
       if (gf.sheet) {

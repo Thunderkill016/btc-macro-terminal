@@ -181,7 +181,7 @@ export const MarketAnalyticsPage: React.FC = () => {
               <div>Wilder ATR(14): ${wilderAtr.atrUsd.toLocaleString()} ({wilderAtr.isWilder ? `Wilder 14D · N=${wilderAtr.samplesUsed}` : '24H Est.'})</div>
               <div>24H High−Low Range: ${Math.round(highLowRangeUsd).toLocaleString()}</div>
               <div>Confluence Score: {Math.round(quantMaster?.masterScore ?? confluenceResult?.totalScore ?? 70)}/100</div>
-              <div>200W Floor: ${Math.round(quantMaster?.axes?.ma200w?.sma200w ?? 68033).toLocaleString()}</div>
+              <div>200W MA ({isVi ? 'Tham chiếu dài hạn' : 'Long-term Ref'}): ${Math.round(quantMaster?.axes?.ma200w?.sma200w ?? 68033).toLocaleString()}</div>
             </>
           }
         />

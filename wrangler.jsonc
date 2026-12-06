@@ -1,9 +1,30 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "btc",
+  "main": "frontend-worker/index.ts",
   "compatibility_date": "2024-11-01",
+  "compatibility_flags": ["nodejs_compat"],
   "assets": {
     "directory": "dist",
-    "not_found_handling": "single-page-application"
-  }
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/",
+      "/market",
+      "/onchain",
+      "/derivatives",
+      "/quant",
+      "/portfolio",
+      "/research",
+      "/verify",
+      "/settings"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "btc-macro-db",
+      "database_id": "256a6203-4447-4dd8-b5a9-ad53e2fae0ae"
+    }
+  ]
 }

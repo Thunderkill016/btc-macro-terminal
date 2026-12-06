@@ -145,6 +145,8 @@ export interface LiveMarketSnapshot {
   coinMetricsRealizedPrice?: number;
   sth155dVwap?: number;
   realizedVol30d?: number;
+  spotSources?: string[];
+  spotSpreadPct?: number | null;
   timestamp: number;
 }
 

@@ -2,6 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Flame, RefreshCw, ShieldAlert, Sliders } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { selectUnifiedMetrics } from '../../lib/metricsSelector';
+import {
+  formatDivergenceCodeLabel,
+  formatFreshnessStatusLabel,
+} from '../../lib/derivativesCopy';
 import { calculateInstitutionalCommandDesk } from '../../domain/quant/quantEngine';
 import {
   fetchInstitutionalDerivatives,
@@ -240,7 +244,7 @@ export const DerivativesRiskPage: React.FC = () => {
                 {isVi ? 'Mẫu Thanh Lý OKX' : 'OKX Liq Sample'} (
                 {derivData?.liquidations_24h?.window_hours
                   ? `~${derivData.liquidations_24h.window_hours}h · ${derivData.liquidations_24h.order_count ?? 0} ${isVi ? 'lệnh' : 'fills'}`
-                  : derivData?.liquidations_24h?.freshness_status ?? 'unavailable'}
+                  : formatFreshnessStatusLabel(derivData?.liquidations_24h?.freshness_status, isVi)}
                 ):{' '}
                 {derivData?.liquidations_24h?.total_liq_24h_usd != null
                   ? `Long $${Math.round((derivData.liquidations_24h.long_liq_24h_usd ?? 0) / 1e3).toLocaleString()}K / Short $${Math.round((derivData.liquidations_24h.short_liq_24h_usd ?? 0) / 1e3).toLocaleString()}K`
@@ -353,8 +357,8 @@ export const DerivativesRiskPage: React.FC = () => {
                     (3D)
                   </TrafficLightBadge>
                 )}
-                <span className="text-[11px] font-mono text-[var(--text-muted)]">
-                  {derivData.divergence_scanner.code}
+                <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  {formatDivergenceCodeLabel(derivData.divergence_scanner.code, isVi)}
                 </span>
               </div>
               <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
@@ -400,41 +404,69 @@ export const DerivativesRiskPage: React.FC = () => {
               );
             })()}
 
-          {derivData.exchanges && derivData.exchanges.length > 0 && (
-            <div className="mt-4 pt-3 border-t border-[var(--border-card)]">
-              <div className="text-[11px] font-semibold text-[var(--text-muted)] mb-2">
-                {isVi
-                  ? 'Phân bổ Open Interest theo từng sàn công khai (loại trừ CME & sàn bị chặn vùng địa lý):'
-                  : 'Open Interest breakdown across tracked public venues (excludes CME & geo-blocked feeds):'}
+          {derivData.exchanges && derivData.exchanges.length > 0 && (() => {
+            const liveExchanges = derivData.exchanges.filter(
+              (ex) => ex.status === 'live' && ex.open_interest_usd != null
+            );
+            const unavailableExchanges = derivData.exchanges.filter(
+              (ex) => ex.status !== 'live' || ex.open_interest_usd == null
+            );
+            return (
+              <div className="mt-4 pt-3 border-t border-[var(--border-card)] space-y-2.5">
+                <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  {isVi
+                    ? `Phân bổ Open Interest theo sàn công khai (${liveExchanges.length} sàn đang LIVE):`
+                    : `Open Interest breakdown across tracked public venues (${liveExchanges.length} LIVE):`}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {liveExchanges.map((ex) => (
+                    <div
+                      key={ex.exchange}
+                      className="px-2.5 py-1 rounded-lg border text-[11px] font-mono flex items-center gap-1.5 bg-[var(--bg-elevated)] border-[var(--border-card)] text-[var(--text-primary)]"
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#16865C]" />
+                      <span className="font-sans font-semibold">{ex.exchange}:</span>
+                      <span>
+                        {ex.open_interest_usd != null
+                          ? `$${(ex.open_interest_usd / 1e9).toFixed(2)}B`
+                          : '—'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {unavailableExchanges.length > 0 && (
+                  <details className="text-[11px] text-[var(--text-muted)]">
+                    <summary className="cursor-pointer select-none font-semibold hover:text-[var(--text-primary)]">
+                      {isVi
+                        ? `Nguồn đang bảo trì / Giới hạn vùng địa lý (${unavailableExchanges.length} sàn)`
+                        : `Venues under maintenance / regional limit (${unavailableExchanges.length})`}
+                    </summary>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {unavailableExchanges.map((ex) => (
+                        <div
+                          key={ex.exchange}
+                          className="px-2.5 py-1 rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 text-[11px] font-mono flex items-center gap-1.5 text-[var(--text-muted)]"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />
+                          <span className="font-sans font-semibold">{ex.exchange}:</span>
+                          <span>
+                            {ex.status === 'maintenance_geo' || ex.status === 'geo_blocked'
+                              ? isVi
+                                ? 'Giới hạn vùng'
+                                : 'Regional Limit'
+                              : isVi
+                              ? 'Đang bảo trì'
+                              : 'Maintenance'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                )}
               </div>
-              <div className="flex flex-wrap gap-2">
-                {derivData.exchanges.map((ex) => (
-                  <div
-                    key={ex.exchange}
-                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-mono flex items-center gap-1.5 ${
-                      ex.status === 'live'
-                        ? 'bg-[var(--bg-elevated)] border-[var(--border-card)] text-[var(--text-primary)]'
-                        : 'bg-[var(--bg-elevated)]/50 border-dashed border-[var(--border-subtle)] text-[var(--text-muted)]'
-                    }`}
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        ex.status === 'live' ? 'bg-[#16865C]' : 'bg-[#D97706]'
-                      }`}
-                    />
-                    <span className="font-sans font-semibold">{ex.exchange}:</span>
-                    <span>
-                      {ex.open_interest_usd != null
-                        ? `$${(ex.open_interest_usd / 1e9).toFixed(2)}B`
-                        : ex.status === 'geo_blocked'
-                        ? 'Geo-blocked'
-                        : 'N/A'}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+            );
+          })()}
         </SectionCard>
       )}
 

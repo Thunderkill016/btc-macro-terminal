@@ -296,43 +296,53 @@ export function describeMempoolPlain(
       };
 }
 
+export const HALVING_CYCLE_LENGTH_DAYS = 1460;
+
 export function describeCycleStagePlain(
   daysSinceHalving: number,
   isVi: boolean
-): { stageIndex: 0 | 1 | 2 | 3; stageLabel: string; summary: string } {
-  // 4-year (~1460d) Halving cycle stages
-  if (daysSinceHalving < 200) {
+): { stageIndex: 0 | 1 | 2 | 3; stageLabel: string; summary: string; pct: number } {
+  const safeDays = Math.max(0, Number.isFinite(daysSinceHalving) ? daysSinceHalving : 0);
+  const pct = Math.min(100, Math.round((safeDays / HALVING_CYCLE_LENGTH_DAYS) * 100));
+
+  // Unified SSOT based on % progress along the 4-year (~1460d) Halving cycle:
+  // 0–25% -> Stage 1, 25–55% -> Stage 2, 55–80% -> Stage 3, 80–100% -> Stage 4
+  if (pct < 25) {
     return {
       stageIndex: 0,
-      stageLabel: isVi ? 'Giai đoạn 1: Khởi động sau Halving' : 'Stage 1: Post-Halving Warmup',
+      pct,
+      stageLabel: isVi ? 'Giai đoạn 1: Hậu Halving & Tích lũy sơ khởi' : 'Stage 1: Post-Halving Warmup',
       summary: isVi
         ? 'Nguồn cung Bitcoin mới vừa bị cắt giảm một nửa; thị trường thường tích lũy nền giá trước khi bứt phá.'
         : 'New BTC supply just halved; markets typically build a base before expanding.',
     };
   }
-  if (daysSinceHalving < 550) {
+  if (pct < 55) {
     return {
       stageIndex: 1,
-      stageLabel: isVi ? 'Giai đoạn 2: Tăng trưởng mở rộng' : 'Stage 2: Main Expansion',
+      pct,
+      stageLabel: isVi ? 'Giai đoạn 2: Tăng trưởng mạnh & Vùng Đỉnh' : 'Stage 2: Main Expansion & Peak',
       summary: isVi
-        ? 'Lịch sử các chu kỳ trước thường ghi nhận sóng tăng chính trong 12–18 tháng sau Halving.'
-        : 'Past cycles typically experienced their primary uptrend 12–18 months after Halving.',
+        ? 'Lịch sử các chu kỳ trước thường ghi nhận sóng tăng chính trong vùng 25–55% của chu kỳ 4 năm.'
+        : 'Past cycles typically experienced their primary uptrend between 25% and 55% of the 4-year cycle.',
     };
   }
-  if (daysSinceHalving < 950) {
+  if (pct < 80) {
     return {
       stageIndex: 2,
+      pct,
       stageLabel: isVi ? 'Giai đoạn 3: Điều chỉnh & Tái tích lũy' : 'Stage 3: Cooldown & Re-Accumulation',
       summary: isVi
-        ? 'Sau khi tạo đỉnh trung hạn, thị trường thường rung lắc tìm vùng đáy giá trị mới — thời điểm vàng để gom đều.'
-        : 'Following mid-cycle peaks, markets typically cool down and form durable value floors for accumulation.',
+        ? 'Sau khi tạo đỉnh trung hạn, thị trường thường rung lắc tìm vùng đáy giá trị mới trong vùng 55–80% — thời điểm vàng để gom đều.'
+        : 'Following mid-cycle peaks, markets typically cool down and form durable value floors between 55% and 80%.',
     };
   }
   return {
     stageIndex: 3,
-    stageLabel: isVi ? 'Giai đoạn 4: Chuẩn bị cho kỳ Halving tiếp theo' : 'Stage 4: Pre-Next-Halving Base',
+    pct,
+    stageLabel: isVi ? 'Giai đoạn 4: Tiền Halving' : 'Stage 4: Pre-Next-Halving Base',
     summary: isVi
-      ? 'Thị trường đang dần hồi phục hướng về kỳ cắt giảm nguồn cung tiếp theo (Halving 5).'
-      : 'Market steadily recovers heading into the next scheduled Halving supply cut.',
+      ? 'Thị trường bước vào pha 80–100% chuẩn bị nguồn cầu hướng về kỳ cắt giảm nguồn cung tiếp theo.'
+      : 'Market enters the final 80–100% phase heading into the next scheduled Halving supply cut.',
   };
 }

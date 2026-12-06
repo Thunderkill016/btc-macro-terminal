@@ -13,6 +13,7 @@ import {
   Menu,
   Moon,
   Orbit,
+  Search,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -50,9 +51,141 @@ const NAV_GROUPS: readonly { id: NavGroupId; labelVi: string; labelEn: string }[
   { id: 'portfolio_system', labelVi: 'Tài Sản & Hệ Thống', labelEn: 'Portfolio & System' },
 ];
 
+export interface SidebarNavItem {
+  tab: ActiveTab;
+  path: string;
+  group: NavGroupId;
+  labelVi: string;
+  labelEn: string;
+}
+
+const SIMPLE_MODE_NAV_OVERRIDES: ReadonlyArray<SidebarNavItem> = [
+  {
+    tab: 'valuation',
+    path: '/',
+    group: 'market_action',
+    labelVi: 'Tổng Quan & Hành Động',
+    labelEn: 'Overview & Action',
+  },
+  {
+    tab: 'models',
+    path: '/onchain',
+    group: 'market_action',
+    labelVi: 'Chu Kỳ & Định Giá',
+    labelEn: 'Cycles & Valuation',
+  },
+  {
+    tab: 'portfolio',
+    path: '/portfolio',
+    group: 'portfolio_system',
+    labelVi: 'Danh Mục, Vàng SJC & Ví Lạnh',
+    labelEn: 'Portfolio, Gold & Custody',
+  },
+  {
+    tab: 'verify',
+    path: '/verify',
+    group: 'quant_risk',
+    labelVi: 'Xác Minh SHA-256',
+    labelEn: 'SHA-256 Verify',
+  },
+];
+
+export function getVisibleSidebarRoutes(mode: 'simple' | 'pro'): readonly SidebarNavItem[] {
+  if (mode === 'simple') {
+    return SIMPLE_MODE_NAV_OVERRIDES;
+  }
+  return TERMINAL_ROUTES.map((r) => ({
+    tab: r.tab,
+    path: r.path,
+    group: r.group,
+    labelVi: r.labelVi,
+    labelEn: r.labelEn,
+  }));
+}
+
 interface WorkspaceShellProps {
   children: React.ReactNode;
 }
+
+interface LiveSpotHeaderPillProps {
+  isHydrated: boolean;
+  formattedSpot: string;
+  change24h: number;
+  lastUpdated: number;
+  isVi: boolean;
+}
+
+const LiveSpotHeaderPill: React.FC<LiveSpotHeaderPillProps> = ({
+  isHydrated,
+  formattedSpot,
+  change24h,
+  lastUpdated,
+  isVi,
+}) => {
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  if (!isHydrated) {
+    return (
+      <div
+        aria-label={isVi ? 'Đang tải giá Bitcoin trực tiếp' : 'Loading live Bitcoin price'}
+        className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)]"
+      >
+        <span className="h-3.5 w-20 rounded bg-[var(--bg-subtle)] animate-pulse" />
+        <span className="h-3.5 w-12 rounded bg-[var(--bg-subtle)] animate-pulse" />
+      </div>
+    );
+  }
+
+  const isPriceUp = change24h >= 0;
+  const elapsedSec = lastUpdated > 0 ? Math.max(0, Math.floor((nowMs - lastUpdated) / 1000)) : 0;
+  const ageText =
+    elapsedSec < 60
+      ? isVi
+        ? `${elapsedSec}s trước`
+        : `${elapsedSec}s ago`
+      : elapsedSec < 3600
+      ? isVi
+        ? `${Math.floor(elapsedSec / 60)}p trước`
+        : `${Math.floor(elapsedSec / 60)}m ago`
+      : isVi
+      ? `${Math.floor(elapsedSec / 3600)}g trước`
+      : `${Math.floor(elapsedSec / 3600)}h ago`;
+
+  return (
+    <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)]">
+      <Activity
+        className={`w-3.5 h-3.5 shrink-0 ${
+          isPriceUp ? 'text-[#16865C]' : 'text-[#DC5757]'
+        }`}
+        aria-hidden="true"
+      />
+      <span className="text-xs font-extrabold font-mono text-[var(--text-primary)] tabular-nums whitespace-nowrap">
+        {formattedSpot}
+      </span>
+      <span
+        className={`text-[11px] font-mono font-bold tabular-nums whitespace-nowrap ${
+          isPriceUp
+            ? 'text-[#16865C] dark:text-emerald-400'
+            : 'text-[#DC5757] dark:text-rose-400'
+        }`}
+      >
+        {isPriceUp ? '+' : ''}
+        {change24h.toFixed(2)}%
+      </span>
+      <span
+        data-testid="live-price-age"
+        className="hidden xl:inline text-[10px] font-mono text-[var(--text-muted)] border-l border-[var(--border-card)] pl-2 whitespace-nowrap tabular-nums"
+      >
+        {isVi ? `Cập nhật ${ageText}` : `Updated ${ageText}`}
+      </span>
+    </div>
+  );
+};
 
 export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
   const activeTab = useTerminalStore((s) => s.activeTab);
@@ -69,6 +202,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
   const setCommandPaletteOpen = useTerminalStore((s) => s.setCommandPaletteOpen);
   const setTelegramModalOpen = useTerminalStore((s) => s.setTelegramModalOpen);
   const ticker = useTerminalStore((s) => s.ticker);
+  const isSpotHydrated = useTerminalStore((s) => s.isSpotHydrated);
   const quantMaster = useTerminalStore((s) => s.quantMaster);
   const mempool = useTerminalStore((s) => s.mempool);
 
@@ -117,68 +251,153 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
     if (closeDrawer) closeMobileDrawer();
   };
 
-  const livePrice = ticker.price > 0 ? ticker.price : 68500;
+  const hasValidLiveSpot = isSpotHydrated && ticker.price > 1000;
+  const livePrice = hasValidLiveSpot ? ticker.price : 0;
   const change24h = Number.isFinite(ticker.change24h) ? ticker.change24h : 0;
   const isPriceUp = change24h >= 0;
   const p2pRate = ticker.p2pUsdtVndRate || 25850;
   const floor200w = quantMaster?.axes?.ma200w?.sma200w || 68033;
   const mempoolFee = mempool?.halfHourFee || 2;
 
-  const formattedSpot =
-    currency === 'VND'
+  const formattedSpot = hasValidLiveSpot
+    ? currency === 'VND'
       ? `${((livePrice * p2pRate) / 1e9).toFixed(2)} tỷ ₫`
-      : `$${Math.round(livePrice).toLocaleString('en-US')}`;
+      : `$${Math.round(livePrice).toLocaleString('en-US')}`
+    : '';
+
+  const visibleRoutes = getVisibleSidebarRoutes(isPro ? 'pro' : 'simple');
 
   const renderNavGroups = (collapsed: boolean, isDrawer: boolean) => (
     <nav
       aria-label={isVi ? 'Điều hướng chính' : 'Primary navigation'}
-      className="flex-1 px-3 py-4 space-y-5"
+      className="flex-1 px-3 py-3 space-y-4 overflow-y-auto"
     >
-      {NAV_GROUPS.map((group) => {
-        const routes = TERMINAL_ROUTES.filter((r) => r.group === group.id);
-        return (
-          <div key={group.id} className="space-y-1">
-            {!collapsed && (
-              <div className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                {isVi ? group.labelVi : group.labelEn}
-              </div>
-            )}
-            <ul className="space-y-0.5">
-              {routes.map((route) => {
-                const Icon = ROUTE_ICONS[route.tab];
-                const isActive = activeTab === route.tab;
-                const label = isVi ? route.labelVi : route.labelEn;
-                return (
-                  <li key={route.tab}>
-                    <a
-                      href={route.path}
-                      onClick={(e) => handleNavClick(e, route.tab, isDrawer)}
-                      aria-current={isActive ? 'page' : undefined}
-                      title={collapsed ? label : undefined}
-                      className={`group flex items-center ${
-                        collapsed ? 'justify-center px-2' : 'gap-2.5 px-2.5'
-                      } py-2 rounded-lg text-xs font-semibold transition-colors ${
+      {/* Quick Search (⌘K) right at top of sidebar */}
+      <button
+        type="button"
+        data-testid={isDrawer ? 'mobile-sidebar-quick-search' : 'sidebar-quick-search'}
+        onClick={() => {
+          if (isDrawer) closeMobileDrawer();
+          setCommandPaletteOpen(true);
+        }}
+        title={isVi ? 'Tìm nhanh chỉ số... (⌘K)' : 'Quick Search... (⌘K)'}
+        className={`w-full flex items-center ${
+          collapsed ? 'justify-center px-2 py-2' : 'justify-between gap-2 px-2.5 py-2'
+        } rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] hover:border-[#2563EB]/40 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer`}
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          <Search className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          {!collapsed && (
+            <span className="truncate font-medium">
+              {isVi ? 'Tìm nhanh chỉ số...' : 'Search metrics...'}
+            </span>
+          )}
+        </span>
+        {!collapsed && (
+          <kbd className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-[var(--bg-surface)] border border-[var(--border-card)] text-[var(--text-muted)] shrink-0">
+            ⌘K
+          </kbd>
+        )}
+      </button>
+
+      {!isPro ? (
+        <div className="space-y-2">
+          {!collapsed && (
+            <div className="px-2.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              {isVi ? 'Chế độ Dễ hiểu (4 mục)' : 'Simple Mode (4 Core)'}
+            </div>
+          )}
+          <ul className="space-y-1">
+            {visibleRoutes.map((route) => {
+              const Icon = ROUTE_ICONS[route.tab];
+              const isActive = activeTab === route.tab;
+              const label = isVi ? route.labelVi : route.labelEn;
+              return (
+                <li key={route.tab}>
+                  <a
+                    href={route.path}
+                    onClick={(e) => handleNavClick(e, route.tab, isDrawer)}
+                    aria-current={isActive ? 'page' : undefined}
+                    title={collapsed ? label : undefined}
+                    className={`group flex items-center ${
+                      collapsed ? 'justify-center px-2' : 'gap-2.5 px-2.5'
+                    } py-2.5 rounded-lg text-xs font-semibold transition-colors ${
+                      isActive
+                        ? 'bg-[#2563EB]/10 text-[#2563EB] dark:bg-blue-500/15 dark:text-blue-300 font-bold'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
                         isActive
-                          ? 'bg-[#2563EB]/10 text-[#2563EB] dark:bg-blue-500/15 dark:text-blue-300 font-bold'
-                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                          ? 'text-[#2563EB] dark:text-blue-400'
+                          : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
                       }`}
-                    >
-                      <Icon
-                        className={`w-4 h-4 shrink-0 ${
+                    />
+                    {!collapsed && <span className="truncate">{label}</span>}
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+          {!collapsed && (
+            <button
+              type="button"
+              data-testid={isDrawer ? 'mobile-switch-pro-nav' : 'sidebar-switch-pro-nav'}
+              onClick={() => setExperienceMode('pro')}
+              className="w-full text-left px-2.5 py-2 rounded-lg text-[11px] font-semibold text-[#2563EB] dark:text-blue-400 hover:bg-[#2563EB]/8 transition-colors cursor-pointer"
+            >
+              {isVi ? 'Mở 9 mục Chuyên sâu →' : 'Unlock all 9 Pro views →'}
+            </button>
+          )}
+        </div>
+      ) : (
+        NAV_GROUPS.map((group) => {
+          const routes = visibleRoutes.filter((r) => r.group === group.id);
+          return (
+            <div key={group.id} className="space-y-1">
+              {!collapsed && (
+                <div className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  {isVi ? group.labelVi : group.labelEn}
+                </div>
+              )}
+              <ul className="space-y-0.5">
+                {routes.map((route) => {
+                  const Icon = ROUTE_ICONS[route.tab];
+                  const isActive = activeTab === route.tab;
+                  const label = isVi ? route.labelVi : route.labelEn;
+                  return (
+                    <li key={route.tab}>
+                      <a
+                        href={route.path}
+                        onClick={(e) => handleNavClick(e, route.tab, isDrawer)}
+                        aria-current={isActive ? 'page' : undefined}
+                        title={collapsed ? label : undefined}
+                        className={`group flex items-center ${
+                          collapsed ? 'justify-center px-2' : 'gap-2.5 px-2.5'
+                        } py-2 rounded-lg text-xs font-semibold transition-colors ${
                           isActive
-                            ? 'text-[#2563EB] dark:text-blue-400'
-                            : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
+                            ? 'bg-[#2563EB]/10 text-[#2563EB] dark:bg-blue-500/15 dark:text-blue-300 font-bold'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
                         }`}
-                      />
-                      {!collapsed && <span className="truncate">{label}</span>}
-                    </a>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        );
-      })}
+                      >
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${
+                            isActive
+                              ? 'text-[#2563EB] dark:text-blue-400'
+                              : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
+                          }`}
+                        />
+                        {!collapsed && <span className="truncate">{label}</span>}
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          );
+        })
+      )}
     </nav>
   );
 
@@ -267,7 +486,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                 </span>
               </div>
               <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                <span>{isVi ? 'Hỗ trợ lịch sử 200W' : '200W MA Support'}</span>
+                <span>{isVi ? '200W MA (Tham chiếu)' : '200W MA (Reference)'}</span>
                 <span className="font-mono font-bold text-[var(--text-primary)] tabular-nums">
                   ${Math.round(floor200w).toLocaleString('en-US')}
                 </span>
@@ -339,13 +558,17 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
           <div className="p-3 border-t border-[var(--border-card)] space-y-2.5 shrink-0">
             <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)]">
               <span className="text-[11px] font-semibold text-[var(--text-muted)]">BTC/USDT</span>
-              <span className="text-xs font-mono font-extrabold text-[var(--text-primary)] tabular-nums">
-                {formattedSpot}{' '}
-                <span className={isPriceUp ? 'text-[#16865C]' : 'text-[#DC5757]'}>
-                  ({isPriceUp ? '+' : ''}
-                  {change24h.toFixed(2)}%)
+              {hasValidLiveSpot ? (
+                <span className="text-xs font-mono font-extrabold text-[var(--text-primary)] tabular-nums">
+                  {formattedSpot}{' '}
+                  <span className={isPriceUp ? 'text-[#16865C]' : 'text-[#DC5757]'}>
+                    ({isPriceUp ? '+' : ''}
+                    {change24h.toFixed(2)}%)
+                  </span>
                 </span>
-              </span>
+              ) : (
+                <span className="h-3.5 w-24 rounded bg-[var(--bg-subtle)] animate-pulse" />
+              )}
             </div>
             <div className="grid grid-cols-3 gap-2">
               <button
@@ -440,27 +663,13 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
             {/* Right: Live Spot + Mode Toggle + Compact Controls + Ask AI */}
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               {/* Live BTC Price Indicator (Desktop/Tablet inline; Mobile shown cleanly in sub-bar below) */}
-              <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)]">
-                <Activity
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    isPriceUp ? 'text-[#16865C]' : 'text-[#DC5757]'
-                  }`}
-                  aria-hidden="true"
-                />
-                <span className="text-xs font-extrabold font-mono text-[var(--text-primary)] tabular-nums whitespace-nowrap">
-                  {formattedSpot}
-                </span>
-                <span
-                  className={`text-[11px] font-mono font-bold tabular-nums whitespace-nowrap ${
-                    isPriceUp
-                      ? 'text-[#16865C] dark:text-emerald-400'
-                      : 'text-[#DC5757] dark:text-rose-400'
-                  }`}
-                >
-                  {isPriceUp ? '+' : ''}
-                  {change24h.toFixed(2)}%
-                </span>
-              </div>
+              <LiveSpotHeaderPill
+                isHydrated={hasValidLiveSpot}
+                formattedSpot={formattedSpot}
+                change24h={change24h}
+                lastUpdated={ticker.lastUpdated}
+                isVi={isVi}
+              />
 
               {/* Global Simple vs Pro Mode Pill */}
               <div
@@ -569,25 +778,31 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
           {/* Mobile Compact Ticker & Currency/Locale Strip (<640px) */}
           <div className="sm:hidden border-t border-[var(--border-card)] bg-[var(--bg-elevated)]/70 px-3 py-1.5 flex items-center justify-between gap-2">
             <div className="inline-flex items-center gap-1.5 min-w-0">
-              <Activity
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  isPriceUp ? 'text-[#16865C]' : 'text-[#DC5757]'
-                }`}
-                aria-hidden="true"
-              />
-              <span className="text-xs font-extrabold font-mono text-[var(--text-primary)] tabular-nums truncate">
-                {formattedSpot}
-              </span>
-              <span
-                className={`text-[11px] font-mono font-bold tabular-nums shrink-0 ${
-                  isPriceUp
-                    ? 'text-[#16865C] dark:text-emerald-400'
-                    : 'text-[#DC5757] dark:text-rose-400'
-                }`}
-              >
-                {isPriceUp ? '+' : ''}
-                {change24h.toFixed(2)}%
-              </span>
+              {hasValidLiveSpot ? (
+                <>
+                  <Activity
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      isPriceUp ? 'text-[#16865C]' : 'text-[#DC5757]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="text-xs font-extrabold font-mono text-[var(--text-primary)] tabular-nums truncate">
+                    {formattedSpot}
+                  </span>
+                  <span
+                    className={`text-[11px] font-mono font-bold tabular-nums shrink-0 ${
+                      isPriceUp
+                        ? 'text-[#16865C] dark:text-emerald-400'
+                        : 'text-[#DC5757] dark:text-rose-400'
+                    }`}
+                  >
+                    {isPriceUp ? '+' : ''}
+                    {change24h.toFixed(2)}%
+                  </span>
+                </>
+              ) : (
+                <span className="h-4 w-28 rounded bg-[var(--bg-subtle)] animate-pulse" />
+              )}
             </div>
             <div className="inline-flex items-center gap-1.5 shrink-0">
               <button
