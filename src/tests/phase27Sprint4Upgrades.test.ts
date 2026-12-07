@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { HISTORICAL_DAILY_CANDLES } from '../data/historicalMultiCycleCandles';
 import { DEFAULT_ALPHA_LAB_CONFIG, runAlphaLabBacktest } from '../domain/quant/alphaLabEngine';
 import { computeUrpdLiteDistribution, URPD_BIN_COUNT } from '../domain/quant/urpdLiteEngine';
+import { spreadVerticalChartLabels } from '../features/onchain/OnchainHistoryChartStudio';
 import { executeQuantWorkerTaskSync } from '../workers/quantWorker';
 
 describe('Phase 27 Sprint 4 Upgrades — Alpha Lab Lite & URPD Lite', () => {
@@ -56,5 +57,32 @@ describe('Phase 27 Sprint 4 Upgrades — Alpha Lab Lite & URPD Lite', () => {
     expect(urpd.strongestResistanceWall!.binHigh).toBeGreaterThan(spot);
     expect(urpd.supplyInProfitPct).toBeGreaterThan(0);
     expect(urpd.supplyInProfitPct).toBeLessThanOrEqual(100);
+  });
+
+  it('spreadVerticalChartLabels keeps closely spaced cost-basis labels separated by >= 18px', () => {
+    const spread = spreadVerticalChartLabels(
+      [
+        { label: 'TMM $74k', rawY: 112 },
+        { label: 'STH $72k', rawY: 116 },
+        { label: '200W $69k', rawY: 121 },
+      ],
+      18,
+      26,
+      228
+    );
+    expect(spread).toHaveLength(3);
+    expect(spread[1].labelY - spread[0].labelY).toBeGreaterThanOrEqual(18);
+    expect(spread[2].labelY - spread[1].labelY).toBeGreaterThanOrEqual(18);
+
+    const bottomCluster = spreadVerticalChartLabels(
+      [
+        { label: 'A', rawY: 222 },
+        { label: 'B', rawY: 226 },
+      ],
+      18,
+      26,
+      228
+    );
+    expect(bottomCluster[1].labelY - bottomCluster[0].labelY).toBeGreaterThanOrEqual(18);
   });
 });

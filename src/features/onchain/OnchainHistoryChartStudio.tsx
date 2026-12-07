@@ -10,6 +10,25 @@ import { SectionCard, TrafficLightBadge } from '../../shared/ui/InstitutionalPri
 type OnchainChartMetric = 'mvrv_zscore' | 'nupl' | 'puell' | 'sopr' | 'cost_basis';
 type OnchainWindow = '90D' | '180D' | '1Y' | 'cycle4' | 'modern' | 'bear_floor';
 
+export function spreadVerticalChartLabels<T extends { rawY: number }>(
+  items: T[],
+  minGapY = 18,
+  minBoundY = 26,
+  maxBoundY = 228
+): Array<T & { labelY: number }> {
+  const sorted = [...items].sort((a, b) => a.rawY - b.rawY).map((item) => ({
+    ...item,
+    labelY: Math.max(minBoundY, Math.min(maxBoundY, item.rawY)),
+  }));
+  for (let i = 1; i < sorted.length; i++) {
+    sorted[i].labelY = Math.min(maxBoundY, Math.max(sorted[i].labelY, sorted[i - 1].labelY + minGapY));
+  }
+  for (let i = sorted.length - 2; i >= 0; i--) {
+    sorted[i].labelY = Math.max(minBoundY, Math.min(sorted[i].labelY, sorted[i + 1].labelY - minGapY));
+  }
+  return sorted;
+}
+
 const VALID_METRICS: readonly OnchainChartMetric[] = [
   'mvrv_zscore',
   'nupl',
@@ -54,6 +73,7 @@ function readInitialOnchainUrlParams(): {
 
 interface OnchainHistoryChartStudioProps {
   isVi: boolean;
+  isPro?: boolean;
   history: HybridOnchainResponse['history'];
   livePrice: number;
   floorSma200w: number;
@@ -147,6 +167,7 @@ const METRIC_CONFIGS: MetricConfig[] = [
 
 export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps> = ({
   isVi,
+  isPro = true,
   history,
   livePrice,
   floorSma200w,
@@ -193,12 +214,28 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
     if (windowRange === 'cycle4' || windowRange === 'modern' || windowRange === 'bear_floor') {
       const startIso = CYCLE_START_ISO[windowRange];
       const allCandles = HISTORICAL_DAILY_CANDLES;
+      const firstRealRow = safeHistory.find(
+        (h) =>
+          h.date >= startIso &&
+          h.realized_price_usd != null &&
+          Number.isFinite(h.realized_price_usd) &&
+          h.realized_price_usd > 1000
+      );
       let rolling365Sum = 0;
       let rollingLogSum = 0;
       let rollingLogSqSum = 0;
       const win365: number[] = [];
       const win365Logs: number[] = [];
-      let cumulativeEmaBasis = allCandles.length > 0 ? allCandles[0].close * 0.72 : 1000;
+      let cumulativeEmaBasis = allCandles.length > 0 ? allCandles[0].close * 0.65 : 1000;
+      const tempCandles: Array<{
+        time: string;
+        close: number;
+        mvrvZProxy: number;
+        nuplProxy: number;
+        puellProxy: number;
+        soprProxy: number;
+        emaBasis: number;
+      }> = [];
 
       for (let i = 0; i < allCandles.length; i++) {
         const c = allCandles[i];
@@ -215,7 +252,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
           rollingLogSum -= oldLog;
           rollingLogSqSum -= oldLog * oldLog;
         }
-        cumulativeEmaBasis = cumulativeEmaBasis * 0.996 + close * 0.004;
+        cumulativeEmaBasis = cumulativeEmaBasis * 0.9985 + close * 0.0015;
         if (c.time < startIso) continue;
 
         const n = win365.length;
@@ -228,21 +265,49 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
         const nuplProxy = Math.max(-0.45, Math.min(0.85, (mvrvRatio - 1) / Math.max(0.5, mvrvRatio)));
         const puellProxy = Number((0.45 + Math.max(0, close / Math.max(1, ma365)) * 0.72).toFixed(2));
         const prevClose = i > 0 ? allCandles[i - 1].close : close;
-        const soprProxy = Number((0.97 + Math.min(0.08, Math.max(-0.04, (close - prevClose) / Math.max(1, prevClose))) + 0.03).toFixed(4));
+        const soprProxy = Number(
+          (0.97 + Math.min(0.08, Math.max(-0.04, (close - prevClose) / Math.max(1, prevClose))) + 0.03).toFixed(4)
+        );
 
-        byDate.set(c.time, {
-          date: c.time,
-          mvrv_zscore: mvrvZProxy,
-          nupl: nuplProxy,
-          puell_multiple: puellProxy,
-          sopr: soprProxy,
-          price_usd: Math.round(close),
-          realized_price_usd: Math.round(cumulativeEmaBasis),
+        tempCandles.push({
+          time: c.time,
+          close,
+          mvrvZProxy,
+          nuplProxy,
+          puellProxy,
+          soprProxy,
+          emaBasis: cumulativeEmaBasis,
+        });
+      }
+
+      // Smoothly anchor historical EMA proxy to first real CoinMetrics Realized Price to eliminate stitch cliff
+      let basisScale = 1;
+      if (firstRealRow && firstRealRow.realized_price_usd) {
+        const stitchIdx = tempCandles.findIndex((t) => t.time >= firstRealRow.date);
+        const stitchEma = stitchIdx >= 0 ? tempCandles[stitchIdx].emaBasis : tempCandles[tempCandles.length - 1]?.emaBasis;
+        if (stitchEma && stitchEma > 1000) {
+          basisScale = firstRealRow.realized_price_usd / stitchEma;
+        }
+      }
+
+      for (const tc of tempCandles) {
+        byDate.set(tc.time, {
+          date: tc.time,
+          mvrv_zscore: tc.mvrvZProxy,
+          nupl: tc.nuplProxy,
+          puell_multiple: tc.puellProxy,
+          sopr: tc.soprProxy,
+          price_usd: Math.round(tc.close),
+          realized_price_usd: Math.round(tc.emaBasis * basisScale),
         });
       }
       for (const h of safeHistory) {
         if (h.date >= startIso) {
-          byDate.set(h.date, h);
+          const validRp =
+            h.realized_price_usd != null && Number.isFinite(h.realized_price_usd) && h.realized_price_usd > 1000
+              ? h.realized_price_usd
+              : null;
+          byDate.set(h.date, { ...h, realized_price_usd: validRp });
         }
       }
       const stitched = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
@@ -287,8 +352,13 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
         return {
           date: row.date,
           val,
-          priceUsd: row.price_usd ?? null,
-          realizedPriceUsd: row.realized_price_usd ?? null,
+          priceUsd: row.price_usd != null && Number.isFinite(row.price_usd) && row.price_usd > 1000 ? row.price_usd : null,
+          realizedPriceUsd:
+            row.realized_price_usd != null &&
+            Number.isFinite(row.realized_price_usd) &&
+            row.realized_price_usd > 1000
+              ? row.realized_price_usd
+              : null,
         };
       })
       .filter((p) => p.val !== null && Number.isFinite(p.val)) as Array<{
@@ -317,7 +387,9 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
 
     if (metric === 'cost_basis') {
       const extra = [
-        ...series.map((s) => s.realizedPriceUsd).filter((v): v is number => v != null && v > 0),
+        ...series
+          .map((s) => s.realizedPriceUsd)
+          .filter((v): v is number => v != null && Number.isFinite(v) && v > 1000),
         floorSma200w,
         trueMarketMean,
         sthCostBasis,
@@ -360,7 +432,11 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
 
     if (metric === 'cost_basis') {
       const rpPts = series
-        .map((pt, i) => (pt.realizedPriceUsd ? { i, v: pt.realizedPriceUsd } : null))
+        .map((pt, i) =>
+          pt.realizedPriceUsd != null && Number.isFinite(pt.realizedPriceUsd) && pt.realizedPriceUsd > 1000
+            ? { i, v: pt.realizedPriceUsd }
+            : null
+        )
         .filter((x): x is { i: number; v: number } => x !== null);
       if (rpPts.length >= 2) {
         secondaryPath = rpPts
@@ -539,12 +615,55 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
         )}
       </div>
 
+      {!isPro && metric === 'cost_basis' && (
+        <div
+          data-testid="onchain-cost-basis-plain-legend"
+          className="mb-3 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]"
+        >
+          {isVi
+            ? 'Tím = True Market Mean · Cam = Giá vốn ngắn hạn STH · Xanh lá = Trung bình 200 tuần'
+            : 'Purple = True Market Mean · Orange = Short-Term Holder STH · Teal = 200-Week MA'}
+        </div>
+      )}
+
       {!geometry ? (
         <div className="h-[240px] flex items-center justify-center rounded-xl border border-dashed border-[var(--border-card)] text-xs text-[var(--text-muted)]">
           {isVi ? 'Đang nạp chuỗi lịch sử 365 ngày từ CoinMetrics...' : 'Loading 365-day CoinMetrics history...'}
         </div>
       ) : (
-        <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)]/40 p-2 sm:p-3">
+        <div className="relative rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)]/40 p-2 sm:p-3">
+          {/* Floating Cursor-Following Tooltip */}
+          {hoverIdx !== null && activePoint && (
+            <div
+              data-testid="onchain-floating-tooltip"
+              className="pointer-events-none absolute z-20 rounded-lg border border-slate-700/80 bg-slate-950/95 px-2.5 py-1.5 text-[11px] font-mono text-slate-100 shadow-lg backdrop-blur-sm whitespace-nowrap"
+              style={{
+                backgroundColor: 'rgba(15, 23, 42, 0.94)',
+                left: `${Math.min(82, Math.max(8, (geometry.toX(activeIdx) / W) * 100))}%`,
+                top: `${Math.min(68, Math.max(8, (geometry.toY(activePoint.val) / H) * 100))}%`,
+                transform:
+                  (geometry.toX(activeIdx) / W) * 100 > 62
+                    ? 'translate(-108%, -105%)'
+                    : 'translate(10%, -105%)',
+              }}
+            >
+              <div className="text-[10px] text-slate-400">{activePoint.date}</div>
+              <div className="font-bold text-white">
+                {metric === 'cost_basis' ? (isVi ? 'Spot: ' : 'Spot: ') : ''}
+                {cfg.formatVal(activePoint.val)}
+              </div>
+              {metric !== 'cost_basis' && activePoint.priceUsd != null && (
+                <div className="text-slate-300">
+                  BTC ${activePoint.priceUsd.toLocaleString('en-US')}
+                </div>
+              )}
+              {metric === 'cost_basis' && activePoint.realizedPriceUsd != null && (
+                <div className="text-emerald-400">
+                  RP ${activePoint.realizedPriceUsd.toLocaleString('en-US')}
+                </div>
+              )}
+            </div>
+          )}
           <svg
             viewBox={`0 0 ${W} ${H}`}
             className="w-full h-auto max-h-[280px] select-none overflow-visible"
@@ -660,87 +779,131 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
             {/* Threshold Reference Lines */}
             {metric !== 'cost_basis' ? (
               <>
-                {cfg.bottomThreshold >= geometry.yMin && cfg.bottomThreshold <= geometry.yMax && (
-                  <g>
-                    <line
-                      x1={PAD_L}
-                      y1={geometry.toY(cfg.bottomThreshold)}
-                      x2={PAD_L + chartW}
-                      y2={geometry.toY(cfg.bottomThreshold)}
-                      stroke="#16865C"
-                      strokeWidth="1.2"
-                      strokeDasharray="5 4"
-                    />
-                    <text
-                      x={PAD_L + 6}
-                      y={Math.min(PAD_T + chartH - 4, geometry.toY(cfg.bottomThreshold) + 11)}
-                      fontSize="9.5"
-                      fontWeight="700"
-                      fill="#16865C"
-                    >
-                      {isVi ? cfg.bottomLabelVi : cfg.bottomLabelEn}
-                    </text>
-                  </g>
-                )}
-                {cfg.topThreshold >= geometry.yMin && cfg.topThreshold <= geometry.yMax && (
-                  <g>
-                    <line
-                      x1={PAD_L}
-                      y1={geometry.toY(cfg.topThreshold)}
-                      x2={PAD_L + chartW}
-                      y2={geometry.toY(cfg.topThreshold)}
-                      stroke="#DC5757"
-                      strokeWidth="1.2"
-                      strokeDasharray="5 4"
-                    />
-                    <text
-                      x={PAD_L + 6}
-                      y={geometry.toY(cfg.topThreshold) + 11}
-                      fontSize="9.5"
-                      fontWeight="700"
-                      fill="#DC5757"
-                    >
-                      {isVi ? cfg.topLabelVi : cfg.topLabelEn}
-                    </text>
-                  </g>
-                )}
-              </>
-            ) : (
-              <>
-                {[
-                  { val: trueMarketMean, label: `TMM $${Math.round(trueMarketMean / 1000)}k`, color: '#7C3AED' },
-                  { val: sthCostBasis, label: `STH $${Math.round(sthCostBasis / 1000)}k`, color: '#D97706' },
-                  { val: floorSma200w, label: `200W $${Math.round(floorSma200w / 1000)}k`, color: '#0D9488' },
-                ].map((lvl) => {
-                  if (!Number.isFinite(lvl.val) || lvl.val < geometry.yMin || lvl.val > geometry.yMax) {
-                    return null;
-                  }
-                  const y = geometry.toY(lvl.val);
+                {cfg.bottomThreshold >= geometry.yMin && cfg.bottomThreshold <= geometry.yMax && (() => {
+                  const threshY = geometry.toY(cfg.bottomThreshold);
+                  const pillText = isVi ? cfg.bottomLabelVi : cfg.bottomLabelEn;
+                  const pillW = Math.max(115, pillText.length * 5.7 + 16);
+                  const pillY = Math.min(PAD_T + chartH - 18, threshY + 4);
                   return (
-                    <g key={lvl.label}>
+                    <g>
                       <line
                         x1={PAD_L}
-                        y1={y}
+                        y1={threshY}
                         x2={PAD_L + chartW}
-                        y2={y}
-                        stroke={lvl.color}
+                        y2={threshY}
+                        stroke="#16865C"
                         strokeWidth="1.2"
-                        strokeDasharray="4 4"
+                        strokeDasharray="5 4"
+                      />
+                      <rect
+                        x={PAD_L + 4}
+                        y={pillY}
+                        width={pillW}
+                        height={15}
+                        rx={4}
+                        fill="rgba(15, 23, 42, 0.84)"
                       />
                       <text
-                        x={PAD_L + chartW + 4}
-                        y={y + 3}
+                        x={PAD_L + 10}
+                        y={pillY + 10.5}
                         fontSize="9.5"
-                        fontFamily="ui-monospace, monospace"
                         fontWeight="700"
-                        fill={lvl.color}
+                        fill="#34D399"
                       >
-                        {lvl.label}
+                        {pillText}
                       </text>
                     </g>
                   );
-                })}
+                })()}
+                {cfg.topThreshold >= geometry.yMin && cfg.topThreshold <= geometry.yMax && (() => {
+                  const topY = geometry.toY(cfg.topThreshold);
+                  const pillText = isVi ? cfg.topLabelVi : cfg.topLabelEn;
+                  const pillW = Math.max(105, pillText.length * 5.7 + 16);
+                  const pillY = Math.max(PAD_T + 2, topY - 17);
+                  return (
+                    <g>
+                      <line
+                        x1={PAD_L}
+                        y1={topY}
+                        x2={PAD_L + chartW}
+                        y2={topY}
+                        stroke="#DC5757"
+                        strokeWidth="1.2"
+                        strokeDasharray="5 4"
+                      />
+                      <rect
+                        x={PAD_L + 4}
+                        y={pillY}
+                        width={pillW}
+                        height={15}
+                        rx={4}
+                        fill="rgba(15, 23, 42, 0.84)"
+                      />
+                      <text
+                        x={PAD_L + 10}
+                        y={pillY + 10.5}
+                        fontSize="9.5"
+                        fontWeight="700"
+                        fill="#FCA5A5"
+                      >
+                        {pillText}
+                      </text>
+                    </g>
+                  );
+                })()}
               </>
+            ) : (
+              (() => {
+                // Sort visible cost-basis lines top-to-bottom and spread label Y coordinates by >= 18 SVG px
+                const rawLevels = [
+                  { val: trueMarketMean, label: `TMM $${Math.round(trueMarketMean / 1000)}k`, color: '#7C3AED' },
+                  { val: sthCostBasis, label: `STH $${Math.round(sthCostBasis / 1000)}k`, color: '#D97706' },
+                  { val: floorSma200w, label: `200W $${Math.round(floorSma200w / 1000)}k`, color: '#0D9488' },
+                ]
+                  .filter((lvl) => Number.isFinite(lvl.val) && lvl.val >= geometry.yMin && lvl.val <= geometry.yMax)
+                  .map((lvl) => ({ ...lvl, rawY: geometry.toY(lvl.val) }));
+
+                const spreadLevels = spreadVerticalChartLabels(rawLevels, 18, PAD_T + 8, PAD_T + chartH - 4);
+
+                return (
+                  <>
+                    {spreadLevels.map((lvl) => (
+                      <g key={lvl.label}>
+                        <line
+                          x1={PAD_L}
+                          y1={lvl.rawY}
+                          x2={PAD_L + chartW}
+                          y2={lvl.rawY}
+                          stroke={lvl.color}
+                          strokeWidth="1.2"
+                          strokeDasharray="4 4"
+                        />
+                        {Math.abs(lvl.labelY - lvl.rawY) > 2 && (
+                          <line
+                            x1={PAD_L + chartW}
+                            y1={lvl.rawY}
+                            x2={PAD_L + chartW + 3}
+                            y2={lvl.labelY}
+                            stroke={lvl.color}
+                            strokeWidth="1"
+                            strokeOpacity="0.7"
+                          />
+                        )}
+                        <text
+                          x={PAD_L + chartW + 5}
+                          y={lvl.labelY + 3}
+                          fontSize="9.5"
+                          fontFamily="ui-monospace, monospace"
+                          fontWeight="700"
+                          fill={lvl.color}
+                        >
+                          {lvl.label}
+                        </text>
+                      </g>
+                    ))}
+                  </>
+                );
+              })()
             )}
 
             {/* Area Fill & Secondary Reference Line */}
@@ -851,7 +1014,13 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
             <div className="flex flex-wrap items-center gap-3">
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-3 h-0.5 inline-block rounded" style={{ backgroundColor: cfg.color }} />
-                {isVi ? cfg.labelVi : cfg.labelEn}
+                {metric === 'cost_basis'
+                  ? isVi
+                    ? 'Giá Spot BTC'
+                    : 'BTC Spot Price'
+                  : isVi
+                  ? cfg.labelVi
+                  : cfg.labelEn}
               </span>
               {metric === 'cost_basis' ? (
                 <span className="inline-flex items-center gap-1.5">

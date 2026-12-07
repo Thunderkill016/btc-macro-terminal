@@ -11,10 +11,16 @@ import { SectionCard, TrafficLightBadge } from '../../shared/ui/InstitutionalPri
 interface UrpdLiteChartProps {
   isVi: boolean;
   urpd: UrpdLiteResult;
+  utxoSupplyInProfitPct?: number | null;
   onAskAi?: (summaryPrompt: string) => void;
 }
 
-export const UrpdLiteChart: React.FC<UrpdLiteChartProps> = ({ isVi, urpd, onAskAi }) => {
+export const UrpdLiteChart: React.FC<UrpdLiteChartProps> = ({
+  isVi,
+  urpd,
+  utxoSupplyInProfitPct,
+  onAskAi,
+}) => {
   const [hoveredBin, setHoveredBin] = useState<UrpdLiteBin | null>(null);
 
   const chartStats = useMemo(() => {
@@ -122,6 +128,15 @@ export const UrpdLiteChart: React.FC<UrpdLiteChartProps> = ({ isVi, urpd, onAskA
             </div>
           </div>
         </div>
+
+        <p
+          data-testid="urpd-vs-utxo-note"
+          className="text-[11.5px] text-[var(--text-secondary)] bg-[var(--bg-elevated)] border border-[var(--border-card)] rounded-lg px-3 py-2"
+        >
+          {isVi
+            ? `Ghi chú: Tỷ lệ có lãi URPD Lite (${urpd.supplyInProfitPct.toFixed(1)}%) là ước lượng theo Spot Volume gần đây — khác với UTXO toàn lịch sử (${(utxoSupplyInProfitPct ?? 36).toFixed(0)}%).`
+            : `Note: URPD Lite Profit (${urpd.supplyInProfitPct.toFixed(1)}%) models recent Spot volume turnover — distinct from full historical UTXO supply in profit (${(utxoSupplyInProfitPct ?? 36).toFixed(0)}%).`}
+        </p>
 
         {/* Plot Canvas (Dark Institutional Style with Crisp White Dashed Spot Line) */}
         <div className="rounded-xl bg-slate-950 border border-slate-800 p-3 sm:p-4 space-y-2">

@@ -28,6 +28,13 @@ import {
 const HALVING_4_EPOCH_MS = Date.UTC(2024, 3, 20); // April 20, 2024
 const CYCLE_LENGTH_DAYS = 1460;
 
+function formatCompactOnchainSource(rawSource: string): string {
+  const s = rawSource.toLowerCase();
+  if (s.includes('coinmetrics')) return 'CoinMetrics';
+  if (s.includes('bgeometrics')) return 'BGeometrics';
+  return rawSource;
+}
+
 export const OnchainCyclesPage: React.FC = () => {
   const locale = useTerminalStore((s) => s.locale);
   const experienceMode = useTerminalStore((s) => s.experienceMode);
@@ -48,6 +55,7 @@ export const OnchainCyclesPage: React.FC = () => {
 
   const [dataMode, setDataMode] = useState<'live' | 'simulated'>('live');
   const [showInfo, setShowInfo] = useState(false);
+  const [showRawSources, setShowRawSources] = useState(false);
   const [onchainData, setOnchainData] = useState<HybridOnchainResponse | null>(null);
   const [flowsData, setFlowsData] = useState<InstitutionalOnchainFlowsResponse | null>(null);
   const [urpdRemote, setUrpdRemote] = useState<UrpdLiteResult | null>(null);
@@ -182,7 +190,13 @@ export const OnchainCyclesPage: React.FC = () => {
   const liveSupplyProfitDate = onchainData?.cointime_utxo?.supplyInProfitDate ?? null;
   const liveSupplyProfitIsLkg = Boolean(onchainData?.cointime_utxo?.supplyInProfitIsLkg);
 
-  // 7 Bitbo-style Traffic-Light & Gauge On-Chain Indicators
+  const liveAvivRatio =
+    onchainData?.cointime_utxo?.avivRatio ??
+    (unified.livePrice > 0 && unified.trueMarketMeanPrice > 0
+      ? Number((unified.livePrice / unified.trueMarketMeanPrice).toFixed(2))
+      : null);
+
+  // 8 Bitbo-style Traffic-Light & Gauge On-Chain Indicators (Balanced 4x2 Grid)
   const gauges: Array<{
     id: string;
     label: string;
@@ -426,6 +440,46 @@ export const OnchainCyclesPage: React.FC = () => {
           : `Share of circulating UTXOs with cost basis below current spot price${liveSupplyProfitDate ? ` (as of ${liveSupplyProfitDate})` : ''}.`,
       tech: `BGeometrics Real UTXO Supply in Profit (${liveSupplyProfitDate || 'Live UTXO'}${liveSupplyProfitIsLkg ? ' · D1 Last-Known-Good' : ''})`,
     },
+    {
+      id: 'aviv',
+      observedAtUtc: onchainData?.cointime_utxo?.trueMarketMeanUtxoDate || onchainData?.ingested_at || null,
+      label: isVi ? 'Định Giá Cung Hoạt Động (AVIV)' : 'Active Investor Valuation (AVIV)',
+      value: liveAvivRatio != null ? `${liveAvivRatio.toFixed(2)}×` : '—',
+      tone:
+        liveAvivRatio == null
+          ? 'info'
+          : liveAvivRatio <= 0.95
+          ? 'positive'
+          : liveAvivRatio <= 1.6
+          ? 'info'
+          : 'negative',
+      badge:
+        liveAvivRatio == null
+          ? isVi
+            ? 'Đang đồng bộ'
+            : 'Syncing'
+          : liveAvivRatio <= 0.95
+          ? isVi
+            ? 'Chiết khấu Cointime'
+            : 'Cointime Discount'
+          : liveAvivRatio <= 1.6
+          ? isVi
+            ? 'Trung tính'
+            : 'Fair Zone'
+          : isVi
+          ? 'Quá nóng'
+          : 'Stretched',
+      gaugePct: liveAvivRatio != null ? Math.max(5, Math.min(100, ((liveAvivRatio - 0.4) / 2.1) * 100)) : 50,
+      plain:
+        liveAvivRatio != null && liveAvivRatio <= 0.95
+          ? isVi
+            ? `Spot đang thấp hơn True Market Mean ($${Math.round(unified.trueMarketMeanPrice).toLocaleString('en-US')}) — nhà đầu tư hoạt động đang ở vùng chiết khấu Cointime.`
+            : `Spot trades below True Market Mean ($${Math.round(unified.trueMarketMeanPrice).toLocaleString('en-US')}) — active economic supply sits at a discount.`
+          : isVi
+          ? `So sánh Spot với True Market Mean ($${Math.round(unified.trueMarketMeanPrice).toLocaleString('en-US')}) đã loại bỏ coin thất lạc lâu năm.`
+          : `Compares Spot against active-investor cost basis ($${Math.round(unified.trueMarketMeanPrice).toLocaleString('en-US')}), stripping lost coins.`,
+      tech: `AVIV = Spot / True Market Mean ($${Math.round(unified.trueMarketMeanPrice).toLocaleString('en-US')}) · Value ≤ 0.95×, Euphoria > 1.80×`,
+    },
   ];
 
   const hotWarnings = gauges.filter((g) => g.tone === 'negative').length;
@@ -465,10 +519,13 @@ export const OnchainCyclesPage: React.FC = () => {
               <Info className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{showInfo ? 'Info On ▼' : 'Info Off ▲'}</span>
             </button>
-            <TrafficLightBadge tone="info" showDot={false}>
-              <Clock className="w-3 h-3" /> {isVi ? `Halving: Ngày ${daysSinceHalving} / ${CYCLE_LENGTH_DAYS}` : `Halving: Day ${daysSinceHalving} / ${CYCLE_LENGTH_DAYS}`}
+            <TrafficLightBadge tone="info" showDot={false} className="whitespace-nowrap">
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <Clock className="w-3 h-3 shrink-0" />
+                {isVi ? `Halving: Ngày ${daysSinceHalving} / ${CYCLE_LENGTH_DAYS}` : `Halving: Day ${daysSinceHalving} / ${CYCLE_LENGTH_DAYS}`}
+              </span>
             </TrafficLightBadge>
-            <TrafficLightBadge tone="warning" showDot={false}>
+            <TrafficLightBadge tone="warning" showDot={false} className="whitespace-nowrap">
               {isVi ? `Từ Đỉnh 10/2025 ($126k): ${daysSinceAth} ngày` : `Since Oct 2025 ATH ($126k): ${daysSinceAth}d`}
             </TrafficLightBadge>
           </div>
@@ -555,9 +612,9 @@ export const OnchainCyclesPage: React.FC = () => {
         </div>
       </SectionCard>
 
-      {/* Block 2: 7 Bitbo-style Traffic-Light & Gauge On-Chain Indicators */}
+      {/* Block 2: 8 Bitbo-style Traffic-Light & Gauge On-Chain Indicators (4x2 Grid) */}
       <SectionCard
-        title={isVi ? '7 Đèn Giao Thông & Đồng Hồ On-Chain (Chuẩn Bitbo)' : '7 On-Chain Temperature Gauges (Bitbo Style)'}
+        title={isVi ? '8 Đèn Giao Thông & Đồng Hồ On-Chain (Chuẩn Bitbo)' : '8 On-Chain Temperature Gauges (Bitbo Style)'}
         subtitle={
           isVi
             ? 'Chỉ khi nhiều đèn đồng thời chuyển Đỏ, thị trường mới thực sự vào vùng bong bóng rủi ro cao.'
@@ -565,11 +622,11 @@ export const OnchainCyclesPage: React.FC = () => {
         }
         action={
           <TrafficLightBadge tone={hotWarnings >= 3 ? 'negative' : hotWarnings >= 1 ? 'warning' : 'positive'}>
-            {hotWarnings}/7 {isVi ? 'đèn cảnh báo nóng' : 'overheat alerts'}
+            {hotWarnings}/8 {isVi ? 'đèn cảnh báo nóng' : 'overheat alerts'}
           </TrafficLightBadge>
         }
       >
-        <div data-testid="onchain-heat-gauges" className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+        <div data-testid="onchain-heat-gauges" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           {gauges.map((g) => (
             <MetricKpiCard
               key={g.id}
@@ -604,6 +661,7 @@ export const OnchainCyclesPage: React.FC = () => {
       {/* Block 2.2: Interactive 365D On-Chain Historical Chart Studio (v5.2) */}
       <OnchainHistoryChartStudio
         isVi={isVi}
+        isPro={isPro}
         history={onchainData?.history || []}
         livePrice={unified.livePrice}
         floorSma200w={unified.floorSma200w}
@@ -931,6 +989,7 @@ export const OnchainCyclesPage: React.FC = () => {
       <UrpdLiteChart
         isVi={isVi}
         urpd={urpdData}
+        utxoSupplyInProfitPct={liveSupplyProfitPct}
         onAskAi={(promptText) =>
           openAiWithContext(
             isVi ? 'Phân Bố Cung Theo Giá Vốn (URPD Lite)' : 'URPD Lite Supply Distribution',
@@ -955,11 +1014,27 @@ export const OnchainCyclesPage: React.FC = () => {
         title={isVi ? 'Dữ Liệu On-Chain Chuẩn Tổ Chức (8/8 Nguồn Công Khai Miễn Phí)' : 'Institutional Hybrid On-Chain Telemetry (8/8 Free Public Feeds)'}
         subtitle={
           isVi
-            ? 'Tất cả 8/8 chỉ số On-Chain đều lấy dữ liệu thật 100% miễn phí từ CoinMetrics Community v4 (MVRV, NUPL, Realized Cap, Active Addresses, Exchange Netflow, Miner Issuance/Puell, Off-Exchange Supply %) và BGeometrics Public API (SOPR).'
-            : 'All 8/8 institutional on-chain metrics stream live from free public CoinMetrics Community v4 & BGeometrics APIs with zero paid API keys required.'
+            ? 'Tất cả 8/8 chỉ số On-Chain đều lấy dữ liệu thật 100% miễn phí từ CoinMetrics (Free) và BGeometrics (Free).'
+            : 'All 8/8 institutional on-chain metrics stream live from free public CoinMetrics & BGeometrics APIs with zero paid keys required.'
         }
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {!isPro && (
+              <button
+                type="button"
+                data-testid="onchain-raw-sources-toggle"
+                onClick={() => setShowRawSources((v) => !v)}
+                className="px-2.5 py-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] text-[11px] font-bold text-[#2563EB] dark:text-blue-300 hover:bg-[var(--bg-subtle)] cursor-pointer"
+              >
+                {showRawSources
+                  ? isVi
+                    ? 'Thu gọn 8 nguồn dữ liệu thô'
+                    : 'Hide 8 raw sources'
+                  : isVi
+                  ? 'Xem chi tiết 8 nguồn dữ liệu thô'
+                  : 'View 8 raw data sources'}
+              </button>
+            )}
             <div className="inline-flex rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-0.5 text-[11px]">
               <button
                 type="button"
@@ -995,7 +1070,7 @@ export const OnchainCyclesPage: React.FC = () => {
           </div>
         }
       >
-        {!onchainData ? (
+        {(isPro || showRawSources) && (!onchainData ? (
           <div className="py-8 text-center text-xs text-[var(--text-muted)]">
             {isVi ? 'Đang tải dữ liệu On-Chain từ Edge Worker...' : 'Loading On-Chain telemetry from Edge Worker...'}
           </div>
@@ -1053,7 +1128,7 @@ export const OnchainCyclesPage: React.FC = () => {
                     <span className="text-xs font-bold text-[var(--text-primary)] leading-snug">
                       {isVi ? m.label_vi : m.label_en}
                     </span>
-                    <TrafficLightBadge tone={badgeTone} showDot={false}>
+                    <TrafficLightBadge tone={badgeTone} showDot={false} className="whitespace-nowrap shrink-0">
                       {badgeText}
                     </TrafficLightBadge>
                   </div>
@@ -1063,18 +1138,20 @@ export const OnchainCyclesPage: React.FC = () => {
                   <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
                     {isVi ? m.interpretation_vi : m.interpretation_en}
                   </p>
-                  <div className="pt-2 border-t border-[var(--border-card)] flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
-                    <span className="inline-flex items-center gap-1 truncate">
+                  <div className="pt-2 border-t border-[var(--border-card)] flex items-center justify-between gap-2 text-[10px] font-mono text-[var(--text-muted)]">
+                    <span className="inline-flex items-center gap-1 truncate min-w-0">
                       <Database className="w-3 h-3 shrink-0" />
-                      {m.source}
+                      <span className="truncate">{formatCompactOnchainSource(m.source)}</span>
                     </span>
-                    {m.observed_at && <span>{m.observed_at.slice(0, 10)}</span>}
+                    {m.observed_at && (
+                      <span className="whitespace-nowrap shrink-0">{m.observed_at.slice(0, 10)}</span>
+                    )}
                   </div>
                 </div>
               );
             })}
           </div>
-        )}
+        ))}
 
         {/* 30-Day Exchange Netflow & Self-Custody Trend Strip */}
         {onchainData?.history && onchainData.history.some((h) => h.exchange_netflow_btc != null) && (() => {
@@ -1092,7 +1169,7 @@ export const OnchainCyclesPage: React.FC = () => {
           const outflowDays = recent30.filter((h) => (h.exchange_netflow_btc ?? 0) < 0).length;
 
           return (
-            <div className="mt-5 pt-4 border-t border-[var(--border-card)] space-y-3">
+            <div className={`${isPro || showRawSources ? 'mt-5 pt-4 border-t border-[var(--border-card)]' : ''} space-y-3`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-xs font-bold text-[var(--text-primary)]">
@@ -1102,31 +1179,38 @@ export const OnchainCyclesPage: React.FC = () => {
                   </div>
                   <p className="text-[11px] text-[var(--text-secondary)]">
                     {isVi
-                      ? `Trong ${recent30.length} ngày qua có ${outflowDays} ngày rút ròng về ví lạnh · Tổng lũy kế 30 ngày: ${cum30dBtc >= 0 ? '+' : ''}${cum30dBtc.toLocaleString()} BTC`
-                      : `${outflowDays}/${recent30.length} net outflow days · 30D cumulative netflow: ${cum30dBtc >= 0 ? '+' : ''}${cum30dBtc.toLocaleString()} BTC`}
+                      ? `Trong ${recent30.length} ngày qua có ${outflowDays} ngày rút ròng về ví lạnh · Tổng lũy kế 30 ngày: ${cum30dBtc >= 0 ? '+' : ''}${cum30dBtc.toLocaleString('en-US')} BTC`
+                      : `${outflowDays}/${recent30.length} net outflow days · 30D cumulative netflow: ${cum30dBtc >= 0 ? '+' : ''}${cum30dBtc.toLocaleString('en-US')} BTC`}
                   </p>
                 </div>
                 <TrafficLightBadge tone={cum30dBtc <= 0 ? 'positive' : 'warning'} showDot={false}>
                   {cum30dBtc <= 0
                     ? isVi
-                      ? `Rút ròng 30D: ${cum30dBtc.toLocaleString()} BTC`
-                      : `30D Outflow: ${cum30dBtc.toLocaleString()} BTC`
+                      ? `Rút ròng 30D: ${cum30dBtc.toLocaleString('en-US')} BTC`
+                      : `30D Outflow: ${cum30dBtc.toLocaleString('en-US')} BTC`
                     : isVi
-                    ? `Nạp ròng 30D: +${cum30dBtc.toLocaleString()} BTC`
-                    : `30D Inflow: +${cum30dBtc.toLocaleString()} BTC`}
+                    ? `Nạp ròng 30D: +${cum30dBtc.toLocaleString('en-US')} BTC`
+                    : `30D Inflow: +${cum30dBtc.toLocaleString('en-US')} BTC`}
                 </TrafficLightBadge>
               </div>
 
-              <div className="grid grid-cols-15 sm:grid-cols-30 gap-1 items-end h-14 px-2 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)]">
+              <div
+                data-testid="onchain-netflow-30d-bars"
+                className="flex items-end gap-1 h-16 px-2 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)]"
+              >
                 {recent30.map((pt) => {
                   const val = pt.exchange_netflow_btc ?? 0;
-                  const pct = Math.max(14, Math.min(100, Math.round((Math.abs(val) / maxAbs) * 100)));
+                  // Square-root scale prevents a single outlier exchange cold-wallet sweep from flattening 29 normal days
+                  const pct = Math.max(
+                    16,
+                    Math.min(100, Math.round((Math.sqrt(Math.abs(val)) / Math.sqrt(maxAbs)) * 100))
+                  );
                   const isOutflow = val < 0;
                   return (
                     <div
                       key={pt.date}
-                      title={`${pt.date}: ${val >= 0 ? '+' : ''}${Math.round(val).toLocaleString()} BTC/day`}
-                      className="flex flex-col items-center justify-end h-full"
+                      title={`${pt.date}: ${val >= 0 ? '+' : ''}${Math.round(val).toLocaleString('en-US')} BTC/day`}
+                      className="flex-1 min-w-0 flex flex-col items-center justify-end h-full"
                     >
                       <div
                         className={`w-full rounded-sm ${
