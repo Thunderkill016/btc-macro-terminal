@@ -9,6 +9,7 @@ import { GlobalM2LiquidityTracker } from '../../components/research/GlobalM2Liqu
 import { UsSpotEtfFlowDashboard } from '../../components/research/UsSpotEtfFlowDashboard';
 import { CorporateTreasuryMnavPanel } from '../../components/research/CorporateTreasuryMnavPanel';
 import { FedNetLiquidityAndMacroRadar } from '../../components/research/FedNetLiquidityAndMacroRadar';
+import { MacroCatalystStrip } from '../../components/shared/MacroCatalystStrip';
 import { LiveNewsFeed } from './LiveNewsFeed';
 import {
   PlainGuideBanner,
@@ -209,6 +210,7 @@ export const ResearchMacroPage: React.FC = () => {
       {/* TAB 4: FED NET LIQUIDITY, VIX, GLOBAL M2, US SPOT ETF FLOWS & CURATED NEWS */}
       {activeSection === 'macro_news' && (
         <div className="space-y-6">
+          <MacroCatalystStrip isVi={isVi} />
           <FedNetLiquidityAndMacroRadar />
           <div className="space-y-6">
             <GlobalM2LiquidityTracker />

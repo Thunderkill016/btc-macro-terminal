@@ -470,7 +470,14 @@ export const DerivativesRiskPage: React.FC = () => {
                     'Why can elevated L/S or IV >= 75% still trigger two-way sweeps during negative funding?',
                     'Break down current OI concentration across CEX, Hyperliquid/dYdX, and CME Futures',
                     'Over a ±10% 48H move, which side faces heavier forced unwinding?',
-                  ]
+                  ],
+              {
+                route: '/derivatives',
+                chartTitle: isVi ? 'Bộ Quét Phân Kỳ Giá – OI – Funding' : 'Price-OI-Funding Divergence',
+                metricName: isVi ? derivData.divergence_scanner.label_vi : derivData.divergence_scanner.label_en,
+                metricValue: `OI ${oiBillions != null ? `$${oiBillions.toFixed(2)}B` : '--'} · Funding ${funding8h.toFixed(4)}%`,
+                timeframe: '8H/1H',
+              }
             )
           }
           action={
@@ -960,7 +967,14 @@ export const DerivativesRiskPage: React.FC = () => {
                       'Which liquidation magnets overlap with live spot orderbook walls?',
                       'Likelihood of a downward long flush before a short squeeze bounce?',
                       'How should spot DCA tranches scale around these key liquidation levels?',
-                    ]
+                    ],
+                {
+                  route: '/derivatives',
+                  chartTitle: isVi ? 'Bản Đồ Cụm Thanh Lý' : 'Liquidation Intensity Map',
+                  metricName: isVi ? 'Long vs Short Magnets' : 'Long vs Short Magnets',
+                  metricValue: `Long ${hm.top_long_magnet ? `$${hm.top_long_magnet.priceUsd.toLocaleString('en-US')}` : '--'} · Short ${hm.top_short_magnet ? `$${hm.top_short_magnet.priceUsd.toLocaleString('en-US')}` : '--'}`,
+                  timeframe: 'Live Snapshot',
+                }
               )
             }
             action={
@@ -1464,7 +1478,14 @@ export const DerivativesRiskPage: React.FC = () => {
                   'Why does Cornish-Fisher VaR diverge from Normal VaR for BTC returns?',
                   'How to calibrate cash buffer and DCA sizing during deep drawdowns?',
                   'Which tail-shock scenario aligns closest with current Options IV?',
-                ]
+                ],
+            {
+              route: '/derivatives',
+              chartTitle: isVi ? 'Rủi Ro Đuôi VaR / CVaR & Drawdown' : 'Tail Risk VaR / CVaR',
+              metricName: 'Deribit DVOL / Put-Call',
+              metricValue: `DVOL ${dvolIndex.toFixed(1)}% · P/C ${putCall.toFixed(2)}`,
+              timeframe: '30D',
+            }
           )
         }
         action={

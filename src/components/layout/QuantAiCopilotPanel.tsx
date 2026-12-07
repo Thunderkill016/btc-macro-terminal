@@ -30,6 +30,7 @@ import {
   runQuantAiAgentTurn,
   setSessionByokConfig,
 } from '../../infrastructure/ai/quantAiAgent';
+import { formatTargetCloseLabel, type StagedDcaUiWidget } from '../../ai/tools';
 import { SafeQuantMarkdown } from '../common/SafeQuantMarkdown';
 
 const FLOOR_ZONE_LABELS_VI: Record<string, string> = {
@@ -52,9 +53,77 @@ const GenerativeToolQuantCard: React.FC<{
   trace: AiToolTraceItem;
   isVi: boolean;
   onNavigateTab: (tab: ActiveTab) => void;
-}> = ({ trace, isVi, onNavigateTab }) => {
+  onExecuteSpotDca: (amountUsd: number, priceUsd: number) => void;
+}> = ({ trace, isVi, onNavigateTab, onExecuteSpotDca }) => {
+  const [recordedTiers, setRecordedTiers] = useState<Record<string, boolean>>({});
   if (trace.status !== 'completed' || !trace.data) return null;
   const d = trace.data;
+
+  if (trace.name === 'get_v3_execution_plan' && d.uiWidget) {
+    const widget = d.uiWidget as StagedDcaUiWidget;
+    return (
+      <div
+        data-testid="ai-v3-staged-dca-card"
+        className="rounded-xl border border-indigo-500/35 bg-indigo-500/5 p-3 space-y-2.5 text-[11px]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-bold text-indigo-700 dark:text-indigo-300">
+            <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>
+              {isVi
+                ? 'Kế Hoạch Chia Lệnh 3 Tầng (SSOT Hard Gate)'
+                : '3-Tier Staged DCA Plan (SSOT Hard Gate)'}
+            </span>
+          </div>
+          <span className="font-mono font-bold tabular-nums px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-200">
+            ${widget.weeklyTotalUsd.toLocaleString('en-US')} ({widget.effectiveMultiplier.toFixed(2)}×)
+          </span>
+        </div>
+
+        <div className="space-y-1.5">
+          {widget.orders.map((ord) => {
+            const isRecorded = Boolean(recordedTiers[ord.tier]);
+            return (
+              <div
+                key={ord.tier}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="font-bold text-[var(--text-primary)]">
+                    {isVi ? ord.labelVi : ord.labelEn}{' '}
+                    <span className="font-mono text-[10px] text-indigo-600 dark:text-indigo-300">
+                      ({ord.pct}%)
+                    </span>
+                  </div>
+                  <div className="font-mono text-[10.5px] tabular-nums text-[var(--text-secondary)]">
+                    ${ord.amountUsd.toLocaleString('en-US')} @ ${ord.priceUsd.toLocaleString('en-US')} ·{' '}
+                    {ord.btcEstimated.toFixed(5)} BTC
+                  </div>
+                </div>
+
+                {isRecorded ? (
+                  <span className="text-[10.5px] font-bold text-emerald-700 dark:text-emerald-300">
+                    ✓ {isVi ? 'Đã ghi sổ' : 'Logged'}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onExecuteSpotDca(ord.amountUsd, ord.priceUsd);
+                      setRecordedTiers((prev) => ({ ...prev, [ord.tier]: true }));
+                    }}
+                    className="min-h-[30px] rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-[10.5px] font-bold text-white transition-colors cursor-pointer shrink-0"
+                  >
+                    {isVi ? 'Ghi nhận lệnh' : 'Stage Order'}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
 
   if (trace.name === 'compute_price_target_odds') {
     const pTouch = Number(d.pTouchWithinHorizonPct || 0);
@@ -105,7 +174,7 @@ const GenerativeToolQuantCard: React.FC<{
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[10.5px]">
               <span className="text-[var(--text-secondary)]">
-                {isVi ? 'Đóng nến vượt mốc' : 'P(Finish)'}
+                {formatTargetCloseLabel(targetUsd, Number(d.spotPriceUsd || targetUsd), isVi)}
               </span>
               <span className="font-mono font-bold tabular-nums text-indigo-700 dark:text-indigo-300">
                 {pFinish}%
@@ -339,6 +408,7 @@ export const QuantAiCopilotPanel: React.FC<QuantAiCopilotPanelProps> = ({
   const experienceMode = useTerminalStore((s) => s.experienceMode);
   const isPro = experienceMode === 'pro';
   const aiContextMetric = useTerminalStore((s) => s.aiContextMetric);
+  const activeChartContext = useTerminalStore((s) => s.activeChartContext);
   const clearAiContextMetric = useTerminalStore((s) => s.clearAiContextMetric);
   const setActiveTab = useTerminalStore((s) => s.setActiveTab);
   const executeSpotDca = useTerminalStore((s) => s.executeSpotDca);
@@ -884,7 +954,11 @@ export const QuantAiCopilotPanel: React.FC<QuantAiCopilotPanelProps> = ({
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600 text-white px-2.5 py-0.5 text-[10.5px] font-bold font-mono">
               <span>[BTC]</span>
-              <span>{aiContextMetric.metricName}</span>
+              <span>
+                {activeChartContext
+                  ? `${activeChartContext.metricName} (${activeChartContext.metricValue} · ${activeChartContext.timeframe})`
+                  : aiContextMetric.metricName}
+              </span>
             </span>
             <button
               type="button"
@@ -998,6 +1072,7 @@ export const QuantAiCopilotPanel: React.FC<QuantAiCopilotPanelProps> = ({
                                 trace={trace}
                                 isVi={isVi}
                                 onNavigateTab={setActiveTab}
+                                onExecuteSpotDca={executeSpotDca}
                               />
                               <details className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-2.5 py-1.5 text-[11px]">
                                 <summary className="flex items-center justify-between gap-2 cursor-pointer font-semibold text-emerald-700 dark:text-emerald-300 select-none">

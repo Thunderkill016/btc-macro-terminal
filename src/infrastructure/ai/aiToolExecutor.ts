@@ -23,6 +23,12 @@ import type {
   StagedDcaOrderProposal,
 } from './aiTypesAndSession';
 import { selectUnifiedFromTerminalState } from './aiTelemetryBuilder';
+import { buildSsotAiSnapshotFromState } from '../../lib/ssotSnapshot';
+import {
+  executeGetV3Plan,
+  formatTargetCloseLabel,
+  normalizeNavigateRouteTarget,
+} from '../../ai/tools';
 
 export function parseToolArgs(rawArgs: string | Record<string, unknown>): Record<string, unknown> {
   if (rawArgs && typeof rawArgs === 'object') return rawArgs;
@@ -116,14 +122,19 @@ export function executeClientQuantTool(
   }
 
   if (name === 'compute_price_target_odds') {
-    const spot = state.ticker.price > 0 ? state.ticker.price : 69500;
+    const unified = selectUnifiedFromTerminalState(state);
+    const spot = Number(state.ticker?.price ?? 0);
+    if (!Number.isFinite(spot) || spot <= 0) {
+      return {
+        summary: '⚠️ Live BTC Spot price unavailable — wait for live feed before running odds.',
+        data: { error: 'LIVE_SPOT_UNAVAILABLE' },
+      };
+    }
     const rawTarget = Number(args.targetPriceUsd);
     const targetPriceUsd = Number.isFinite(rawTarget) && rawTarget > 100 ? rawTarget : spot * 1.15;
     const rawHorizon = Number(args.horizonDays);
     const horizonDays =
       Number.isFinite(rawHorizon) && rawHorizon >= 1 && rawHorizon <= 1460 ? rawHorizon : 90;
-
-    const unified = selectUnifiedFromTerminalState(state);
 
     const dvolPct = state.deribitOptions?.dvolIndex ?? 52;
     const ewmaVolPct = state.modernForecastSuite?.calibration?.ewmaVolPct ?? 48;
@@ -136,6 +147,8 @@ export function executeClientQuantTool(
     const meanLogDrift = -0.5 * Math.pow(blendedAnnVol, 2) * (horizonDays / 365);
     const zScore = (logReturnReq - meanLogDrift) / Math.max(0.01, effectiveSigmaT);
     const isUpside = targetPriceUsd >= spot;
+    const directionLabelVi = formatTargetCloseLabel(targetPriceUsd, spot, true);
+    const directionLabelEn = formatTargetCloseLabel(targetPriceUsd, spot, false);
 
     // Genuine fat-tailed Student-t (df = 5, variance-normalized scale sqrt((df-2)/df)) terminal probability
     const df = 5;
@@ -171,6 +184,9 @@ export function executeClientQuantTool(
       spotPriceUsd: Math.round(spot * 100) / 100,
       targetPriceUsd: Math.round(targetPriceUsd),
       horizonDays,
+      isUpside,
+      directionLabelVi,
+      directionLabelEn,
       pctMoveFromSpot,
       blendedAnnualizedVolPct: Math.round(blendedAnnVol * 1000) / 10,
       conformalScaleApplied: conformalScale,
@@ -188,26 +204,15 @@ export function executeClientQuantTool(
     };
 
     return {
-      summary: `$${Math.round(targetPriceUsd).toLocaleString('en-US')} (${horizonDays}D): Z=${data.sigmaMoveZ}σ | Touch ~${pTouchAnytimeInHorizonPct}%`,
+      summary: `$${Math.round(targetPriceUsd).toLocaleString('en-US')} (${horizonDays}D · ${directionLabelVi}): ${pFinishBeyondTargetPct}% | Touch ~${pTouchAnytimeInHorizonPct}%`,
       data,
     };
   }
 
   if (name === 'navigate_terminal') {
-    const validTabs: ActiveTab[] = [
-      'valuation',
-      'candles',
-      'models',
-      'derivatives',
-      'quant',
-      'research',
-      'verify',
-      'portfolio',
-      'settings',
-    ];
-    const targetTab: ActiveTab = validTabs.includes(args.tab as ActiveTab)
-      ? (args.tab as ActiveTab)
-      : 'valuation';
+    const { targetTab, routePath } = normalizeNavigateRouteTarget(
+      String(args.tab || 'valuation')
+    );
     state.setActiveTab(targetTab);
 
     if (targetTab === 'models' && args.radarSubTab) {
@@ -240,9 +245,10 @@ export function executeClientQuantTool(
     }
 
     return {
-      summary: `Switched view -> /${targetTab === 'valuation' ? '' : targetTab}`,
+      summary: `Switched view -> ${routePath}`,
       data: {
         navigatedTab: targetTab,
+        routePath,
         radarSubTab: args.radarSubTab ?? null,
         chartResolution: args.chartResolution ?? null,
         chartOscillator: args.chartOscillator ?? null,
@@ -292,7 +298,13 @@ export function executeClientQuantTool(
   }
 
   if (name === 'stage_dca_buy_order') {
-    const spot = state.ticker.price > 0 ? state.ticker.price : 69500;
+    const spot = Number(state.ticker?.price ?? 0);
+    if (!Number.isFinite(spot) || spot <= 0) {
+      return {
+        summary: '⚠️ Live BTC Spot price unavailable — wait for stream before staging DCA orders.',
+        data: { error: 'LIVE_SPOT_UNAVAILABLE' },
+      };
+    }
     const rawAmount = Number(args.amountUsd);
     const amountUsd = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount * 100) / 100 : 100;
     const rawLimit = Number(args.limitPriceUsd);
@@ -324,6 +336,13 @@ export function executeClientQuantTool(
 
   if (name === 'run_institutional_stress_test') {
     const unified = selectUnifiedFromTerminalState(state);
+    const liveSpot = Number(state.ticker?.price ?? 0);
+    if (!Number.isFinite(liveSpot) || liveSpot <= 0) {
+      return {
+        summary: '⚠️ Live BTC Spot price unavailable — wait for feed hydration.',
+        data: { error: 'LIVE_SPOT_UNAVAILABLE' },
+      };
+    }
     const rawShock = Number(args.priceShockPct);
     const priceShockPct = Number.isFinite(rawShock)
       ? Math.max(-75, Math.min(150, Math.round(rawShock * 10) / 10))
@@ -333,7 +352,7 @@ export function executeClientQuantTool(
       ? Math.max(-30, Math.min(60, Math.round(rawDvolShock * 10) / 10))
       : 18;
 
-    const spotBeforeUsd = Math.round(unified.livePrice);
+    const spotBeforeUsd = Math.round(liveSpot);
     const shockedSpotUsd = Math.max(5000, Math.round(spotBeforeUsd * (1 + priceShockPct / 100)));
     const dvolBeforePct = Math.round(unified.institutionalInput.impliedVolDvol * 1000) / 10;
     const shockedDvolPct = Math.max(20, Math.round((dvolBeforePct + dvolShockPts) * 10) / 10);
@@ -524,80 +543,87 @@ export function executeClientQuantTool(
   }
 
   if (name === 'get_v3_execution_plan') {
-    const unified = selectUnifiedFromTerminalState(state);
-    const instDesk = calculateInstitutionalCommandDesk(unified.institutionalInput);
     const rawBudget = Number(args.budgetUsd);
-    const baseBudgetUsd =
-      Number.isFinite(rawBudget) && rawBudget >= 10 ? Math.round(rawBudget) : state.userBaseBudget;
-    const spot = unified.livePrice > 0 ? unified.livePrice : 69500;
-    const p2pRate = unified.p2pRate || 25850;
-    const etf7dUsdM = state.macro?.etfNetInflow7dUsd ?? null;
-    const etfAbsorb7dRatio =
-      etf7dUsdM !== null && spot > 1000
-        ? Number(((etf7dUsdM * 1_000_000) / spot / (7 * 450)).toFixed(2))
-        : null;
-    const distBearProb = instDesk.regimeResult.probabilities?.DISTRIBUTION_BEAR;
-    const hmmBearishProb =
-      typeof distBearProb === 'number' && Number.isFinite(distBearProb)
-        ? Number((distBearProb > 1 ? distBearProb / 100 : distBearProb).toFixed(3))
-        : 0.25;
-    const liveLongMagnetUsd =
-      state.institutionalDerivatives?.liquidation_heatmap?.top_long_magnet?.priceUsd ?? null;
-    const liveSkew25dPct =
-      state.institutionalDerivatives?.options_surface?.put_call_25d_skew_pct ??
-      state.deribitOptions?.putCall25DeltaSkewPct ??
-      null;
-    const pillarMult = Number(
-      (
-        state.quantMaster?.dcaMultiplier ??
-        state.confluenceResult?.recommendedMultiplier ??
-        1.0
-      ).toFixed(2)
-    );
+    const budgetOverrideUsd =
+      Number.isFinite(rawBudget) && rawBudget >= 10 ? Math.round(rawBudget) : undefined;
+    const ssot = buildSsotAiSnapshotFromState(state, { budgetOverrideUsd });
+    if (!ssot) {
+      return {
+        summary: '⚠️ Live BTC Spot price unavailable — waiting for feed before computing 3-tier plan.',
+        data: { error: 'LIVE_SPOT_UNAVAILABLE' },
+      };
+    }
 
-    const plan = computeSharedAllocation(
-      {
-        dateUtc: new Date().toISOString().slice(0, 10),
-        spotPrice: spot,
-        realizedPrice: unified.realizedPrice,
-        trueMarketMeanPrice: unified.trueMarketMeanPrice,
-        sthRealizedPrice: unified.sthCostBasis,
-        sma200w: unified.floorSma200w,
-        mvrvRatio: unified.mvrv,
-        rsi14w: state.quantMaster?.axes?.weeklyRsi?.rawValue ?? 38,
-        pillarMultiplier: pillarMult,
-        kellyMultiplier: Number(instDesk.kellyMultiplier.toFixed(2)),
-        hmmBearishProb,
-        etfAbsorb7dRatio,
-        longMagnetPrice: liveLongMagnetUsd,
-        skew25dPct: liveSkew25dPct,
-      },
-      baseBudgetUsd
-    );
+    try {
+      const payload = executeGetV3Plan(ssot);
+      const p2pRate = ssot.p2pUsdtVndRate || 25850;
+      const tiersMeta = [
+        {
+          tier: 'MARKET_SPOT',
+          weight: Number((payload.tiers.spotNow.pct / 100).toFixed(2)),
+          amountUsd: payload.tiers.spotNow.usd,
+          limitPriceUsd: payload.tiers.spotNow.targetUsd,
+          expiryDays: null,
+          rationaleKey: ssot.quant.headwindPct >= 55 ? 'HIGH_HEADWIND_DEFENSIVE_SPOT' : 'CORE_IMMEDIATE_ACCUMULATION',
+        },
+        {
+          tier: 'LIMIT_LIQUIDATION',
+          weight: Number((payload.tiers.limitPullback.pct / 100).toFixed(2)),
+          amountUsd: payload.tiers.limitPullback.usd,
+          limitPriceUsd: payload.tiers.limitPullback.targetUsd,
+          expiryDays: 14,
+          rationaleKey:
+            ssot.liquidity.downsideLongLiqUsd != null
+              ? 'LONG_LIQUIDATION_MAGNET_CAPTURE'
+              : 'TACTICAL_4PCT_PULLBACK_LIMIT',
+        },
+        {
+          tier: 'LIMIT_ONCHAIN_FLOOR',
+          weight: Number((payload.tiers.limitDeepFloor.pct / 100).toFixed(2)),
+          amountUsd: payload.tiers.limitDeepFloor.usd,
+          limitPriceUsd: payload.tiers.limitDeepFloor.targetUsd,
+          expiryDays: 14,
+          rationaleKey: 'DEEP_ONCHAIN_REALIZED_FLOOR_BID',
+        },
+      ];
 
-    const data: Record<string, unknown> = {
-      baseBudgetUsd,
-      totalBudgetUsd: plan.totalBudgetUsd,
-      totalBudgetVnd: Math.round(plan.totalBudgetUsd * p2pRate),
-      valuationMultiplier: plan.valuationMultiplier,
-      isGateLocked: plan.isGateLocked,
-      maxGateCap: plan.maxGateCap,
-      headwindIndex: plan.headwindIndex,
-      activeHeadwindSignals: plan.activeHeadwindSignals,
-      liveLongMagnetUsd,
-      liveSkew25dPct,
-      formulaBreakdown: plan.formulaBreakdown,
-      tranches: plan.tranches.map((t) => ({
-        ...t,
-        amountVnd: Math.round(t.amountUsd * p2pRate),
-        estBtc: Number((t.amountUsd / Math.max(1, t.limitPriceUsd)).toFixed(6)),
-      })),
-    };
+      const data: Record<string, unknown> = {
+        status: payload.status,
+        spotUsd: payload.spotUsd,
+        baseBudgetUsd: payload.basePeriodBudgetUsd,
+        totalBudgetUsd: payload.weeklyBudgetUsd,
+        weeklyBudgetUsd: payload.weeklyBudgetUsd,
+        totalBudgetVnd: Math.round(payload.weeklyBudgetUsd * p2pRate),
+        valuationMultiplier: payload.effectiveMultiplier,
+        effectiveMultiplier: payload.effectiveMultiplier,
+        rawKellyMultiplier: payload.rawKellyMultiplier,
+        isGateLocked: payload.hardGateActive,
+        hardGateActive: payload.hardGateActive,
+        gateState: payload.gateState,
+        banLeverage: payload.banLeverage,
+        headwindIndex: Number((ssot.quant.headwindPct / 100).toFixed(2)),
+        liveLongMagnetUsd: ssot.liquidity.downsideLongLiqUsd,
+        tiers: payload.tiers,
+        uiWidget: payload.uiWidget,
+        tranches: tiersMeta.map((t) => ({
+          ...t,
+          amountVnd: Math.round(t.amountUsd * p2pRate),
+          estBtc: Number((t.amountUsd / Math.max(1, t.limitPriceUsd)).toFixed(6)),
+        })),
+      };
 
-    return {
-      summary: `V3 Plan ($${baseBudgetUsd} base): ${plan.valuationMultiplier}x = $${plan.totalBudgetUsd} (Headwind ${(plan.headwindIndex * 100).toFixed(0)}%, 3 tiers)`,
-      data,
-    };
+      return {
+        summary: `SSOT V3 Plan ($${payload.basePeriodBudgetUsd} base · ${
+          payload.hardGateActive ? 'Hard Gate Locked' : 'Active'
+        }): ${payload.effectiveMultiplier.toFixed(2)}x = $${payload.weeklyBudgetUsd} (3 tiers sum exact)`,
+        data,
+      };
+    } catch (err: any) {
+      return {
+        summary: String(err?.message || 'Live Spot unavailable'),
+        data: { error: 'LIVE_SPOT_UNAVAILABLE' },
+      };
+    }
   }
 
   if (name === 'verify_ledger_proof') {
@@ -641,7 +667,13 @@ export function executeClientQuantTool(
 
   if (name === 'simulate_scale_out_tax_plan') {
     const unified = selectUnifiedFromTerminalState(state);
-    const spot = unified.livePrice > 0 ? unified.livePrice : 69500;
+    const spot = Number(state.ticker?.price ?? 0);
+    if (!Number.isFinite(spot) || spot <= 0) {
+      return {
+        summary: '⚠️ Live BTC Spot price unavailable — wait for live feed.',
+        data: { error: 'LIVE_SPOT_UNAVAILABLE' },
+      };
+    }
     const p2pRate = unified.p2pRate || 25850;
     const rawHoldings = Number(args.holdingsBtc);
     const holdingsBtc =

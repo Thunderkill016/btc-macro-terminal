@@ -258,7 +258,17 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
                       'Is Fed Net Liquidity tailwind or headwind right now?',
                       'What does the 60-90D Global M2 lag imply?',
                       'How do US10Y yields & Broad USD shape DCA pacing?',
-                    ]
+                    ],
+                {
+                  route: '/research',
+                  chartTitle: isVi ? 'Thanh Khoản M2 & Fed Net Liquidity' : 'Global M2 & Fed Net Liquidity',
+                  metricName: 'US M2 / Fed Net Liq / US10Y',
+                  metricValue:
+                    fredMacro?.usM2YoYPct != null
+                      ? `M2 YoY ${fredMacro.usM2YoYPct.toFixed(1)}% · US10Y ${fredMacro.us10yYieldPct?.toFixed(2) ?? '--'}%`
+                      : 'Global M2 Tracker',
+                  timeframe: '60-90D Lag',
+                }
               )
             }
             className="px-2.5 py-1.5 rounded-xl bg-[#2563EB]/10 hover:bg-[#2563EB]/20 border border-[#2563EB]/25 text-[#2563EB] dark:text-blue-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"

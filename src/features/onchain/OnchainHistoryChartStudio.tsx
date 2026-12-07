@@ -6,6 +6,7 @@ import {
   HISTORICAL_DAILY_CANDLES,
 } from '../../data/historicalMultiCycleCandles';
 import { SectionCard, TrafficLightBadge } from '../../shared/ui/InstitutionalPrimitives';
+import type { ActiveChartContext } from '../../lib/ssotSnapshot';
 
 type OnchainChartMetric = 'mvrv_zscore' | 'nupl' | 'puell' | 'sopr' | 'cost_basis';
 type OnchainWindow = '90D' | '180D' | '1Y' | 'cycle4' | 'modern' | 'bear_floor';
@@ -80,7 +81,7 @@ interface OnchainHistoryChartStudioProps {
   trueMarketMean: number;
   sthCostBasis: number;
   realizedPrice: number;
-  onAskAi?: () => void;
+  onAskAi?: (chartContext: ActiveChartContext) => void;
 }
 
 interface MetricConfig {
@@ -522,6 +523,43 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
     setHoverIdx(Math.round(frac * (series.length - 1)));
   };
 
+  const handleAskChartAi = () => {
+    if (!onAskAi) return;
+    const metricVal = activePoint ? cfg.formatVal(activePoint.val) : '--';
+    const timeframeLabel =
+      windowRange === 'cycle4'
+        ? 'Cycle 4'
+        : windowRange === 'modern'
+          ? 'Modern Era'
+          : windowRange === 'bear_floor'
+            ? 'Bear Floor'
+            : windowRange;
+    const statusLabel =
+      activePoint && cfg.id !== 'cost_basis'
+        ? activePoint.val <= cfg.bottomThreshold
+          ? isVi
+            ? cfg.bottomLabelVi
+            : cfg.bottomLabelEn
+          : activePoint.val >= cfg.topThreshold
+            ? isVi
+              ? cfg.topLabelVi
+              : cfg.topLabelEn
+            : isVi
+              ? 'Trung tính'
+              : 'Neutral'
+        : undefined;
+    onAskAi({
+      route: '/onchain',
+      chartTitle: isVi
+        ? 'Biểu Đồ Lịch Sử On-Chain (365D CoinMetrics)'
+        : 'Interactive On-Chain Chart Studio (365D CoinMetrics)',
+      metricName: isVi ? cfg.labelVi : cfg.labelEn,
+      metricValue: metricVal,
+      timeframe: timeframeLabel,
+      ...(statusLabel ? { statusLabel } : {}),
+    });
+  };
+
   return (
     <SectionCard
       title={
@@ -566,7 +604,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
           ))}
         </div>
       }
-      onAskAi={onAskAi}
+      onAskAi={onAskAi ? handleAskChartAi : undefined}
       askAiLabel={isVi ? 'Hỏi AI' : 'Ask AI'}
     >
       {/* Metric Selector Tabs */}

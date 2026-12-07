@@ -6,6 +6,8 @@ import {
 } from '../../domain/quant/institutionalQuantEngine';
 import { computeSharedAllocation } from '../../domain/quant/v3/sharedAllocationKernel';
 import { selectUnifiedMetrics } from '../../lib/metricsSelector';
+import { buildSsotAiSnapshotFromState, type SsotAiSnapshot } from '../../lib/ssotSnapshot';
+import { getUpcomingMacroCatalysts } from '../../lib/macroCatalysts';
 
 export function selectUnifiedFromTerminalState(
   state: ReturnType<typeof useTerminalStore.getState>
@@ -36,7 +38,14 @@ export function collectTerminalTelemetrySnapshot(): Record<string, unknown> {
   const quantRow = tearsheetRows[0];
   const fixedDcaRow = tearsheetRows[1];
 
-  const livePrice = state.ticker.price > 0 ? state.ticker.price : 69500;
+  const livePrice = state.ticker?.price && state.ticker.price > 0 ? state.ticker.price : 0;
+  const ssotSnapshot = buildSsotAiSnapshotFromState(state);
+  const upcomingCatalysts = getUpcomingMacroCatalysts().map((c) => ({
+    id: c.id,
+    dateIso: c.dateIso,
+    titleVi: c.titleVi,
+    impact: c.impact,
+  }));
   const qm = state.quantMaster;
   const conf = state.confluenceResult;
   const suite = state.modernForecastSuite;
@@ -213,20 +222,20 @@ export function collectTerminalTelemetrySnapshot(): Record<string, unknown> {
         fullKellyPct: instDesk.fullKellyPct,
         fractionalKellyPct: instDesk.fractionalKellyPct,
         kellyMultiplier: instDesk.kellyMultiplier,
-        // Synchronized 1:1 with Overview V3 SharedAllocationKernel (min(Pillar, Kelly, GateCap))
-        recommendedTrancheUsd: Math.round(v3SharedDecision.totalBudgetUsd),
+        // Synchronized 1:1 with Overview V3 SharedAllocationKernel + v6.1 Hard Gate
+        recommendedTrancheUsd: ssotSnapshot?.weeklyBudgetUsd ?? Math.round(v3SharedDecision.totalBudgetUsd),
+        effectiveMultiplier: ssotSnapshot?.effectiveMultiplier ?? v3SharedDecision.valuationMultiplier,
+        hardGateActive: ssotSnapshot?.hardGateActive ?? v3SharedDecision.isGateLocked,
         trueMarketMeanUsd: Math.round(unified.trueMarketMeanPrice),
         avivRatio: unified.avivRatio,
       },
       v3SharedAllocation: {
-        valuationMultiplier: v3SharedDecision.valuationMultiplier,
-        isGateLocked: v3SharedDecision.isGateLocked,
-        maxGateCap: v3SharedDecision.maxGateCap,
-        totalBudgetUsd: v3SharedDecision.totalBudgetUsd,
+        valuationMultiplier: ssotSnapshot?.effectiveMultiplier ?? v3SharedDecision.valuationMultiplier,
+        isGateLocked: ssotSnapshot?.hardGateActive ?? v3SharedDecision.isGateLocked,
+        gateState: ssotSnapshot?.gateState ?? 'STANDARD',
+        totalBudgetUsd: ssotSnapshot?.weeklyBudgetUsd ?? v3SharedDecision.totalBudgetUsd,
         headwindIndex: v3SharedDecision.headwindIndex,
-        activeHeadwindSignals: v3SharedDecision.activeHeadwindSignals,
-        formulaBreakdown: v3SharedDecision.formulaBreakdown,
-        tranches: v3SharedDecision.tranches,
+        tiers: ssotSnapshot?.tiers ?? null,
       },
       derivatives13Venue: state.institutionalDerivatives
         ? {
@@ -251,6 +260,26 @@ export function collectTerminalTelemetrySnapshot(): Record<string, unknown> {
       title: n.title,
       source: n.source,
     })),
+    upcomingCatalysts,
+    activeChartContext: state.activeChartContext ?? null,
+    ssotSnapshot: ssotSnapshot
+      ? {
+          liveSpotUsd: ssotSnapshot.liveSpotUsd,
+          heroScore: ssotSnapshot.heroScore,
+          actionVerdict: ssotSnapshot.actionVerdict,
+          hardGateActive: ssotSnapshot.hardGateActive,
+          gateState: ssotSnapshot.gateState,
+          rawKellyMultiplier: ssotSnapshot.rawKellyMultiplier,
+          effectiveMultiplier: ssotSnapshot.effectiveMultiplier,
+          basePeriodBudgetUsd: ssotSnapshot.basePeriodBudgetUsd,
+          weeklyBudgetUsd: ssotSnapshot.weeklyBudgetUsd,
+          dcaFrequency: ssotSnapshot.dcaFrequency,
+          banLeverage: ssotSnapshot.banLeverage,
+          invalidations: ssotSnapshot.invalidations,
+          tiers: ssotSnapshot.tiers,
+          liquidity: ssotSnapshot.liquidity,
+        }
+      : null,
   };
 }
 
@@ -268,57 +297,103 @@ export function buildOfflineQuantFallbackReply(
   const ou = (inst.ouMeanRevertingCone90d || {}) as Record<string, unknown>;
   const kelly = (inst.volTargetedKelly || {}) as Record<string, unknown>;
   const oos = (inst.outOfSampleTearsheet || {}) as Record<string, unknown>;
+  const ssot = (telemetry.ssotSnapshot || null) as Partial<SsotAiSnapshot> | null;
+  const activeCtx = (telemetry.activeChartContext || null) as SsotAiSnapshot['activeChartContext'] | null;
   const isSimple = telemetry.experienceMode === 'simple';
 
+  const spotVal = Number(ssot?.liveSpotUsd ?? mkt.priceUsd ?? 0);
+  if (!Number.isFinite(spotVal) || spotVal <= 0) {
+    return locale === 'vi'
+      ? '⚠️ Dữ liệu giá BTC live chưa sẵn sàng để tính toán SSOT. Vui lòng đợi 1–2 giây để hệ thống đồng bộ dữ liệu.'
+      : '⚠️ Live BTC Spot price is still syncing. Please wait 1–2 seconds for live SSOT hydration.';
+  }
+
+  const heroScore = Number(
+    ssot?.heroScore ?? conf.masterCycleScore6Pillar0to100 ?? conf.tacticalConfluenceScore0to100 ?? 50
+  );
+  const hardGateActive = Boolean(ssot?.hardGateActive);
+  const effectiveMult = Number(
+    ssot?.effectiveMultiplier ?? kelly.effectiveMultiplier ?? conf.tacticalMultiplier ?? 1
+  );
+  const weeklyBudgetUsd = Number(
+    ssot?.weeklyBudgetUsd ?? kelly.recommendedTrancheUsd ?? conf.weeklyTotalUsd ?? 0
+  );
+  const banLeverage = ssot?.banLeverage ?? true;
+  const chartFocusVi = activeCtx
+    ? `- **Biểu đồ đang mở (${activeCtx.chartTitle})**: \`${activeCtx.metricName}\` = **${activeCtx.metricValue}** (khung \`${activeCtx.timeframe}\`${activeCtx.statusLabel ? ` · ${activeCtx.statusLabel}` : ''}).\n`
+    : '';
+  const chartFocusEn = activeCtx
+    ? `- **Active Chart (${activeCtx.chartTitle})**: \`${activeCtx.metricName}\` = **${activeCtx.metricValue}** (\`${activeCtx.timeframe}\`).\n`
+    : '';
+
   if (isSimple) {
-    const score = Number(conf.masterCycleScore6Pillar0to100 ?? conf.tacticalConfluenceScore0to100 ?? 50);
-    const verdictVi =
-      score >= 70
+    const score = heroScore;
+    const verdictVi = hardGateActive
+      ? 'Giá đang rẻ nhưng dòng tiền lớn chưa quay lại — bộ phanh tự động đang giữ nhịp mua chậm để bảo vệ vốn'
+      : score >= 70
         ? 'Vùng giá tốt để mua tích lũy định kỳ'
         : score >= 50
           ? 'Vùng giá hợp lý — cứ mua đều theo kế hoạch'
           : 'Thị trường đang hơi nóng — nên thận trọng và giữ tiền mặt';
-    const verdictEn =
-      score >= 70
+    const verdictEn = hardGateActive
+      ? 'Value is cheap, but institutional inflows remain unconfirmed — safety brake is throttling buys'
+      : score >= 70
         ? 'Attractive long-term buying zone'
         : score >= 50
           ? 'Fair value zone — steady DCA plan works well'
           : 'Market is running hot — stay cautious and preserve cash';
 
+    const t = ssot?.tiers;
+    const splitLineVi = t
+      ? `**$${weeklyBudgetUsd.toLocaleString('en-US')}/kỳ** (hệ số **${effectiveMult.toFixed(2)}×**): Mua ngay **$${t.spotNow.usd}** (${t.spotNow.pct}%) • Chờ giảm nhẹ **$${t.limitPullback.usd}** tại **$${t.limitPullback.targetUsd.toLocaleString('en-US')}** • Dự phòng sâu **$${t.limitDeepFloor.usd}** tại **$${t.limitDeepFloor.targetUsd.toLocaleString('en-US')}**`
+      : `**$${weeklyBudgetUsd.toLocaleString('en-US')}/kỳ** (hệ số **${effectiveMult.toFixed(2)}×**)`;
+
+    const levNoticeVi = banLeverage
+      ? '0% Đòn bẩy / Cấm Margin & Futures — ưu tiên sự kiện vĩ mô Fed (09/12), CPI Mỹ (10/12) và BOJ (18/12).'
+      : 'Chỉ mua Spot đều kỳ, giữ lịch vĩ mô Fed (09/12), CPI (10/12) và BOJ (18/12).';
+
     if (locale === 'vi') {
       return [
         `⚠️ **Trợ lý AI đám mây tạm gián đoạn** — Tóm tắt nhanh dễ hiểu từ dữ liệu trực tiếp trên màn hình:`,
-        `- **Đánh giá hiện tại**: BTC đang ở **$${Number(mkt.priceUsd || 0).toLocaleString('en-US')}** | Điểm cơ hội **${score}/100** → *${verdictVi}*.`,
-        `- **Gợi ý mua định kỳ**: Khoảng **$${Number(kelly.recommendedTrancheUsd || conf.weeklyTotalUsd || 0).toLocaleString('en-US')}/kỳ** (hệ số **${kelly.kellyMultiplier ?? conf.tacticalMultiplier ?? 1}x** so với ngân sách gốc).`,
-        `- **Vùng giá dự kiến 90 ngày**: Thấp khoảng **$${Number(ou.p10Usd || 0).toLocaleString('en-US')}**, trung bình **$${Number(ou.p50MedianUsd || 0).toLocaleString('en-US')}**, lạc quan **$${Number(ou.p90Usd || 0).toLocaleString('en-US')}**. Mốc sàn dài hạn 4 năm ở **$${Number(cyc.floor200wMaUsd || 0).toLocaleString('en-US')}**.`,
-        `- *Câu hỏi của bạn*: "${question.slice(0, 120)}" — Bạn có thể thử gửi lại sau vài giây để nhận phân tích chi tiết hơn.`,
+        ...(chartFocusVi ? [chartFocusVi.trimEnd()] : []),
+        `- **1) Thị trường hiện tại**: BTC ở **$${Math.round(spotVal).toLocaleString('en-US')}** | Điểm cơ hội **${score}/100** → *${verdictVi}*.`,
+        `- **2) Hôm nay nên làm gì**: ${splitLineVi}. Vùng giá 90 ngày ước tính **$${Number(ou.p10Usd || 0).toLocaleString('en-US')}–$${Number(ou.p90Usd || 0).toLocaleString('en-US')}**, sàn dài hạn 4 năm ở **$${Number(cyc.floor200wMaUsd || 0).toLocaleString('en-US')}**.`,
+        `- **3) Rủi ro cần tránh**: **${levNoticeVi}**`,
+        `- *Câu hỏi của bạn*: "${question.slice(0, 120)}"`,
       ].join('\n');
     }
 
     return [
       `⚠️ **Cloud AI Temporarily Unreachable** — Plain-language summary from your live screen data:`,
-      `- **Current Verdict**: BTC is at **$${Number(mkt.priceUsd || 0).toLocaleString('en-US')}** | Opportunity Score **${score}/100** → *${verdictEn}*.`,
-      `- **Suggested Periodic Buy**: Around **$${Number(kelly.recommendedTrancheUsd || conf.weeklyTotalUsd || 0).toLocaleString('en-US')}/period** (**${kelly.kellyMultiplier ?? conf.tacticalMultiplier ?? 1}x** base budget).`,
-      `- **Expected 90-Day Range**: Conservative **$${Number(ou.p10Usd || 0).toLocaleString('en-US')}**, base **$${Number(ou.p50MedianUsd || 0).toLocaleString('en-US')}**, optimistic **$${Number(ou.p90Usd || 0).toLocaleString('en-US')}** (4-year long-term floor near **$${Number(cyc.floor200wMaUsd || 0).toLocaleString('en-US')}**).`,
+      ...(chartFocusEn ? [chartFocusEn.trimEnd()] : []),
+      `- **1) Market Today**: BTC is at **$${Math.round(spotVal).toLocaleString('en-US')}** | Opportunity Score **${score}/100** → *${verdictEn}*.`,
+      `- **2) What To Do Today**: **$${weeklyBudgetUsd.toLocaleString('en-US')}/period** (**${effectiveMult.toFixed(2)}x** throttled sizing). Expected 90D range **$${Number(ou.p10Usd || 0).toLocaleString('en-US')}–$${Number(ou.p90Usd || 0).toLocaleString('en-US')}**.`,
+      `- **3) Risk Guard**: **${banLeverage ? '0% Leverage / No Margin & Futures' : 'Spot-only discipline'}** ahead of Fed (12/09), CPI (12/10), and BOJ (12/18).`,
     ].join('\n');
   }
 
   if (locale === 'vi') {
+    const t = ssot?.tiers;
+    const tierLine = t
+      ? `3 Tầng Exact-Sum (**$${weeklyBudgetUsd.toLocaleString('en-US')}**): T1 Spot **$${t.spotNow.usd}** @ $${t.spotNow.targetUsd.toLocaleString('en-US')} + T2 Limit **$${t.limitPullback.usd}** @ $${t.limitPullback.targetUsd.toLocaleString('en-US')} + T3 Deep Floor **$${t.limitDeepFloor.usd}** @ $${t.limitDeepFloor.targetUsd.toLocaleString('en-US')}`
+      : `Tranche thực thi **$${weeklyBudgetUsd.toLocaleString('en-US')}**`;
     return [
       `⚠️ **Kết nối Cloud AI tạm gián đoạn** — Chế độ tổng hợp định lượng cục bộ (**Offline SSOT Engine · Institutional**) phản hồi từ dữ liệu live:`,
-      `- **Spot & Confluence / Markov 4 Trạng thái**: BTC **$${Number(mkt.priceUsd || 0).toLocaleString('en-US')}** | Master Score **${conf.masterCycleScore6Pillar0to100 ?? '--'}/100** | Confluence **${conf.tacticalConfluenceScore0to100 ?? '--'}/100** | Markov **${markov.labelVi ?? markov.regime ?? '--'} (${markov.probabilityPct ?? '--'}%)**.`,
-      `- **Optimal Kelly & Nón OU 90D**: Kelly **${kelly.kellyMultiplier ?? '--'}x** (**$${Number(kelly.recommendedTrancheUsd || 0).toLocaleString('en-US')}**/kỳ • Payoff **${kelly.payoffRatio ?? '--'}x**) | OU Anchor **$${Number(ou.equilibriumPriceUsd || 0).toLocaleString('en-US')}** (P10–P50–P90: **$${Number(ou.p10Usd || 0).toLocaleString('en-US')} → $${Number(ou.p50MedianUsd || 0).toLocaleString('en-US')} → $${Number(ou.p90Usd || 0).toLocaleString('en-US')}**).`,
+      ...(chartFocusVi ? [chartFocusVi.trimEnd()] : []),
+      `- **Spot & Hard Gate v6.1 / Markov 4 Trạng thái**: BTC **$${Math.round(spotVal).toLocaleString('en-US')}** | Master Score **${heroScore}/100** | ${hardGateActive ? `**Hard Gate ĐANG KHÓA ${effectiveMult.toFixed(2)}×** (thay vì Raw Kelly ${kelly.kellyMultiplier ?? '--'}×)` : `Effective **${effectiveMult.toFixed(2)}×**`} | Confluence **${conf.tacticalConfluenceScore0to100 ?? heroScore}/100** | Markov **${markov.labelVi ?? markov.regime ?? '--'} (${markov.probabilityPct ?? '--'}%)**.`,
+      `- **Kế Hoạch Vốn & Nón OU 90D**: ${tierLine} | OU Anchor **$${Number(ou.equilibriumPriceUsd || 0).toLocaleString('en-US')}** (P10–P50–P90: **$${Number(ou.p10Usd || 0).toLocaleString('en-US')} → $${Number(ou.p50MedianUsd || 0).toLocaleString('en-US')} → $${Number(ou.p90Usd || 0).toLocaleString('en-US')}**).`,
       `- **3 Lớp Sàn Giá Vốn**: 200W MA Floor **$${Number(cyc.floor200wMaUsd || 0).toLocaleString('en-US')}** | True Market Mean **$${Number(kelly.trueMarketMeanUsd || 0).toLocaleString('en-US')}** | Realized **$${Number(cyc.realizedPriceUsd || 0).toLocaleString('en-US')}** (MVRV **${cyc.mvrvRatio ?? '--'}**).`,
-      `- **Walk-Forward OOS Tearsheet**: Sharpe **${oos.quantSharpe ?? '--'}** | Sortino **${oos.quantSortino ?? '--'}** | Brier Score **${oos.brierScore ?? '--'}** | US10Y **${fred.us10yYieldPct ?? '--'}%**.`,
-      `- *Gợi ý cho câu hỏi*: "${question.slice(0, 120)}" — Vui lòng thử lại sau vài giây hoặc thêm BYOK API Key (Gemini/OpenAI/OpenRouter) trong biểu tượng chìa khóa.`,
+      `- **Kiểm Soát Rủi Ro & Vĩ Mô**: **${banLeverage ? '0% Đòn bẩy / Cấm Margin & Futures' : 'Thận trọng'}** | Sharpe **${oos.quantSharpe ?? '--'}** | Brier **${oos.brierScore ?? '--'}** | US10Y **${fred.us10yYieldPct ?? '--'}%** · Sự kiện: Fed FOMC \`09/12\`, US CPI \`10/12\`, BOJ \`18/12\`.`,
+      `- *Gợi ý cho câu hỏi*: "${question.slice(0, 120)}"`,
     ].join('\n');
   }
 
   return [
     `⚠️ **Cloud AI Temporarily Unreachable** — Offline SSOT Engine (Institutional) synthesis:`,
-    `- **Spot & Confluence / Markov**: BTC **$${Number(mkt.priceUsd || 0).toLocaleString('en-US')}** | Confluence **${conf.tacticalConfluenceScore0to100 ?? '--'}/100** | Markov **${markov.labelEn ?? markov.regime ?? '--'} (${markov.probabilityPct ?? '--'}%)**.`,
-    `- **Kelly & 90D OU Cone**: Kelly **${kelly.kellyMultiplier ?? '--'}x** (**$${Number(kelly.recommendedTrancheUsd || 0).toLocaleString('en-US')}**/tranche • Payoff **${kelly.payoffRatio ?? '--'}x**) | Anchor **$${Number(ou.equilibriumPriceUsd || 0).toLocaleString('en-US')}** (P10–P50–P90: **$${Number(ou.p10Usd || 0).toLocaleString('en-US')} → $${Number(ou.p50MedianUsd || 0).toLocaleString('en-US')} → $${Number(ou.p90Usd || 0).toLocaleString('en-US')}**).`,
+    ...(chartFocusEn ? [chartFocusEn.trimEnd()] : []),
+    `- **Spot & Hard Gate / Markov**: BTC **$${Math.round(spotVal).toLocaleString('en-US')}** | Score **${heroScore}/100** | Confluence **${conf.tacticalConfluenceScore0to100 ?? heroScore}/100** | Applied **${effectiveMult.toFixed(2)}x** ($${weeklyBudgetUsd.toLocaleString('en-US')}) | Markov **${markov.labelEn ?? markov.regime ?? '--'} (${markov.probabilityPct ?? '--'}%)**.`,
+    `- **Kelly & 90D OU Cone**: Raw Kelly **${kelly.kellyMultiplier ?? '--'}x** (Payoff **${kelly.payoffRatio ?? '--'}x**) | Anchor **$${Number(ou.equilibriumPriceUsd || 0).toLocaleString('en-US')}** (P10–P50–P90: **$${Number(ou.p10Usd || 0).toLocaleString('en-US')} → $${Number(ou.p50MedianUsd || 0).toLocaleString('en-US')} → $${Number(ou.p90Usd || 0).toLocaleString('en-US')}**).`,
     `- **3-Layer Cost Floors**: 200W MA **$${Number(cyc.floor200wMaUsd || 0).toLocaleString('en-US')}** | True Market Mean **$${Number(kelly.trueMarketMeanUsd || 0).toLocaleString('en-US')}** | MVRV **${cyc.mvrvRatio ?? '--'}**.`,
-    `- **OOS Tearsheet**: Sharpe **${oos.quantSharpe ?? '--'}** | Sortino **${oos.quantSortino ?? '--'}** | Brier **${oos.brierScore ?? '--'}**.`,
+    `- **Guard & Catalysts**: **${banLeverage ? '0% Leverage / No Margin & Futures' : 'Spot-focused'}** | Sharpe **${oos.quantSharpe ?? '--'}** | Brier **${oos.brierScore ?? '--'}** | Fed 12/09, CPI 12/10, BOJ 12/18.`,
   ].join('\n');
 }

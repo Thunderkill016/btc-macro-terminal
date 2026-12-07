@@ -83,11 +83,11 @@ export const AiCommandDrawer: React.FC = () => {
     id: number;
     text: string;
   } | null>(null);
-  const [, setIsCopilotGenerating] = useState(false);
+  const [isCopilotGenerating, setIsCopilotGenerating] = useState(false);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const lastCompositionEndAtRef = useRef<number | null>(null);
+  const aiTextareaRef = useRef<HTMLTextAreaElement>(null);
   const headingId = useId();
   const inputId = useId();
 
@@ -437,12 +437,17 @@ export const AiCommandDrawer: React.FC = () => {
     if (!dialog) return;
 
     if (isOpen) {
-      setMode(aiPendingPrompt ? 'ai' : storeDrawerMode);
+      const nextMode = aiPendingPrompt ? 'ai' : storeDrawerMode;
+      setMode(nextMode);
       if (!dialog.open) {
         dialog.showModal();
       }
       requestAnimationFrame(() => {
-        inputRef.current?.focus();
+        if (nextMode === 'ai') {
+          aiTextareaRef.current?.focus();
+        } else {
+          inputRef.current?.focus();
+        }
       });
     } else if (dialog.open) {
       dialog.close();
@@ -550,16 +555,18 @@ export const AiCommandDrawer: React.FC = () => {
       setSelectedIndex((prev) => (prev - 1 + filteredCommands.length) % filteredCommands.length);
       return;
     }
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
       e.preventDefault();
-      // Guard IME composition (Vietnamese Telex/VNI, Japanese, Chinese, Korean + Safari WebKit bug 165004)
-      const recentCompositionEnd =
-        lastCompositionEndAtRef.current !== null &&
-        Math.abs(e.timeStamp - lastCompositionEndAtRef.current) < 50;
-      if (e.nativeEvent.isComposing || e.keyCode === 229 || recentCompositionEnd) {
-        return;
-      }
       executeQuerySubmission();
+    }
+  };
+
+  const handleTextareaKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      if (!isCopilotGenerating && query.trim().length > 0) {
+        executeQuerySubmission();
+      }
     }
   };
 
@@ -662,30 +669,40 @@ export const AiCommandDrawer: React.FC = () => {
           </label>
           <div className="relative flex-1 min-inline-0">
             <Search
-              className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-3.5 pointer-events-none"
               aria-hidden="true"
             />
-            <input
-              ref={inputRef}
-              id={inputId}
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onCompositionEnd={(e) => {
-                lastCompositionEndAtRef.current = e.timeStamp;
-              }}
-              onKeyDown={handleInputKeyDown}
-              placeholder={
-                mode === 'ai'
-                  ? isVi
-                    ? 'Hỏi AI về MVRV, 200W Floor, rủi ro...'
-                    : 'Ask AI about MVRV, 200W floor, risk...'
-                  : isVi
+            {mode === 'ai' ? (
+              <textarea
+                ref={aiTextareaRef}
+                id={inputId}
+                rows={2}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={handleTextareaKeyDown}
+                placeholder={
+                  isVi
+                    ? 'Hỏi AI về MVRV, 200W Floor, rủi ro... (Enter gửi · Shift+Enter xuống dòng)'
+                    : 'Ask AI about MVRV, 200W floor, risk... (Enter to send · Shift+Enter newline)'
+                }
+                className="w-full min-h-[44px] max-h-[120px] resize-none pl-9 pr-3 py-2 text-sm rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--brand-accent)]"
+              />
+            ) : (
+              <input
+                ref={inputRef}
+                id={inputId}
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={handleInputKeyDown}
+                placeholder={
+                  isVi
                     ? 'Tìm trang (/onchain, /portfolio) hoặc lệnh...'
                     : 'Search pages (/onchain, /portfolio) or actions...'
-              }
-              className="w-full min-h-[40px] pl-9 pr-3 py-2 text-sm rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--brand-accent)]"
-            />
+                }
+                className="w-full min-h-[40px] pl-9 pr-3 py-2 text-sm rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--brand-accent)]"
+              />
+            )}
           </div>
           <button
             type="submit"

@@ -258,15 +258,16 @@ export function useLiveV3Allocation() {
     const effectiveDeploymentUsd = blocked
       ? 0
       : Number((totalBudgetUsd + (rawV3Allocation.recycledReserveUsd ?? 0)).toFixed(2));
-    const mktUsd = blocked
-      ? 0
-      : Number((effectiveDeploymentUsd * rawV3Allocation.tranches[0].weight).toFixed(2));
+    const roundedDeploy = Math.round(effectiveDeploymentUsd);
     const liqUsd = blocked
       ? 0
-      : Number((effectiveDeploymentUsd * rawV3Allocation.tranches[1].weight).toFixed(2));
+      : Math.round(roundedDeploy * rawV3Allocation.tranches[1].weight);
     const floorUsd = blocked
       ? 0
-      : Number(Math.max(0, effectiveDeploymentUsd - mktUsd - liqUsd).toFixed(2));
+      : Math.round(roundedDeploy * rawV3Allocation.tranches[2].weight);
+    const mktUsd = blocked
+      ? 0
+      : Math.max(0, roundedDeploy - liqUsd - floorUsd);
 
     return {
       ...rawV3Allocation,

@@ -201,7 +201,14 @@ export const QuantModelsPage: React.FC = () => {
                   'Why does P90 dampen under active macro/BMA headwinds?',
                   'Should limit bids anchor closer to P10 or P50?',
                   'What exogenous risks sit outside the OU model?',
-                ]
+                ],
+            {
+              route: '/quant',
+              chartTitle: isVi ? 'Nón Xác Suất OU 90D' : '90D Ornstein-Uhlenbeck Cone',
+              metricName: 'OU P10–P50–P90',
+              metricValue: `$${Math.round(cone.p10).toLocaleString('en-US')} / $${Math.round(cone.p50).toLocaleString('en-US')} / $${Math.round(cone.p90).toLocaleString('en-US')}`,
+              timeframe: '90D',
+            }
           )
         }
         askAiLabel={isVi ? 'Hỏi AI' : 'Ask AI'}
@@ -320,7 +327,14 @@ export const QuantModelsPage: React.FC = () => {
                   'How does 30D transition risk affect Kelly scaling?',
                   'Distinguish Accumulation vs Distribution phases here',
                   'How do Markov regimes feed into Hard Gate sizing?',
-                ]
+                ],
+            {
+              route: '/quant',
+              chartTitle: isVi ? 'Markov 4 Trạng Thái & Kelly' : '4-State Markov Regime & Kelly',
+              metricName: isVi ? instDesk.regimeResult.labelVi : instDesk.regimeResult.labelEn,
+              metricValue: `${instDesk.regimeResult.probabilityPct.toFixed(1)}% · Raw Kelly ${instDesk.kellyMultiplier.toFixed(2)}×`,
+              timeframe: '30D',
+            }
           )
         }
         askAiLabel={isVi ? 'Hỏi AI' : 'Ask AI'}
@@ -851,7 +865,17 @@ export const QuantModelsPage: React.FC = () => {
                   'What BMA P(Up) threshold confirms a short-term trend shift?',
                   'Why does BMA weight models by Brier Skill?',
                   'How to size buys when Market Pulse is red but MVRV is cheap?',
-                ]
+                ],
+            {
+              route: '/quant',
+              chartTitle: 'Market Pulse (BMA Consensus)',
+              metricName: 'BMA P(Up 30D)',
+              metricValue:
+                modernForecastSuite?.bmaConsensus?.bmaProbUpPct != null
+                  ? `${modernForecastSuite.bmaConsensus.bmaProbUpPct.toFixed(1)}%`
+                  : '--',
+              timeframe: '180D',
+            }
           )
         }
         askAiLabel={isVi ? 'Hỏi AI' : 'Ask AI'}

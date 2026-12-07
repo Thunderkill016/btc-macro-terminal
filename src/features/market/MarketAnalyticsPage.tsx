@@ -241,7 +241,14 @@ export const MarketAnalyticsPage: React.FC = () => {
                   'How is BTC positioned vs 200W MA and Realized Price?',
                   'What does current cross-exchange spread indicate about US demand?',
                   'Analyze 90D OU Probability Cone vs nearest bid walls',
-                ]
+                ],
+            {
+              route: '/market',
+              chartTitle: isVi ? 'Biểu Đồ Giá & Chu Kỳ BTC (/market)' : 'Market & Cycle Chart Studio (/market)',
+              metricName: isVi ? 'Giá Spot vs 200W MA & Liên Sàn' : 'Spot vs 200W MA & Venue Spread',
+              metricValue: `$${Math.round(livePrice).toLocaleString('en-US')} (${crossExchangeEval.valueText})`,
+              timeframe: '1W / ALL',
+            }
           )
         }
         askAiLabel={isVi ? 'Hỏi AI' : 'Ask AI'}

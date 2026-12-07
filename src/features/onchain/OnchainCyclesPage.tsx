@@ -668,23 +668,24 @@ export const OnchainCyclesPage: React.FC = () => {
         trueMarketMean={unified.trueMarketMeanPrice}
         sthCostBasis={unified.sthCostBasis}
         realizedPrice={unified.realizedPrice}
-        onAskAi={() =>
+        onAskAi={(chartCtx) =>
           openAiWithContext(
-            isVi ? 'Chuỗi Lịch Sử On-Chain & Halving' : 'Multi-Cycle On-Chain History',
+            `${chartCtx.metricName} (${chartCtx.metricValue})`,
             isVi
-              ? `Giải thích vị trí của MVRV (${unified.mvrv.toFixed(2)}×) và Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}) hiện tại so với chu kỳ Halving trước.`
-              : `Explain current MVRV (${unified.mvrv.toFixed(2)}x) and Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}) versus prior Halving cycles.`,
+              ? `Phân tích chỉ số ${chartCtx.metricName} hiện tại ở mức ${chartCtx.metricValue} (khung ${chartCtx.timeframe}${chartCtx.statusLabel ? `, trạng thái ${chartCtx.statusLabel}` : ''}) trên biểu đồ On-Chain /onchain và so sánh với MVRV (${unified.mvrv.toFixed(2)}×), Realized Price ($${Math.round(unified.realizedPrice).toLocaleString('en-US')}).`
+              : `Analyze active chart ${chartCtx.metricName} at ${chartCtx.metricValue} (${chartCtx.timeframe}${chartCtx.statusLabel ? `, ${chartCtx.statusLabel}` : ''}) alongside MVRV (${unified.mvrv.toFixed(2)}x) and Realized Price ($${Math.round(unified.realizedPrice).toLocaleString('en-US')}).`,
             isVi
               ? [
-                  'MVRV Z-Score 365D hiện tại đang ở vùng đáy hay trung tính?',
+                  `${chartCtx.metricName} = ${chartCtx.metricValue} trên khung ${chartCtx.timeframe} đang ở vùng đáy hay trung tính?`,
                   'Ý nghĩa khi Spot cắt xuống dưới Realized Price & STH Cost Basis?',
                   'So sánh pha hiện tại với giai đoạn sau Halving 2020 và 2022',
                 ]
               : [
-                  'Is 365D MVRV Z-Score signaling accumulation or neutral?',
+                  `Is ${chartCtx.metricName} (${chartCtx.metricValue} on ${chartCtx.timeframe}) signaling accumulation or neutral?`,
                   'What happens historically when Spot trades below Realized Price?',
                   'Compare current drawdown to post-Halving 2020 & 2022 floors',
-                ]
+                ],
+            chartCtx
           )
         }
       />
@@ -980,7 +981,14 @@ export const OnchainCyclesPage: React.FC = () => {
                   'Which of the 8 on-chain metrics are deepest in Value Zone?',
                   'How does Coinbase Premium affect near-term spot support?',
                   'What consensus confirms an upgrade in DCA multiplier?',
-                ]
+                ],
+            {
+              route: '/onchain',
+              chartTitle: isVi ? 'Lưới 8 Tín Hiệu On-Chain' : '8-Indicator On-Chain Matrix',
+              metricName: 'NUPL / MVRV / STH Cost Basis',
+              metricValue: `NUPL ${nuplPct >= 0 ? '+' : ''}${nuplPct.toFixed(1)}% · Spot $${Math.round(unified.livePrice).toLocaleString('en-US')}`,
+              timeframe: '30D',
+            }
           )
         }
       />
@@ -1004,7 +1012,14 @@ export const OnchainCyclesPage: React.FC = () => {
                   'Why does the dense support wall below Spot matter for Limit tranches?',
                   'How should we weigh overhead resistance supply vs ETF inflows?',
                   'What does current modeled supply in profit indicate for cycle stage?',
-                ]
+                ],
+            {
+              route: '/onchain',
+              chartTitle: isVi ? 'Phân Bố Cung Theo Giá Vốn (URPD Lite)' : 'URPD Lite Supply Distribution',
+              metricName: isVi ? 'Tỷ Lệ Cung Có Lãi UTXO' : 'UTXO Supply in Profit',
+              metricValue: `${liveSupplyProfitPct != null ? `${liveSupplyProfitPct.toFixed(1)}%` : '--'}`,
+              timeframe: 'Spot Bins',
+            }
           )
         }
       />

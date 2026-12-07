@@ -53,6 +53,7 @@ import type {
   InstitutionalDerivativesResponse,
   InstitutionalOnchainFlowsResponse,
 } from '../../infrastructure/api/institutionalQuantClient';
+import type { ActiveChartContext } from '../../lib/ssotSnapshot';
 
 export interface AiContextMetric {
   metricName: string;
@@ -162,6 +163,7 @@ export interface QuantTerminalState {
   commandPaletteMode: 'commands' | 'ai';
   aiPendingPrompt: string | null;
   aiContextMetric: AiContextMetric | null;
+  activeChartContext: ActiveChartContext | null;
   chartControlsRequest: {
     resolution?: '1D' | '1W';
     activeOscillator?: 'none' | 'mvrv' | 'puell' | 'mayer' | 'rsi';
@@ -178,7 +180,18 @@ export interface QuantTerminalState {
   // Actions
   setCommandPaletteOpen: (open: boolean, mode?: 'commands' | 'ai') => void;
   openAiWithPrompt: (prompt: string) => void;
-  openAiWithContext: (metricName: string, prompt: string, suggestions?: string[]) => void;
+  openAiWithContext: (
+    metricNameOrOpts:
+      | string
+      | {
+          prompt: string;
+          activeChartContext: ActiveChartContext;
+          suggestions?: string[];
+        },
+    prompt?: string,
+    suggestions?: string[],
+    activeChartContext?: ActiveChartContext | null
+  ) => void;
   clearAiContextMetric: () => void;
   clearAiPendingPrompt: () => void;
   requestChartView: (req: {

@@ -24,6 +24,7 @@ import {
 import { navigateToTab } from '../../lib/router';
 import { buildDualHorizonSynthesis } from '../../domain/quant/dualHorizonSynthesis';
 import { InvalidationBox } from '../../components/shared/InvalidationBox';
+import { MacroCatalystStrip } from '../../components/shared/MacroCatalystStrip';
 import {
   FormulaDisclosure,
   MetricKpiCard,
@@ -288,6 +289,9 @@ export const OverviewPage: React.FC = () => {
           </span>
         )}
       </div>
+
+      {/* Upcoming Macro Catalysts Countdown Strip (Fed / CPI / BOJ) */}
+      <MacroCatalystStrip isVi={isVi} />
 
       {/* ROW 1: HERO DAILY ACTION + COLLAPSIBLE STICKY AI SIDEBAR */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">

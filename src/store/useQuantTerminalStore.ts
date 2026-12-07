@@ -469,6 +469,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     commandPaletteMode: 'commands',
     aiPendingPrompt: null,
     aiContextMetric: null,
+    activeChartContext: null,
     chartControlsRequest: null,
     activeRadarSubTab: 'peak',
     orderbookDepth: getDefaultOrderbookMetrics(initialCurrentPrice),
@@ -505,19 +506,29 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
         const shouldCollapseSidebar =
           typeof window !== 'undefined' && window.innerWidth < 1280 ? true : prev.sidebarCollapsed;
         return {
+          activeChartContext: null,
           aiPendingPrompt: prompt,
           commandPaletteMode: 'ai',
           commandPaletteOpen: true,
           sidebarCollapsed: shouldCollapseSidebar,
         };
       }),
-    openAiWithContext: (metricName, prompt, suggestions) =>
+    openAiWithContext: (metricNameOrOpts, promptArg, suggestionsArg, explicitChartContext) =>
       set((prev) => {
         const shouldCollapseSidebar =
           typeof window !== 'undefined' && window.innerWidth < 1280 ? true : prev.sidebarCollapsed;
+        const isObjCall = typeof metricNameOrOpts === 'object' && metricNameOrOpts !== null;
+        const activeChartCtx = isObjCall
+          ? metricNameOrOpts.activeChartContext
+          : explicitChartContext ?? null;
+        const metricName = isObjCall
+          ? `${activeChartCtx!.chartTitle} · ${activeChartCtx!.metricName}`
+          : metricNameOrOpts;
+        const prompt = isObjCall ? metricNameOrOpts.prompt : promptArg || '';
+        const rawSuggestions = isObjCall ? metricNameOrOpts.suggestions : suggestionsArg;
         const resolvedSuggestions =
-          suggestions && suggestions.length > 0
-            ? suggestions.slice(0, 3)
+          rawSuggestions && rawSuggestions.length > 0
+            ? rawSuggestions.slice(0, 3)
             : [
                 `${metricName} hiện tại có ý nghĩa gì đối với chu kỳ BTC?`,
                 `So sánh ${metricName} với đáy chu kỳ 2018 & 2022?`,
@@ -525,13 +536,14 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
               ];
         return {
           aiContextMetric: { metricName, suggestions: resolvedSuggestions },
+          activeChartContext: activeChartCtx,
           aiPendingPrompt: prompt,
           commandPaletteMode: 'ai',
           commandPaletteOpen: true,
           sidebarCollapsed: shouldCollapseSidebar,
         };
       }),
-    clearAiContextMetric: () => set({ aiContextMetric: null }),
+    clearAiContextMetric: () => set({ aiContextMetric: null, activeChartContext: null }),
     clearAiPendingPrompt: () => set({ aiPendingPrompt: null }),
     requestChartView: (req) =>
       set({
@@ -718,7 +730,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
             ...(state.liveCoinMetrics || {
               realizedPrice: verifiedRp || 53448,
               mvrv: 1.19,
-              priceUsd: useTickerStore.getState().ticker.price || 63636,
+              priceUsd: useTickerStore.getState().ticker.price || 0,
               time: new Date().toISOString(),
             }),
             ...(verifiedRp ? { realizedPrice: verifiedRp } : {}),

@@ -231,7 +231,14 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
                       'Are recent ETF flows supporting spot or adding net sell pressure?',
                       'Compare current spot against average ETF Cost Basis',
                       'How much of circulating supply do IBIT and US ETFs hold?',
-                    ]
+                    ],
+                {
+                  route: '/research',
+                  chartTitle: isVi ? 'Dòng Tiền US Spot Bitcoin ETF' : 'US Spot Bitcoin ETF Flows',
+                  metricName: 'US Spot ETF Net Flow & Reserves',
+                  metricValue: `${activeFunds.length} Funds Tracked`,
+                  timeframe: '7D / 30D',
+                }
               )
             }
             className="px-2.5 py-1.5 rounded-xl bg-[#2563EB]/10 hover:bg-[#2563EB]/20 border border-[#2563EB]/25 text-[#2563EB] dark:text-blue-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"

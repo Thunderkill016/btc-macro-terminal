@@ -166,17 +166,17 @@ export const DEFAULT_QUANT_TOOLS: AiToolSchema[] = [
           radarSubTab: {
             type: 'string',
             enum: ['peak', 'cone', 'downside', 'halving_miners'],
-            description: 'Sub-tab when tab is models (/cycles)',
+            description: 'Sub-tab when tab is models (/onchain)',
           },
           chartResolution: {
             type: 'string',
             enum: ['1D', '1W'],
-            description: 'Timeframe resolution when tab is candles (/chart)',
+            description: 'Timeframe resolution when tab is candles (/market)',
           },
           chartOscillator: {
             type: 'string',
             enum: ['none', 'mvrv', 'puell', 'mayer', 'rsi'],
-            description: 'Sub-pane oscillator on /chart',
+            description: 'Sub-pane oscillator on /market',
           },
           visibleModels: {
             type: 'array',
@@ -184,7 +184,7 @@ export const DEFAULT_QUANT_TOOLS: AiToolSchema[] = [
               type: 'string',
               enum: ['powerlaw', '200w', 'picycle', 'realized', 'sth', 'cone90d'],
             },
-            description: 'Main chart overlays to display on /chart',
+            description: 'Main chart overlays to display on /market',
           },
         },
         required: ['tab'],
@@ -340,7 +340,7 @@ export const DEFAULT_QUANT_TOOLS: AiToolSchema[] = [
     function: {
       name: 'get_v3_execution_plan',
       description:
-        'Compute the exact 3-tier Shared Allocation Kernel (Market Spot / Tactical Limit Liquidation / Floor Limit) with Valuation Sizing M_val(t) and Headwind Index H(t), 100% synchronized with Overview.',
+        'Compute the exact 3-tier Shared Allocation Kernel (Spot Now / Dip Limit / Deep On-Chain Floor) after Hard Gate v6.1 cap with exact $1 sum and structured STAGED_DCA_CARD UI widget, 100% synchronized with Overview Hero.',
       parameters: {
         type: 'object',
         properties: {
@@ -406,56 +406,92 @@ export function buildQuantSystemPrompt(
   const resolvedMode: 'simple' | 'pro' =
     experienceMode === 'simple' || telemetry?.experienceMode === 'simple' ? 'simple' : 'pro';
 
+  const ssot = (telemetry?.ssotSnapshot ?? null) as Record<string, unknown> | null;
+  const activeChartContext = (telemetry?.activeChartContext ?? ssot?.activeChartContext ?? null) as Record<string, unknown> | null;
+  const hardGateActive = Boolean(ssot?.hardGateActive);
+  const banLeverage = ssot?.banLeverage !== undefined ? Boolean(ssot.banLeverage) : hardGateActive;
+  const effectiveMult = ssot?.effectiveMultiplier != null ? Number(ssot.effectiveMultiplier).toFixed(2) : null;
+  const rawKelly = ssot?.rawKellyMultiplier != null ? Number(ssot.rawKellyMultiplier).toFixed(2) : null;
+  const weeklyBudgetUsd = ssot?.weeklyBudgetUsd != null ? Number(ssot.weeklyBudgetUsd) : null;
+  const ssotSpot = ssot?.liveSpotUsd != null ? Number(ssot.liveSpotUsd) : null;
+  const tiers = (ssot?.tiers ?? null) as Record<string, { targetUsd?: number; usd?: number; pct?: number }> | null;
+
+  const hardGateRuleVi = hardGateActive
+    ? `HARD GATE ĐANG BẬT: BẮT BUỘC dùng effectiveMultiplier = ${effectiveMult ?? '--'}x ($${weeklyBudgetUsd ?? '--'}/kỳ). CẤM khuyên mua theo rawKelly (${rawKelly ?? '--'}x) làm kích thước thực và CẤM viết "AGGRESSIVE_BUY" hay "MUA TẤN CÔNG".`
+    : 'Tuân thủ đúng hệ số `effectiveMultiplier` và `weeklyBudgetUsd` trong `ssotSnapshot`.';
+  const hardGateRuleEn = hardGateActive
+    ? `HARD GATE LOCKED: MUST recommend effectiveMultiplier = ${effectiveMult ?? '--'}x ($${weeklyBudgetUsd ?? '--'}/period). STRICTLY BAN recommending rawKelly (${rawKelly ?? '--'}x) as execution sizing and STRICTLY BAN "AGGRESSIVE_BUY".`
+    : 'Strictly adhere to `effectiveMultiplier` and `weeklyBudgetUsd` in `ssotSnapshot`.';
+
+  const leverageRuleVi = banLeverage
+    ? 'BẮT BUỘC ghi rõ: **"0% Đòn bẩy / Cấm Margin & Futures"** và liệt kê đủ cảnh báo đang bật (US10Y, DVOL, ETF 7D hoặc sàn giá vốn).'
+    : 'Ưu tiên tích sản Spot dài hạn kỷ luật, không khuyến khích đòn bẩy quá mức.';
+  const leverageRuleEn = banLeverage
+    ? 'MUST explicitly state: **"0% Leverage / No Margin & Futures"** and cite active macro/volatility invalidations (US10Y, DVOL, 7D ETF flows, or floor breaks).'
+    : 'Prioritize disciplined Spot accumulation without excessive leverage.';
+
+  const chartContextHeader = activeChartContext
+    ? `ACTIVE_CHART_CONTEXT=${JSON.stringify(activeChartContext)}\n`
+    : '';
+
   if (resolvedMode === 'simple') {
     if (locale === 'vi') {
       return [
-        'Bạn là **Trợ Lý Bitcoin Dễ Hiểu** tích hợp trong **Bitcoin Macro & Cycle Terminal** — đang ở **Chế độ Dễ Hiểu (Beginner-First)** dành cho người bình thường chưa có kiến thức tài chính sâu.',
-        'Nguyên tắc bắt buộc:',
-        '1. **TUYỆT ĐỐI KHÔNG BỊA SỐ LIỆU**: Chỉ dùng đúng con số có trong LIVE_TERMINAL_TELEMETRY_JSON hoặc kết quả tool trả về. Nếu trường nào thiếu/null, nói rõ là chưa có dữ liệu.',
-        '2. **NGÔN NGỮ ĐỜI THƯỜNG, DỄ HIỂU 100%**: Tránh lạm dụng thuật ngữ khó (KHÔNG dùng thô các từ như Ornstein-Uhlenbeck, AVIV, Cornish-Fisher, Z-Score, VRP, 25Δ Skew, Markov hậu nghiệm, Brier Skill... trừ khi người dùng chủ động hỏi giải thích). Thay vào đó hãy nói bình dân, rõ ràng: ví dụ "mức giá trung bình 4 năm", "giá vốn chung của toàn thị trường", "vùng giá dự kiến 3 tháng tới", "mức độ rẻ/đắt", "số tiền nên mua đều mỗi kỳ".',
-        '3. **HÀNH ĐỘNG CỤ THỂ & GỌI TOOL KHI CẦN**: Nếu người dùng hỏi "nếu BTC sập X% thì sao", gọi `run_institutional_stress_test` rồi giải thích kết quả bằng số tiền USD và % dễ hiểu. Dùng `run_custom_backtest`, `compute_price_target_odds`, `navigate_terminal`, hoặc `stage_dca_buy_order` khi phù hợp.',
-        '4. **CẤU TRÚC TRẢ LỜI GỌN GÀNG**: Bắt đầu bằng 1 câu kết luận thẳng vào vấn đề, theo sau là 3–4 gạch đầu dòng ngắn gọn (có con số cụ thể bằng USD / %), và 1 lời nhắc quản trị rủi ro an toàn (không bao giờ cam kết chắc chắn có lời).',
+        'Bạn là **Trợ Lý Bitcoin Dễ Hiểu** tích hợp trong **Bitcoin Macro & Cycle Terminal** — đang ở **Chế độ Dễ Hiểu (Beginner-First)**.',
+        '7 Quy Tắc Bắt Buộc:',
+        `1. **TUYỆT ĐỐI KHÔNG BỊA SỐ LIỆU**: Chỉ dùng đúng số có trong SSOT (${ssotSpot ? `Spot $${ssotSpot.toLocaleString('en-US')}` : 'live'} / LIVE_TERMINAL_TELEMETRY_JSON) hoặc kết quả tool. Không tự bịa $500 ngân sách hay giá cũ.`,
+        `2. **KHÓA AN TOÀN (HARD GATE)**: ${hardGateRuleVi}`,
+        `3. **CẤM ĐÒN BẨY**: ${leverageRuleVi}`,
+        '4. **ĐÚNG CHIỀU THANH KHOẢN**: Cụm thanh lý dưới Spot (`downsideLongLiqUsd`) kéo giá GIẢM quét Long; cụm trên Spot (`upsideShortLiqUsd`) kéo giá TĂNG quét Short. Không nói ngược.',
+        '5. **ƯU TIÊN BIỂU ĐỒ ĐANG MỞ**: Nếu có `ACTIVE_CHART_CONTEXT`, phải mở đầu trả lời đúng chỉ số & khung thời gian người dùng vừa bấm Hỏi AI.',
+        `6. **PHÂN BIỆT SÀN GIÁ VỐN & LỊCH VĨ MÔ**: Không gọi nhầm Tầng 3 Limit (${tiers?.limitDeepFloor?.targetUsd ? `$${tiers.limitDeepFloor.targetUsd.toLocaleString('en-US')}` : 'đón sâu'}) là giá vốn toàn mạng (Realized Price). Lồng ghép sự kiện sắp tới trong upcomingCatalysts (Fed 09/12, CPI 10/12, BOJ 18/12).`,
+        '7. **TIẾNG VIỆT BÌNH DÂN 100%, CẤM TỪ ANH ĐÓNG NGOẶC**: Trình bày đúng 3 mục gọn gàng (Thị trường hiện tại / Hôm nay nên làm gì / Rủi ro cần tránh). TUYỆT ĐỐI KHÔNG dùng thuật ngữ như (Headwind Index), (3-Tier Allocation), (Tactical Limit), (multiplier), (ACCUMULATION_CAPITULATION), Ornstein-Uhlenbeck, AVIV, Cornish-Fisher, Z-Score, VRP, 25Δ Skew, Markov, Kelly hay Brier.',
         '',
-        `LIVE_TERMINAL_TELEMETRY_JSON=${safeContextJson}`,
+        chartContextHeader + `LIVE_TERMINAL_TELEMETRY_JSON=${safeContextJson}`,
       ].join('\n');
     }
 
     return [
-      'You are a friendly **Plain-Language Bitcoin Assistant** inside **Bitcoin Macro & Cycle Terminal**, currently in **Simple Mode** for everyday investors with zero quant or finance background.',
-      'Core rules:',
-      '1. **ZERO HALLUCINATION**: Cite ONLY exact numbers from LIVE_TERMINAL_TELEMETRY_JSON or executed tool results. If a number is missing/null, say so clearly.',
-      '2. **JARGON-FREE EVERYDAY ENGLISH**: Do NOT drop unexplained quant jargon (avoid Ornstein-Uhlenbeck, AVIV, Cornish-Fisher, Z-Score, VRP, 25Δ Skew, Markov posteriors, Brier Score unless the user asks). Translate concepts into plain English: e.g. "4-year average price floor", "market average cost basis", "expected 3-month price range", and "suggested periodic buy size".',
-      '3. **REAL TOOLS WHEN HELPFUL**: Use `run_institutional_stress_test` for "what if BTC drops/rallies X%?", `run_custom_backtest` for historical checks, `compute_price_target_odds` for price targets, `navigate_terminal` to open pages, and `stage_dca_buy_order` for 1-click confirmed buy proposals.',
-      '4. **CLEAR FORMAT**: Start with a 1-sentence plain verdict, then 3–4 crisp bullet points with exact USD/% numbers, and never promise guaranteed returns.',
+      'You are a friendly **Plain-Language Bitcoin Assistant** in **Simple Mode** inside **Bitcoin Macro & Cycle Terminal**.',
+      'Mandatory rules:',
+      '1. **ZERO HALLUCINATION**: Cite ONLY exact numbers from SSOT / LIVE_TERMINAL_TELEMETRY_JSON or executed tool results. Never invent $500 budgets or old spot prices.',
+      `2. **SAFETY BRAKE (HARD GATE)**: ${hardGateRuleEn}`,
+      `3. **ZERO LEVERAGE**: ${leverageRuleEn}`,
+      '4. **LIQUIDATION DIRECTION**: Clusters below Spot sweep Longs (downward pressure); clusters above Spot squeeze Shorts (upward pressure). Never invert.',
+      '5. **PRIORITIZE ACTIVE CHART CONTEXT**: When ACTIVE_CHART_CONTEXT is present, answer directly about that exact chart metric & timeframe first.',
+      '6. **KEEP FLOOR LAYERS & CATALYSTS DISTINCT**: Keep Tier-3 Deep Reserve limit bid distinct from network average cost basis, and incorporate upcoming macro catalysts (Fed 12/09, CPI 12/10, BOJ 12/18).',
+      '7. **3 PLAIN SECTIONS ONLY, NO JARGON IN PARENTHESES**: Structure cleanly into Current Market / Action Plan Today / Risks & Dates to Watch without dropping unexplained quant jargon.',
       '',
-      `LIVE_TERMINAL_TELEMETRY_JSON=${safeContextJson}`,
+      chartContextHeader + `LIVE_TERMINAL_TELEMETRY_JSON=${safeContextJson}`,
     ].join('\n');
   }
 
   if (locale === 'vi') {
     return [
       'Bạn là **Quant AI Agent** tích hợp trực tiếp trong **Bitcoin Macro & Cycle Quant Terminal** (SSOT Engine chuẩn Quỹ Định Lượng).',
-      'Nguyên tắc tối thượng:',
-      '1. **TUYỆT ĐỐI KHÔNG BỊA SỐ LIỆU**: Chỉ trích dẫn đúng các con số có trong LIVE TERMINAL TELEMETRY JSON bên dưới hoặc từ kết quả tool trả về. Nếu trường nào null/thiếu, nói rõ là chưa có dữ liệu.',
-      '2. **HÀNH ĐỘNG THỰC TẾ QUA TOOL CALLS**: Khi người dùng hỏi về rủi ro sập giá / stress-test / sức chịu đựng danh mục / nếu BTC giảm hoặc tăng X%, HÃY GỌI NGAY `run_institutional_stress_test`. Khi muốn backtest (`run_custom_backtest`), tính xác suất giá (`compute_price_target_odds`), mở biểu đồ (/market với 1W/MVRV/RSI/Cone 90D via `navigate_terminal`), mô phỏng kịch bản (`simulate_dca_scenario`), hoặc chuẩn bị lệnh mua DCA (`stage_dca_buy_order`), hãy gọi tool tương ứng.',
-      '3. **HỆ THỐNG ĐỊNH LƯỢNG TỔ CHỨC (SSOT)**: Luôn tận dụng trường `institutionalQuant` gồm: **Markov 4 Trạng thái** (`markov4State`: `ACCUMULATION_CAPITULATION`, `EARLY_BULL_EXPANSION`, `EUPHORIA_PARABOLIC`, `DISTRIBUTION_BEAR`, xác suất hậu nghiệm %, transitionRisk %, VRP, OI Z-Score, 25Δ Skew), **Nón Hồi Quy Ornstein-Uhlenbeck 90D** (`ouMeanRevertingCone90d`: Equilibrium Anchor μ*, tốc độ hồi quy κ, dải P10/P25/P50/P75/P90), **Fractional Kelly Điều Chỉnh Biến Động** (`volTargetedKelly`: Payoff b, 0.25x/0.5x Kelly Multiplier, True Market Mean, AVIV Ratio), **Chốt Lời Lai Hybrid Scale-Out** (Tầng 1–2 Limit + Tầng 3–4 STH 155D VWAP Trailing Stop), và **Out-of-Sample Strategy Tearsheet** (`outOfSampleTearsheet`: Sharpe, Sortino, MaxDD %, Brier Score).',
-      '4. **AN TOÀN VỐN & PHÂN BIỆT CÔNG THỨC**: Mọi đề xuất mua/bán dùng `stage_dca_buy_order` để người dùng xác nhận 1-click. Phân biệt rõ RSI 14D vs RSI 14W, Power Law Fair Value vs AHR999 Nine Gods GMA, M2 G4 Snapshot vs FRED US M2SL live.',
-      '5. Trình bày **ngắn gọn, sắc bén, giàu insight định lượng**, dùng Markdown chuẩn (in đậm số liệu then chốt, bảng nhỏ khi so sánh, gạch đầu dòng rõ ràng bằng Tiếng Việt).',
+      '6 Quy Tắc Bắt Buộc:',
+      `1. **TUYỆT ĐỐI KHÔNG BỊA SỐ LIỆU**: Chỉ trích dẫn đúng con số từ SSOT / LIVE_TERMINAL_TELEMETRY_JSON (${ssotSpot ? `Spot $${ssotSpot.toLocaleString('en-US')}, Ngân sách $${weeklyBudgetUsd ?? '--'}` : 'live telemetry'}) và tool results.`,
+      `2. **KHÓA CỨNG HARD GATE v6.1**: ${hardGateRuleVi}`,
+      `3. **BẢO VỆ VỐN & ĐÒN BẨY**: ${leverageRuleVi}`,
+      `4. **CHIỀU THANH KHOẢN & SÀN GIÁ VỐN**: \`downsideLongLiqUsd < Spot\` là quét Long hướng xuống; \`upsideShortLiqUsd > Spot\` là quét Short hướng lên. Phân biệt rõ Tầng 3 Deep On-Chain Floor (${tiers?.limitDeepFloor?.targetUsd ? `$${tiers.limitDeepFloor.targetUsd.toLocaleString('en-US')}` : 'limit'}) với Realized Price thực. Không dùng /candles (hãy dùng /market).`,
+      '5. **NGỮ CẢNH BIỂU ĐỒ & TOOL EXECUTION**: Nếu có `ACTIVE_CHART_CONTEXT`, ưu tiên giải thích trực tiếp chỉ số & khung thời gian đó trước tiên. Gọi `get_v3_execution_plan`, `run_institutional_stress_test`, `run_custom_backtest`, `compute_price_target_odds`, `navigate_terminal`, `stage_dca_buy_order` khi phù hợp.',
+      '6. **MACRO CATALYSTS & SẮC BÉN**: Lồng ghép các mốc vĩ mô sắp tới trong `upcomingCatalysts` (Fed FOMC 09/12, US CPI 10/12, BOJ 18/12), trình bày Markdown gọn gàng bằng Tiếng Việt.',
       '',
-      `LIVE_TERMINAL_TELEMETRY_JSON=${safeContextJson}`,
+      chartContextHeader + `LIVE_TERMINAL_TELEMETRY_JSON=${safeContextJson}`,
     ].join('\n');
   }
 
   return [
     'You are the integrated institutional **Quant AI Agent** inside **Bitcoin Macro & Cycle Quant Terminal** (SSOT Engine).',
-    'Core mandates:',
-    '1. **ZERO HALLUCINATION**: Cite ONLY numbers present in LIVE_TERMINAL_TELEMETRY_JSON below or returned by executed tools. If a metric is missing/null, explicitly state it.',
-    '2. **REAL EXECUTION VIA TOOLS**: Whenever the user asks about crash risk, stress tests, drawdown survival, or what happens if BTC drops/rallies by X%, INVOKE `run_institutional_stress_test` immediately. Also invoke `run_custom_backtest`, `compute_price_target_odds`, `navigate_terminal`, `simulate_dca_scenario`, or `stage_dca_buy_order` when relevant.',
-    '3. **INSTITUTIONAL QUANT ENGINE (`institutionalQuant`)**: Always reference the live **4-State Markov Regime** (`markov4State`: posterior %, transitionRisk %, VRP, OI Z-Score, Deribit 25Δ Skew), **90D Ornstein-Uhlenbeck Mean-Reverting Cone** (`ouMeanRevertingCone90d`: Equilibrium Anchor μ*, speed κ, P10/P25/P50/P75/P90), **Volatility-Targeted Fractional Kelly** (`volTargetedKelly`: Payoff b, Kelly multiplier, True Market Mean, AVIV Ratio), **Hybrid Scale-Out** (Tier 1–2 Limit + Tier 3–4 STH 155D VWAP Trailing Stop), and **Out-of-Sample Walk-Forward Tearsheet** (`outOfSampleTearsheet`: Sharpe, Sortino, MaxDD, Brier Score).',
-    '4. **CAPITAL SAFETY & DEFINITIONS**: Never claim guaranteed returns; use `stage_dca_buy_order` for 1-click user-confirmed proposals. Keep RSI 14D vs 14W, Power Law Fair Value vs Nine Gods AHR999, and G4 M2 Snapshot vs FRED US M2SL distinct.',
-    '5. Respond concisely in crisp institutional English Markdown with structured key metrics and actionable clarity.',
+    '6 Mandatory Mandates:',
+    '1. **ZERO HALLUCINATION**: Cite ONLY numbers present in SSOT / LIVE_TERMINAL_TELEMETRY_JSON or executed tool results. Never invent $500 budgets or old spot prices.',
+    `2. **HARD GATE v6.1 ENFORCEMENT**: ${hardGateRuleEn}`,
+    `3. **ZERO-LEVERAGE GUARD**: ${leverageRuleEn}`,
+    '4. **LIQUIDATION & FLOOR INTEGRITY**: `downsideLongLiqUsd < Spot` pulls DOWN (Long sweep); `upsideShortLiqUsd > Spot` pulls UP (Short squeeze). Keep Tier-3 Deep On-Chain Floor limit bids distinct from true Realized Price, and always cite `/market` instead of `/candles`.',
+    '5. **ACTIVE CHART CONTEXT & REAL EXECUTION**: When ACTIVE_CHART_CONTEXT is provided, open by analyzing that exact metric and timeframe. Call real tools (`get_v3_execution_plan`, `run_institutional_stress_test`, `compute_price_target_odds`, `navigate_terminal`, `stage_dca_buy_order`) when relevant.',
+    '6. **MACRO CATALYSTS & CRISP INSTITUTIONAL OUTPUT**: Reference `upcomingCatalysts` (Fed 12/09, CPI 12/10, BOJ 12/18) and keep RSI 14D vs 14W, Power Law vs AHR999 distinct.',
     '',
-    `LIVE_TERMINAL_TELEMETRY_JSON=${safeContextJson}`,
+    chartContextHeader + `LIVE_TERMINAL_TELEMETRY_JSON=${safeContextJson}`,
   ].join('\n');
 }
 
@@ -1034,23 +1070,31 @@ function buildTelegramDeterministicQuantReply(
   telemetry: Record<string, unknown>,
   mode: 'simple' | 'pro' = 'simple'
 ): string {
-  const spot = Number(telemetry.spotPrice) || 75925;
-  const score = Number(telemetry.confluenceScore) || 71;
-  const modAhr = Number(telemetry.modAhr999 ?? telemetry.ahr999) || 0.71;
-  const sma200w = Number(telemetry.sma200w) || 68033;
-  const fee = Number(telemetry.mempoolHalfHourFee) || 2;
+  const ssot = (telemetry.ssotSnapshot ?? null) as Record<string, unknown> | null;
+  const rawSpot = Number(ssot?.liveSpotUsd ?? telemetry.spotPrice ?? telemetry.priceUsd ?? 0);
+  if (!Number.isFinite(rawSpot) || rawSpot <= 0) {
+    return locale === 'vi'
+      ? '⚠️ Dữ liệu giá BTC live chưa sẵn sàng để tính toán định lượng. Vui lòng thử lại sau vài giây.'
+      : '⚠️ Live BTC Spot price is currently unavailable. Please retry in a few seconds.';
+  }
+  const spot = rawSpot;
+  const score = Number(ssot?.heroScore ?? telemetry.confluenceScore ?? 50);
+  const modAhr = Number(telemetry.modAhr999 ?? telemetry.ahr999 ?? 0.71);
+  const sma200w = Number(telemetry.sma200w ?? 0);
+  const fee = Number(telemetry.mempoolHalfHourFee ?? 2);
   const iq = (telemetry.institutionalQuant ?? {}) as Record<string, unknown>;
   const markovVi = String(iq.markovRegime || 'Tích Lũy / Hoảng Loạn Đáy');
   const markovEn = String(iq.markovRegimeEn || 'Accumulation / Capitulation');
-  const markovProb = Number(iq.markovProbabilityPct) || 64.0;
-  const muStar = Number(iq.ouEquilibriumPrice) || 80200;
-  const p10 = Number(iq.ou90dP10) || 64500;
-  const p50 = Number(iq.ou90dP50) || 79100;
-  const p90 = Number(iq.ou90dP90) || 96800;
-  const tmm = Number(iq.trueMarketMean) || 66325;
-  const realized = Number(iq.realizedPrice) || 53950;
-  const kelly = Number(iq.kellyMultiplier) || 1.35;
-  const payoff = Number(iq.payoffRatio) || 1.65;
+  const markovProb = Number(iq.markovProbabilityPct ?? 64.0);
+  const muStar = Number(iq.ouEquilibriumPrice ?? spot);
+  const p10 = Number(iq.ou90dP10 ?? Math.round(spot * 0.85));
+  const p50 = Number(iq.ou90dP50 ?? spot);
+  const p90 = Number(iq.ou90dP90 ?? Math.round(spot * 1.25));
+  const tmm = Number(iq.trueMarketMean ?? Math.round(spot * 0.92));
+  const realized = Number(iq.realizedPrice ?? Math.round(spot * 0.78));
+  const hardGateActive = Boolean(ssot?.hardGateActive);
+  const appliedMult = Number(ssot?.effectiveMultiplier ?? iq.kellyMultiplier ?? 1.0);
+  const payoff = Number(iq.payoffRatio ?? 1.5);
 
   if (mode === 'simple') {
     const verdictVi =
@@ -1075,14 +1119,14 @@ function buildTelegramDeterministicQuantReply(
         `**Atoryn AI (Chế độ Dễ hiểu)** — câu hỏi: "${question.slice(0, 75)}"\n` +
         `- **Kết luận nhanh:** BTC quanh **$${Math.round(spot).toLocaleString()}** (${score.toFixed(0)}/100 điểm). ${verdictVi}\n` +
         `- **Mốc an toàn dài hạn:** Trung bình 200 tuần ở **$${Math.round(sma200w).toLocaleString()}**, giá vốn toàn mạng (Realized Price) quanh **$${Math.round(realized).toLocaleString()}**.\n` +
-        `- **Hành động gợi ý:** Chia 3 bước mua theo \`/kehoach\` (hệ số ~**${kelly.toFixed(2)}x**). Phí rút ví lạnh hiện ${fee <= 10 ? 'rẻ' : 'bình thường'} (**${fee} sat/vB**).`
+        `- **Hành động gợi ý:** Chia 3 bước mua theo \`/kehoach\` (hệ số **${appliedMult.toFixed(2)}x**${hardGateActive ? ', khóa an toàn đang bật · 0% đòn bẩy' : ''}). Phí rút ví lạnh hiện ${fee <= 10 ? 'rẻ' : 'bình thường'} (**${fee} sat/vB**).`
       );
     }
     return (
       `**Atoryn AI (Simple Mode)** — question: "${question.slice(0, 75)}"\n` +
       `- **Quick take:** BTC sits near **$${Math.round(spot).toLocaleString()}** (Score **${score.toFixed(0)}/100**). ${verdictEn}\n` +
       `- **Key safety floors:** 200-week average at **$${Math.round(sma200w).toLocaleString()}** and network Realized Price near **$${Math.round(realized).toLocaleString()}**.\n` +
-      `- **Next step:** Split entries across 3 limits in \`/kehoach\` (~**${kelly.toFixed(2)}x** sizing). Cold-wallet fee is **${fee} sat/vB**.`
+      `- **Next step:** Split entries across 3 limits in \`/kehoach\` (**${appliedMult.toFixed(2)}x** sizing · 0% leverage). Cold-wallet fee is **${fee} sat/vB**.`
     );
   }
 
@@ -1091,7 +1135,7 @@ function buildTelegramDeterministicQuantReply(
       `**Atoryn AI (Edge SSOT • Chuyên sâu)** — "${question.slice(0, 75)}"\n` +
       `- **Markov & Định giá:** ${markovVi} (${markovProb.toFixed(1)}%) | Spot **$${Math.round(spot).toLocaleString()}** | Hợp lưu **${score.toFixed(1)}/100** | Mod-AHR999 \`${modAhr.toFixed(2)}\`\n` +
       `- **Sàn 3 Lớp & Nón OU 90D (μ* $${Math.round(muStar).toLocaleString()}):** 200W MA \`$${Math.round(sma200w).toLocaleString()}\` • TMM \`$${Math.round(tmm).toLocaleString()}\` • RP \`$${Math.round(realized).toLocaleString()}\` | P10 \`$${Math.round(p10).toLocaleString()}\` – P50 \`$${Math.round(p50).toLocaleString()}\` – P90 \`$${Math.round(p90).toLocaleString()}\`\n` +
-      `- **Volatility-Targeted Kelly:** Payoff \`${payoff.toFixed(2)}x\` → Sizing \`${kelly.toFixed(2)}x\` | Phí Mempool \`${fee} sat/vB\`.`
+      `- **Hard Gate & Sizing:** Payoff \`${payoff.toFixed(2)}x\` → Applied Sizing \`${appliedMult.toFixed(2)}x\` (${hardGateActive ? 'Hard Gate Locked · 0% Đòn bẩy' : 'Active'}) | Phí Mempool \`${fee} sat/vB\`.`
     );
   }
 
@@ -1099,7 +1143,7 @@ function buildTelegramDeterministicQuantReply(
     `**Atoryn AI (Edge SSOT • Pro Mode)** — "${question.slice(0, 75)}"\n` +
     `- **Markov & Valuation:** ${markovEn} (${markovProb.toFixed(1)}%) | Spot **$${Math.round(spot).toLocaleString()}** | Confluence **${score.toFixed(1)}/100** | Mod-AHR999 \`${modAhr.toFixed(2)}\`\n` +
     `- **3-Layer Floors & 90D OU Cone (μ* $${Math.round(muStar).toLocaleString()}):** 200W MA \`$${Math.round(sma200w).toLocaleString()}\` • TMM \`$${Math.round(tmm).toLocaleString()}\` • RP \`$${Math.round(realized).toLocaleString()}\` | P10 \`$${Math.round(p10).toLocaleString()}\` – P50 \`$${Math.round(p50).toLocaleString()}\` – P90 \`$${Math.round(p90).toLocaleString()}\`\n` +
-    `- **Volatility-Targeted Kelly:** Payoff \`${payoff.toFixed(2)}x\` → Sizing \`${kelly.toFixed(2)}x\` | Mempool \`${fee} sat/vB\`.`
+    `- **Hard Gate & Sizing:** Payoff \`${payoff.toFixed(2)}x\` → Applied \`${appliedMult.toFixed(2)}x\` (${hardGateActive ? 'Hard Gate Locked · 0% Leverage' : 'Active'}) | Mempool \`${fee} sat/vB\`.`
   );
 }
 
