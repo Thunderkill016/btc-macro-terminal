@@ -3,6 +3,8 @@ import { generateOrnsteinUhlenbeckCone } from '../domain/quant/institutionalQuan
 import { computeCausalMarkovHistory } from '../components/quant/MarkovRegimeChart';
 import { computeCausalMarketPulseSeries } from '../components/quant/MarketPulseChart';
 import { evaluateInvalidationAndLeverageRisk } from '../components/shared/InvalidationBox';
+import { buildQuantPillarInspection } from '../domain/quant/engines/pillarInspection';
+import { buildDualHorizonSynthesis } from '../domain/quant/dualHorizonSynthesis';
 import { HISTORICAL_DAILY_CANDLES } from '../data/historicalMultiCycleCandles';
 import { useTerminalStore } from '../store/useTerminalStore';
 
@@ -108,5 +110,78 @@ describe('Phase 26 Sprint 2 + 3 Upgrades', () => {
     updated.clearAiContextMetric();
     updated.setCommandPaletteOpen(false);
     expect(useTerminalStore.getState().aiContextMetric).toBeNull();
+  });
+
+  it('formats negative MVRV PnL without +- typo and applies plain Vietnamese copy when isPro is false', () => {
+    const dummyMaster: any = {
+      masterScore: 91,
+      trueMarketMean: 74200,
+      avivRatio: 0.62,
+      legacyAhr999: 0.16,
+      daysSinceCyclePeak: 428,
+      benchmarkScores: [85, 88, 90, 82, 85, 80],
+      axes: {
+        ahr999: { rawValue: 0.34, dca200d: 71000, expValuation: 90695, weight: 0.25, score: 100 },
+        mvrv: { rawValue: 0.9, weight: 0.15, score: 100 },
+        ma200w: { sma200w: 68164, weight: 0.2, score: 100 },
+        mayer: { rawValue: 0.65, sma200d: 70607, weight: 0.15, score: 89 },
+        weeklyRsi: { weight: 0.15, score: 57 },
+        sentimentAndFlow: { fngValue: 6, weight: 0.1, score: 96 },
+      },
+    };
+    const { recentSignals } = buildQuantPillarInspection({
+      currentPrice: 46257,
+      realizedPrice: 51820,
+      master: dummyMaster,
+      mvrvRatioDisplay: 0.9,
+      latestFlowDeltaMillions: -120,
+      latestFlowIsPositive: false,
+    });
+    const mvrvRow = recentSignals.find((r) => r.pillarId === 'mvrv');
+    expect(mvrvRow?.value).toContain('(-10%)');
+    expect(mvrvRow?.value).not.toContain('+-');
+
+    const simpleSynth = buildDualHorizonSynthesis({
+      cycleScore: 91,
+      dcaMultiplier: 0.51,
+      bmaProbUpPct: 31.7,
+      bmaBias: 'BEARISH',
+      headwindIndex: 0.65,
+      markovRegimeLabelVi: 'Tích Lũy / Hoảng Loạn Đáy',
+      markovRegimeLabelEn: 'Capitulation',
+      hardGateDecision: {
+        gateState: 'DEEP_DISCOUNT_UNCONFIRMED',
+        layer1Valuation: 'DEEP_DISCOUNT',
+        layer2Flow: 'NEGATIVE_FLOW',
+        layer3Trend: 'BEARISH_UNCONFIRMED',
+        labelVi: 'Vùng chiết khấu sâu — Dòng tiền chưa xác nhận đáy',
+        labelEn: 'Deep Discount',
+        badgeTone: 'warning',
+        minMultiplier: 0.5,
+        maxMultiplier: 0.8,
+        appliedMultiplier: 0.51,
+        rawOptimalKelly: 1.69,
+        isHardGateLocked: true,
+        scaleOutActive: false,
+        indicatorHealth: {
+          is200wBreached: true,
+          dist200wPct: -32.1,
+          isPowerLawDiverged: false,
+          isCapitalProtectionActive: true,
+          legacyRegressionWeightPct: 12,
+          alertTextVi: '200W MA bị thủng',
+          alertTextEn: '200W MA breached',
+        },
+        legacyRegressionWeightPct: 12,
+        v61CompositeScore: 68,
+        reasonVi: 'Hard Gate',
+        reasonEn: 'Hard Gate',
+      },
+      isVi: true,
+      isPro: false,
+    });
+    expect(simpleSynth.momentumTier.horizonLabel).toBe('Xu hướng 30 ngày: Nghiêng giảm (32% cơ hội tăng)');
+    expect(simpleSynth.executionDirective).toContain('Bộ phanh tự động (giảm tốc độ mua)');
+    expect(simpleSynth.executionDirective).toContain('đặt lệnh chờ ở vùng giá thấp hơn');
   });
 });

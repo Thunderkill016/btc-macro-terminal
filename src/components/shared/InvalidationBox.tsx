@@ -150,12 +150,14 @@ export function evaluateInvalidationAndLeverageRisk(
 
 interface InvalidationBoxProps extends InvalidationRiskInput {
   isVi: boolean;
+  isPro?: boolean;
   daysSinceAth?: number;
   sthDiscountPct?: number;
 }
 
 export const InvalidationBox: React.FC<InvalidationBoxProps> = ({
   isVi,
+  isPro = true,
   spotPrice,
   realizedPrice,
   sma200w,
@@ -166,6 +168,7 @@ export const InvalidationBox: React.FC<InvalidationBoxProps> = ({
   daysSinceAth,
   sthDiscountPct,
 }) => {
+  const [showTechnicalDetails, setShowTechnicalDetails] = React.useState(false);
   const evaluation = useMemo(
     () =>
       evaluateInvalidationAndLeverageRisk({
@@ -181,120 +184,161 @@ export const InvalidationBox: React.FC<InvalidationBoxProps> = ({
   );
 
   const triggeredCount = evaluation.conditions.filter((c) => c.status === 'TRIGGERED').length;
+  const showTechnicalCards = isPro || showTechnicalDetails;
 
   return (
     <section
       data-testid="invalidation-box"
-      className="rounded-xl border border-[#D97706]/35 bg-[#D97706]/[0.05] dark:bg-amber-500/[0.08] p-4 space-y-3"
+      className="rounded-xl border border-[#D97706]/35 bg-[#D97706]/[0.05] dark:bg-amber-500/[0.08] p-3.5 space-y-2.5"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <ShieldAlert className="w-4 h-4 text-[#B45309] dark:text-amber-300 shrink-0" aria-hidden="true" />
-          <h3 className="text-xs sm:text-[13px] font-extrabold text-[#B45309] dark:text-amber-300">
-            {isVi
-              ? 'Phản Biện Ngược & Điều Kiện Vô Hiệu Luận Điểm (Model Invalidation)'
-              : 'Devil’s Advocate & Thesis Invalidation Conditions'}
-          </h3>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 text-[10.5px] font-mono">
-          {daysSinceAth != null && sthDiscountPct != null && (
-            <span className="text-[var(--text-muted)] whitespace-nowrap">
+      {isPro && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 text-[#B45309] dark:text-amber-300 shrink-0" aria-hidden="true" />
+            <h3 className="text-xs sm:text-[13px] font-extrabold text-[#B45309] dark:text-amber-300">
               {isVi
-                ? `Đỉnh→Nay: ${daysSinceAth}d · STH: ${sthDiscountPct.toFixed(1)}%`
-                : `Peak→Now: ${daysSinceAth}d · STH: ${sthDiscountPct.toFixed(1)}%`}
+                ? 'Phản Biện Ngược & Điều Kiện Vô Hiệu Luận Điểm (Model Invalidation)'
+                : 'Devil’s Advocate & Thesis Invalidation Conditions'}
+            </h3>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[10.5px] font-mono">
+            {daysSinceAth != null && sthDiscountPct != null && (
+              <span className="text-[var(--text-muted)] whitespace-nowrap">
+                {isVi
+                  ? `Đỉnh→Nay: ${daysSinceAth}d · STH: ${sthDiscountPct.toFixed(1)}%`
+                  : `Peak→Now: ${daysSinceAth}d · STH: ${sthDiscountPct.toFixed(1)}%`}
+              </span>
+            )}
+            <span
+              className={`px-2 py-0.5 rounded-full font-bold border whitespace-nowrap ${
+                triggeredCount > 0
+                  ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                  : 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30'
+              }`}
+            >
+              {triggeredCount > 0
+                ? `${triggeredCount}/3 ${isVi ? 'Đang kích hoạt' : 'Active'}`
+                : isVi
+                ? 'Đang giám sát 3 chốt chặn'
+                : 'Monitoring 3 Triggers'}
             </span>
-          )}
-          <span
-            className={`px-2 py-0.5 rounded-full font-bold border whitespace-nowrap ${
-              triggeredCount > 0
-                ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
-                : 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30'
-            }`}
-          >
-            {triggeredCount > 0
-              ? `${triggeredCount}/3 ${isVi ? 'Đang kích hoạt' : 'Active'}`
-              : isVi
-              ? 'Đang giám sát 3 chốt chặn'
-              : 'Monitoring 3 Triggers'}
-          </span>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Zero-Leverage Enforcement Banner */}
       <div
         data-testid="zero-leverage-warning"
-        className={`rounded-lg border px-3 py-2 flex items-start gap-2 text-[11.5px] ${
+        className={`rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px] ${
           evaluation.leverageAlertLevel === 'EXTREME'
             ? 'border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200'
             : 'border-amber-500/35 bg-[var(--bg-surface)] text-[var(--text-primary)]'
         }`}
       >
-        <AlertTriangle
-          className={`w-4 h-4 shrink-0 mt-0.5 ${
-            evaluation.leverageAlertLevel === 'EXTREME'
-              ? 'text-rose-600 dark:text-rose-400'
-              : 'text-[#D97706]'
-          }`}
-          aria-hidden="true"
-        />
-        <div className="space-y-0.5">
-          <div className="font-bold">
-            {isVi ? evaluation.leverageHeadlineVi : evaluation.leverageHeadlineEn}
-          </div>
-          <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
-            {isVi ? evaluation.leverageDetailVi : evaluation.leverageDetailEn}
-          </p>
+        <div className="flex items-start gap-2 min-w-0 flex-1">
+          <AlertTriangle
+            className={`w-4 h-4 shrink-0 mt-0.5 ${
+              evaluation.leverageAlertLevel === 'EXTREME'
+                ? 'text-rose-600 dark:text-rose-400'
+                : 'text-[#D97706]'
+            }`}
+            aria-hidden="true"
+          />
+          {isPro ? (
+            <div className="space-y-0.5">
+              <div className="font-bold">
+                {isVi ? evaluation.leverageHeadlineVi : evaluation.leverageHeadlineEn}
+              </div>
+              <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                {isVi ? evaluation.leverageDetailVi : evaluation.leverageDetailEn}
+              </p>
+            </div>
+          ) : (
+            <p className="text-[11.5px] leading-snug">
+              <span className="font-extrabold">
+                {isVi ? '0% Đòn bẩy (Cấm Margin/Futures)' : '0% Leverage (No Margin/Futures)'}
+              </span>
+              {' — '}
+              <span>
+                {isVi
+                  ? evaluation.leverageAlertLevel === 'EXTREME'
+                    ? 'ETF Mỹ đang rút ròng và biến động rất mạnh.'
+                    : 'Ưu tiên giữ 100% Spot dài hạn để tránh rủi ro thanh lý.'
+                  : evaluation.leverageDetailEn}
+              </span>
+            </p>
+          )}
         </div>
+        {!isPro && (
+          <button
+            type="button"
+            data-testid="invalidation-toggle-details"
+            onClick={() => setShowTechnicalDetails((v) => !v)}
+            className="text-[11px] font-bold px-2.5 py-1 rounded-lg border border-rose-500/30 bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer shrink-0"
+          >
+            {showTechnicalDetails
+              ? isVi
+                ? 'Ẩn 3 điều kiện kỹ thuật'
+                : 'Hide 3 technical conditions'
+              : isVi
+              ? 'Xem 3 điều kiện kỹ thuật'
+              : 'View 3 technical conditions'}
+          </button>
+        )}
       </div>
 
       {/* 3 Falsifiable Invalidation Conditions */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-        {evaluation.conditions.map((cond) => (
-          <div
-            key={cond.id}
-            className="min-w-0 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5 space-y-1"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-[11px] font-bold text-[var(--text-primary)] leading-snug">
-                {isVi ? cond.titleVi : cond.titleEn}
-              </span>
-              <span
-                className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold uppercase whitespace-nowrap shrink-0 ${
-                  cond.status === 'TRIGGERED'
-                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+      {showTechnicalCards && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+          {evaluation.conditions.map((cond) => (
+            <div
+              key={cond.id}
+              className="min-w-0 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5 space-y-1"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-[11px] font-bold text-[var(--text-primary)] leading-snug">
+                  {isVi ? cond.titleVi : cond.titleEn}
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold uppercase whitespace-nowrap shrink-0 ${
+                    cond.status === 'TRIGGERED'
+                      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                      : cond.status === 'WATCHING'
+                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  }`}
+                >
+                  {cond.status === 'TRIGGERED'
+                    ? isVi
+                      ? 'Kích hoạt'
+                      : 'Active'
                     : cond.status === 'WATCHING'
-                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                }`}
-              >
-                {cond.status === 'TRIGGERED'
-                  ? isVi
-                    ? 'Kích hoạt'
-                    : 'Active'
-                  : cond.status === 'WATCHING'
-                  ? isVi
-                    ? 'Theo dõi'
-                    : 'Watch'
-                  : isVi
-                  ? 'An toàn'
-                  : 'Safe'}
-              </span>
+                    ? isVi
+                      ? 'Theo dõi'
+                      : 'Watch'
+                    : isVi
+                    ? 'An toàn'
+                    : 'Safe'}
+                </span>
+              </div>
+              <p className="text-[10.5px] text-[var(--text-secondary)] leading-relaxed">
+                {isVi ? cond.detailVi : cond.detailEn}
+              </p>
             </div>
-            <p className="text-[10.5px] text-[var(--text-secondary)] leading-relaxed">
-              {isVi ? cond.detailVi : cond.detailEn}
-            </p>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
 
-      <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-[var(--text-muted)]">
-        <ShieldCheck className="w-3.5 h-3.5 text-[#16865C] shrink-0" aria-hidden="true" />
-        <span>
-          {isVi
-            ? 'Kết quả tính toán tự động từ mô hình định lượng, không phải khuyến nghị đầu tư tài chính.'
-            : 'Automated quantitative model output — not financial or investment advice.'}
-        </span>
-      </div>
+      {showTechnicalCards && (
+        <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-[var(--text-muted)]">
+          <ShieldCheck className="w-3.5 h-3.5 text-[#16865C] shrink-0" aria-hidden="true" />
+          <span>
+            {isVi
+              ? 'Kết quả tính toán tự động từ mô hình định lượng, không phải khuyến nghị đầu tư tài chính.'
+              : 'Automated quantitative model output — not financial or investment advice.'}
+          </span>
+        </div>
+      )}
     </section>
   );
 };

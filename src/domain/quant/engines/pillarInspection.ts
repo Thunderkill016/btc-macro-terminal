@@ -132,7 +132,11 @@ export function buildQuantPillarInspection(params: {
       weightTag: '15% • Cointime',
       rawScore: clamp(master.axes.mvrv.score, 0, 100),
       benchmark: benchmarks[1] ?? 88,
-      subValue: `AVIV ${avivRatio.toFixed(2)}x • MVRV ${mvrvRatioDisplay.toFixed(2)}x (Lãi +${Math.round((mvrvRatioDisplay - 1) * 100)}%) • NUPL ${nuplPctInt}%`,
+      subValue: (() => {
+        const mvrvPnlPct = Math.round((mvrvRatioDisplay - 1) * 100);
+        const mvrvPnlLabel = mvrvPnlPct >= 0 ? `Lãi +${mvrvPnlPct}%` : `${mvrvPnlPct}%`;
+        return `AVIV ${avivRatio.toFixed(2)}x • MVRV ${mvrvRatioDisplay.toFixed(2)}x (${mvrvPnlLabel}) • NUPL ${nuplPctInt}%`;
+      })(),
       triggerPrice: `$${Math.round(trueMarketMean).toLocaleString('en-US')}`,
       triggerNote: 'True Market Mean (Cointime UTXO)',
       formulaHint: '60% Active Cost Ratio + 40% MVRV Compression',

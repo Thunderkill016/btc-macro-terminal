@@ -39,6 +39,12 @@ export default defineConfig({
           ) {
             return 'quant-research-lab';
           }
+          if (
+            id.includes('src/domain/quant/quantForecastingEngine') ||
+            id.includes('src/domain/quant/backtester')
+          ) {
+            return 'quant-calibration';
+          }
         },
       },
     },

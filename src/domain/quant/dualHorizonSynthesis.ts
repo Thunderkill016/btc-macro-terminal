@@ -11,6 +11,7 @@ export interface DualHorizonSynthesisInput {
   markovRegimeLabelEn: string;
   hardGateDecision?: V61HardGateDecision;
   isVi: boolean;
+  isPro?: boolean;
 }
 
 export interface DualHorizonSynthesisResult {
@@ -48,6 +49,7 @@ export function buildDualHorizonSynthesis(
   const score = Math.max(0, Math.min(100, Math.round(input.cycleScore || 50)));
   const mult = Number.isFinite(input.dcaMultiplier) ? input.dcaMultiplier : 1.0;
   const isVi = input.isVi;
+  const isPro = input.isPro ?? true;
 
   // Tầng 1: Định giá Chu kỳ dài hạn (1–3 năm) -> căn cứ Hệ số DCA (tôn trọng nhãn trung thực Hard Gate v6.1)
   const cycleIsDeepValue = score >= 70;
@@ -114,10 +116,14 @@ export function buildDualHorizonSynthesis(
 
   if (input.hardGateDecision?.gateState === 'DEEP_DISCOUNT_UNCONFIRMED') {
     synthesizedVerdict = isVi
-      ? 'Vùng chiết khấu sâu nhưng dòng tiền ETF/Coinbase & BMA 30D chưa xác nhận đáy — Khóa an toàn đang giữ phanh tránh bắt dao rơi.'
+      ? isPro
+        ? 'Vùng chiết khấu sâu nhưng dòng tiền ETF/Coinbase & BMA 30D chưa xác nhận đáy — Khóa an toàn đang giữ phanh tránh bắt dao rơi.'
+        : 'Giá rẻ dài hạn nhưng dòng tiền lớn đang rút ròng — Bộ phanh tự động đang giảm tốc độ mua để tránh mua hớ.'
       : 'Valuation sits in deep discount, yet negative ETF/Coinbase flows and BMA 30D block aggressive sizing to avoid catching falling knives.';
     executionDirective = isVi
-      ? `Khóa Kelly > 1.0×: chỉ giải ngân ${mult.toFixed(2)}× (${input.hardGateDecision.minMultiplier.toFixed(1)}×–${input.hardGateDecision.maxMultiplier.toFixed(1)}×) qua DCA nhỏ hoặc rải Limit sâu, tuyệt đối không dùng đòn bẩy.`
+      ? isPro
+        ? `Khóa Kelly > 1.0×: chỉ giải ngân ${mult.toFixed(2)}× (${input.hardGateDecision.minMultiplier.toFixed(1)}×–${input.hardGateDecision.maxMultiplier.toFixed(1)}×) qua DCA nhỏ hoặc rải Limit sâu, tuyệt đối không dùng đòn bẩy.`
+        : `Bộ phanh tự động (giảm tốc độ mua): chỉ giải ngân ${mult.toFixed(2)}× mức chuẩn bằng DCA nhỏ hoặc đặt lệnh chờ ở vùng giá thấp hơn, tuyệt đối không dùng đòn bẩy.`
       : `Lock Kelly > 1.0x: keep deployment at ${mult.toFixed(2)}x (${input.hardGateDecision.minMultiplier.toFixed(1)}x–${input.hardGateDecision.maxMultiplier.toFixed(1)}x) via small Spot DCA / deep Limits and zero leverage.`;
   } else if (score >= 65 && resolvedBias === 'BEARISH') {
     synthesizedVerdict = isVi
@@ -207,30 +213,53 @@ export function buildDualHorizonSynthesis(
     : `${score}/100 · Overheated`;
 
   const shortMomentumBadge = isVi
-    ? resolvedBias === 'BEARISH'
-      ? `Thận trọng · BMA ${resolvedProbUp.toFixed(0)}%`
+    ? isPro
+      ? resolvedBias === 'BEARISH'
+        ? `Thận trọng · BMA ${resolvedProbUp.toFixed(0)}%`
+        : resolvedBias === 'BULLISH'
+        ? `Thuận đà · BMA ${resolvedProbUp.toFixed(0)}%`
+        : `Đi ngang · BMA ${resolvedProbUp.toFixed(0)}%`
+      : resolvedBias === 'BEARISH'
+      ? `Nghiêng giảm · ${resolvedProbUp.toFixed(0)}% cơ hội tăng`
       : resolvedBias === 'BULLISH'
-      ? `Thuận đà · BMA ${resolvedProbUp.toFixed(0)}%`
-      : `Đi ngang · BMA ${resolvedProbUp.toFixed(0)}%`
+      ? `Nghiêng tăng · ${resolvedProbUp.toFixed(0)}% cơ hội tăng`
+      : `Đi ngang · ${resolvedProbUp.toFixed(0)}% cơ hội tăng`
     : resolvedBias === 'BEARISH'
     ? `Risk-Off · BMA ${resolvedProbUp.toFixed(0)}%`
     : resolvedBias === 'BULLISH'
     ? `Bullish · BMA ${resolvedProbUp.toFixed(0)}%`
     : `Neutral · BMA ${resolvedProbUp.toFixed(0)}%`;
 
+  const plainTrendHeadlineVi =
+    resolvedBias === 'BEARISH'
+      ? `Xu hướng 30 ngày: Nghiêng giảm (${resolvedProbUp.toFixed(0)}% cơ hội tăng)`
+      : resolvedBias === 'BULLISH'
+      ? `Xu hướng 30 ngày: Nghiêng tăng (${resolvedProbUp.toFixed(0)}% cơ hội tăng)`
+      : `Xu hướng 30 ngày: Đi ngang (${resolvedProbUp.toFixed(0)}% cơ hội tăng)`;
+
   return {
     cycleTier: {
-      horizonLabel: isVi ? 'Tầng 1 · Chu Kỳ Dài Hạn (1–3 Năm)' : 'Tier 1 · Cycle Valuation (1–3Y)',
+      horizonLabel: isVi
+        ? isPro
+          ? 'Tầng 1 · Chu Kỳ Dài Hạn (1–3 Năm)'
+          : 'Dài hạn (1–3 năm)'
+        : 'Tier 1 · Cycle Valuation (1–3Y)',
       title: isVi ? 'Định giá tích sản' : 'Valuation Sizing Basis',
       badgeText: cycleBadge,
       shortBadgeText: shortCycleBadge,
       tone: cycleTone,
       purpose: isVi
-        ? `Quyết định hệ số vốn DCA: ${mult.toFixed(2)}×`
+        ? isPro
+          ? `Quyết định hệ số vốn DCA: ${mult.toFixed(2)}×`
+          : `Mức giải ngân sau bộ phanh: ${mult.toFixed(2)}× mức chuẩn`
         : `Drives DCA Sizing Multiplier: ${mult.toFixed(2)}×`,
     },
     momentumTier: {
-      horizonLabel: isVi ? 'Tầng 2 · Xung Lượng Ngắn Hạn (30 Ngày)' : 'Tier 2 · Short-Term Flow (30D)',
+      horizonLabel: isVi
+        ? isPro
+          ? 'Tầng 2 · Xung Lượng Ngắn Hạn (30 Ngày)'
+          : plainTrendHeadlineVi
+        : 'Tier 2 · Short-Term Flow (30D)',
       title: isVi ? 'Áp lực xu hướng 30D' : '30D Momentum & Risk',
       badgeText: momentumBadge,
       shortBadgeText: shortMomentumBadge,
@@ -239,7 +268,9 @@ export function buildDualHorizonSynthesis(
       isEstimatedFromHeadwind: !hasRealBma,
       tone: momentumTone,
       purpose: isVi
-        ? `Kiểm soát nhịp giải ngân & đòn bẩy · ${input.markovRegimeLabelVi}`
+        ? isPro
+          ? `Kiểm soát nhịp giải ngân & đòn bẩy · ${input.markovRegimeLabelVi}`
+          : `Kiểm soát nhịp mua & cấm đòn bẩy · ${input.markovRegimeLabelVi}`
         : `Controls Execution Pacing & Leverage · ${input.markovRegimeLabelEn}`,
     },
     synthesizedVerdict,

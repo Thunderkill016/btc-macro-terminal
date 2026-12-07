@@ -558,14 +558,13 @@ export const TradingViewAccumulationSplineChart: React.FC<
       ma200wSeries.applyOptions({ visible: false });
     }
 
-    // True structural trough detector (21-day centered window minimum below/near 200W MA Floor, max 2 markers)
+    // True structural trough detector: keep strictly 1 deepest non-colliding marker to prevent overlap
     const markers: SeriesMarker<Time>[] = [];
-    let lastMarkerIdx = -999;
     const winRadius = 10;
+    let deepestTrough: { time: string; ratio: number } | null = null;
     for (let i = winRadius; i < processedData.length - winRadius; i++) {
       const curr = processedData[i];
       if (curr.price > curr.floor200w * 1.02) continue;
-      if (i - lastMarkerIdx < 28) continue;
 
       let isLocalTrough = true;
       for (let j = i - winRadius; j <= i + winRadius; j++) {
@@ -574,16 +573,21 @@ export const TradingViewAccumulationSplineChart: React.FC<
           break;
         }
       }
-      if (isLocalTrough && markers.length < 2) {
-        markers.push({
-          time: curr.time as Time,
-          position: 'belowBar',
-          color: '#10B981',
-          shape: 'arrowUp',
-          text: isVi ? 'Vùng chiết khấu sâu (Chờ dòng tiền)' : 'Deep Discount (Awaiting Flow)',
-        });
-        lastMarkerIdx = i;
+      if (isLocalTrough) {
+        const ratio = curr.price / Math.max(1, curr.floor200w);
+        if (!deepestTrough || ratio <= deepestTrough.ratio) {
+          deepestTrough = { time: curr.time, ratio };
+        }
       }
+    }
+    if (deepestTrough) {
+      markers.push({
+        time: deepestTrough.time as Time,
+        position: 'aboveBar',
+        color: '#10B981',
+        shape: 'arrowDown',
+        text: isVi ? 'Vùng chiết khấu sâu' : 'Deep Discount',
+      });
     }
     spotSeries.setMarkers(markers);
 
@@ -687,7 +691,7 @@ export const TradingViewAccumulationSplineChart: React.FC<
             }`}
           >
             <span className="w-2.5 border-t-2 border-dashed border-pink-500" aria-hidden="true" />
-            <span>{isVi ? 'Giá Vốn Cung HĐ (Ước tính)' : 'Active Supply Cost (Est.)'}</span>
+            <span>True Market Mean</span>
           </button>
         </div>
 
@@ -751,7 +755,7 @@ export const TradingViewAccumulationSplineChart: React.FC<
             )}
             {showTmmLayer && (
               <span className="font-semibold text-[var(--text-secondary)]">
-                {isVi ? 'Cung HĐ (Ước tính):' : 'Active Cost (Est.):'}{' '}
+                True Market Mean:{' '}
                 <span className="font-mono text-pink-500 tabular-nums">
                   ${displayHud.trueMarketMean.toLocaleString('en-US')}
                 </span>
@@ -793,7 +797,7 @@ export const TradingViewAccumulationSplineChart: React.FC<
               { label: '200D DCA', val: latest.dcaFairValue },
               { label: '200W MA', val: latest.floor200w },
               {
-                label: isVi ? 'Giá vốn cung HĐ (Ước tính)' : 'Active Supply Cost (Est.)',
+                label: 'True Market Mean',
                 val: latest.trueMarketMean,
               },
               { label: 'Realized Price', val: latest.realizedPrice },
@@ -802,8 +806,8 @@ export const TradingViewAccumulationSplineChart: React.FC<
               .map((l) => `${l.label} ($${(l.val / 1000).toFixed(1)}k)`)
               .join(' → ');
             return isVi
-              ? `4 Mốc Hỗ Trợ & Giá Vốn Dài Hạn: ${chain}.`
-              : `4 Support & Cost-Basis Levels: ${chain}.`;
+              ? `4 Mốc Giá Vốn Lịch Sử: ${chain}.`
+              : `4 Historical Cost Anchors: ${chain}.`;
           })()}
         </span>
         <span className="font-mono tabular-nums">

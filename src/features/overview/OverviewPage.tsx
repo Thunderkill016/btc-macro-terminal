@@ -88,6 +88,7 @@ export const OverviewPage: React.FC = () => {
     markovRegimeLabelEn: instDesk.regimeResult.labelEn,
     hardGateDecision: v61HardGate,
     isVi,
+    isPro,
   });
 
   const periodLabelVi =
@@ -104,6 +105,7 @@ export const OverviewPage: React.FC = () => {
       : 'This Month';
 
   const mult = v3Allocation.valuationMultiplier;
+  const multPct = Math.round(mult * 100);
   const suggestedUsd = Math.round(v3Allocation.totalBudgetUsd);
   const suggestedVnd = Math.round(suggestedUsd * p2pRate);
   const suggestedBtc = livePrice > 0 ? suggestedUsd / livePrice : 0;
@@ -115,9 +117,20 @@ export const OverviewPage: React.FC = () => {
   const fngCopy = describeFearGreed(fngVal, isVi);
   const feeSat = mempool?.halfHourFee ?? 2;
   const feeCopy = describeMempoolPlain(feeSat, livePrice, isVi);
+  const txFeeVnd140Vb =
+    livePrice > 1000 && p2pRate > 1000
+      ? Math.round(((feeSat * 140) / 1e8) * livePrice * p2pRate)
+      : 0;
 
-  const scoreTone: SignalTone =
-    score >= 70 ? 'positive' : score >= 45 ? 'info' : score >= 30 ? 'warning' : 'negative';
+  const scoreTone: SignalTone = v61HardGate.isHardGateLocked
+    ? 'warning'
+    : score >= 70
+      ? 'positive'
+      : score >= 45
+        ? 'info'
+        : score >= 30
+          ? 'warning'
+          : 'negative';
   const showValueVsShortTermDivergence =
     !showKernelSkeleton &&
     score >= 70 &&
@@ -234,23 +247,8 @@ export const OverviewPage: React.FC = () => {
 
   return (
     <div className="space-y-6" data-testid="overview-page">
-      {/* P0.1 Trust Bar: SHA-256 Bitcoin Block Verification + BTC vs Vàng SJC / USDT P2P */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] px-4 py-2.5 shadow-card">
-        <button
-          type="button"
-          onClick={() => navigateToTab('verify')}
-          data-testid="overview-sha256-badge"
-          className="inline-flex items-center gap-2 text-xs font-bold text-[#16865C] dark:text-emerald-400 hover:underline cursor-pointer"
-        >
-          <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span>
-            {isVi
-              ? 'Xác minh SHA-256 + Bitcoin Block (OpenTimestamps · Read-only)'
-              : 'SHA-256 + Bitcoin Block Verified (OpenTimestamps · Read-only)'}
-          </span>
-          <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-        </button>
-
+      {/* Compact SJC & USDT/VND Reference Strip (Above-the-Fold, zero clutter) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] px-3.5 py-2 shadow-card">
         <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
           <button
             type="button"
@@ -261,7 +259,7 @@ export const OverviewPage: React.FC = () => {
               <span className="inline-block h-3 w-28 rounded bg-[var(--bg-subtle)] animate-pulse align-middle" />
             ) : (
               <>
-                {isVi ? '1 BTC ≈ ' : '1 BTC ≈ '}
+                1 BTC ≈{' '}
                 <strong className="text-[#D97706] dark:text-amber-400">
                   {btcInSjcGoldTaels.toFixed(1)}
                 </strong>{' '}
@@ -280,28 +278,19 @@ export const OverviewPage: React.FC = () => {
             </span>
           </span>
         </div>
+
+        {(isSwrRevalidating || (isLoadingRealData && !isQuantPipelineInitialized)) && (
+          <span
+            data-testid="overview-swr-refreshing-badge"
+            className="text-[11px] font-mono text-[var(--text-muted)]"
+          >
+            · {isVi ? 'Đang làm mới dữ liệu...' : 'Refreshing live feed...'}
+          </span>
+        )}
       </div>
 
-      {/* Indicator Health Banner (Spec v6.1 Section 3.3) */}
-      {isAllocationHydrated && v61HardGate.indicatorHealth.alertTextVi && (
-        <div
-          data-testid="indicator-health-banner"
-          className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 flex items-start gap-2.5 text-xs text-[var(--text-primary)]"
-        >
-          <ShieldAlert className="w-4 h-4 text-[#D97706] dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
-          <div className="space-y-0.5">
-            <div className="font-bold text-[#B45309] dark:text-amber-300">
-              {isVi ? 'Cảnh báo Sức Khỏe Chỉ Báo (Indicator Health v6.1)' : 'Indicator Health Warning (v6.1)'}
-            </div>
-            <p className="text-[var(--text-secondary)] leading-relaxed">
-              {isVi ? v61HardGate.indicatorHealth.alertTextVi : v61HardGate.indicatorHealth.alertTextEn}
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* ROW 1: HERO DAILY ACTION + COLLAPSIBLE AI SIDEBAR */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+      {/* ROW 1: HERO DAILY ACTION + COLLAPSIBLE STICKY AI SIDEBAR */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* Hero Verdict & DCA Sizing Card */}
         <SectionCard
           className={aiRailOpen ? 'xl:col-span-8' : 'xl:col-span-12'}
@@ -334,18 +323,10 @@ export const OverviewPage: React.FC = () => {
                       ? 'Điểm Cơ Hội Mua'
                       : 'Buy Opportunity Score'}{' '}
                     · {score}/100
-                    {(isSwrRevalidating || (isLoadingRealData && !isQuantPipelineInitialized)) && (
-                      <span
-                        data-testid="overview-swr-refreshing-badge"
-                        className="ml-1 opacity-80 font-normal"
-                      >
-                        · {isVi ? 'Đang làm mới...' : 'Refreshing...'}
-                      </span>
-                    )}
                   </span>
                 </TrafficLightBadge>
               )}
-              {showValueVsShortTermDivergence && (
+              {isPro && showValueVsShortTermDivergence && (
                 <TrafficLightBadge
                   tone="warning"
                   showDot={false}
@@ -373,8 +354,8 @@ export const OverviewPage: React.FC = () => {
             </div>
           }
         >
-          <div className="space-y-5">
-            {/* Dual-Horizon Synthesis Card (1-3Y Cycle Value vs 30D Momentum) */}
+          <div className="space-y-4">
+            {/* 1. TRẠNG THÁI (Status: 5-Second Plain-Language Synthesis) */}
             {showKernelSkeleton ? (
               <div
                 data-testid="overview-dual-horizon-skeleton"
@@ -390,8 +371,25 @@ export const OverviewPage: React.FC = () => {
             ) : (
               <div
                 data-testid="dual-horizon-synthesis-card"
-                className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 space-y-3"
+                className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 space-y-3"
               >
+                {!isPro && (
+                  <div
+                    data-testid="overview-long-term-vs-short-term-badge"
+                    className="text-sm sm:text-[15px] font-extrabold text-[var(--text-primary)] leading-snug"
+                  >
+                    {isVi
+                      ? score >= 60 && v61HardGate.isHardGateLocked
+                        ? `Rẻ về dài hạn (${
+                            dist200wPct < 0
+                              ? `thấp hơn TB 200 tuần ${Math.abs(dist200wPct).toFixed(0)}%`
+                              : `định giá hấp dẫn ${score}/100`
+                          }) — Nhưng ngắn hạn đang giảm, chưa xác nhận đáy.`
+                        : scoreCopy.verdict
+                      : dualSynthesis.synthesizedVerdict}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2.5 space-y-1.5">
                     <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
@@ -416,10 +414,13 @@ export const OverviewPage: React.FC = () => {
                     </div>
                   </div>
                 </div>
+
                 <div className="space-y-1 pt-0.5">
-                  <div className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] tracking-tight">
-                    {dualSynthesis.synthesizedVerdict}
-                  </div>
+                  {isPro && (
+                    <div className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] tracking-tight">
+                      {dualSynthesis.synthesizedVerdict}
+                    </div>
+                  )}
                   <p className="text-xs sm:text-[13px] text-[var(--text-secondary)] leading-relaxed">
                     <strong className="text-[#2563EB] dark:text-blue-400">
                       {isVi ? 'Hành động:' : 'Action:'}
@@ -430,23 +431,36 @@ export const OverviewPage: React.FC = () => {
               </div>
             )}
 
-            {/* Suggested Periodic Buy Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5">
-                <div className="text-[11px] font-semibold text-[var(--text-muted)]">
-                  {isVi ? `Số tiền gợi ý mua ${periodLabelVi}` : `Suggested Buy ${periodLabelEn}`}
+            {/* 2. HÀNH ĐỘNG (Action Focal Point + Safety Brake / Hard Gate + Compact 3-Tier Split) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="min-w-0 overflow-hidden rounded-xl border border-[#2563EB]/30 bg-[#2563EB]/[0.04] dark:bg-blue-500/10 p-4">
+                <div className="text-[11px] font-bold uppercase tracking-wide text-[#2563EB] dark:text-blue-300">
+                  {isVi
+                    ? v61HardGate.isHardGateLocked
+                      ? `Mua tích lũy chậm (${periodLabelVi})`
+                      : `Số tiền gợi ý mua ${periodLabelVi}`
+                    : `Suggested Buy (${periodLabelEn})`}
                 </div>
                 {showKernelSkeleton ? (
                   <div className="space-y-2 mt-2" data-testid="overview-buy-skeleton">
-                    <div className="h-7 w-28 rounded bg-[var(--bg-subtle)] animate-pulse" />
-                    <div className="h-3.5 w-36 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                    <div className="h-8 w-36 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                    <div className="h-3.5 w-44 rounded bg-[var(--bg-subtle)] animate-pulse" />
                   </div>
                 ) : (
                   <>
-                    <div className="text-2xl font-extrabold text-[#172B45] dark:text-white tabular-nums mt-1">
-                      {formatMoney(suggestedUsd)}
+                    <div className="flex flex-wrap items-baseline gap-2 mt-1">
+                      <span className="text-3xl sm:text-4xl font-extrabold text-[#172B45] dark:text-white tabular-nums tracking-tight">
+                        {formatMoney(suggestedUsd)}
+                      </span>
+                      <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                        {isVi
+                          ? v61HardGate.isHardGateLocked
+                            ? `(giảm còn ${multPct}% mức chuẩn để giữ phanh)`
+                            : `(${multPct}% mức chuẩn)`
+                          : `(${multPct}% of baseline)`}
+                      </span>
                     </div>
-                    <div className="text-[11px] font-mono text-[var(--text-muted)] mt-0.5 tabular-nums">
+                    <div className="text-[11px] font-mono text-[var(--text-secondary)] mt-1 tabular-nums">
                       {currency === 'USD'
                         ? `≈ ${suggestedVnd.toLocaleString('vi-VN')} ₫`
                         : `≈ $${suggestedUsd.toLocaleString('en-US')}`}{' '}
@@ -457,73 +471,69 @@ export const OverviewPage: React.FC = () => {
               </div>
 
               <div
-                className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5"
-                title={showKernelSkeleton ? undefined : v3Allocation.formulaBreakdown}
+                className="min-w-0 overflow-hidden rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4 flex flex-col justify-between"
+                title={
+                  showKernelSkeleton
+                    ? undefined
+                    : isPro
+                      ? [v3Allocation.formulaBreakdown, v61HardGate.indicatorHealth.alertTextVi].filter(Boolean).join(' · ')
+                      : v61HardGate.reasonVi
+                }
               >
-                <div className="text-[11px] font-semibold text-[var(--text-muted)]">
-                  {isVi
-                    ? 'Hệ số áp dụng sau Khóa an toàn (Hard Gate)'
-                    : 'Hard Gate Applied Multiplier'}
+                <div className="text-[11px] font-bold uppercase tracking-wide text-[var(--text-muted)]">
+                  {isPro
+                    ? isVi
+                      ? 'Hệ số áp dụng sau Khóa an toàn (Hard Gate)'
+                      : 'Hard Gate Applied Multiplier'
+                    : isVi
+                    ? 'Bộ phanh tự động (giảm tốc độ mua)'
+                    : 'Safety Brake (Auto-Throttled Sizing)'}
                 </div>
                 {showKernelSkeleton ? (
                   <div className="space-y-2 mt-2" data-testid="overview-hardgate-skeleton">
                     <div className="h-7 w-20 rounded bg-[var(--bg-subtle)] animate-pulse" />
                     <div className="h-3.5 w-32 rounded bg-[var(--bg-subtle)] animate-pulse" />
-                    <div className="h-3 w-40 rounded bg-[var(--bg-subtle)] animate-pulse" />
                   </div>
                 ) : (
-                  <>
-                    <div className="flex flex-col gap-0.5 mt-1 min-w-0">
+                  <div className="mt-1 space-y-1">
+                    <div className="flex flex-wrap items-baseline gap-2">
                       <span
                         data-testid="hard-gate-applied-mult"
                         className="text-2xl font-extrabold text-[#2563EB] dark:text-blue-400 tabular-nums shrink-0"
                       >
                         {mult.toFixed(2)}×
                       </span>
-                      <span
-                        data-testid="hard-gate-optimal-kelly"
-                        className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums whitespace-normal break-words"
+                      {isPro && (
+                        <span
+                          data-testid="hard-gate-optimal-kelly"
+                          className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums whitespace-normal break-words"
+                        >
+                          Optimal Kelly: {v61HardGate.rawOptimalKelly.toFixed(2)}×
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)] leading-snug">
+                      {isPro
+                        ? isVi
+                          ? `Trần an toàn [${v61HardGate.minMultiplier.toFixed(1)}×–${v61HardGate.maxMultiplier.toFixed(1)}×] · Hồi quy cũ ${v61HardGate.legacyRegressionWeightPct}% (<20%)`
+                          : `Gate band [${v61HardGate.minMultiplier.toFixed(1)}x–${v61HardGate.maxMultiplier.toFixed(1)}x] · Legacy Reg ${v61HardGate.legacyRegressionWeightPct}%`
+                        : isVi
+                        ? v61HardGate.isHardGateLocked
+                          ? `Giữ phanh trong vùng ${v61HardGate.minMultiplier.toFixed(1)}×–${v61HardGate.maxMultiplier.toFixed(1)}× vì dòng tiền lớn chưa xác nhận quay lại.`
+                          : `Tốc độ giải ngân đang ổn định ở ${mult.toFixed(2)}× mức chuẩn.`
+                        : v61HardGate.reasonEn}
+                    </div>
+                    {isPro && v61HardGate.indicatorHealth.alertTextVi && (
+                      <div
+                        data-testid="indicator-health-banner"
+                        className="mt-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10.5px] text-amber-800 dark:text-amber-300 leading-snug"
                       >
-                        {isVi ? 'Optimal Kelly:' : 'Optimal Kelly:'} {v61HardGate.rawOptimalKelly.toFixed(2)}×
-                      </span>
-                    </div>
-                    <div className="text-[10.5px] text-[var(--text-muted)] mt-0.5 leading-snug">
-                      {isVi
-                        ? `Trần an toàn [${v61HardGate.minMultiplier.toFixed(1)}×–${v61HardGate.maxMultiplier.toFixed(1)}×] · Hồi quy cũ ${v61HardGate.legacyRegressionWeightPct}% (<20%)`
-                        : `Gate band [${v61HardGate.minMultiplier.toFixed(1)}×–${v61HardGate.maxMultiplier.toFixed(1)}×] · Legacy Reg ${v61HardGate.legacyRegressionWeightPct}%`}
-                    </div>
-                  </>
+                        <strong>{isVi ? 'Sức khỏe chỉ báo v6.1:' : 'Indicator Health v6.1:'}</strong>{' '}
+                        {isVi ? v61HardGate.indicatorHealth.alertTextVi : v61HardGate.indicatorHealth.alertTextEn}
+                      </div>
+                    )}
+                  </div>
                 )}
-              </div>
-
-              <div className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5">
-                <div className="text-[11px] font-semibold text-[var(--text-muted)]">
-                  {isVi ? '200W MA (Tham chiếu dài hạn)' : '200W MA (Long-Term Reference)'}
-                </div>
-                <div
-                  className={`text-2xl font-extrabold tabular-nums mt-1 ${
-                    livePrice < unified.floorSma200w
-                      ? 'text-[#D97706] dark:text-amber-400'
-                      : 'text-[#16865C] dark:text-emerald-400'
-                  }`}
-                >
-                  ${Math.round(unified.floorSma200w).toLocaleString('en-US')}
-                </div>
-                <div className="text-[10.5px] text-[var(--text-muted)] mt-0.5 leading-snug">
-                  {isColdLoading ? (
-                    <span className="inline-block h-3.5 w-32 rounded bg-[var(--bg-subtle)] animate-pulse" />
-                  ) : livePrice < unified.floorSma200w ? (
-                    isVi ? (
-                      `Thấp hơn 200W ${Math.abs(dist200wPct).toFixed(1)}% · Hỗ trợ kế: Realized $${(unified.realizedPrice / 1000).toFixed(1)}k`
-                    ) : (
-                      `${Math.abs(dist200wPct).toFixed(1)}% below 200W · Support: Realized $${(unified.realizedPrice / 1000).toFixed(1)}k`
-                    )
-                  ) : isVi ? (
-                    `Cao hơn 200W ${formatSignedPct(dist200wPct, 1)}`
-                  ) : (
-                    `${formatSignedPct(dist200wPct, 1)} above 200W MA`
-                  )}
-                </div>
               </div>
             </div>
 
@@ -596,25 +606,25 @@ export const OverviewPage: React.FC = () => {
                       ? isVi
                         ? isPro
                           ? 'Tầng 1: Spot Khớp Ngay'
-                          : 'Bước 1: Mua Ngay Giá Hiện Tại'
+                          : 'Mua ngay'
                         : isPro
                         ? 'Tier 1: Market Spot'
-                        : 'Step 1: Buy Now'
+                        : 'Buy Now'
                       : tr.tier === 'LIMIT_LIQUIDATION'
                       ? isVi
                         ? isPro
                           ? 'Tầng 2: Limit Nhịp Rũ (14D)'
-                          : 'Bước 2: Đặt Chờ Giảm Nhẹ'
+                          : 'Chờ giảm nhẹ'
                         : isPro
                         ? 'Tier 2: Tactical Limit (14D)'
-                        : 'Step 2: Dip Limit Order'
+                        : 'Dip Limit'
                       : isVi
                       ? isPro
                         ? 'Tầng 3: Limit Sàn On-Chain (14D)'
-                        : 'Bước 3: Dự Phòng Giá Rẻ Sâu'
+                        : 'Dự phòng sâu'
                       : isPro
                       ? 'Tier 3: Floor Limit (14D)'
-                      : 'Step 3: Deep Value Reserve';
+                      : 'Deep Reserve';
                   return (
                     <div
                       key={tr.tier}
@@ -645,29 +655,15 @@ export const OverviewPage: React.FC = () => {
               )}
             </div>
 
-            {/* Model Output Disclaimer + Two-Sided Downside Risk & Invalidation Box */}
-            <InvalidationBox
-              isVi={isVi}
-              spotPrice={livePrice}
-              realizedPrice={unified.realizedPrice}
-              sma200w={unified.floorSma200w}
-              dvolPct={unified.institutionalInput.impliedVolDvol}
-              us10yYieldPct={fredMacro?.us10yYieldPct ?? macro?.us10y ?? null}
-              etfFlow7dUsdM={macro?.etfNetInflow7dUsd ?? null}
-              headwindIndex={v3Allocation.headwindIndex}
-              daysSinceAth={daysSinceAth}
-              sthDiscountPct={unified.sthDiscountPct}
-            />
-
-            {/* Primary Action Buttons */}
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            {/* Primary Action Buttons right beneath Action Plan */}
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => setAddTransactionModalOpen(true)}
                 className="px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <PlusCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{isVi ? 'Ghi nhận lệnh mua DCA' : 'Log DCA Purchase'}</span>
+                <span>{isVi ? 'Ghi nhận lệnh' : 'Log DCA Purchase'}</span>
               </button>
               <button
                 type="button"
@@ -692,14 +688,29 @@ export const OverviewPage: React.FC = () => {
                 <span>{isVi ? 'Hỏi AI giải thích dễ hiểu' : 'Ask AI Plain Summary'}</span>
               </button>
             </div>
+
+            {/* 3. RỦI RO (Risk Guard & Invalidation Conditions) */}
+            <InvalidationBox
+              isVi={isVi}
+              isPro={isPro}
+              spotPrice={livePrice}
+              realizedPrice={unified.realizedPrice}
+              sma200w={unified.floorSma200w}
+              dvolPct={unified.institutionalInput.impliedVolDvol}
+              us10yYieldPct={fredMacro?.us10yYieldPct ?? macro?.us10y ?? null}
+              etfFlow7dUsdM={macro?.etfNetInflow7dUsd ?? null}
+              headwindIndex={v3Allocation.headwindIndex}
+              daysSinceAth={daysSinceAth}
+              sthDiscountPct={unified.sthDiscountPct}
+            />
           </div>
         </SectionCard>
 
-        {/* Collapsible Right AI Column (reads live D1 snapshot + 3 suggested 1-tap prompts) */}
+        {/* Collapsible Sticky Right AI Column (Never stretches vertically with Hero) */}
         {aiRailOpen && (
           <section
             data-testid="overview-ai-sidebar"
-            className="xl:col-span-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-[var(--shadow-card)] flex flex-col justify-between"
+            className="xl:col-span-4 xl:sticky xl:top-20 h-fit self-start rounded-xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-[var(--shadow-card)] flex flex-col justify-between"
           >
             <div>
               <div className="px-4 py-3 border-b border-[var(--border-card)] flex items-center justify-between gap-2">
@@ -729,7 +740,7 @@ export const OverviewPage: React.FC = () => {
                     </strong>
                   </div>
                   <div className="flex justify-between text-[var(--text-secondary)]">
-                    <span>Hard Gate / BMA:</span>
+                    <span>{isPro ? 'Hard Gate / BMA:' : isVi ? 'Bộ phanh / Cơ hội tăng:' : 'Brake / 30D Odds:'}</span>
                     <strong className="text-[#2563EB] dark:text-blue-400">
                       {showKernelSkeleton
                         ? '—'
@@ -744,10 +755,14 @@ export const OverviewPage: React.FC = () => {
                 <div className="space-y-1.5">
                   {[
                     isVi
-                      ? `Tại sao Hard Gate đang giữ mức ${v61HardGate.appliedMultiplier.toFixed(2)}× dù MVRV = ${unified.mvrv.toFixed(2)}×?`
+                      ? isPro
+                        ? `Tại sao Hard Gate đang giữ mức ${v61HardGate.appliedMultiplier.toFixed(2)}× dù MVRV = ${unified.mvrv.toFixed(2)}×?`
+                        : `Tại sao bộ phanh tự động đang giữ mức mua ${v61HardGate.appliedMultiplier.toFixed(2)}× dù giá đang rẻ?`
                       : `Why does Hard Gate cap sizing at ${v61HardGate.appliedMultiplier.toFixed(2)}x with MVRV ${unified.mvrv.toFixed(2)}x?`,
                     isVi
-                      ? 'Điều kiện nào để dòng tiền ETF & Coinbase xác nhận mở khóa 1.25×–1.85×?'
+                      ? isPro
+                        ? 'Điều kiện nào để dòng tiền ETF & Coinbase xác nhận mở khóa 1.25×–1.85×?'
+                        : 'Điều kiện nào để dòng tiền lớn quay lại và mua mạnh hơn?'
                       : 'What triggers unlock 1.25x–1.85x accumulation?',
                     isVi
                       ? 'So sánh tích sản Bitcoin với Vàng SJC & gửi tiết kiệm VND hiện tại'
@@ -1099,7 +1114,11 @@ export const OverviewPage: React.FC = () => {
           delta={`${Math.round(p2pRate).toLocaleString('vi-VN')} ₫`}
           tone={feeSat <= 10 ? 'positive' : feeSat <= 30 ? 'warning' : 'negative'}
           badgeText={feeCopy.status}
-          plainExplanation={feeCopy.detail}
+          plainExplanation={
+            txFeeVnd140Vb > 0 && isVi
+              ? `${feeCopy.detail} Phí chuyển ~140 vB hiện khoảng ${txFeeVnd140Vb.toLocaleString('vi-VN')} ₫.`
+              : feeCopy.detail
+          }
           defaultOpenTechnical={isPro}
           gaugePct={Math.max(10, Math.min(95, Math.round(100 - Math.min(90, feeSat * 2.2))))}
           chartCta={{
@@ -1130,8 +1149,8 @@ export const OverviewPage: React.FC = () => {
       <SectionCard
         title={
           isVi
-            ? 'Giá Bitcoin So Với 4 Mốc Hỗ Trợ & Giá Vốn Dài Hạn'
-            : 'Bitcoin Spot Price vs 4 Long-Term Support & Cost-Basis Levels'
+            ? 'Giá Bitcoin So Với 4 Mốc Giá Vốn Lịch Sử'
+            : 'Bitcoin Spot Price vs 4 Historical Cost Anchors'
         }
         subtitle={
           !unified.sthCostBasisIsEstimate
@@ -1139,8 +1158,8 @@ export const OverviewPage: React.FC = () => {
               ? `Đường Tím: Giá Spot BTC · Hồng đứt: True Market Mean (Cointime UTXO: $${Math.round(unified.trueMarketMeanPrice).toLocaleString()}) · Cam đứt: Trung bình DCA 200 ngày · Xanh lá: Hỗ trợ lịch sử 200 Tuần (200W MA) · Xanh lam chấm: Realized Price.`
               : `Purple: Spot BTC · Pink dashed: True Market Mean (Cointime UTXO: $${Math.round(unified.trueMarketMeanPrice).toLocaleString()}) · Amber dashed: 200D DCA · Green: Historical 200W MA Support · Cyan dotted: Realized Price.`
             : isVi
-            ? 'Đường Tím: Giá Spot BTC · Hồng đứt: Giá vốn cung hoạt động (Ước tính) · Cam đứt: Trung bình DCA 200 ngày · Xanh lá: Hỗ trợ lịch sử 200 Tuần (200W MA) · Xanh lam chấm: Realized Price.'
-            : 'Purple: Spot BTC · Pink dashed: Active Supply Cost Basis (Est.) · Amber dashed: 200D DCA · Green: Historical 200W MA Support · Cyan dotted: Realized Price.'
+            ? 'Đường Tím: Giá Spot BTC · Hồng đứt: True Market Mean (Ước tính) · Cam đứt: Trung bình DCA 200 ngày · Xanh lá: Hỗ trợ lịch sử 200 Tuần (200W MA) · Xanh lam chấm: Realized Price.'
+            : 'Purple: Spot BTC · Pink dashed: True Market Mean (Est.) · Amber dashed: 200D DCA · Green: Historical 200W MA Support · Cyan dotted: Realized Price.'
         }
         action={
           <button
@@ -1231,6 +1250,31 @@ export const OverviewPage: React.FC = () => {
       </FormulaDisclosure>
         </>
       )}
+
+      {/* Clean Footer Audit Bar: SHA-256 Proof Anchor Link */}
+      <footer className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs">
+        <button
+          type="button"
+          onClick={() => navigateToTab('verify')}
+          data-testid="overview-sha256-badge"
+          className="inline-flex items-center gap-2 font-bold text-[#16865C] dark:text-emerald-400 hover:underline cursor-pointer"
+        >
+          <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>
+            {isVi
+              ? isPro
+                ? 'Xác minh SHA-256 + Bitcoin Block (OpenTimestamps · Read-only)'
+                : 'Lưu vết minh bạch trên Blockchain'
+              : isPro
+              ? 'SHA-256 + Bitcoin Block Verified (OpenTimestamps · Read-only)'
+              : 'Verified Immutable Blockchain Proof'}
+          </span>
+          <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        </button>
+        <span className="text-[11px] font-mono text-[var(--text-muted)]">
+          SSOT Score: {score}/100
+        </span>
+      </footer>
     </div>
   );
 };
