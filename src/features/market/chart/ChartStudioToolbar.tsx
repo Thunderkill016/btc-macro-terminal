@@ -34,6 +34,8 @@ export interface ChartStudioToolbarProps {
   toggleScale: () => void;
   activeRange: '90D' | '1Y' | '4Y' | 'ALL';
   setActiveRange: (r: '90D' | '1Y' | '4Y' | 'ALL') => void;
+  activeCyclePreset?: 'cycle4' | 'modern' | 'bear_floor' | null;
+  onCyclePreset?: (preset: 'cycle4' | 'modern' | 'bear_floor') => void;
   activeOscillator: 'none' | 'mvrv' | 'puell' | 'mayer' | 'rsi';
   setActiveOscillator: (o: 'none' | 'mvrv' | 'puell' | 'mayer' | 'rsi') => void;
   visibleModels: Set<string>;
@@ -74,6 +76,8 @@ export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
   toggleScale,
   activeRange,
   setActiveRange,
+  activeCyclePreset,
+  onCyclePreset,
   activeOscillator,
   setActiveOscillator,
   visibleModels,
@@ -346,10 +350,10 @@ export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
                     type="button"
                     key={r}
                     data-testid={`chart-range-${r.toLowerCase()}`}
-                    aria-pressed={activeRange === r}
+                    aria-pressed={activeRange === r && !activeCyclePreset}
                     onClick={() => setActiveRange(r)}
                     className={`px-2 py-1 text-[11px] rounded-md font-bold transition-colors cursor-pointer ${
-                      activeRange === r
+                      activeRange === r && !activeCyclePreset
                         ? 'bg-[var(--text-primary)] text-[var(--bg-surface)]'
                         : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                     }`}
@@ -358,6 +362,32 @@ export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
                   </button>
                 ))}
               </div>
+              {onCyclePreset && (
+                <div className="hidden md:inline-flex rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-0.5">
+                  {(
+                    [
+                      { id: 'cycle4', label: 'Cycle 4' },
+                      { id: 'modern', label: 'Modern Era' },
+                      { id: 'bear_floor', label: 'Bear Floor' },
+                    ] as const
+                  ).map((cp) => (
+                    <button
+                      type="button"
+                      key={cp.id}
+                      data-testid={`chart-cycle-${cp.id}`}
+                      aria-pressed={activeCyclePreset === cp.id}
+                      onClick={() => onCyclePreset(cp.id)}
+                      className={`px-2 py-1 text-[11px] rounded-md font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        activeCyclePreset === cp.id
+                          ? 'bg-[#7C3AED] text-white'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {cp.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Sub-Pane Oscillator (Pro only) */}

@@ -35,6 +35,8 @@ export interface InstitutionalMarketInput {
   vixIndex?: number | null;
   us10yRealYieldPct?: number | null;
   hyCreditSpreadPct?: number | null;
+  headwindIndex?: number;
+  bmaProbUpPct?: number | null;
 }
 
 export interface MarkovRegimeResult {
@@ -80,6 +82,8 @@ export interface OrnsteinUhlenbeckConeResult {
   asymmetryRatio: number;
   bmaRegimeVarianceSharePct?: number;
   modelMethod?: 'BMA_4REGIME_OU_FAT_TAIL';
+  p90DampeningApplied?: boolean;
+  p90DampeningFactor?: number;
 }
 
 export interface OrnsteinUhlenbeckConePoint {
@@ -252,6 +256,14 @@ export function buildDefaultInstitutionalInput(
       partial.hyCreditSpreadPct != null && Number.isFinite(partial.hyCreditSpreadPct)
         ? partial.hyCreditSpreadPct
         : null,
+    headwindIndex:
+      partial.headwindIndex != null && Number.isFinite(partial.headwindIndex)
+        ? clamp(partial.headwindIndex, 0, 1)
+        : undefined,
+    bmaProbUpPct:
+      partial.bmaProbUpPct != null && Number.isFinite(partial.bmaProbUpPct)
+        ? partial.bmaProbUpPct
+        : null,
   };
 }
 
@@ -399,6 +411,8 @@ function evaluateOuQuantilesAtDay(
   kappa: number;
   effectiveVol: number;
   bmaRegimeVarianceSharePct: number;
+  p90DampeningApplied: boolean;
+  p90DampeningFactor: number;
 } {
   const spot = Math.max(1000, input.spotPrice);
   const equilibriumPrice = computeEquilibriumAnchor(input);
@@ -425,6 +439,8 @@ function evaluateOuQuantilesAtDay(
       kappa: bmaKappa,
       effectiveVol,
       bmaRegimeVarianceSharePct: 0,
+      p90DampeningApplied: false,
+      p90DampeningFactor: 1,
     };
   }
 
@@ -472,22 +488,63 @@ function evaluateOuQuantilesAtDay(
   const rightScale = 1 + skewFactor * 0.5;
   const wingMult = 1 + clamp((input.butterfly25dPct ?? 0) / 30, 0, 0.14);
 
+  // Regime-Dampened OU Upper Tail when macro/ETF/BMA headwinds are strong while spot < fair value
+  const hw = clamp(input.headwindIndex ?? 0, 0, 1);
+  const bmaUp = input.bmaProbUpPct;
+  const bmaBearPressure =
+    bmaUp != null && Number.isFinite(bmaUp) && bmaUp < 48
+      ? clamp((48 - bmaUp) / 48, 0, 1)
+      : 0;
+  const hwPressure = hw > 0.35 ? clamp((hw - 0.35) / 0.5, 0, 1) : 0;
+  const compositeHeadwind = clamp(Math.max(hwPressure, bmaBearPressure * 0.85), 0, 1);
+  const p90DampeningApplied = compositeHeadwind > 0.05 && x0 < theta;
+  const rightDampFactor = p90DampeningApplied
+    ? Number(clamp(1 - compositeHeadwind * 0.32, 0.65, 1).toFixed(3))
+    : 1;
+
+  // Attenuate upward equilibrium drift slightly for upper quantiles (P75/P90) during strong headwinds
+  let upperMeanLog = meanLog;
+  if (p90DampeningApplied) {
+    let dampMeanLog = 0;
+    const kappaScale = clamp(1 - compositeHeadwind * 0.35, 0.62, 1);
+    for (const k of regimeKeys) {
+      const w = Math.max(0, regimeResult.probabilities[k] || 0) / probSum;
+      const metaK = REGIME_META[k];
+      const effKappa = metaK.kappa * kappaScale;
+      const decayK = Math.exp(-effKappa * T);
+      const muK =
+        theta +
+        (x0 - theta) * decayK +
+        ((metaK.driftTilt + skewTilt * 0.5) / Math.max(0.25, effKappa)) * (1 - decayK);
+      dampMeanLog += w * muK;
+    }
+    upperMeanLog = dampMeanLog;
+  }
+
   const p10 = Math.round(Math.exp(meanLog - 1.28155 * wingMult * leftScale * stdLog));
   const p25 = Math.round(Math.exp(meanLog - 0.67449 * leftScale * stdLog));
   const p50 = Math.round(Math.exp(meanLog));
-  const p75 = Math.round(Math.exp(meanLog + 0.67449 * rightScale * stdLog));
-  const p90 = Math.round(Math.exp(meanLog + 1.28155 * wingMult * rightScale * stdLog));
+  const rawP75 = Math.round(
+    Math.exp(upperMeanLog + 0.67449 * rightScale * (0.5 + 0.5 * rightDampFactor) * stdLog)
+  );
+  const rawP90 = Math.round(
+    Math.exp(upperMeanLog + 1.28155 * wingMult * rightScale * rightDampFactor * stdLog)
+  );
+  const p75 = Math.max(rawP75, p50 + 1);
+  const p90 = Math.max(rawP90, p75 + 1);
 
   return {
     p10: Math.min(p10, p25 - 1),
     p25: Math.min(p25, p50 - 1),
     p50,
-    p75: Math.max(p75, p50 + 1),
-    p90: Math.max(p90, p75 + 1),
+    p75,
+    p90,
     equilibriumPrice: Math.round(equilibriumPrice),
     kappa: bmaKappa,
     effectiveVol,
     bmaRegimeVarianceSharePct,
+    p90DampeningApplied,
+    p90DampeningFactor: rightDampFactor,
   };
 }
 
@@ -527,6 +584,8 @@ export function generateOrnsteinUhlenbeckCone(
     asymmetryRatio: round2(upsideAbs / downsideAbs),
     bmaRegimeVarianceSharePct: q.bmaRegimeVarianceSharePct,
     modelMethod: 'BMA_4REGIME_OU_FAT_TAIL',
+    p90DampeningApplied: q.p90DampeningApplied,
+    p90DampeningFactor: q.p90DampeningFactor,
   };
 }
 

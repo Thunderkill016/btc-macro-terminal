@@ -31,6 +31,7 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
   const fredMacro = useTerminalStore((s) => s.fredMacro);
   const stablecoinLiquidity = useTerminalStore((s) => s.stablecoinLiquidity);
   const candles = useTerminalStore((s) => s.candles);
+  const openAiWithContext = useTerminalStore((s) => s.openAiWithContext);
   const livePrice = useTerminalStore((s) => s.ticker.price);
   const isVi = locale === 'vi';
   const headingId = useId();
@@ -235,6 +236,33 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            data-testid="m2-ask-ai-btn"
+            onClick={() =>
+              openAiWithContext(
+                isVi ? 'Thanh Khoản M2 & Fed Net Liq' : 'Global M2 & Fed Net Liquidity',
+                isVi
+                  ? 'Phân tích tác động của thanh khoản ròng Fed (WALCL − TGA − RRP), M2 và VIX hiện tại lên giá BTC 90 ngày tới.'
+                  : 'Analyze how live Fed Net Liquidity, Global M2, and CBOE VIX impact BTC over the next 90 days.',
+                isVi
+                  ? [
+                      'Fed Net Liquidity hiện đang hỗ trợ hay kìm hãm Bitcoin?',
+                      'Độ trễ 60-90 ngày của M2 toàn cầu gợi ý điều gì?',
+                      'US10Y và DXY cao ảnh hưởng thế nào tới nhịp DCA?',
+                    ]
+                  : [
+                      'Is Fed Net Liquidity tailwind or headwind right now?',
+                      'What does the 60-90D Global M2 lag imply?',
+                      'How do US10Y yields & Broad USD shape DCA pacing?',
+                    ]
+              )
+            }
+            className="px-2.5 py-1.5 rounded-xl bg-[#2563EB]/10 hover:bg-[#2563EB]/20 border border-[#2563EB]/25 text-[#2563EB] dark:text-blue-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{isVi ? 'Hỏi AI' : 'Ask AI'}</span>
+          </button>
           <div className={`px-2.5 py-1 rounded-xl border flex items-center gap-1.5 text-[11px] font-mono ${
             isFredLive
               ? 'bg-emerald-500/12 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'

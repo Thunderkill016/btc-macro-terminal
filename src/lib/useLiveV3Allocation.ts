@@ -66,7 +66,7 @@ export function useLiveV3Allocation() {
     ]
   );
 
-  const instDesk = useMemo(
+  const baseInstDesk = useMemo(
     () => calculateInstitutionalCommandDesk(unified.institutionalInput),
     [unified.institutionalInput]
   );
@@ -88,12 +88,12 @@ export function useLiveV3Allocation() {
       etf7dUsdM !== null && livePrice > 1000
         ? Number(((etf7dUsdM * 1_000_000) / livePrice / (7 * 450)).toFixed(2))
         : null;
-    const distBearProb = instDesk.regimeResult.probabilities?.DISTRIBUTION_BEAR;
+    const distBearProb = baseInstDesk.regimeResult.probabilities?.DISTRIBUTION_BEAR;
     const hmmBearishProb =
       typeof distBearProb === 'number' && Number.isFinite(distBearProb)
         ? Number((distBearProb > 1 ? distBearProb / 100 : distBearProb).toFixed(3))
-        : instDesk.regimeResult.regime === 'DISTRIBUTION_BEAR'
-          ? Number((instDesk.regimeResult.probabilityPct / 100).toFixed(3))
+        : baseInstDesk.regimeResult.regime === 'DISTRIBUTION_BEAR'
+          ? Number((baseInstDesk.regimeResult.probabilityPct / 100).toFixed(3))
           : 0.25;
 
     const liveLongMagnetUsd =
@@ -132,7 +132,7 @@ export function useLiveV3Allocation() {
         mvrvRatio: unified.mvrv,
         rsi14w: quantData.rsi14w || 38,
         pillarMultiplier: Number(quantData.dcaMultiplier.toFixed(2)),
-        kellyMultiplier: Number(instDesk.kellyMultiplier.toFixed(2)),
+        kellyMultiplier: Number(baseInstDesk.kellyMultiplier.toFixed(2)),
         hmmBearishProb,
         etfAbsorb7dRatio,
         longMagnetPrice: liveLongMagnetUsd,
@@ -157,10 +157,10 @@ export function useLiveV3Allocation() {
     unified.mvrv,
     quantData.rsi14w,
     quantData.dcaMultiplier,
-    instDesk.kellyMultiplier,
-    instDesk.regimeResult.regime,
-    instDesk.regimeResult.probabilityPct,
-    instDesk.regimeResult.probabilities,
+    baseInstDesk.kellyMultiplier,
+    baseInstDesk.regimeResult.regime,
+    baseInstDesk.regimeResult.probabilityPct,
+    baseInstDesk.regimeResult.probabilities,
     macro?.etfNetInflow7dUsd,
     fredMacro?.vixIndex,
     fredMacro?.fedNetLiquidity4wRocPct,
@@ -173,13 +173,27 @@ export function useLiveV3Allocation() {
     requireCompleteLiveInputs,
   ]);
 
+  const instDesk = useMemo(
+    () =>
+      calculateInstitutionalCommandDesk({
+        ...unified.institutionalInput,
+        headwindIndex: rawV3Allocation.headwindIndex,
+        bmaProbUpPct: modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? null,
+      }),
+    [
+      unified.institutionalInput,
+      rawV3Allocation.headwindIndex,
+      modernForecastSuite?.bmaConsensus?.bmaProbUpPct,
+    ]
+  );
+
   const v61HardGate = useMemo(() => {
-    const distBearProb = instDesk.regimeResult.probabilities?.DISTRIBUTION_BEAR;
+    const distBearProb = baseInstDesk.regimeResult.probabilities?.DISTRIBUTION_BEAR;
     const hmmBearishProb =
       typeof distBearProb === 'number' && Number.isFinite(distBearProb)
         ? Number((distBearProb > 1 ? distBearProb / 100 : distBearProb).toFixed(3))
-        : instDesk.regimeResult.regime === 'DISTRIBUTION_BEAR'
-          ? Number((instDesk.regimeResult.probabilityPct / 100).toFixed(3))
+        : baseInstDesk.regimeResult.regime === 'DISTRIBUTION_BEAR'
+          ? Number((baseInstDesk.regimeResult.probabilityPct / 100).toFixed(3))
           : 0.25;
 
     return evaluateV61HardGate({

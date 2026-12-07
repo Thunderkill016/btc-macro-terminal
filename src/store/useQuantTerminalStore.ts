@@ -467,6 +467,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     forecastLedgerModalOpen: false,
     commandPaletteOpen: false,
     aiPendingPrompt: null,
+    aiContextMetric: null,
     chartControlsRequest: null,
     activeRadarSubTab: 'peak',
     orderbookDepth: getDefaultOrderbookMetrics(initialCurrentPrice),
@@ -495,10 +496,35 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
 
     setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
     openAiWithPrompt: (prompt) =>
-      set({
-        aiPendingPrompt: prompt,
-        commandPaletteOpen: true,
+      set((prev) => {
+        const shouldCollapseSidebar =
+          typeof window !== 'undefined' && window.innerWidth < 1280 ? true : prev.sidebarCollapsed;
+        return {
+          aiPendingPrompt: prompt,
+          commandPaletteOpen: true,
+          sidebarCollapsed: shouldCollapseSidebar,
+        };
       }),
+    openAiWithContext: (metricName, prompt, suggestions) =>
+      set((prev) => {
+        const shouldCollapseSidebar =
+          typeof window !== 'undefined' && window.innerWidth < 1280 ? true : prev.sidebarCollapsed;
+        const resolvedSuggestions =
+          suggestions && suggestions.length > 0
+            ? suggestions.slice(0, 3)
+            : [
+                `${metricName} hiện tại có ý nghĩa gì đối với chu kỳ BTC?`,
+                `So sánh ${metricName} với đáy chu kỳ 2018 & 2022?`,
+                `Khi ${metricName} thay đổi, chiến lược Hard Gate hành xử ra sao?`,
+              ];
+        return {
+          aiContextMetric: { metricName, suggestions: resolvedSuggestions },
+          aiPendingPrompt: prompt,
+          commandPaletteOpen: true,
+          sidebarCollapsed: shouldCollapseSidebar,
+        };
+      }),
+    clearAiContextMetric: () => set({ aiContextMetric: null }),
     clearAiPendingPrompt: () => set({ aiPendingPrompt: null }),
     requestChartView: (req) =>
       set({

@@ -26,6 +26,7 @@ import {
   ArrowDownRight,
   PieChart,
   RefreshCw,
+  Sparkles,
 } from 'lucide-react';
 
 export const UsSpotEtfFlowDashboard: React.FC = () => {
@@ -36,6 +37,7 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
   const resolvedTheme = useTerminalStore((s) => s.resolvedTheme);
   const fetchRealData = useTerminalStore((s) => s.fetchRealData);
   const isLoadingRealData = useTerminalStore((s) => s.isLoadingRealData);
+  const openAiWithContext = useTerminalStore((s) => s.openAiWithContext);
   const isVi = locale === 'vi';
   const headingId = useId();
   const tableCaptionId = useId();
@@ -210,6 +212,33 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            data-testid="etf-ask-ai-btn"
+            onClick={() =>
+              openAiWithContext(
+                isVi ? 'Dòng Tiền US Spot Bitcoin ETF' : 'US Spot Bitcoin ETF Flows',
+                isVi
+                  ? 'Phân tích dòng tiền US Spot ETF 7D/30D, tỷ lệ hấp thụ nguồn cung thợ đào và giá vốn trung bình các quỹ ETF hiện tại.'
+                  : 'Analyze trailing 7D/30D US Spot ETF flows, miner absorption multiple, and estimated ETF cost basis.',
+                isVi
+                  ? [
+                      'Dòng tiền ETF ròng gần đây đang nâng đỡ hay tạo áp lực bán BTC?',
+                      'So sánh Spot BTC với Giá vốn trung bình (ETF Cost Basis)',
+                      'IBIT và các quỹ lớn đang nắm giữ bao nhiêu % nguồn cung?',
+                    ]
+                  : [
+                      'Are recent ETF flows supporting spot or adding net sell pressure?',
+                      'Compare current spot against average ETF Cost Basis',
+                      'How much of circulating supply do IBIT and US ETFs hold?',
+                    ]
+              )
+            }
+            className="px-2.5 py-1.5 rounded-xl bg-[#2563EB]/10 hover:bg-[#2563EB]/20 border border-[#2563EB]/25 text-[#2563EB] dark:text-blue-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{isVi ? 'Hỏi AI' : 'Ask AI'}</span>
+          </button>
           <button
             type="button"
             onClick={() => {

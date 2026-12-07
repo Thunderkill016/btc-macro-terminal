@@ -58,6 +58,16 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
 
   const [models, setModels] = useState<QuantModelFamilyResult[]>([]);
   const [modelsComputing, setModelsComputing] = useState<boolean>(true);
+  const [hoveredBin, setHoveredBin] = useState<{
+    binRange: string;
+    observedFreq: number;
+    meanPredicted: number;
+    count: number;
+  } | null>(null);
+  const [hoveredFeature, setHoveredFeature] = useState<{
+    feature: string;
+    importancePct: number;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -158,9 +168,9 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
           tabIndex={0}
           role="region"
           aria-labelledby={`${idBase}-models-heading`}
-          className="quant-table-wrapper"
+          className="quant-table-wrapper overflow-x-auto max-w-full"
         >
-          <table className="text-xs">
+          <table className="w-full min-w-[680px] text-xs">
             <thead>
               <tr className="border-b border-[var(--border-card)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
                 <th scope="col" className="px-3 py-2.5 text-left font-bold">{isVi ? 'Mô Hình' : 'Model'}</th>
@@ -249,7 +259,12 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
 
           <div className="space-y-2">
             {(primaryClassifier?.reliabilityBins || []).map((bin) => (
-              <div key={bin.binRange} className="grid grid-cols-12 items-center gap-2 text-xs">
+              <div
+                key={bin.binRange}
+                onMouseEnter={() => setHoveredBin(bin)}
+                onMouseLeave={() => setHoveredBin(null)}
+                className="grid grid-cols-12 items-center gap-2 text-xs rounded-md px-1 py-0.5 hover:bg-[var(--bg-elevated)]/70 transition-colors"
+              >
                 <span className="col-span-3 font-mono text-[11px] text-[var(--text-muted)]">{bin.binRange}</span>
                 <div className="col-span-6 h-3 rounded-full bg-[var(--bg-elevated)] overflow-hidden relative">
                   <div
@@ -262,11 +277,28 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
                     style={{ left: `${Math.min(100, bin.meanPredicted)}%` }}
                   />
                 </div>
-                <span className="col-span-3 text-right font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
+                <span className="col-span-3 text-right font-mono text-[11px] tabular-nums text-[var(--text-secondary)] whitespace-nowrap">
                   Obs {bin.observedFreq}% (n={bin.count})
                 </span>
               </div>
             ))}
+            <div className="grid grid-cols-12 items-center gap-2 pt-1 border-t border-[var(--border-card)] text-[10px] font-mono text-[var(--text-muted)]">
+              <span className="col-span-3">{hoveredBin ? hoveredBin.binRange : isVi ? 'Thang xác suất' : 'Calib Scale'}</span>
+              <div className="col-span-6 flex justify-between tabular-nums">
+                <span>0%</span>
+                <span>25%</span>
+                <span>50%</span>
+                <span>75%</span>
+                <span>100%</span>
+              </div>
+              <span className="col-span-3 text-right tabular-nums truncate">
+                {hoveredBin
+                  ? `Pred ${hoveredBin.meanPredicted}% · Gap ${(hoveredBin.observedFreq - hoveredBin.meanPredicted >= 0 ? '+' : '')}${(hoveredBin.observedFreq - hoveredBin.meanPredicted).toFixed(1)}%`
+                  : isVi
+                  ? 'Vạch vàng = Kỳ vọng'
+                  : 'Amber = Predicted'}
+              </span>
+            </div>
           </div>
 
           {hmmModel?.regimeProbabilities && (
@@ -307,7 +339,12 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
           </div>
           <div className="space-y-2.5">
             {(primaryClassifier?.featureImportance || []).map((fi) => (
-              <div key={fi.feature} className="space-y-1">
+              <div
+                key={fi.feature}
+                onMouseEnter={() => setHoveredFeature(fi)}
+                onMouseLeave={() => setHoveredFeature(null)}
+                className="space-y-1 rounded-md px-1.5 py-1 hover:bg-[var(--bg-elevated)]/70 transition-colors"
+              >
                 <div className="flex items-center justify-between text-xs font-mono">
                   <span className="text-[var(--text-primary)] font-semibold">{fi.feature}</span>
                   <span className="text-[var(--text-muted)] tabular-nums">{fi.importancePct.toFixed(1)}%</span>
@@ -320,6 +357,20 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
                 </div>
               </div>
             ))}
+            <div className="pt-1 border-t border-[var(--border-card)] space-y-1">
+              <div className="flex justify-between text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
+                <span>0%</span>
+                <span>15%</span>
+                <span>30%</span>
+                <span>45%+</span>
+              </div>
+              {hoveredFeature && (
+                <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 tabular-nums">
+                  {hoveredFeature.feature}: {hoveredFeature.importancePct.toFixed(2)}%{' '}
+                  {isVi ? 'đóng góp chuẩn hóa trong L2 Logistic' : 'normalized L2 Logistic weight'}
+                </div>
+              )}
+            </div>
           </div>
         </section>
       </div>

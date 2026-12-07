@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -23,7 +23,7 @@ import {
 } from '../../lib/plainQuantCopy';
 import { navigateToTab } from '../../lib/router';
 import { buildDualHorizonSynthesis } from '../../domain/quant/dualHorizonSynthesis';
-import { TradingViewAccumulationSplineChart } from './TradingViewAccumulationSplineChart';
+import { InvalidationBox } from '../../components/shared/InvalidationBox';
 import {
   FormulaDisclosure,
   MetricKpiCard,
@@ -31,6 +31,12 @@ import {
   SignalTone,
   TrafficLightBadge,
 } from '../../shared/ui/InstitutionalPrimitives';
+
+const TradingViewAccumulationSplineChart = lazy(() =>
+  import('./TradingViewAccumulationSplineChart').then((m) => ({
+    default: m.TradingViewAccumulationSplineChart,
+  }))
+);
 
 export const OverviewPage: React.FC = () => {
   const locale = useTerminalStore((s) => s.locale);
@@ -51,6 +57,7 @@ export const OverviewPage: React.FC = () => {
   const setBudgetModalOpen = useTerminalStore((s) => s.setBudgetModalOpen);
   const openAiWithPrompt = useTerminalStore((s) => s.openAiWithPrompt);
   const [aiRailOpen, setAiRailOpen] = useState(true);
+  const [showSecondaryDetails, setShowSecondaryDetails] = useState(false);
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
@@ -111,6 +118,11 @@ export const OverviewPage: React.FC = () => {
 
   const scoreTone: SignalTone =
     score >= 70 ? 'positive' : score >= 45 ? 'info' : score >= 30 ? 'warning' : 'negative';
+  const showValueVsShortTermDivergence =
+    !showKernelSkeleton &&
+    score >= 70 &&
+    ((modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? 50) < 45 ||
+      v3Allocation.headwindIndex >= 0.4);
   const valPct =
     unified.powerLawFairValue > 0
       ? ((livePrice - unified.powerLawFairValue) / unified.powerLawFairValue) * 100
@@ -304,7 +316,7 @@ export const OverviewPage: React.FC = () => {
               : 'Live synthesis across valuation floors, on-chain profit/loss, and market sentiment.'
           }
           action={
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
               {showKernelSkeleton ? (
                 <div
                   data-testid="overview-score-skeleton"
@@ -330,6 +342,20 @@ export const OverviewPage: React.FC = () => {
                         · {isVi ? 'Đang làm mới...' : 'Refreshing...'}
                       </span>
                     )}
+                  </span>
+                </TrafficLightBadge>
+              )}
+              {showValueVsShortTermDivergence && (
+                <TrafficLightBadge
+                  tone="warning"
+                  showDot={false}
+                  wrap
+                  className="font-bold"
+                >
+                  <span data-testid="overview-long-term-vs-short-term-badge">
+                    {isVi
+                      ? 'Rẻ dài hạn — Chưa xác nhận đáy ngắn hạn'
+                      : 'Long-Term Value — Short-Term Bottom Unconfirmed'}
                   </span>
                 </TrafficLightBadge>
               )}
@@ -620,38 +646,18 @@ export const OverviewPage: React.FC = () => {
             </div>
 
             {/* Model Output Disclaimer + Two-Sided Downside Risk & Invalidation Box */}
-            <div className="rounded-lg border border-[#D97706]/30 bg-[#D97706]/[0.06] dark:bg-amber-500/10 px-3.5 py-2.5 space-y-1">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-[#B45309] dark:text-amber-300">
-                <span>
-                  {isVi
-                    ? '⚠️ Rủi ro ngược chiều & Điều gì có thể làm mô hình sai?'
-                    : '⚠️ Downside Risks & What Could Invalidate the Model?'}
-                </span>
-                <span className="font-mono text-[10px]">
-                  {isVi
-                    ? `Đỉnh→Hiện tại: ${daysSinceAth} ngày · STH: ${unified.sthDiscountPct.toFixed(1)}%`
-                    : `Peak→Now: ${daysSinceAth}d · STH: ${unified.sthDiscountPct.toFixed(1)}%`}
-                </span>
-              </div>
-              <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
-                {livePrice < unified.realizedPrice
-                  ? isVi
-                    ? `Giá hiện nằm dưới cả 200W MA (${dist200wPct.toFixed(1)}%) và Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}) — vùng chiết khấu sâu hiếm gặp trong lịch sử; hỗ trợ dài hạn kế tiếp tại Đáy Power-Law ($${Math.round(unified.powerLawFloorSupport).toLocaleString()}).`
-                    : `Spot trades below both the 200W MA (${dist200wPct.toFixed(1)}%) and Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}) — a rare deep-value regime with structural Power-Law support near $${Math.round(unified.powerLawFloorSupport).toLocaleString()}.`
-                  : livePrice < unified.floorSma200w
-                  ? isVi
-                    ? `Giá hiện nằm dưới 200W MA (${dist200wPct.toFixed(1)}%) và nhóm mua ngắn hạn STH (~$${Math.round(unified.sthCostBasis).toLocaleString()}) đang ${unified.sthDiscountPct < 0 ? `lỗ ${Math.abs(unified.sthDiscountPct).toFixed(1)}%` : `lãi +${unified.sthDiscountPct.toFixed(1)}%`}. Nếu áp lực bán tiếp diễn, vùng hỗ trợ cấu trúc kế tiếp nằm tại Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}) và đáy chu kỳ Power-Law ($${Math.round(unified.powerLawFloorSupport).toLocaleString()}).`
-                    : `Spot trades below the 200W MA (${dist200wPct.toFixed(1)}%) while Short-Term Holders (~$${Math.round(unified.sthCostBasis).toLocaleString()}) sit at ${unified.sthDiscountPct.toFixed(1)}%. Continued ETF outflows put focus on Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}) and Power-Law Floor ($${Math.round(unified.powerLawFloorSupport).toLocaleString()}).`
-                  : isVi
-                  ? `Giá đang cao hơn 200W MA (+${dist200wPct.toFixed(1)}%) với mốc giá vốn ngắn hạn STH tại ~$${Math.round(unified.sthCostBasis).toLocaleString()} (${unified.sthDiscountPct >= 0 ? '+' : ''}${unified.sthDiscountPct.toFixed(1)}%). Nếu dòng tiền ETF đảo chiều rút ròng hoặc vĩ mô thắt chặt, giá luôn có thể kiểm định lại 200W MA ($${Math.round(unified.floorSma200w).toLocaleString()}) và Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}).`
-                  : `Spot trades +${dist200wPct.toFixed(1)}% above the 200W MA with STH cost basis at ~$${Math.round(unified.sthCostBasis).toLocaleString()} (${unified.sthDiscountPct >= 0 ? '+' : ''}${unified.sthDiscountPct.toFixed(1)}%). ETF outflow reversals or macro tightening can trigger retests of the 200W MA ($${Math.round(unified.floorSma200w).toLocaleString()}) and Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}).`}
-              </p>
-              <div className="text-[10.5px] font-semibold text-[var(--text-muted)] pt-0.5">
-                {isVi
-                  ? '⚖️ Kết quả tính toán tự động từ mô hình định lượng, không phải khuyến nghị đầu tư tài chính.'
-                  : '⚖️ Automated quantitative model output — not financial or investment advice.'}
-              </div>
-            </div>
+            <InvalidationBox
+              isVi={isVi}
+              spotPrice={livePrice}
+              realizedPrice={unified.realizedPrice}
+              sma200w={unified.floorSma200w}
+              dvolPct={unified.institutionalInput.impliedVolDvol}
+              us10yYieldPct={fredMacro?.us10yYieldPct ?? macro?.us10y ?? null}
+              etfFlow7dUsdM={macro?.etfNetInflow7dUsd ?? null}
+              headwindIndex={v3Allocation.headwindIndex}
+              daysSinceAth={daysSinceAth}
+              sthDiscountPct={unified.sthDiscountPct}
+            />
 
             {/* Primary Action Buttons */}
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
@@ -779,7 +785,38 @@ export const OverviewPage: React.FC = () => {
         )}
       </div>
 
-      {/* ROW 1.5: 5 CORE MARKET QUESTIONS (WIDE 1-COLUMN ACCORDION — SPEC v6.2) */}
+      {/* Simple Mode Toggle for Secondary Technical Sections (5-Second Decision Clarity) */}
+      {!isPro && (
+        <div className="flex justify-center">
+          <button
+            type="button"
+            data-testid="overview-secondary-toggle"
+            aria-expanded={showSecondaryDetails}
+            onClick={() => setShowSecondaryDetails((prev) => !prev)}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] text-xs font-bold text-[var(--text-primary)] shadow-card transition-colors cursor-pointer"
+          >
+            <span>
+              {showSecondaryDetails
+                ? isVi
+                  ? 'Thu gọn chi tiết chu kỳ & câu hỏi nhanh'
+                  : 'Hide Secondary Cycle & Q&A Details'
+                : isVi
+                ? 'Xem thêm chi tiết chu kỳ, biểu đồ & 5 câu hỏi nhanh'
+                : 'Show Secondary Cycle Chart, KPIs & 5 Quick Questions'}
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 text-[var(--text-muted)] transition-transform ${
+                showSecondaryDetails ? 'rotate-180' : ''
+              }`}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+      )}
+
+      {(isPro || showSecondaryDetails) && (
+        <>
+          {/* ROW 1.5: 5 CORE MARKET QUESTIONS (WIDE 1-COLUMN ACCORDION — SPEC v6.2) */}
       <SectionCard
         title={isVi ? '5 Câu Hỏi Cốt Lõi Về Thị Trường' : '5 Core Market Research Questions'}
         subtitle={
@@ -1117,14 +1154,20 @@ export const OverviewPage: React.FC = () => {
         }
         bodyClassName="p-3 sm:p-5"
       >
-        <TradingViewAccumulationSplineChart
-          points={quantData.allSplineChartPoints || quantData.splineChartPoints}
-          livePrice={livePrice}
-          isVi={isVi}
-          realizedPrice={unified.realizedPrice}
-          ma200wFloor={unified.floorSma200w}
-          trueMarketMean={unified.institutionalInput.trueMarketMeanPrice}
-        />
+        <Suspense
+          fallback={
+            <div className="h-[340px] w-full animate-pulse rounded-xl bg-slate-200/60 dark:bg-slate-800/50" />
+          }
+        >
+          <TradingViewAccumulationSplineChart
+            points={quantData.allSplineChartPoints || quantData.splineChartPoints}
+            livePrice={livePrice}
+            isVi={isVi}
+            realizedPrice={unified.realizedPrice}
+            ma200wFloor={unified.floorSma200w}
+            trueMarketMean={unified.institutionalInput.trueMarketMeanPrice}
+          />
+        </Suspense>
       </SectionCard>
 
       {/* ROW 4: 6-PILLAR TRANSPARENCY AUDIT TABLE (Collapsible in Simple, Open in Pro) */}
@@ -1186,6 +1229,8 @@ export const OverviewPage: React.FC = () => {
           </table>
         </div>
       </FormulaDisclosure>
+        </>
+      )}
     </div>
   );
 };

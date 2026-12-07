@@ -338,6 +338,8 @@ export const QuantAiCopilotPanel: React.FC<QuantAiCopilotPanelProps> = ({
   const activeTab = useTerminalStore((s) => s.activeTab);
   const experienceMode = useTerminalStore((s) => s.experienceMode);
   const isPro = experienceMode === 'pro';
+  const aiContextMetric = useTerminalStore((s) => s.aiContextMetric);
+  const clearAiContextMetric = useTerminalStore((s) => s.clearAiContextMetric);
   const setActiveTab = useTerminalStore((s) => s.setActiveTab);
   const executeSpotDca = useTerminalStore((s) => s.executeSpotDca);
   const isVi = locale === 'vi';
@@ -870,6 +872,42 @@ export const QuantAiCopilotPanel: React.FC<QuantAiCopilotPanelProps> = ({
             <ShieldCheck className="w-3 h-3 text-emerald-500" aria-hidden="true" />
             SSOT: Binance · CoinMetrics · Deribit v2 · FRED
           </span>
+        </div>
+      )}
+
+      {/* Active Contextual Chart/Metric Pill + 3 Guided Prompts */}
+      {aiContextMetric && (
+        <div
+          data-testid="ai-context-pill"
+          className="rounded-xl border border-indigo-500/30 bg-indigo-500/8 p-2.5 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600 text-white px-2.5 py-0.5 text-[10.5px] font-bold font-mono">
+              <span>[BTC]</span>
+              <span>{aiContextMetric.metricName}</span>
+            </span>
+            <button
+              type="button"
+              onClick={clearAiContextMetric}
+              aria-label={isVi ? 'Bỏ ngữ cảnh chỉ số' : 'Clear metric context'}
+              className="text-xs font-bold text-[var(--text-muted)] hover:text-[var(--text-primary)] px-1.5 py-0.5 rounded cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {aiContextMetric.suggestions.slice(0, 3).map((sug, idx) => (
+              <button
+                key={idx}
+                type="button"
+                data-testid="ai-context-suggestion"
+                onClick={() => void submitPrompt(sug)}
+                className="px-2.5 py-1 rounded-lg border border-indigo-500/25 bg-[var(--bg-surface)] hover:bg-indigo-500/15 text-[10.5px] font-semibold text-left text-[var(--text-primary)] transition-colors cursor-pointer"
+              >
+                {sug}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 

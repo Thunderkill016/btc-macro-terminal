@@ -54,6 +54,11 @@ import type {
   InstitutionalOnchainFlowsResponse,
 } from '../../infrastructure/api/institutionalQuantClient';
 
+export interface AiContextMetric {
+  metricName: string;
+  suggestions: string[];
+}
+
 export interface QuantTerminalState {
   // Navigation & Global Shell Preferences
   activeTab: ActiveTab;
@@ -155,6 +160,7 @@ export interface QuantTerminalState {
   forecastLedgerModalOpen: boolean;
   commandPaletteOpen: boolean;
   aiPendingPrompt: string | null;
+  aiContextMetric: AiContextMetric | null;
   chartControlsRequest: {
     resolution?: '1D' | '1W';
     activeOscillator?: 'none' | 'mvrv' | 'puell' | 'mayer' | 'rsi';
@@ -171,6 +177,8 @@ export interface QuantTerminalState {
   // Actions
   setCommandPaletteOpen: (open: boolean) => void;
   openAiWithPrompt: (prompt: string) => void;
+  openAiWithContext: (metricName: string, prompt: string, suggestions?: string[]) => void;
+  clearAiContextMetric: () => void;
   clearAiPendingPrompt: () => void;
   requestChartView: (req: {
     resolution?: '1D' | '1W';

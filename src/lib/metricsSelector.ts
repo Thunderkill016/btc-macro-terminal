@@ -310,6 +310,7 @@ export function selectUnifiedMetrics(inputs: MetricSelectorInputs): UnifiedTermi
     vixIndex: fredMacro?.vixIndex ?? null,
     us10yRealYieldPct: fredMacro?.us10yRealYieldPct ?? null,
     hyCreditSpreadPct: fredMacro?.hyCreditSpreadPct ?? null,
+    bmaProbUpPct: modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? null,
   });
   const markovRegime = detectMarkovRegime(institutionalInput);
   const ouCone90d = generateOrnsteinUhlenbeckCone(institutionalInput);

@@ -35,6 +35,16 @@ import {
   type SignalItem,
 } from './masterCycleEngine';
 
+const SHORT_MONTHS_UTC = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+] as const;
+
+function formatUtcDayMonth(d: Date): string {
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${day} ${SHORT_MONTHS_UTC[d.getUTCMonth()]}`;
+}
+
 export function buildQuantPillarInspection(params: {
   currentPrice: number;
   realizedPrice: number;
@@ -384,7 +394,7 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
       const fv = dcaFairSeries[idx]?.fairValue ?? Math.round(gma200d);
       const d = new Date(k.openTime || `${k.timeStr}T00:00:00Z`);
       const dateLabel = Number.isFinite(d.getTime())
-        ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' })
+        ? formatUtcDayMonth(d)
         : k.timeStr;
       return {
         date: dateLabel,
@@ -405,7 +415,7 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
       const d = new Date(k.openTime || `${k.timeStr}T00:00:00Z`);
       return {
         date: Number.isFinite(d.getTime())
-          ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' })
+          ? formatUtcDayMonth(d)
           : k.timeStr,
         deltaMillions: Number((netDeltaUSD / 1e6).toFixed(2)),
       };

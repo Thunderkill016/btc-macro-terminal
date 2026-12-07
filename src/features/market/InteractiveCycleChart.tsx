@@ -64,10 +64,33 @@ export const AppleCycleChart: React.FC = () => {
   chartTypeRef.current = chartType;
 
   const [resolution, setResolution] = useState<ChartResolution>('1D');
-  const [activeRange, setActiveRange] = useState<ChartRange>('ALL');
+  const [activeRange, setActiveRange] = useState<ChartRange>(() => {
+    try {
+      const r = new URLSearchParams(window.location.search).get('range')?.toUpperCase();
+      if (r === '90D' || r === '1Y' || r === '4Y' || r === 'ALL') return r;
+    } catch {}
+    return 'ALL';
+  });
+  const [activeCyclePreset, setActiveCyclePreset] = useState<
+    'cycle4' | 'modern' | 'bear_floor' | null
+  >(() => {
+    try {
+      const r = new URLSearchParams(window.location.search).get('range')?.toLowerCase();
+      if (r === 'cycle4' || r === 'modern' || r === 'bear_floor') return r;
+    } catch {}
+    return null;
+  });
   const [isLogScale, setIsLogScale] = useState<boolean>(true);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-  const [activeOscillator, setActiveOscillator] = useState<ChartOscillator>('none');
+  const [activeOscillator, setActiveOscillator] = useState<ChartOscillator>(() => {
+    try {
+      const osc = new URLSearchParams(window.location.search).get('osc')?.toLowerCase();
+      if (osc === 'mvrv' || osc === 'puell' || osc === 'mayer' || osc === 'rsi' || osc === 'none') {
+        return osc;
+      }
+    } catch {}
+    return 'none';
+  });
   const [visibleModels, setVisibleModels] = useState<Set<string>>(
     new Set(['picycle', '200w', 'realized', 'sth', 'cone90d'])
   );
@@ -340,14 +363,28 @@ export const AppleCycleChart: React.FC = () => {
     }
 
     const timeScale = chartRef.current?.timeScale();
-    const rangeKey = `${engineType}:${resolution}:${activeRange}:${built.sourceDataset.length}`;
+    const rangeKey = `${engineType}:${resolution}:${activeRange}:${activeCyclePreset ?? 'none'}:${built.sourceDataset.length}`;
     if (
       timeScale &&
       built.sourceDataset.length > 0 &&
       lastVisibleRangeKeyRef.current !== rangeKey
     ) {
       lastVisibleRangeKeyRef.current = rangeKey;
-      if (activeRange === 'ALL') {
+      const toTime = built.future90Iso || built.sourceDataset[built.sourceDataset.length - 1].time;
+      if (activeCyclePreset) {
+        const startIso =
+          activeCyclePreset === 'cycle4'
+            ? '2024-04-20'
+            : activeCyclePreset === 'modern'
+            ? '2020-05-11'
+            : '2022-06-01';
+        const match = built.sourceDataset.find((d) => String(d.time) >= startIso);
+        const fromTime = match ? match.time : built.sourceDataset[0].time;
+        timeScale.setVisibleRange({
+          from: fromTime as any,
+          to: toTime as any,
+        });
+      } else if (activeRange === 'ALL') {
         timeScale.fitContent();
         timeScale.setVisibleLogicalRange({ from: 0, to: built.sourceDataset.length + 30 });
       } else {
@@ -364,7 +401,6 @@ export const AppleCycleChart: React.FC = () => {
         }
         const fromIndex = Math.max(0, total - count);
         const fromTime = built.sourceDataset[fromIndex].time;
-        const toTime = built.future90Iso || built.sourceDataset[total - 1].time;
         timeScale.setVisibleRange({
           from: fromTime as any,
           to: toTime as any,
@@ -375,6 +411,7 @@ export const AppleCycleChart: React.FC = () => {
     engineType,
     resolution,
     activeRange,
+    activeCyclePreset,
     visibleModels,
     showHalvingMarkers,
     isVi,
@@ -383,6 +420,18 @@ export const AppleCycleChart: React.FC = () => {
     metrics.trueMarketMeanPrice,
     // Intentionally exclude 1Hz livePrice & volatile object refs (handled O(1) in effect #5 via .update())
   ]);
+
+  useEffect(() => {
+    try {
+      if (typeof window === 'undefined') return;
+      const url = new URL(window.location.href);
+      url.searchParams.set('range', activeCyclePreset ?? activeRange);
+      url.searchParams.set('osc', activeOscillator);
+      window.history.replaceState(null, '', url.toString());
+    } catch {
+      // Ignore in non-DOM tests
+    }
+  }, [activeRange, activeCyclePreset, activeOscillator]);
 
   // 3. Switch between Candle and Area smoothly
   useEffect(() => {
@@ -555,7 +604,12 @@ export const AppleCycleChart: React.FC = () => {
           isLogScale={isLogScale}
           toggleScale={toggleScale}
           activeRange={activeRange}
-          setActiveRange={setActiveRange}
+          setActiveRange={(r) => {
+            setActiveCyclePreset(null);
+            setActiveRange(r);
+          }}
+          activeCyclePreset={activeCyclePreset}
+          onCyclePreset={(preset) => setActiveCyclePreset(preset)}
           activeOscillator={activeOscillator}
           setActiveOscillator={setActiveOscillator}
           visibleModels={visibleModels}

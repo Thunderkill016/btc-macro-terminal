@@ -40,6 +40,7 @@ export const OnchainCyclesPage: React.FC = () => {
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
+  const openAiWithContext = useTerminalStore((s) => s.openAiWithContext);
 
   const [dataMode, setDataMode] = useState<'live' | 'simulated'>('live');
   const [showInfo, setShowInfo] = useState(false);
@@ -568,6 +569,25 @@ export const OnchainCyclesPage: React.FC = () => {
         trueMarketMean={unified.trueMarketMeanPrice}
         sthCostBasis={unified.sthCostBasis}
         realizedPrice={unified.realizedPrice}
+        onAskAi={() =>
+          openAiWithContext(
+            isVi ? 'Chuỗi Lịch Sử On-Chain & Halving' : 'Multi-Cycle On-Chain History',
+            isVi
+              ? `Giải thích vị trí của MVRV (${unified.mvrv.toFixed(2)}×) và Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}) hiện tại so với chu kỳ Halving trước.`
+              : `Explain current MVRV (${unified.mvrv.toFixed(2)}x) and Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}) versus prior Halving cycles.`,
+            isVi
+              ? [
+                  'MVRV Z-Score 365D hiện tại đang ở vùng đáy hay trung tính?',
+                  'Ý nghĩa khi Spot cắt xuống dưới Realized Price & STH Cost Basis?',
+                  'So sánh pha hiện tại với giai đoạn sau Halving 2020 và 2022',
+                ]
+              : [
+                  'Is 365D MVRV Z-Score signaling accumulation or neutral?',
+                  'What happens historically when Spot trades below Realized Price?',
+                  'Compare current drawdown to post-Halving 2020 & 2022 floors',
+                ]
+          )
+        }
       />
 
       {/* Block 2.4: US Institutional Flows (168H Coinbase Premium) & Stablecoin Dry Powder (180D SSR) (v5.2) */}
@@ -845,6 +865,25 @@ export const OnchainCyclesPage: React.FC = () => {
         liveNuplPct={nuplPct}
         trueMarketMean={unified.trueMarketMeanPrice}
         sthCostBasis={unified.sthCostBasis}
+        onAskAi={() =>
+          openAiWithContext(
+            isVi ? 'Lưới 8 Tín Hiệu On-Chain 30D' : '8-Indicator On-Chain 30D Matrix',
+            isVi
+              ? 'Phân tích tổng hợp 8 tín hiệu On-Chain & Sparkline 30D hiện tại đang nghiêng về tích lũy hay rủi ro ngắn hạn?'
+              : 'Synthesize the 8 On-Chain indicators & 30D sparklines into an actionable accumulation summary.',
+            isVi
+              ? [
+                  'Tín hiệu nào trong 8 chỉ báo đang bật Vùng Giá Trị rõ nhất?',
+                  'Coinbase Premium âm hay dương đang tác động thế nào tới giá?',
+                  'Khi nào đủ đồng thuận on-chain để nâng hệ số DCA?',
+                ]
+              : [
+                  'Which of the 8 on-chain metrics are deepest in Value Zone?',
+                  'How does Coinbase Premium affect near-term spot support?',
+                  'What consensus confirms an upgrade in DCA multiplier?',
+                ]
+          )
+        }
       />
 
       {/* Block 3: Hybrid On-Chain Provider Data (8/8 Free Public Institutional Feeds) */}

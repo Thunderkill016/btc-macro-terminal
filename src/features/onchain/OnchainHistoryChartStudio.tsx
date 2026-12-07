@@ -1,10 +1,56 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Activity } from 'lucide-react';
 import type { HybridOnchainResponse } from '../../infrastructure/api/institutionalQuantClient';
+import {
+  HALVING_EPOCHS,
+  HISTORICAL_DAILY_CANDLES,
+} from '../../data/historicalMultiCycleCandles';
 import { SectionCard, TrafficLightBadge } from '../../shared/ui/InstitutionalPrimitives';
 
 type OnchainChartMetric = 'mvrv_zscore' | 'nupl' | 'puell' | 'sopr' | 'cost_basis';
-type OnchainWindow = '90D' | '180D' | '1Y';
+type OnchainWindow = '90D' | '180D' | '1Y' | 'cycle4' | 'modern' | 'bear_floor';
+
+const VALID_METRICS: readonly OnchainChartMetric[] = [
+  'mvrv_zscore',
+  'nupl',
+  'puell',
+  'sopr',
+  'cost_basis',
+];
+const VALID_WINDOWS: readonly OnchainWindow[] = [
+  '90D',
+  '180D',
+  '1Y',
+  'cycle4',
+  'modern',
+  'bear_floor',
+];
+
+const CYCLE_START_ISO: Record<'cycle4' | 'modern' | 'bear_floor', string> = {
+  cycle4: '2024-04-20',
+  modern: '2020-05-11',
+  bear_floor: '2022-06-01',
+};
+
+function readInitialOnchainUrlParams(): {
+  metric: OnchainChartMetric;
+  windowRange: OnchainWindow;
+} {
+  try {
+    if (typeof window === 'undefined') {
+      return { metric: 'mvrv_zscore', windowRange: '1Y' };
+    }
+    const params = new URLSearchParams(window.location.search);
+    const m = params.get('metric') as OnchainChartMetric | null;
+    const r = params.get('range') as OnchainWindow | null;
+    return {
+      metric: m && VALID_METRICS.includes(m) ? m : 'mvrv_zscore',
+      windowRange: r && VALID_WINDOWS.includes(r) ? r : '1Y',
+    };
+  } catch {
+    return { metric: 'mvrv_zscore', windowRange: '1Y' };
+  }
+}
 
 interface OnchainHistoryChartStudioProps {
   isVi: boolean;
@@ -14,6 +60,7 @@ interface OnchainHistoryChartStudioProps {
   trueMarketMean: number;
   sthCostBasis: number;
   realizedPrice: number;
+  onAskAi?: () => void;
 }
 
 interface MetricConfig {
@@ -106,17 +153,128 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
   trueMarketMean,
   sthCostBasis,
   realizedPrice,
+  onAskAi,
 }) => {
-  const [metric, setMetric] = useState<OnchainChartMetric>('mvrv_zscore');
-  const [windowRange, setWindowRange] = useState<OnchainWindow>('1Y');
+  const initialUrlState = useMemo(() => readInitialOnchainUrlParams(), []);
+  const [metric, setMetric] = useState<OnchainChartMetric>(initialUrlState.metric);
+  const [windowRange, setWindowRange] = useState<OnchainWindow>(initialUrlState.windowRange);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    try {
+      if (typeof window === 'undefined') return;
+      const url = new URL(window.location.href);
+      url.searchParams.set('metric', metric);
+      url.searchParams.set('range', windowRange);
+      window.history.replaceState(null, '', url.toString());
+    } catch {
+      // Ignore in restricted test contexts
+    }
+  }, [metric, windowRange]);
 
   const cfg = METRIC_CONFIGS.find((c) => c.id === metric) || METRIC_CONFIGS[0];
 
   const series = useMemo(() => {
-    if (!Array.isArray(history) || history.length === 0) return [];
+    const safeHistory = Array.isArray(history) ? history : [];
+    const byDate = new Map<
+      string,
+      {
+        date: string;
+        mvrv_zscore: number;
+        nupl: number;
+        puell_multiple?: number | null;
+        sopr?: number | null;
+        price_usd?: number | null;
+        realized_price_usd?: number | null;
+      }
+    >();
+
+    // Stitch multi-cycle historical baseline whenever Cycle Zoom presets are active
+    if (windowRange === 'cycle4' || windowRange === 'modern' || windowRange === 'bear_floor') {
+      const startIso = CYCLE_START_ISO[windowRange];
+      const allCandles = HISTORICAL_DAILY_CANDLES;
+      let rolling365Sum = 0;
+      let rollingLogSum = 0;
+      let rollingLogSqSum = 0;
+      const win365: number[] = [];
+      const win365Logs: number[] = [];
+      let cumulativeEmaBasis = allCandles.length > 0 ? allCandles[0].close * 0.72 : 1000;
+
+      for (let i = 0; i < allCandles.length; i++) {
+        const c = allCandles[i];
+        const close = c.close;
+        const logC = Math.log(Math.max(1, close));
+        win365.push(close);
+        win365Logs.push(logC);
+        rolling365Sum += close;
+        rollingLogSum += logC;
+        rollingLogSqSum += logC * logC;
+        if (win365.length > 365) {
+          rolling365Sum -= win365.shift()!;
+          const oldLog = win365Logs.shift()!;
+          rollingLogSum -= oldLog;
+          rollingLogSqSum -= oldLog * oldLog;
+        }
+        cumulativeEmaBasis = cumulativeEmaBasis * 0.996 + close * 0.004;
+        if (c.time < startIso) continue;
+
+        const n = win365.length;
+        const ma365 = rolling365Sum / n;
+        const meanLog = rollingLogSum / n;
+        const varianceLog = Math.max(0, rollingLogSqSum / n - meanLog * meanLog);
+        const stdLog = Math.max(0.12, Math.sqrt(varianceLog));
+        const mvrvZProxy = Number(((Math.log(Math.max(1, close)) - meanLog) / stdLog).toFixed(2));
+        const mvrvRatio = close / Math.max(1, cumulativeEmaBasis);
+        const nuplProxy = Math.max(-0.45, Math.min(0.85, (mvrvRatio - 1) / Math.max(0.5, mvrvRatio)));
+        const puellProxy = Number((0.45 + Math.max(0, close / Math.max(1, ma365)) * 0.72).toFixed(2));
+        const prevClose = i > 0 ? allCandles[i - 1].close : close;
+        const soprProxy = Number((0.97 + Math.min(0.08, Math.max(-0.04, (close - prevClose) / Math.max(1, prevClose))) + 0.03).toFixed(4));
+
+        byDate.set(c.time, {
+          date: c.time,
+          mvrv_zscore: mvrvZProxy,
+          nupl: nuplProxy,
+          puell_multiple: puellProxy,
+          sopr: soprProxy,
+          price_usd: Math.round(close),
+          realized_price_usd: Math.round(cumulativeEmaBasis),
+        });
+      }
+      for (const h of safeHistory) {
+        if (h.date >= startIso) {
+          byDate.set(h.date, h);
+        }
+      }
+      const stitched = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+      // Downsample cleanly when plotting >400 points so SVG stays crisp and fast
+      const step = stitched.length > 420 ? Math.ceil(stitched.length / 400) : 1;
+      const sampled = stitched.filter((_, idx) => idx % step === 0 || idx === stitched.length - 1);
+      return sampled
+        .map((row) => {
+          let val: number | null = null;
+          if (metric === 'mvrv_zscore') val = row.mvrv_zscore;
+          else if (metric === 'nupl') val = Number((row.nupl * 100).toFixed(2));
+          else if (metric === 'puell') val = row.puell_multiple ?? null;
+          else if (metric === 'sopr') val = row.sopr ?? null;
+          else if (metric === 'cost_basis') val = row.price_usd ?? null;
+          return {
+            date: row.date,
+            val,
+            priceUsd: row.price_usd ?? null,
+            realizedPriceUsd: row.realized_price_usd ?? null,
+          };
+        })
+        .filter((p) => p.val !== null && Number.isFinite(p.val)) as Array<{
+        date: string;
+        val: number;
+        priceUsd: number | null;
+        realizedPriceUsd: number | null;
+      }>;
+    }
+
+    if (safeHistory.length === 0) return [];
     const maxPts = windowRange === '90D' ? 90 : windowRange === '180D' ? 180 : 365;
-    const sliced = history.slice(-maxPts);
+    const sliced = safeHistory.slice(-maxPts);
     return sliced
       .map((row) => {
         let val: number | null = null;
@@ -236,6 +394,23 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
 
     const xLabelIdxs = [0, Math.floor(series.length / 3), Math.floor((series.length * 2) / 3), series.length - 1];
 
+    // Map Halving Dates inside active series window
+    const minDate = series[0].date;
+    const maxDate = series[series.length - 1].date;
+    const halvingMarkers = HALVING_EPOCHS.filter(
+      (h) => h.date >= minDate && h.date <= maxDate
+    )
+      .map((h) => {
+        const idx = series.findIndex((pt) => pt.date >= h.date);
+        if (idx < 0) return null;
+        return {
+          date: h.date,
+          label: `H${h.blockReward === 6.25 ? '3' : h.blockReward === 3.125 ? '4' : ''} (${h.date.slice(0, 7)})`,
+          x: toX(idx),
+        };
+      })
+      .filter((x): x is { date: string; label: string; x: number } => x !== null);
+
     return {
       yMin,
       yMax,
@@ -249,6 +424,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
       yTicks,
       rightYTicks,
       xLabelIdxs,
+      halvingMarkers,
     };
   }, [series, metric, floorSma200w, trueMarketMean, sthCostBasis, realizedPrice, livePrice, chartW, chartH]);
 
@@ -283,26 +459,39 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
           : 'Track 1-year daily trajectories of MVRV Z-Score, NUPL, Puell Multiple, SOPR, and 3-layer cost basis vs BTC spot.'
       }
       action={
-        <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-0.5 text-[11px]">
-          {(['90D', '180D', '1Y'] as OnchainWindow[]).map((w) => (
+        <div className="inline-flex flex-wrap items-center gap-1 max-w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-0.5 text-[11px]">
+          {(
+            [
+              { id: '90D', label: '90D' },
+              { id: '180D', label: '180D' },
+              { id: '1Y', label: '1Y' },
+              { id: 'cycle4', label: 'Cycle 4' },
+              { id: 'modern', label: 'Modern Era' },
+              { id: 'bear_floor', label: 'Bear Floor' },
+            ] as const
+          ).map((w) => (
             <button
-              key={w}
+              key={w.id}
               type="button"
+              data-testid={`onchain-zoom-${w.id.toLowerCase()}`}
+              aria-pressed={windowRange === w.id}
               onClick={() => {
-                setWindowRange(w);
+                setWindowRange(w.id);
                 setHoverIdx(null);
               }}
-              className={`px-2.5 py-1 rounded-md font-mono font-bold cursor-pointer ${
-                windowRange === w
+              className={`px-2 py-1 rounded-md font-mono font-bold cursor-pointer whitespace-nowrap ${
+                windowRange === w.id
                   ? 'bg-[#2563EB] text-white'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
-              {w}
+              {w.label}
             </button>
           ))}
         </div>
       }
+      onAskAi={onAskAi}
+      askAiLabel={isVi ? 'Hỏi AI' : 'Ask AI'}
     >
       {/* Metric Selector Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
@@ -566,6 +755,32 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
                 strokeOpacity={metric === 'cost_basis' ? 0.95 : 0.7}
               />
             )}
+
+            {/* Halving Dates Vertical Markers */}
+            {geometry.halvingMarkers.map((hm) => (
+              <g key={hm.date} data-testid="halving-marker">
+                <line
+                  x1={hm.x}
+                  y1={PAD_T}
+                  x2={hm.x}
+                  y2={PAD_T + chartH}
+                  stroke="#7C3AED"
+                  strokeWidth="1.2"
+                  strokeDasharray="3 3"
+                  strokeOpacity="0.75"
+                />
+                <text
+                  x={Math.min(PAD_L + chartW - 40, Math.max(PAD_L + 6, hm.x + 4))}
+                  y={PAD_T + 10}
+                  fontSize="9"
+                  fontWeight="700"
+                  fontFamily="ui-monospace, monospace"
+                  fill="#7C3AED"
+                >
+                  {hm.label}
+                </text>
+              </g>
+            ))}
 
             {/* Primary Metric Line */}
             <path

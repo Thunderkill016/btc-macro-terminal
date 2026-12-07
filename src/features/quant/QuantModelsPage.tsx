@@ -9,6 +9,11 @@ import {
   fetchEdgeForecastLedger,
 } from '../../infrastructure/api/edgeQuantClient';
 import { QuantModelsCalibrationPanel } from '../../components/research/institutional/QuantModelsCalibrationPanel';
+import { OuFanChart } from '../../components/quant/OuFanChart';
+import { MarkovRegimeChart } from '../../components/quant/MarkovRegimeChart';
+import { MarketPulseChart } from '../../components/quant/MarketPulseChart';
+import { InvalidationBox } from '../../components/shared/InvalidationBox';
+import { HISTORICAL_DAILY_CANDLES } from '../../data/historicalMultiCycleCandles';
 import {
   MetricKpiCard,
   PlainGuideBanner,
@@ -31,8 +36,15 @@ export const QuantModelsPage: React.FC = () => {
   const deribitOptions = useTerminalStore((s) => s.deribitOptions);
   const institutionalDerivatives = useTerminalStore((s) => s.institutionalDerivatives);
   const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
+  const storeCandles = useTerminalStore((s) => s.candles);
+  const resolvedTheme = useTerminalStore((s) => s.resolvedTheme);
   const openAiWithPrompt = useTerminalStore((s) => s.openAiWithPrompt);
+  const openAiWithContext = useTerminalStore((s) => s.openAiWithContext);
   const { v3Allocation } = useLiveV3Allocation();
+  const activeCandles = useMemo(
+    () => (storeCandles && storeCandles.length >= 60 ? storeCandles : HISTORICAL_DAILY_CANDLES),
+    [storeCandles]
+  );
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
@@ -67,9 +79,18 @@ export const QuantModelsPage: React.FC = () => {
     ]
   );
 
+  const quantInputWithHeadwind = useMemo(
+    () => ({
+      ...unified.institutionalInput,
+      headwindIndex: v3Allocation.headwindIndex,
+      bmaProbUpPct: modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? null,
+    }),
+    [unified.institutionalInput, v3Allocation.headwindIndex, modernForecastSuite?.bmaConsensus?.bmaProbUpPct]
+  );
+
   const instDesk = useMemo(
-    () => calculateInstitutionalCommandDesk(unified.institutionalInput),
-    [unified.institutionalInput]
+    () => calculateInstitutionalCommandDesk(quantInputWithHeadwind),
+    [quantInputWithHeadwind]
   );
 
   const livePrice = unified.livePrice;
@@ -162,6 +183,26 @@ export const QuantModelsPage: React.FC = () => {
               : `Equilibrium μ*: $${Math.round(cone.equilibriumPrice).toLocaleString()}`}
           </TrafficLightBadge>
         }
+        onAskAi={() =>
+          openAiWithContext(
+            isVi ? 'Nón Xác Suất OU 90D' : '90D Ornstein-Uhlenbeck Cone',
+            isVi
+              ? `Phân tích khung P10 ($${Math.round(cone.p10).toLocaleString()}) – P50 ($${Math.round(cone.p50).toLocaleString()}) – P90 ($${Math.round(cone.p90).toLocaleString()}) và lực kéo hồi quy hiện tại.`
+              : `Analyze 90D OU Cone P10 ($${Math.round(cone.p10).toLocaleString()}) – P50 ($${Math.round(cone.p50).toLocaleString()}) – P90 ($${Math.round(cone.p90).toLocaleString()}).`,
+            isVi
+              ? [
+                  'Vì sao biên trên P90 bị co lại khi gió ngược tăng cao?',
+                  'Nên đặt lệnh đón giá gần vùng P10 hay trung vị P50?',
+                  'Những cú sốc ngoại sinh nào mô hình OU không đọc được?',
+                ]
+              : [
+                  'Why does P90 dampen under active macro/BMA headwinds?',
+                  'Should limit bids anchor closer to P10 or P50?',
+                  'What exogenous risks sit outside the OU model?',
+                ]
+          )
+        }
+        askAiLabel={isVi ? 'Hỏi AI' : 'Ask AI'}
       >
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <MetricKpiCard
@@ -207,9 +248,21 @@ export const QuantModelsPage: React.FC = () => {
             value={`$${Math.round(cone.p90).toLocaleString('en-US')}`}
             delta={`${p90Pct >= 0 ? '+' : ''}${p90Pct.toFixed(1)}%`}
             tone="positive"
-            badgeText={isVi ? 'Vùng hưng phấn' : 'Upside Breakout'}
+            badgeText={
+              cone.p90DampeningApplied
+                ? isVi
+                  ? 'Đã co theo gió ngược'
+                  : 'Headwind-Dampened'
+                : isVi
+                ? 'Vùng hưng phấn'
+                : 'Upside Breakout'
+            }
             plainExplanation={
-              isVi
+              cone.p90DampeningApplied
+                ? isVi
+                  ? 'Biên trên được giảm tốc tự động do gió ngược vĩ mô/ETF hoặc xác suất BMA ngắn hạn đang yếu.'
+                  : 'Upper scenario automatically dampened by active macro/ETF headwinds or weak short-term BMA consensus.'
+                : isVi
                 ? 'Vùng giá khi dòng tiền ETF và thanh khoản vĩ mô đẩy thị trường tăng tốc mạnh.'
                 : 'Upper 90th percentile expansion band driven by strong institutional inflows.'
             }
@@ -219,7 +272,27 @@ export const QuantModelsPage: React.FC = () => {
             }
           />
         </div>
+
+        <OuFanChart
+          candles={activeCandles}
+          institutionalInput={quantInputWithHeadwind}
+          cone={cone}
+          isVi={isVi}
+          isDark={resolvedTheme === 'dark'}
+        />
       </SectionCard>
+
+      {/* Block 1.5: Counter-Thesis & Zero-Leverage Invalidation Guard */}
+      <InvalidationBox
+        isVi={isVi}
+        spotPrice={livePrice}
+        realizedPrice={unified.realizedPrice}
+        sma200w={unified.floorSma200w}
+        dvolPct={unified.institutionalInput.impliedVolDvol}
+        us10yYieldPct={fredMacro?.us10yYieldPct ?? macro?.us10y ?? null}
+        etfFlow7dUsdM={macro?.etfNetInflow7dUsd ?? null}
+        headwindIndex={v3Allocation.headwindIndex}
+      />
 
       {/* Block 2: 4-State Markov Regime & Optimal Kelly Allocation */}
       <SectionCard
@@ -229,6 +302,26 @@ export const QuantModelsPage: React.FC = () => {
             ? 'Hệ thống phân loại thị trường vào 1 trong 4 pha để bạn biết lúc nào nên tăng tốc mua, lúc nào nên giữ tiền.'
             : 'Classifies the market into 4 distinct quantitative regimes with volatility-targeted Kelly position sizing.'
         }
+        onAskAi={() =>
+          openAiWithContext(
+            isVi ? 'Pha Markov 4 Trạng Thái & Kelly' : '4-State Markov Regime & Kelly',
+            isVi
+              ? `Pha Markov hiện tại (${instDesk.regimeResult.labelVi}, tin cậy ${instDesk.regimeResult.probabilityPct}%) gợi ý điều gì cho phân bổ vốn?`
+              : `How does current Markov Regime (${instDesk.regimeResult.labelEn}, ${instDesk.regimeResult.probabilityPct}%) guide allocation?`,
+            isVi
+              ? [
+                  'Xác suất chuyển pha 30 ngày ảnh hưởng thế nào tới Kelly?',
+                  'Sự khác biệt giữa Accumulation và Distribution trong mô hình?',
+                  'Làm sao phối hợp Markov 4 pha với Hard Gate 3 tầng?',
+                ]
+              : [
+                  'How does 30D transition risk affect Kelly scaling?',
+                  'Distinguish Accumulation vs Distribution phases here',
+                  'How do Markov regimes feed into Hard Gate sizing?',
+                ]
+          )
+        }
+        askAiLabel={isVi ? 'Hỏi AI' : 'Ask AI'}
       >
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-4">
@@ -289,6 +382,12 @@ export const QuantModelsPage: React.FC = () => {
             </div>
           </div>
         </div>
+
+        <MarkovRegimeChart
+          candles={activeCandles}
+          currentRegime={instDesk.regimeResult}
+          isVi={isVi}
+        />
       </SectionCard>
 
       {/* Block 2.2: Exogenous Cross-Asset & Liquidity Stress Gate (v5.5) */}
@@ -714,6 +813,46 @@ export const QuantModelsPage: React.FC = () => {
           </SectionCard>
         );
       })()}
+
+      {/* Block 2.8: Market Pulse — 5-Model BMA Consensus Overlay on BTC Spot */}
+      <SectionCard
+        title={
+          isVi
+            ? 'Market Pulse — Đường Giá BTC Tô Màu Đồng Thuận BMA'
+            : 'Market Pulse — Spot Price Colored by Multi-Model Consensus'
+        }
+        subtitle={
+          isVi
+            ? 'Chuyển sắc Đỏ → Vàng → Xanh trực tiếp trên đường giá 180 ngày theo xác suất đồng thuận BMA.'
+            : '180-day BTC trajectory colored from Bearish Red to Bullish Emerald via causal BMA consensus.'
+        }
+        onAskAi={() =>
+          openAiWithContext(
+            isVi ? 'Market Pulse Đồng Thuận BMA' : 'Market Pulse BMA Consensus',
+            isVi
+              ? 'Giải thích sự phân kỳ giữa đồng thuận BMA ngắn hạn và định giá dài hạn hiện nay.'
+              : 'Explain the divergence between short-term Market Pulse BMA consensus and long-term valuation.',
+            isVi
+              ? [
+                  'BMA P(Up) bao nhiêu % thì xác nhận đảo chiều ngắn hạn?',
+                  'Vì sao BMA dùng trọng số Brier Skill thay vì trung bình cộng?',
+                  'Khi Market Pulse đỏ mà MVRV thấp nên hành động ra sao?',
+                ]
+              : [
+                  'What BMA P(Up) threshold confirms a short-term trend shift?',
+                  'Why does BMA weight models by Brier Skill?',
+                  'How to size buys when Market Pulse is red but MVRV is cheap?',
+                ]
+          )
+        }
+        askAiLabel={isVi ? 'Hỏi AI' : 'Ask AI'}
+      >
+        <MarketPulseChart
+          candles={activeCandles}
+          bmaProbUpPct={modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? null}
+          isVi={isVi}
+        />
+      </SectionCard>
 
       {/* Block 3: 5 Quantitative Model Families & Configurable Composite Q(t) */}
       <SectionCard

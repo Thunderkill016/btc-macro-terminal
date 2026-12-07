@@ -14,6 +14,7 @@ interface OnchainSignalMatrixProps {
   liveNuplPct: number;
   trueMarketMean: number;
   sthCostBasis: number;
+  onAskAi?: () => void;
 }
 
 interface MatrixRow {
@@ -27,9 +28,74 @@ interface MatrixRow {
   statusLabelOverrideVi?: string;
   statusLabelOverrideEn?: string;
   triggers30d: string;
+  sparkline: number[];
   noteVi: string;
   noteEn: string;
 }
+
+const STATUS_STROKE: Record<MatrixRow['status'], string> = {
+  VALUE: '#16865C',
+  OVERHEAT: '#DC5757',
+  PRESSURE: '#D97706',
+  NEUTRAL: '#64748B',
+};
+
+const MiniSparkline30d: React.FC<{ values: number[]; status: MatrixRow['status'] }> = ({
+  values,
+  status,
+}) => {
+  const finite = values.filter((v) => typeof v === 'number' && Number.isFinite(v));
+  const stroke = STATUS_STROKE[status];
+  if (finite.length < 2) {
+    return (
+      <span
+        data-testid="onchain-sparkline-svg"
+        className="inline-flex items-center justify-center w-[84px] h-[24px] text-[10px] font-mono text-[var(--text-muted)]"
+      >
+        —
+      </span>
+    );
+  }
+  const min = Math.min(...finite);
+  const max = Math.max(...finite);
+  const span = Math.max(1e-6, max - min);
+  const W = 84;
+  const H = 24;
+  const padX = 3;
+  const padY = 3;
+  const innerW = W - padX * 2;
+  const innerH = H - padY * 2;
+  const points = finite.map((v, idx) => {
+    const x = padX + (idx / (finite.length - 1)) * innerW;
+    const y = padY + innerH - ((v - min) / span) * innerH;
+    return { x, y };
+  });
+  const d = points
+    .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+    .join(' ');
+  const last = points[points.length - 1];
+  return (
+    <svg
+      data-testid="onchain-sparkline-svg"
+      width={W}
+      height={H}
+      viewBox={`0 0 ${W} ${H}`}
+      aria-hidden="true"
+      className="inline-block overflow-visible"
+    >
+      <title>{`Min ${min.toFixed(2)} · Max ${max.toFixed(2)} · Latest ${finite[finite.length - 1].toFixed(2)}`}</title>
+      <path
+        d={d}
+        fill="none"
+        stroke={stroke}
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+      />
+      <circle cx={last.x} cy={last.y} r="2.3" fill={stroke} />
+    </svg>
+  );
+};
 
 export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
   isVi,
@@ -39,6 +105,7 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
   liveNuplPct,
   trueMarketMean,
   sthCostBasis,
+  onAskAi,
 }) => {
   const rows = useMemo<MatrixRow[]>(() => {
     const metrics = onchainData?.metrics || [];
@@ -64,6 +131,36 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
     const sopr30dHits = hist30.filter((h) => h.sopr != null && h.sopr < 1.0).length;
     const n30 = hist30.length || 30;
 
+    const mvrvSpark = hist30.map((h) => h.mvrv_zscore).filter(Number.isFinite);
+    const nuplSpark = hist30.map((h) => h.nupl * 100).filter(Number.isFinite);
+    const puellSpark = hist30
+      .map((h) => h.puell_multiple)
+      .filter((v): v is number => v != null && Number.isFinite(v));
+    const soprSpark = hist30
+      .map((h) => h.sopr)
+      .filter((v): v is number => v != null && Number.isFinite(v));
+    const avivSpark =
+      trueMarketMean > 0
+        ? hist30
+            .map((h) => (h.price_usd != null ? h.price_usd / trueMarketMean : null))
+            .filter((v): v is number => v != null && Number.isFinite(v))
+        : [];
+    const sthSpark =
+      sthCostBasis > 0
+        ? hist30
+            .map((h) => (h.price_usd != null ? h.price_usd / sthCostBasis : null))
+            .filter((v): v is number => v != null && Number.isFinite(v))
+        : [];
+    const cbSpark = (flows?.coinbasePremium?.hourly24h || [])
+      .map((p) => p.premiumPct)
+      .filter(Number.isFinite);
+    const ssrSpark =
+      ssr != null && livePrice > 0
+        ? hist30
+            .map((h) => (h.price_usd != null && h.price_usd > 0 ? ssr * (h.price_usd / livePrice) : null))
+            .filter((v): v is number => v != null && Number.isFinite(v))
+        : [];
+
     return [
       {
         id: 'mvrv_z',
@@ -74,6 +171,7 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
         topRule: '> 2.50σ',
         status: mvrvZ != null && mvrvZ < 0.5 ? 'VALUE' : mvrvZ != null && mvrvZ > 2.5 ? 'OVERHEAT' : 'NEUTRAL',
         triggers30d: `${mvrv30dHits}/${n30}d`,
+        sparkline: mvrvSpark,
         noteVi: 'Vốn hóa tiệm cận giá vốn thực tế mạng lưới',
         noteEn: 'Market cap compression toward aggregate realized cost',
       },
@@ -86,6 +184,7 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
         topRule: '> +60%',
         status: liveNuplPct < 25 ? 'VALUE' : liveNuplPct > 60 ? 'OVERHEAT' : 'NEUTRAL',
         triggers30d: `${nupl30dHits}/${n30}d`,
+        sparkline: nuplSpark,
         noteVi: 'Biên lãi ròng toàn mạng thấp — ít áp lực chốt lời',
         noteEn: 'Modest unrealized profit reduces distribution pressure',
       },
@@ -98,6 +197,7 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
         topRule: '> 2.20×',
         status: puell != null && puell < 0.7 ? 'VALUE' : puell != null && puell > 2.2 ? 'OVERHEAT' : 'NEUTRAL',
         triggers30d: `${puell30dHits}/${n30}d`,
+        sparkline: puellSpark,
         noteVi: 'Doanh thu thợ đào so với trung bình 365 ngày',
         noteEn: 'Daily miner USD issuance relative to 365-day mean',
       },
@@ -110,6 +210,7 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
         topRule: '> 1.050',
         status: sopr != null && sopr < 1.0 ? 'VALUE' : sopr != null && sopr > 1.05 ? 'OVERHEAT' : 'NEUTRAL',
         triggers30d: `${sopr30dHits}/${n30}d`,
+        sparkline: soprSpark,
         noteVi: 'Dưới 1.0 phản ánh xả cắt lỗ ngắn hạn (tín hiệu rửa cung)',
         noteEn: 'Below 1.0 marks loss-realization flushes & weak-hand reset',
       },
@@ -122,6 +223,7 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
         topRule: '> 1.75×',
         status: aviv != null && aviv < 0.95 ? 'VALUE' : aviv != null && aviv > 1.75 ? 'OVERHEAT' : 'NEUTRAL',
         triggers30d: aviv != null && aviv < 0.95 ? (isVi ? 'Đang kích hoạt' : 'Active') : '—',
+        sparkline: avivSpark,
         noteVi: 'Dưới 1.0 nghĩa là giá thấp hơn giá vốn nhà đầu tư hoạt động',
         noteEn: 'Sub-1.0 trades below active-investor Cointime cost basis',
       },
@@ -134,6 +236,7 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
         topRule: '> 1.35×',
         status: sthRatio != null && sthRatio < 0.95 ? 'VALUE' : sthRatio != null && sthRatio > 1.35 ? 'OVERHEAT' : 'NEUTRAL',
         triggers30d: sthRatio != null && sthRatio < 0.95 ? (isVi ? 'Đang chiết khấu' : 'Discounted') : '—',
+        sparkline: sthSpark,
         noteVi: 'Nhóm mua ngắn hạn đang lỗ — vùng chiết khấu gom dần',
         noteEn: 'Recent buyers underwater — historically favorable DCA band',
       },
@@ -160,6 +263,7 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
         triggers30d: flows?.coinbasePremium
           ? `${flows.coinbasePremium.positiveHours24h}/${flows.coinbasePremium.totalHours24h}h`
           : '—',
+        sparkline: cbSpark,
         noteVi: 'Premium dương xác nhận dòng vốn tổ chức Mỹ đang đỡ giá; âm phản ánh áp lực bán phiên Mỹ',
         noteEn: 'Positive premium confirms US institutional spot bidding; negative signals US sell pressure',
       },
@@ -178,6 +282,7 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
             : 'NEUTRAL',
         triggers30d:
           stable30d != null ? `30D ${stable30d >= 0 ? '+' : ''}${stable30d.toFixed(1)}%` : '—',
+        sparkline: ssrSpark,
         noteVi: 'Sức mua Stablecoin dồi dào so với vốn hóa Bitcoin',
         noteEn: 'Relative global stablecoin purchasing power vs BTC cap',
       },
@@ -209,12 +314,18 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
           </TrafficLightBadge>
         </div>
       }
+      onAskAi={onAskAi}
+      askAiLabel={isVi ? 'Hỏi AI' : 'Ask AI'}
     >
       <div className="quant-table-wrapper">
-        <table className="w-full text-left border-collapse text-xs min-w-[680px]">
+        <table
+          data-testid="onchain-sparkline-table"
+          className="w-full text-left border-collapse text-xs min-w-[740px]"
+        >
           <thead>
             <tr className="border-b border-[var(--border-card)] text-[10.5px] uppercase tracking-wider text-[var(--text-muted)]">
               <th className="py-2.5 pr-3 font-bold">{isVi ? 'Chỉ Báo On-Chain' : 'Indicator'}</th>
+              <th className="py-2.5 px-3 font-bold text-center">{isVi ? 'Xu hướng 30D' : '30D Sparkline'}</th>
               <th className="py-2.5 px-3 font-bold text-right">{isVi ? 'Hiện Tại' : 'Current'}</th>
               <th className="py-2.5 px-3 font-bold text-center">{isVi ? 'Ngưỡng Tích Lũy' : 'Value Rule'}</th>
               <th className="py-2.5 px-3 font-bold text-center">{isVi ? 'Ngưỡng Nóng' : 'Overheat Rule'}</th>
@@ -255,6 +366,9 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
                   <td className="py-2.5 pr-3">
                     <div className="font-bold text-[var(--text-primary)]">{isVi ? r.nameVi : r.nameEn}</div>
                     <div className="text-[10.5px] text-[var(--text-muted)]">{isVi ? r.noteVi : r.noteEn}</div>
+                  </td>
+                  <td className="py-2.5 px-3 text-center">
+                    <MiniSparkline30d values={r.sparkline} status={r.status} />
                   </td>
                   <td className="py-2.5 px-3 text-right font-mono font-extrabold text-[var(--text-primary)] tabular-nums">
                     {r.currentText}
