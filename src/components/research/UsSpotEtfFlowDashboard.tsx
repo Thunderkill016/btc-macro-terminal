@@ -205,8 +205,8 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
             </div>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">
               {isVi
-                ? 'Theo dõi 11 quỹ ETF Phố Wall, lượng BTC bảo chứng thực tế và bội số hấp thụ thợ đào.'
-                : 'Track 11 Wall Street Spot ETFs, verifiable custodian reserves, and miner supply absorption.'}
+                ? `Theo dõi ${activeFunds.length} quỹ ETF Phố Wall, lượng BTC bảo chứng thực tế và bội số hấp thụ thợ đào.`
+                : `Track ${activeFunds.length} Wall Street Spot ETFs, verifiable custodian reserves, and miner supply absorption.`}
             </p>
           </div>
         </div>
@@ -296,11 +296,11 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
           <span>
             {isLiveEtf && liveEtf
               ? isVi
-                ? `Dòng tiền 20 phiên gần nhất và từng quỹ ETF được đồng bộ tự động qua Cloudflare Edge + D1 (${ETF_AGGREGATE_SUMMARY.totalBtcHeld.toLocaleString()} BTC lưu ký tổng; AUM tính theo giá live BTC SSOT).`
-                : `Trailing 20-session and per-fund ETF flows stream automatically via Cloudflare Edge + D1 (${ETF_AGGREGATE_SUMMARY.totalBtcHeld.toLocaleString()} BTC custody baseline; live AUM marked to SSOT BTC spot).`
+                ? `Dòng tiền 20 phiên gần nhất và từng quỹ ETF được đồng bộ tự động qua Cloudflare Edge + D1 (${ETF_AGGREGATE_SUMMARY.totalBtcHeld.toLocaleString('en-US')} BTC lưu ký tổng; AUM tính theo giá live BTC SSOT).`
+                : `Trailing 20-session and per-fund ETF flows stream automatically via Cloudflare Edge + D1 (${ETF_AGGREGATE_SUMMARY.totalBtcHeld.toLocaleString('en-US')} BTC custody baseline; live AUM marked to SSOT BTC spot).`
               : isVi
-                ? `Bảng hiển thị dữ liệu khảo sát chuẩn Farside & Arkham (${ETF_AGGREGATE_SUMMARY.totalBtcHeld.toLocaleString()} BTC trên 11 quỹ US Spot ETF; AUM tính theo giá live BTC SSOT).`
-                : `Displays benchmark custody snapshot (${ETF_AGGREGATE_SUMMARY.totalBtcHeld.toLocaleString()} BTC across all 11 US Spot ETFs; live AUM marked to current SSOT BTC price).`}
+                ? `Bảng hiển thị dữ liệu khảo sát chuẩn Farside & Arkham (${ETF_AGGREGATE_SUMMARY.totalBtcHeld.toLocaleString('en-US')} BTC trên ${activeFunds.length} quỹ US Spot ETF; AUM tính theo giá live BTC SSOT).`
+                : `Displays benchmark custody snapshot (${ETF_AGGREGATE_SUMMARY.totalBtcHeld.toLocaleString('en-US')} BTC across all ${activeFunds.length} US Spot ETFs; live AUM marked to current SSOT BTC price).`}
           </span>
         </div>
       </div>
@@ -344,10 +344,10 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
             <span className="truncate">{isVi ? 'Tổng AUM (Giá Live)' : 'Total ETF AUM (Live)'}</span>
           </span>
           <div
-            title={`$${dynamicTotalAumB}B USD`}
+            title={`$${dynamicTotalAumB}B`}
             className="text-lg font-semibold font-mono tracking-tight text-[#7C3AED] dark:text-[#C4B5FD] tabular-nums whitespace-nowrap"
           >
-            ${dynamicTotalAumB}B USD
+            ${dynamicTotalAumB}B
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
             <span className="text-[var(--text-secondary)] font-medium whitespace-nowrap">
@@ -441,8 +441,8 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
             <PieChart className="w-4 h-4 text-[#7C3AED] dark:text-[#C4B5FD]" aria-hidden="true" />
             <span>
               {isVi
-                ? 'Bảng chi tiết 11 quỹ US Spot ETF'
-                : '11 US Spot ETFs Reserves Breakdown'}
+                ? `Bảng chi tiết ${activeFunds.length} quỹ US Spot ETF`
+                : `${activeFunds.length} US Spot ETFs Reserves Breakdown`}
             </span>
           </h3>
           <span className="text-[11px] text-[var(--text-muted)] font-mono">
@@ -542,9 +542,9 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
                       </span>
                     </th>
 
-                    <td data-label={isVi ? 'Nhà phát hành' : 'Issuer'} className="py-2.5 px-3 font-sans">
+                    <td data-label={isVi ? 'Nhà phát hành' : 'Issuer'} className="py-2.5 px-3 font-sans min-w-[180px]">
                       <span className="font-medium text-[var(--text-primary)]">{fund.issuer}</span>
-                      <span className="block text-[10px] text-[var(--text-muted)] truncate max-w-[140px]">
+                      <span className="block text-[10px] text-[var(--text-muted)] leading-snug">
                         {fund.name}
                       </span>
                     </td>
@@ -553,14 +553,14 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
                       data-label={isVi ? 'BTC nắm giữ' : 'BTC Held'}
                       className="py-2.5 px-3 text-right font-bold text-amber-700 dark:text-amber-300 tabular-nums"
                     >
-                      {fund.btcHoldings.toLocaleString()} BTC
+                      {fund.btcHoldings.toLocaleString('en-US')} BTC
                     </td>
 
                     <td
                       data-label="AUM ($M)"
                       className="py-2.5 px-3 text-right text-[var(--text-primary)] font-semibold tabular-nums"
                     >
-                      ${fundAumM.toLocaleString()}M
+                      ${fundAumM.toLocaleString('en-US')}M
                     </td>
 
                     <td data-label="24h Flow" className="py-2.5 px-3 text-right tabular-nums">
@@ -578,15 +578,15 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
                             <ArrowDownRight className="w-3 h-3" aria-hidden="true" />
                           )}
                           {isPositive24h
-                            ? `+$${fund.flow24hMillionsUSD}M`
-                            : `-$${Math.abs(fund.flow24hMillionsUSD)}M`}
+                            ? `+$${fund.flow24hMillionsUSD.toLocaleString('en-US', { maximumFractionDigits: 1 })}M`
+                            : `-$${Math.abs(fund.flow24hMillionsUSD).toLocaleString('en-US', { maximumFractionDigits: 1 })}M`}
                         </span>
                       ) : (
                         <span
                           className="text-[10.5px] font-sans text-[var(--text-muted)]"
                           title={
                             isVi
-                              ? 'Nguồn Tier 2 chỉ cung cấp tổng dòng tiền 11 quỹ; cột từng quỹ tạm ẩn để tránh lệch số liệu'
+                              ? `Nguồn Tier 2 chỉ cung cấp tổng dòng tiền ${activeFunds.length} quỹ; cột từng quỹ tạm ẩn để tránh lệch số liệu`
                               : 'Aggregate-only live feed active; per-fund breakdown omitted to prevent stale mismatches'
                           }
                         >
@@ -615,7 +615,7 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
             <tfoot className="bg-[var(--bg-elevated)] border-t border-[var(--border-card)] font-bold text-[var(--text-primary)]">
               <tr>
                 <td data-label="Total" className="py-2.5 px-3.5">
-                  {isVi ? 'Tổng 11 Quỹ ETF' : 'Total 11 ETFs'}
+                  {isVi ? `Tổng ${activeFunds.length} Quỹ ETF` : `Total ${activeFunds.length} ETFs`}
                 </td>
                 <td data-label={isVi ? 'Thị trường' : 'Region'} className="py-2.5 px-3 font-sans text-[var(--text-muted)] text-[11px]">
                   US Wall Street
@@ -624,13 +624,13 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
                   data-label={isVi ? 'Tổng BTC' : 'Total BTC'}
                   className="py-2.5 px-3 text-right text-amber-700 dark:text-amber-300 tabular-nums"
                 >
-                  {ETF_AGGREGATE_SUMMARY.totalBtcHeld.toLocaleString()} BTC
+                  {ETF_AGGREGATE_SUMMARY.totalBtcHeld.toLocaleString('en-US')} BTC
                 </td>
                 <td
                   data-label="Total AUM"
                   className="py-2.5 px-3 text-right text-[#7C3AED] dark:text-[#C4B5FD] tabular-nums"
                 >
-                  ${(dynamicTotalAumB * 1000).toLocaleString()}M
+                  ${Math.round(dynamicTotalAumB * 1000).toLocaleString('en-US')}M
                 </td>
                 <td
                   data-label="24h Net"

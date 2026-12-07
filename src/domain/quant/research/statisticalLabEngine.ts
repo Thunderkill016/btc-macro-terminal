@@ -311,7 +311,7 @@ export function runStatisticalLabExperiment(
       const label = isReturnVar
         ? `${(mid * 100).toFixed(1)}%`
         : config.yVariable === 'close'
-          ? `$${Math.round(mid).toLocaleString()}`
+          ? `$${Math.round(mid).toLocaleString('en-US')}`
           : isPctVar
             ? `${mid.toFixed(1)}%`
             : mid.toFixed(1);

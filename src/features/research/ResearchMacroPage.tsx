@@ -71,8 +71,8 @@ export const ResearchMacroPage: React.FC = () => {
       labelEn: '4. Macro & ETFs',
       bannerTitleVi: '4. Fed Net Liq, VIX, M2, ETF & Tin',
       bannerTitleEn: '4. Fed Liquidity, VIX, M2, ETFs & News',
-      descVi: 'Theo dõi thanh khoản ròng Fed (WALCL−TGA−RRP), đường cong 10Y−2Y, CBOE VIX, M2 toàn cầu, 11 quỹ ETF Mỹ và tin tức chọn lọc.',
-      descEn: 'Track True Fed Net Liquidity, 10Y−2Y yield curve, CBOE VIX, Global M2 liquidity, 11 US Spot Bitcoin ETFs, and curated macro news.',
+      descVi: 'Theo dõi thanh khoản ròng Fed (WALCL−TGA−RRP), đường cong 10Y−2Y, CBOE VIX, M2 toàn cầu, các quỹ ETF Mỹ và tin tức chọn lọc.',
+      descEn: 'Track True Fed Net Liquidity, 10Y−2Y yield curve, CBOE VIX, Global M2 liquidity, US Spot Bitcoin ETFs, and curated macro news.',
       icon: Globe,
     },
   ];

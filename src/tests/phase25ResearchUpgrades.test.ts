@@ -5,7 +5,13 @@ import {
   resolveFedNetLiquidity,
   resolveFedNetLiquidityMetric,
 } from '../lib/macroMetricHelpers';
-import { normalizeEtfDailyHistory } from '../components/research/EtfFlowLightweightChart';
+import { formatSpotAxisK, normalizeEtfDailyHistory } from '../components/research/EtfFlowLightweightChart';
+import { buildMacroNonOverlappingXTicks } from '../components/research/FedNetLiquidityAndMacroRadar';
+import {
+  formatStatisticalLabTitle,
+  getStatMetricLabel,
+  getVariableDisplayName,
+} from '../components/research/institutional/StatisticalResearchLab';
 import {
   buildForecastChartSeriesData,
   evaluateForecastLedgerOutcomes,
@@ -200,5 +206,33 @@ describe('Phase 25 /research 5-item upgrades (Unit Suites)', () => {
     for (let i = 1; i < chartSeries.actualPriceData.length; i++) {
       expect(chartSeries.actualPriceData[i].time > chartSeries.actualPriceData[i - 1].time).toBe(true);
     }
+  });
+
+  it('Item 6: formatSpotAxisK, buildMacroNonOverlappingXTicks & Statistical Lab humanizers keep axes & labels collision-free', () => {
+    expect(formatSpotAxisK(60000)).toBe('$60k');
+    expect(formatSpotAxisK(60440)).toBe('$60.4k');
+    expect(formatSpotAxisK(60820)).toBe('$60.8k');
+    expect(formatSpotAxisK(61000)).toBe('$61k');
+
+    // 32-week Fed Net Liquidity series in 860px SVG: X ticks must never collide near final date
+    const sample32W = Array.from({ length: 32 }, (_, i) => ({
+      date: `2026-${String(Math.floor(i / 4) + 1).padStart(2, '0')}-${String((i % 28) + 1).padStart(2, '0')}`,
+    }));
+    const xAt = (i: number) => 62 + (i / 31) * (860 - 62 - 24);
+    const ticks = buildMacroNonOverlappingXTicks(sample32W, xAt, 62);
+    expect(ticks[0].i).toBe(0);
+    expect(ticks[ticks.length - 1].i).toBe(31);
+    for (let i = 1; i < ticks.length; i++) {
+      expect(ticks[i].x - ticks[i - 1].x).toBeGreaterThanOrEqual(62);
+    }
+
+    // Statistical Lab human-readable mappings
+    expect(getVariableDisplayName('rsi_14', true)).toBe('Chỉ báo Wilder RSI-14');
+    expect(getVariableDisplayName('forward_return', true, true)).toBe('Lợi suất tương lai');
+    expect(formatStatisticalLabTitle('Hồi quy OLS: forward_return ~ rsi_14', true)).toBe(
+      'Hồi quy OLS: Lợi suất tương lai ~ Wilder RSI-14'
+    );
+    expect(getStatMetricLabel('durbin_watson', true)).toBe('Thống kê Durbin-Watson');
+    expect(getStatMetricLabel('r_squared', false)).toBe('R-Squared (R²)');
   });
 });

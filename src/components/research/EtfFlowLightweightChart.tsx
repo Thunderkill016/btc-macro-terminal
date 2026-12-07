@@ -176,6 +176,12 @@ interface EtfFlowLightweightChartProps {
   isDark: boolean;
 }
 
+export function formatSpotAxisK(v: number): string {
+  if (!Number.isFinite(v)) return '$0k';
+  const k = Number((v / 1000).toFixed(1));
+  return k % 1 === 0 ? `$${k.toFixed(0)}k` : `$${k.toFixed(1)}k`;
+}
+
 export const EtfFlowLightweightChart: React.FC<EtfFlowLightweightChartProps> = ({
   rows,
   candles,
@@ -185,7 +191,11 @@ export const EtfFlowLightweightChart: React.FC<EtfFlowLightweightChartProps> = (
 }) => {
   const [zoomRange, setZoomRange] = useState<EtfChartZoomRange>('90D');
   const [showSpotOverlay, setShowSpotOverlay] = useState<boolean>(true);
-  const [hovered, setHovered] = useState<NormalizedEtfChartPoint | null>(null);
+  const [hovered, setHovered] = useState<{
+    point: NormalizedEtfChartPoint;
+    x: number;
+    y: number;
+  } | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -225,7 +235,7 @@ export const EtfFlowLightweightChart: React.FC<EtfFlowLightweightChartProps> = (
   pointMapRef.current = pointMap;
 
   const latestPoint = slicedHistory.length > 0 ? slicedHistory[slicedHistory.length - 1] : null;
-  const activeReadout = hovered ?? latestPoint;
+  const activeReadout = hovered?.point ?? latestPoint;
 
   // Effect 1: Chart lifecycle (create once per theme)
   useEffect(() => {
@@ -310,7 +320,7 @@ export const EtfFlowLightweightChart: React.FC<EtfFlowLightweightChartProps> = (
       priceFormat: {
         type: 'custom',
         minMove: 1,
-        formatter: (v: number) => `$${Math.round(v / 1000)}k`,
+        formatter: formatSpotAxisK,
       },
     });
 
@@ -324,17 +334,17 @@ export const EtfFlowLightweightChart: React.FC<EtfFlowLightweightChartProps> = (
       priceFormat: {
         type: 'custom',
         minMove: 1,
-        formatter: (v: number) => `$${Math.round(v / 1000)}k`,
+        formatter: formatSpotAxisK,
       },
     });
 
     chart.subscribeCrosshairMove((param) => {
-      if (!param || !param.time) {
+      if (!param || !param.time || !param.point || param.point.x < 0 || param.point.y < 0) {
         setHovered(null);
         return;
       }
       const match = pointMapRef.current.get(String(param.time));
-      setHovered(match ?? null);
+      setHovered(match ? { point: match, x: param.point.x, y: param.point.y } : null);
     });
 
     const resizeObserver = new ResizeObserver((entries) => {
@@ -398,7 +408,7 @@ export const EtfFlowLightweightChart: React.FC<EtfFlowLightweightChartProps> = (
           <Scale className="w-4 h-4 text-[#7C3AED] dark:text-[#C4B5FD] shrink-0" aria-hidden="true" />
           <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)] truncate">
             {isVi
-              ? 'Dòng tiền US Spot Bitcoin ETF ($M / $B USD)'
+              ? 'Dòng tiền US Spot Bitcoin ETF ($M / $B)'
               : 'US Spot Bitcoin ETF Daily Net Flow ($M / $B)'}
           </span>
         </div>
@@ -496,15 +506,54 @@ export const EtfFlowLightweightChart: React.FC<EtfFlowLightweightChartProps> = (
         )}
       </div>
 
-      <div
-        ref={containerRef}
-        className="w-full h-[290px] overflow-hidden relative"
-        aria-label={
-          isVi
-            ? 'Biểu đồ dòng tiền US Spot Bitcoin ETF cùng giá BTC Spot và giá vốn ETF'
-            : 'US Spot Bitcoin ETF Daily Flow Chart with BTC Spot and Cost Basis'
-        }
-      />
+      <div className="relative w-full h-[290px] overflow-hidden rounded-lg">
+        <div
+          ref={containerRef}
+          className="w-full h-full"
+          aria-label={
+            isVi
+              ? 'Biểu đồ dòng tiền US Spot Bitcoin ETF cùng giá BTC Spot và giá vốn ETF'
+              : 'US Spot Bitcoin ETF Daily Flow Chart with BTC Spot and Cost Basis'
+          }
+        />
+        {hovered && (
+          <div
+            data-testid="etf-floating-tooltip"
+            className="pointer-events-none absolute z-20 min-w-[175px] rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)]/95 px-2.5 py-2 text-[10.5px] font-mono shadow-lg backdrop-blur-sm space-y-1"
+            style={{
+              left: `${Math.min(
+                Math.max(10, hovered.x + 14),
+                Math.max(10, (containerRef.current?.clientWidth ?? 560) - 205)
+              )}px`,
+              top: `${Math.max(8, Math.min(hovered.y - 12, 170))}px`,
+            }}
+          >
+            <div className="font-bold text-[var(--text-primary)] border-b border-[var(--border-subtle)] pb-0.5">
+              {hovered.point.time}
+            </div>
+            <div
+              className={`flex justify-between gap-2 font-bold ${
+                hovered.point.netFlowMillionsUSD >= 0
+                  ? 'text-emerald-700 dark:text-emerald-300'
+                  : 'text-rose-700 dark:text-rose-300'
+              }`}
+            >
+              <span>{isVi ? 'Dòng ròng' : 'Net Flow'}</span>
+              <span>{formatFlowMillions(hovered.point.netFlowMillionsUSD)}</span>
+            </div>
+            <div className="flex justify-between gap-2 text-[var(--text-secondary)]">
+              <span>BTC Spot</span>
+              <span>${hovered.point.btcPriceUsd.toLocaleString('en-US')}</span>
+            </div>
+            {showSpotOverlay && (
+              <div className="flex justify-between gap-2 text-amber-700 dark:text-amber-300">
+                <span>{isVi ? 'Giá vốn ETF' : 'ETF Basis'}</span>
+                <span>${hovered.point.costBasisUsd.toLocaleString('en-US')}</span>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

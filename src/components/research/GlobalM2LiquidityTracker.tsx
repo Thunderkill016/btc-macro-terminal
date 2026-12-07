@@ -135,8 +135,11 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
   const [selectedPointIndex, setSelectedPointIndex] = useState<number>(
     GLOBAL_M2_SERIES.length - 1
   );
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const clampedIdx = Math.min(selectedPointIndex, Math.max(0, seriesWithLive.length - 1));
-  const activePoint = seriesWithLive[clampedIdx] || seriesWithLive[seriesWithLive.length - 1];
+  const activeDisplayIdx =
+    hoverIdx !== null && hoverIdx >= 0 && hoverIdx < seriesWithLive.length ? hoverIdx : clampedIdx;
+  const activePoint = seriesWithLive[activeDisplayIdx] || seriesWithLive[seriesWithLive.length - 1];
 
   const { dynamicBreakdown, totalGlobalM2T } = useMemo(() => {
     const liveUsM2T =
@@ -320,11 +323,11 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
           <span>
             {isFredLive && fredMacro
               ? isVi
-                ? `M2 Hoa Kỳ thực tế $${(fredMacro.usM2Billions / 1000).toFixed(2)}T (${fredMacro.usM2YoYPct >= 0 ? '+' : ''}${fredMacro.usM2YoYPct.toFixed(2)}% YoY, 3M Ann ${fredMacro.usM23mAnnPct >= 0 ? '+' : ''}${fredMacro.usM23mAnnPct.toFixed(1)}%), Bảng CĐKT Fed WALCL $${fredMacro.fedWalclTrillions.toFixed(2)}T (${fredMacro.fedWalcl4wDeltaBillions >= 0 ? '+' : ''}${fredMacro.fedWalcl4wDeltaBillions.toFixed(1)}B/4w), US10Y ${fredMacro.us10yYieldPct.toFixed(2)}%, Broad USD (DTWEXBGS) ${fredMacro.dxyBroadIndex.toFixed(1)}${fredMacro.vixIndex != null ? `, CBOE VIX ${fredMacro.vixIndex.toFixed(1)}` : ''}. ${usingLiveFredChart ? `Biểu đồ bên dưới đang vẽ chuỗi thực US M2SL (${seriesWithLive.length} tháng).` : 'Biểu đồ bên dưới giữ 25 mốc G4 benchmark.'}`
-                : `Live US M2SL $${(fredMacro.usM2Billions / 1000).toFixed(2)}T (${fredMacro.usM2YoYPct >= 0 ? '+' : ''}${fredMacro.usM2YoYPct.toFixed(2)}% YoY, 3M Ann ${fredMacro.usM23mAnnPct >= 0 ? '+' : ''}${fredMacro.usM23mAnnPct.toFixed(1)}%), Fed WALCL $${fredMacro.fedWalclTrillions.toFixed(2)}T (${fredMacro.fedWalcl4wDeltaBillions >= 0 ? '+' : ''}${fredMacro.fedWalcl4wDeltaBillions.toFixed(1)}B/4w), US10Y ${fredMacro.us10yYieldPct.toFixed(2)}%, Broad USD (DTWEXBGS) ${fredMacro.dxyBroadIndex.toFixed(1)}${fredMacro.vixIndex != null ? `, CBOE VIX ${fredMacro.vixIndex.toFixed(1)}` : ''}. ${usingLiveFredChart ? `Chart displays live ${seriesWithLive.length}-month US M2SL YoY series.` : 'Chart displays 25-pt G4 M2 benchmark history.'}`
+                ? `M2 Hoa Kỳ thực tế $${(fredMacro.usM2Billions / 1000).toFixed(2)}T (${fredMacro.usM2YoYPct >= 0 ? '+' : ''}${fredMacro.usM2YoYPct.toFixed(2)}% YoY, 3M Ann ${fredMacro.usM23mAnnPct >= 0 ? '+' : ''}${fredMacro.usM23mAnnPct.toFixed(1)}%), Bảng CĐKT Fed WALCL $${fredMacro.fedWalclTrillions.toFixed(2)}T (${fredMacro.fedWalcl4wDeltaBillions >= 0 ? '+' : ''}${fredMacro.fedWalcl4wDeltaBillions.toFixed(1)}B/4w), US10Y ${fredMacro.us10yYieldPct.toFixed(2)}%, Broad USD (DTWEXBGS) ${fredMacro.dxyBroadIndex.toFixed(1)}${fredMacro.vixIndex != null ? `, CBOE VIX ${fredMacro.vixIndex.toFixed(2)}` : ''}. ${usingLiveFredChart ? `Biểu đồ bên dưới đang vẽ chuỗi thực US M2SL (${seriesWithLive.length} tháng).` : 'Biểu đồ bên dưới giữ 25 mốc G4 benchmark.'}`
+                : `Live US M2SL $${(fredMacro.usM2Billions / 1000).toFixed(2)}T (${fredMacro.usM2YoYPct >= 0 ? '+' : ''}${fredMacro.usM2YoYPct.toFixed(2)}% YoY, 3M Ann ${fredMacro.usM23mAnnPct >= 0 ? '+' : ''}${fredMacro.usM23mAnnPct.toFixed(1)}%), Fed WALCL $${fredMacro.fedWalclTrillions.toFixed(2)}T (${fredMacro.fedWalcl4wDeltaBillions >= 0 ? '+' : ''}${fredMacro.fedWalcl4wDeltaBillions.toFixed(1)}B/4w), US10Y ${fredMacro.us10yYieldPct.toFixed(2)}%, Broad USD (DTWEXBGS) ${fredMacro.dxyBroadIndex.toFixed(1)}${fredMacro.vixIndex != null ? `, CBOE VIX ${fredMacro.vixIndex.toFixed(2)}` : ''}. ${usingLiveFredChart ? `Chart displays live ${seriesWithLive.length}-month US M2SL YoY series.` : 'Chart displays 25-pt G4 M2 benchmark history.'}`
               : isVi
-                ? 'Chuỗi M2 toàn cầu hiển thị 25 mốc khảo sát benchmark ($108.6T USD). Chưa nhận được xung FRED CSV trực tiếp; đang dùng chuỗi tham chiếu.'
-                : 'Global M2 displays 25 benchmark survey points ($108.6T USD). Live FRED CSV impulse pending; showing benchmark survey telemetry.'}
+                ? 'Chuỗi M2 toàn cầu hiển thị 25 mốc khảo sát benchmark ($108.6T). Chưa nhận được xung FRED CSV trực tiếp; đang dùng chuỗi tham chiếu.'
+                : 'Global M2 displays 25 benchmark survey points ($108.6T). Live FRED CSV impulse pending; showing benchmark survey telemetry.'}
           </span>
         </div>
       </div>
@@ -333,10 +336,10 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
       {!fredMacro && isLoadingRealData ? (
         <div
           data-testid="fred-live-macro-skeleton"
-          className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3"
+          className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
           aria-busy="true"
         >
-          {[0, 1, 2, 3].map((idx) => (
+          {[0, 1, 2, 3, 4, 5].map((idx) => (
             <div
               key={idx}
               className="h-[88px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-3 animate-pulse flex flex-col justify-between"
@@ -350,7 +353,7 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
       ) : (
         <div
           data-testid="fred-live-macro-strip"
-          className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 text-xs font-mono"
+          className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs font-mono"
         >
           {fredMacro && (
             <div className="min-w-0 p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5">
@@ -425,7 +428,7 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
                   }`}
                 >
                   {fedNetLiqMetric.deltaPct >= 0 ? '+' : ''}
-                  {fedNetLiqMetric.deltaPct.toFixed(1)}% 4W
+                  {fedNetLiqMetric.deltaPct.toFixed(2)}% 4W
                 </span>
               ) : fredMacro ? (
                 <span className="px-1.5 py-0.5 rounded font-medium bg-[var(--bg-card)] text-[var(--text-secondary)] whitespace-nowrap">
@@ -577,7 +580,7 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
                     : 'text-[#16865C] dark:text-emerald-400'
                 }`}
               >
-                {fredMacro.vixIndex.toFixed(1)}
+                {fredMacro.vixIndex.toFixed(2)}
               </strong>
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                 {fredMacro.vix30dChangePct != null && (
@@ -595,14 +598,27 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
             </div>
           )}
 
-          {stablecoinLiquidity && stablecoinLiquidity.source === 'defillama_live' && (
+          {stablecoinLiquidity && stablecoinLiquidity.source === 'defillama_live' && (() => {
+            const fredCardCount =
+              1 +
+              (fredMacro ? 3 : 0) +
+              (fredMacro?.hyCreditSpreadPct != null ? 1 : 0) +
+              (fredMacro?.vixIndex != null ? 1 : 0);
+            const smSpan = fredCardCount % 2 === 0 ? 'sm:col-span-2' : 'sm:col-span-1';
+            const lgSpan =
+              fredCardCount % 3 === 0
+                ? 'lg:col-span-3'
+                : fredCardCount % 3 === 1
+                  ? 'lg:col-span-2'
+                  : 'lg:col-span-1';
+            return (
             <div
               title={
                 isVi
                   ? 'Tổng cung Stablecoin toàn cầu (DefiLlama) & đà mở rộng thanh khoản 30 ngày'
                   : 'Global Stablecoin Circulating Supply (DefiLlama) & 30-day crypto liquidity momentum'
               }
-              className="min-w-0 p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5 sm:col-span-2"
+              className={`min-w-0 p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5 ${smSpan} ${lgSpan}`}
             >
               <span
                 title={isVi ? 'Thanh khoản Stablecoin (DefiLlama)' : 'Global Stablecoin Liquidity (DefiLlama)'}
@@ -637,7 +653,8 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
                 </span>
               </div>
             </div>
-          )}
+            );
+          })()}
         </div>
       )}
 
@@ -652,10 +669,10 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
             <span className="truncate">{isVi ? 'Tổng M2 G4 (11/2026)' : 'G4 Global M2'}</span>
           </span>
           <div
-            title={`$${totalGlobalM2T}T USD`}
+            title={`$${totalGlobalM2T}T`}
             className="text-lg font-semibold font-mono tracking-tight text-[var(--text-primary)] tabular-nums whitespace-nowrap"
           >
-            ${totalGlobalM2T}T USD
+            ${totalGlobalM2T}T
           </div>
           <span className="text-[11px] text-[#7C3AED] dark:text-[#C4B5FD] font-mono font-medium whitespace-nowrap">
             Fed + PBoC + ECB + BoJ
@@ -776,7 +793,7 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
                 {fredMacro.vixIndex != null && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="whitespace-nowrap">VIX {fredMacro.vixIndex.toFixed(1)}</span>
+                    <span className="whitespace-nowrap">VIX {fredMacro.vixIndex.toFixed(2)}</span>
                   </>
                 )}
               </>
@@ -862,12 +879,24 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
           ↔ {isVi ? 'Vuốt ngang để xem toàn chuỗi' : 'Swipe horizontally for full series'}
         </p>
 
-        <div className="w-full overflow-x-auto pb-1">
+        <div className="relative w-full overflow-x-auto pb-1">
           <svg
             viewBox={`0 0 ${svgWidth} ${svgHeight}`}
             className="w-full h-auto min-w-[560px] select-none"
             aria-label={isVi ? 'Biểu đồ tương quan M2 và Bitcoin' : 'Global M2 vs Bitcoin chart'}
             role="img"
+            onMouseMove={(e) => {
+              if (pointsCount <= 1) {
+                setHoverIdx(0);
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              if (rect.width <= 0) return;
+              const viewX = ((e.clientX - rect.left) / rect.width) * svgWidth;
+              const ratio = Math.max(0, Math.min(1, (viewX - paddingX) / Math.max(1, chartW)));
+              setHoverIdx(Math.round(ratio * (pointsCount - 1)));
+            }}
+            onMouseLeave={() => setHoverIdx(null)}
           >
             <rect
               x={paddingX}
@@ -964,14 +993,21 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
             {seriesWithLive.map((pt, i) => {
               const cx = getX(i);
               const cyYoY = getYoYY(pt.m2YoYGrowth);
-              const isSelected = i === selectedPointIndex;
+              const isSelected = i === activeDisplayIdx;
+              const tickStep = Math.max(2, Math.ceil(pointsCount / 8));
+              const lastTickX = getX(pointsCount - 1);
+              const showTick =
+                i === 0 ||
+                i === pointsCount - 1 ||
+                (i % tickStep === 0 && lastTickX - cx >= 58);
               return (
                 <g
                   key={pt.date}
                   tabIndex={0}
                   role="button"
-                  aria-label={`${pt.date}: M2 YoY ${pt.m2YoYGrowth}%, BTC $${pt.btcPrice.toLocaleString()}`}
+                  aria-label={`${pt.date}: M2 YoY ${pt.m2YoYGrowth}%, BTC $${pt.btcPrice.toLocaleString('en-US')}`}
                   className="cursor-pointer focus:outline-none"
+                  onMouseEnter={() => setHoverIdx(i)}
                   onClick={() => setSelectedPointIndex(i)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
@@ -1006,7 +1042,7 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
                     stroke={isSelected ? '#7C3AED' : 'var(--bg-surface)'}
                     strokeWidth="2"
                   />
-                  {(i % 3 === 0 || i === pointsCount - 1) && (
+                  {showTick && (
                     <text
                       x={cx}
                       y={svgHeight - 12}
@@ -1022,6 +1058,39 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
               );
             })}
           </svg>
+          {hoverIdx !== null && seriesWithLive[activeDisplayIdx] && (
+            <div
+              data-testid="m2-floating-tooltip"
+              className="pointer-events-none absolute z-20 min-w-[175px] max-w-[230px] rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)]/95 px-2.5 py-2 text-[10.5px] font-mono shadow-lg backdrop-blur-sm space-y-1"
+              style={(() => {
+                const pt = seriesWithLive[activeDisplayIdx];
+                const xPct = (getX(activeDisplayIdx) / svgWidth) * 100;
+                const yPct = (getYoYY(pt.m2YoYGrowth) / svgHeight) * 100;
+                return {
+                  ...(xPct > 62
+                    ? { right: `${Math.max(3, 100 - xPct + 2).toFixed(1)}%` }
+                    : { left: `${Math.min(72, Math.max(4, xPct + 2)).toFixed(1)}%` }),
+                  top: `${Math.max(6, Math.min(54, yPct - 10)).toFixed(1)}%`,
+                };
+              })()}
+            >
+              <div className="font-bold text-[var(--text-primary)] border-b border-[var(--border-subtle)] pb-0.5">
+                {seriesWithLive[activeDisplayIdx].date}
+              </div>
+              <div className="flex justify-between gap-2 text-[#7C3AED] dark:text-[#C4B5FD] font-bold">
+                <span>M2 YoY</span>
+                <span>
+                  {seriesWithLive[activeDisplayIdx].m2YoYGrowth > 0
+                    ? `+${seriesWithLive[activeDisplayIdx].m2YoYGrowth}%`
+                    : `${seriesWithLive[activeDisplayIdx].m2YoYGrowth}%`}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2 text-amber-700 dark:text-amber-300 font-bold">
+                <span>BTC Spot</span>
+                <span>${seriesWithLive[activeDisplayIdx].btcPrice.toLocaleString('en-US')}</span>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Selected Data Point Detail Strip */}
@@ -1052,7 +1121,7 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
               <span className="text-[var(--text-secondary)]">
                 BTC:{' '}
                 <strong className="text-amber-700 dark:text-amber-300">
-                  ${activePoint.btcPrice.toLocaleString()}
+                  ${activePoint.btcPrice.toLocaleString('en-US')}
                 </strong>
               </span>
             </div>
@@ -1096,8 +1165,7 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
                 </div>
                 <div className="mt-1.5 font-mono text-[13px] font-bold text-[var(--text-primary)] flex flex-wrap items-baseline justify-between gap-x-1 gap-y-0.5 tabular-nums">
                   <span className="whitespace-nowrap">
-                    ~${cb.m2EqUSDTrillions}T{' '}
-                    <span className="text-[10px] text-[var(--text-muted)] font-normal">USD</span>
+                    ~${cb.m2EqUSDTrillions}T
                   </span>
                   <span className="text-[10px] text-[var(--text-muted)] font-medium shrink-0">{pct}%</span>
                 </div>

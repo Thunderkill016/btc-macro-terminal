@@ -299,7 +299,7 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
                       {r.payload?.var99_pct ? ` • -${r.payload.var99_pct}%` : ''}
                     </td>
                     <td className="px-3 py-2 font-mono text-[11px] text-[var(--text-muted)] whitespace-nowrap">
-                      {new Date(r.created_at).toLocaleString()}
+                      {new Date(r.created_at).toLocaleString('en-US')}
                     </td>
                   </tr>
                 ))}

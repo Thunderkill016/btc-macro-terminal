@@ -76,6 +76,8 @@ export const PublicForecastLedgerSection: React.FC = () => {
     p15?: number;
     p85?: number;
     status?: string;
+    pointX?: number;
+    pointY?: number;
   } | null>(null);
   const forecastChartContainerRef = useRef<HTMLDivElement>(null);
   const forecastChartRef = useRef<IChartApi | null>(null);
@@ -272,9 +274,14 @@ export const PublicForecastLedgerSection: React.FC = () => {
     const borderColor = isDark ? '#334155' : '#E2E8F0';
     const textColor = isDark ? '#94A3B8' : '#64748B';
 
+    const fmtAxisUsd = (p: number) => `$${Math.round(p).toLocaleString('en-US')}`;
     const chart = createChart(container, {
       width: initialW,
       height: 270,
+      localization: {
+        locale: 'en-US',
+        priceFormatter: fmtAxisUsd,
+      },
       layout: {
         background: { type: ColorType.Solid, color: 'transparent' },
         textColor,
@@ -311,6 +318,11 @@ export const PublicForecastLedgerSection: React.FC = () => {
     });
 
     forecastChartRef.current = chart;
+    const usdPriceFormat = {
+      type: 'custom' as const,
+      minMove: 1,
+      formatter: fmtAxisUsd,
+    };
 
     forecastSeriesRefs.current.p85 = chart.addLineSeries({
       color: 'rgba(56, 189, 248, 0.78)',
@@ -318,6 +330,7 @@ export const PublicForecastLedgerSection: React.FC = () => {
       lineStyle: LineStyle.Dashed,
       priceLineVisible: false,
       lastValueVisible: false,
+      priceFormat: usdPriceFormat,
     });
 
     forecastSeriesRefs.current.p15 = chart.addLineSeries({
@@ -326,6 +339,7 @@ export const PublicForecastLedgerSection: React.FC = () => {
       lineStyle: LineStyle.Dashed,
       priceLineVisible: false,
       lastValueVisible: false,
+      priceFormat: usdPriceFormat,
     });
 
     forecastSeriesRefs.current.actual = chart.addLineSeries({
@@ -333,17 +347,22 @@ export const PublicForecastLedgerSection: React.FC = () => {
       lineWidth: 2,
       priceLineVisible: false,
       lastValueVisible: true,
+      priceFormat: usdPriceFormat,
     });
 
     chart.subscribeCrosshairMove((param) => {
-      if (!param || !param.time) {
+      if (!param || !param.time || !param.point || param.point.x < 0 || param.point.y < 0) {
         setChartHover(null);
         return;
       }
       const dateStr = String(param.time);
       const info = forecastLookupRef.current[dateStr];
       if (!info) {
-        setChartHover({ date: dateStr });
+        setChartHover({
+          date: dateStr,
+          pointX: param.point.x,
+          pointY: param.point.y,
+        });
         return;
       }
       setChartHover({
@@ -352,6 +371,8 @@ export const PublicForecastLedgerSection: React.FC = () => {
         p15: info.p15,
         p85: info.p85,
         status: info.status,
+        pointX: param.point.x,
+        pointY: param.point.y,
       });
     });
 
@@ -386,7 +407,16 @@ export const PublicForecastLedgerSection: React.FC = () => {
     p15.setData(forecastSeriesPayload.p15Data);
     actual.setData(forecastSeriesPayload.actualPriceData);
     actual.setMarkers(forecastSeriesPayload.markers);
-    chart.timeScale().fitContent();
+    const n = forecastSeriesPayload.actualPriceData.length;
+    if (n > 2) {
+      const leftPad = Math.max(2, Math.round(n * 0.04));
+      chart.timeScale().setVisibleLogicalRange({
+        from: -leftPad,
+        to: n - 1 + 3,
+      });
+    } else {
+      chart.timeScale().fitContent();
+    }
   }, [forecastSeriesPayload, resolvedTheme]);
 
   return (
@@ -411,8 +441,8 @@ export const PublicForecastLedgerSection: React.FC = () => {
           <p className="text-xs text-[var(--text-muted)] mt-1">
             {liveCal
               ? isVi
-                ? `Kiểm toán Walk-Forward (${liveCal.totalWindows} cửa sổ nhân quả) • Split Conformal κ=${liveCal.conformalScaleFactor.toFixed(2)}× • GK Vol ${liveCal.garmanKlassVolPct.toFixed(1)}% & chuỗi băm SHA-256.`
-                : `Live Walk-Forward audit (${liveCal.totalWindows} causal windows) • Split Conformal κ=${liveCal.conformalScaleFactor.toFixed(2)}× • GK Vol ${liveCal.garmanKlassVolPct.toFixed(1)}% & SHA-256 chain.`
+                ? `Kiểm toán Walk-Forward (${liveCal.totalWindows.toLocaleString('en-US')} cửa sổ nhân quả) • Split Conformal κ=${liveCal.conformalScaleFactor.toFixed(2)}× • GK Vol ${liveCal.garmanKlassVolPct.toFixed(1)}% & chuỗi băm SHA-256.`
+                : `Live Walk-Forward audit (${liveCal.totalWindows.toLocaleString('en-US')} causal windows) • Split Conformal κ=${liveCal.conformalScaleFactor.toFixed(2)}× • GK Vol ${liveCal.garmanKlassVolPct.toFixed(1)}% & SHA-256 chain.`
               : isVi
                 ? 'Kiểm toán walk-forward 2015–2026: Đánh giá độ phủ xác thực, Brier Skill và chuỗi băm SHA-256.'
                 : 'Walk-forward audit 2015–2026: Empirical quantile coverage, Brier Skill Score, and SHA-256 hash chain.'}
@@ -535,7 +565,7 @@ export const PublicForecastLedgerSection: React.FC = () => {
           </div>
           <div className="text-[10px] text-[var(--text-muted)] font-mono">
             {liveCal
-              ? `${liveCal.totalWindows} OOS windows • Conformal ${liveCal.conformalCoverageAfterPct}%`
+              ? `${liveCal.totalWindows.toLocaleString('en-US')} OOS windows • Conformal ${liveCal.conformalCoverageAfterPct}%`
               : `95% CI: [${metrics.bootstrapConfidenceIntervalCoverage70[0]}%, ${metrics.bootstrapConfidenceIntervalCoverage70[1]}%]`}
           </div>
         </div>
@@ -586,10 +616,10 @@ export const PublicForecastLedgerSection: React.FC = () => {
             </span>
           </div>
           <div className="text-2xl font-bold font-mono text-[#7C3AED] dark:text-[#C4B5FD] tabular-nums">
-            ${metrics.crpsCandidate}
+            ${Math.round(metrics.crpsCandidate).toLocaleString('en-US')}
           </div>
           <div className="text-[10px] text-[var(--text-muted)] font-mono">
-            b0: ${metrics.crpsB0} • b1: ${metrics.crpsB1}
+            b0: ${Math.round(metrics.crpsB0).toLocaleString('en-US')} • b1: ${Math.round(metrics.crpsB1).toLocaleString('en-US')}
           </div>
         </div>
       </div>
@@ -743,7 +773,7 @@ export const PublicForecastLedgerSection: React.FC = () => {
                   data-label="CRPS 30D"
                   className="py-2.5 px-3 text-right text-emerald-700 dark:text-emerald-300 font-bold tabular-nums"
                 >
-                  ${metrics.crpsCandidate}
+                  ${Math.round(metrics.crpsCandidate).toLocaleString('en-US')}
                 </td>
                 <td
                   data-label="Brier Skill"
@@ -776,7 +806,7 @@ export const PublicForecastLedgerSection: React.FC = () => {
                   data-label="CRPS 30D"
                   className="py-2.5 px-3 text-right text-[var(--text-primary)] tabular-nums"
                 >
-                  ${metrics.crpsB0}
+                  ${Math.round(metrics.crpsB0).toLocaleString('en-US')}
                 </td>
                 <td data-label="Brier Skill" className="py-2.5 px-3 text-right text-[var(--text-muted)] tabular-nums">
                   0.000
@@ -806,7 +836,7 @@ export const PublicForecastLedgerSection: React.FC = () => {
                   data-label="CRPS 30D"
                   className="py-2.5 px-3 text-right text-[var(--text-primary)] tabular-nums"
                 >
-                  ${metrics.crpsB1}
+                  ${Math.round(metrics.crpsB1).toLocaleString('en-US')}
                 </td>
                 <td data-label="Brier Skill" className="py-2.5 px-3 text-right text-[var(--text-muted)] tabular-nums">
                   +0.045
@@ -915,11 +945,57 @@ export const PublicForecastLedgerSection: React.FC = () => {
           )}
         </div>
 
-        <div
-          ref={forecastChartContainerRef}
-          className="w-full h-[270px] overflow-hidden relative"
-          aria-label={isVi ? 'Biểu đồ dự báo P15 P85 và giá BTC thực tế' : 'Forecast P15 P85 vs Actual BTC Chart'}
-        />
+        <div className="relative w-full h-[270px] overflow-hidden rounded-lg">
+          <div
+            ref={forecastChartContainerRef}
+            className="w-full h-full"
+            aria-label={isVi ? 'Biểu đồ dự báo P15 P85 và giá BTC thực tế' : 'Forecast P15 P85 vs Actual BTC Chart'}
+          />
+          {chartHover && chartHover.pointX != null && chartHover.pointY != null && (
+            <div
+              data-testid="ledger-floating-tooltip"
+              className="pointer-events-none absolute z-20 min-w-[175px] rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)]/95 px-2.5 py-2 text-[10.5px] font-mono shadow-lg backdrop-blur-sm space-y-1"
+              style={{
+                left: `${Math.min(
+                  Math.max(10, chartHover.pointX + 14),
+                  Math.max(10, (forecastChartContainerRef.current?.clientWidth ?? 560) - 205)
+                )}px`,
+                top: `${Math.max(8, Math.min(chartHover.pointY - 12, 165))}px`,
+              }}
+            >
+              <div className="flex items-center justify-between gap-2 font-bold text-[var(--text-primary)] border-b border-[var(--border-subtle)] pb-0.5">
+                <span>{chartHover.date}</span>
+                {chartHover.status && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                      chartHover.status === 'HIT'
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : chartHover.status === 'MISS'
+                          ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                          : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                    }`}
+                  >
+                    {chartHover.status}
+                  </span>
+                )}
+              </div>
+              {chartHover.actualPrice != null && (
+                <div className="flex justify-between gap-2 text-amber-700 dark:text-amber-300 font-bold">
+                  <span>{isVi ? 'Giá BTC' : 'BTC Spot'}</span>
+                  <span>{formatUSD(chartHover.actualPrice, 0)}</span>
+                </div>
+              )}
+              {chartHover.p15 != null && chartHover.p85 != null && (
+                <div className="flex justify-between gap-2 text-sky-700 dark:text-sky-300">
+                  <span>P15–P85</span>
+                  <span>
+                    {formatUSD(chartHover.p15, 0)}–{formatUSD(chartHover.p85, 0)}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Cryptographic Append-Only Forecast Ledger */}

@@ -332,7 +332,7 @@ export const AlphaLabLiteBar: React.FC<AlphaLabLiteBarProps> = ({
             </div>
             <div className="mt-1 flex items-baseline justify-between gap-2 font-mono">
               <strong className="text-sm font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums">
-                XIRR {formatPercent(result.xirrPct)}/yr
+                XIRR {formatPercent(result.xirrPct)}/{isVi ? 'năm' : 'yr'}
               </strong>
               <span className="text-[11px] text-rose-600 dark:text-rose-300 font-bold tabular-nums">
                 MaxDD -{result.maxDrawdownPct.toFixed(1)}%

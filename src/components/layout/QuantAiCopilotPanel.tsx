@@ -75,8 +75,8 @@ const GenerativeToolQuantCard: React.FC<{
             <TrendingUp className="w-3.5 h-3.5" aria-hidden="true" />
             <span>
               {isVi
-                ? `Xác Suất Mục Tiêu $${targetUsd.toLocaleString()} (${horizonDays}D)`
-                : `Target Probability $${targetUsd.toLocaleString()} (${horizonDays}D)`}
+                ? `Xác Suất Mục Tiêu $${targetUsd.toLocaleString('en-US')} (${horizonDays}D)`
+                : `Target Probability $${targetUsd.toLocaleString('en-US')} (${horizonDays}D)`}
             </span>
           </div>
           <span className="font-mono font-bold tabular-nums px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-200">
@@ -165,7 +165,7 @@ const GenerativeToolQuantCard: React.FC<{
           <div className="rounded-lg bg-[var(--bg-surface)] p-1.5 border border-[var(--border-subtle)]">
             <div className="text-[9.5px] text-[var(--text-muted)]">{isVi ? 'Giá Trị' : 'Value'}</div>
             <div className="font-mono font-bold tabular-nums text-[var(--text-primary)]">
-              ${Number(d.currentValueUsd || 0).toLocaleString()}
+              ${Number(d.currentValueUsd || 0).toLocaleString('en-US')}
             </div>
           </div>
           <div className="rounded-lg bg-[var(--bg-surface)] p-1.5 border border-[var(--border-subtle)]">
@@ -233,7 +233,7 @@ const GenerativeToolQuantCard: React.FC<{
             </span>
           </div>
           <span className="font-mono font-bold tabular-nums px-2 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-200">
-            ${spotBefore.toLocaleString()} → ${shockedSpot.toLocaleString()} (
+            ${spotBefore.toLocaleString('en-US')} → ${shockedSpot.toLocaleString('en-US')} (
             {shockPct >= 0 ? `+${shockPct}` : shockPct}%)
           </span>
         </div>
@@ -262,15 +262,15 @@ const GenerativeToolQuantCard: React.FC<{
             </div>
             <div className="font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-300 mt-0.5">
               {String(d.shockedKellyMultiplier ?? '--')}x · $
-              {Number(d.shockedRecommendedBuyUsd || 0).toLocaleString()}
+              {Number(d.shockedRecommendedBuyUsd || 0).toLocaleString('en-US')}
             </div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)] text-[10.5px]">
           <span className="font-mono tabular-nums text-[var(--text-secondary)]">
-            OU P50: ${Number(d.shockedOuConeP50Usd || 0).toLocaleString()} · STH 155D Stop: $
-            {Number(d.sth155dTrailingStopUsd || 0).toLocaleString()}
+            OU P50: ${Number(d.shockedOuConeP50Usd || 0).toLocaleString('en-US')} · STH 155D Stop: $
+            {Number(d.sth155dTrailingStopUsd || 0).toLocaleString('en-US')}
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -311,10 +311,10 @@ const GenerativeToolQuantCard: React.FC<{
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-mono tabular-nums text-[var(--text-secondary)]">
           <span>
-            {isVi ? 'Ngân sách' : 'Budget'}: ${Number(d.monthlyBudgetUsd || 0).toLocaleString()}/mo
+            {isVi ? 'Ngân sách' : 'Budget'}: ${Number(d.monthlyBudgetUsd || 0).toLocaleString('en-US')}/mo
           </span>
-          <span>Limit 1: ${Number(d.limit1PriceUsd || 0).toLocaleString()}</span>
-          <span>Limit 2: ${Number(d.limit2PriceUsd || 0).toLocaleString()}</span>
+          <span>Limit 1: ${Number(d.limit1PriceUsd || 0).toLocaleString('en-US')}</span>
+          <span>Limit 2: ${Number(d.limit2PriceUsd || 0).toLocaleString('en-US')}</span>
         </div>
       </div>
     );
@@ -861,8 +861,8 @@ export const QuantAiCopilotPanel: React.FC<QuantAiCopilotPanelProps> = ({
               {unified.markovRegime.probabilityPct.toFixed(0)}%)
             </span>
             <span className="font-mono tabular-nums text-[var(--text-secondary)]">
-              OU P50: ${Math.round(unified.ouCone90d.p50).toLocaleString()} • μ*: $
-              {Math.round(unified.ouCone90d.equilibriumPrice).toLocaleString()}
+              OU P50: ${Math.round(unified.ouCone90d.p50).toLocaleString('en-US')} • μ*: $
+              {Math.round(unified.ouCone90d.equilibriumPrice).toLocaleString('en-US')}
             </span>
             <span className="font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
               Kelly: {instDesk.kellyMultiplier.toFixed(2)}x (Payoff {instDesk.payoffRatio.toFixed(2)}x)
@@ -1060,8 +1060,8 @@ export const QuantAiCopilotPanel: React.FC<QuantAiCopilotPanelProps> = ({
                                 : 'Proposed Spot DCA Order (Confirmation Required)'}
                             </span>
                             <span className="font-mono tabular-nums">
-                              ${msg.stagedOrder.amountUsd.toLocaleString()} @ $
-                              {msg.stagedOrder.limitPriceUsd.toLocaleString()}
+                              ${msg.stagedOrder.amountUsd.toLocaleString('en-US')} @ $
+                              {msg.stagedOrder.limitPriceUsd.toLocaleString('en-US')}
                             </span>
                           </div>
                           <p className="text-[11px] text-[var(--text-secondary)]">

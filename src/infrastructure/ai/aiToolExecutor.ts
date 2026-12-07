@@ -188,7 +188,7 @@ export function executeClientQuantTool(
     };
 
     return {
-      summary: `$${Math.round(targetPriceUsd).toLocaleString()} (${horizonDays}D): Z=${data.sigmaMoveZ}σ | Touch ~${pTouchAnytimeInHorizonPct}%`,
+      summary: `$${Math.round(targetPriceUsd).toLocaleString('en-US')} (${horizonDays}D): Z=${data.sigmaMoveZ}σ | Touch ~${pTouchAnytimeInHorizonPct}%`,
       data,
     };
   }
@@ -313,7 +313,7 @@ export function executeClientQuantTool(
     };
 
     return {
-      summary: `Staged Spot Proposal: $${amountUsd} @ $${limitPriceUsd.toLocaleString()} (~${stagedOrder.btcEstimated} BTC) — awaiting 1-click user confirmation`,
+      summary: `Staged Spot Proposal: $${amountUsd} @ $${limitPriceUsd.toLocaleString('en-US')} (~${stagedOrder.btcEstimated} BTC) — awaiting 1-click user confirmation`,
       data: {
         stagedOrder,
         requiresUserClickConfirmation: true,
@@ -425,7 +425,7 @@ export function executeClientQuantTool(
     };
 
     return {
-      summary: `Stress Test ${priceShockPct >= 0 ? `+${priceShockPct}` : priceShockPct}% ($${shockedSpotUsd.toLocaleString()}): Floor ${activeFloorZone} • Markov ${shockedDesk.regimeResult.regime} (${shockedDesk.regimeResult.probabilityPct}%) • Kelly ${shockedDesk.kellyMultiplier}x`,
+      summary: `Stress Test ${priceShockPct >= 0 ? `+${priceShockPct}` : priceShockPct}% ($${shockedSpotUsd.toLocaleString('en-US')}): Floor ${activeFloorZone} • Markov ${shockedDesk.regimeResult.regime} (${shockedDesk.regimeResult.probabilityPct}%) • Kelly ${shockedDesk.kellyMultiplier}x`,
       data,
     };
   }
@@ -698,7 +698,7 @@ export function executeClientQuantTool(
     };
 
     return {
-      summary: `Scale-Out Plan (${holdingsBtc.toFixed(4)} BTC @ $${Math.round(avgCostUsd).toLocaleString()} WAC): 5 MVRV tiers + 15% Cold Reserve`,
+      summary: `Scale-Out Plan (${holdingsBtc.toFixed(4)} BTC @ $${Math.round(avgCostUsd).toLocaleString('en-US')} WAC): 5 MVRV tiers + 15% Cold Reserve`,
       data,
     };
   }

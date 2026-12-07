@@ -141,6 +141,8 @@ export const RealReturnBacktester: React.FC = () => {
     goldVal?: number;
     bankVal?: number;
     baseVal?: number;
+    pointX?: number;
+    pointY?: number;
   } | null>(null);
 
   const toggleSeriesVisibility = (
@@ -170,9 +172,14 @@ export const RealReturnBacktester: React.FC = () => {
     const borderColor = isDark ? '#334155' : '#E2E8F0';
     const textColor = isDark ? '#94A3B8' : '#64748B';
 
+    const fmtAxisUsd = (p: number) => `$${Math.round(p).toLocaleString('en-US')}`;
     const chart = createChart(container, {
       width: Math.max(300, container.clientWidth),
       height: 300,
+      localization: {
+        locale: 'en-US',
+        priceFormatter: fmtAxisUsd,
+      },
       layout: {
         background: { type: ColorType.Solid, color: 'transparent' },
         textColor,
@@ -186,10 +193,11 @@ export const RealReturnBacktester: React.FC = () => {
       timeScale: {
         borderColor,
         timeVisible: false,
+        rightOffset: 4,
       },
       rightPriceScale: {
         borderColor,
-        scaleMargins: { top: 0.1, bottom: 0.1 },
+        scaleMargins: { top: 0.15, bottom: 0.1 },
       },
       crosshair: {
         vertLine: {
@@ -208,6 +216,11 @@ export const RealReturnBacktester: React.FC = () => {
     });
 
     chartRef.current = chart;
+    const usdPriceFormat = {
+      type: 'custom' as const,
+      minMove: 1,
+      formatter: fmtAxisUsd,
+    };
 
     const baseSeries: ISeriesApi<'Line'> = chart.addLineSeries({
       color: '#94a3b8',
@@ -215,6 +228,7 @@ export const RealReturnBacktester: React.FC = () => {
       lineStyle: LineStyle.Dashed,
       priceLineVisible: false,
       lastValueVisible: false,
+      priceFormat: usdPriceFormat,
       visible: visibleSeries.base,
     });
 
@@ -223,6 +237,7 @@ export const RealReturnBacktester: React.FC = () => {
       lineWidth: 2,
       priceLineVisible: false,
       lastValueVisible: false,
+      priceFormat: usdPriceFormat,
       visible: visibleSeries.bank,
     });
 
@@ -231,6 +246,7 @@ export const RealReturnBacktester: React.FC = () => {
       lineWidth: 2,
       priceLineVisible: false,
       lastValueVisible: false,
+      priceFormat: usdPriceFormat,
       visible: visibleSeries.gold,
     });
 
@@ -240,6 +256,7 @@ export const RealReturnBacktester: React.FC = () => {
       lineStyle: LineStyle.Dashed,
       priceLineVisible: false,
       lastValueVisible: false,
+      priceFormat: usdPriceFormat,
       visible: visibleSeries.fixedBtc,
     });
 
@@ -250,6 +267,7 @@ export const RealReturnBacktester: React.FC = () => {
       lineWidth: 2,
       priceLineVisible: false,
       lastValueVisible: true,
+      priceFormat: usdPriceFormat,
       visible: visibleSeries.btc,
     });
 
@@ -258,6 +276,7 @@ export const RealReturnBacktester: React.FC = () => {
       lineWidth: 2,
       priceLineVisible: false,
       lastValueVisible: true,
+      priceFormat: usdPriceFormat,
       visible: visibleSeries.alphaLab,
     });
 
@@ -268,6 +287,19 @@ export const RealReturnBacktester: React.FC = () => {
       gold: goldSeries,
       bank: bankSeries,
       base: baseSeries,
+    };
+
+    const applyPaddedRange = () => {
+      if (!chartRef.current) return;
+      if (timeline.length > 2) {
+        const leftPad = Math.max(2, Math.round(timeline.length * 0.04));
+        chartRef.current.timeScale().setVisibleLogicalRange({
+          from: -leftPad,
+          to: timeline.length - 1 + 2,
+        });
+      } else {
+        chartRef.current.timeScale().fitContent();
+      }
     };
 
     if (timeline.length > 0) {
@@ -283,11 +315,18 @@ export const RealReturnBacktester: React.FC = () => {
           alphaResult.timeline.map((pt) => ({ time: pt.date, value: pt.alphaValue }))
         );
       }
-      chart.timeScale().fitContent();
+      applyPaddedRange();
     }
 
     chart.subscribeCrosshairMove((param) => {
-      if (!param || !param.time || !param.seriesData) {
+      if (
+        !param ||
+        !param.time ||
+        !param.seriesData ||
+        !param.point ||
+        param.point.x < 0 ||
+        param.point.y < 0
+      ) {
         setHoverData(null);
         return;
       }
@@ -306,6 +345,8 @@ export const RealReturnBacktester: React.FC = () => {
         goldVal: goldVal?.value,
         bankVal: bankVal?.value,
         baseVal: baseVal?.value,
+        pointX: param.point.x,
+        pointY: param.point.y,
       });
     });
 
@@ -316,6 +357,7 @@ export const RealReturnBacktester: React.FC = () => {
       if (w > 0 && w !== lastWidth && chartRef.current) {
         lastWidth = w;
         chartRef.current.applyOptions({ width: w, height: 300 });
+        applyPaddedRange();
       }
     });
 
@@ -807,7 +849,9 @@ export const RealReturnBacktester: React.FC = () => {
               },
               {
                 key: 'bank',
-                label: isVi ? 'Tiết kiệm 5.8%' : `VND Bank ${(params.vndBankAnnualRate * 100).toFixed(1)}%`,
+                label: isVi
+                  ? `Tiết kiệm ${(params.vndBankAnnualRate * 100).toFixed(1)}%`
+                  : `VND Bank ${(params.vndBankAnnualRate * 100).toFixed(1)}%`,
                 dotColor: '#38bdf8',
                 textClass: 'text-sky-700 dark:text-sky-300',
                 val: hoverData?.bankVal ?? bank.currentValueUsd,
@@ -848,7 +892,66 @@ export const RealReturnBacktester: React.FC = () => {
           })}
         </div>
 
-        <div ref={chartContainerRef} className="w-full h-[300px] rounded-lg overflow-hidden relative" />
+        <div className="relative w-full h-[300px] rounded-lg overflow-hidden">
+          <div ref={chartContainerRef} className="w-full h-full" />
+          {hoverData && hoverData.pointX != null && hoverData.pointY != null && (
+            <div
+              data-testid="backtest-floating-tooltip"
+              className="pointer-events-none absolute z-20 min-w-[185px] max-w-[235px] rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)]/95 px-2.5 py-2 text-[10.5px] font-mono shadow-lg backdrop-blur-sm space-y-1"
+              style={{
+                left: `${Math.min(
+                  Math.max(10, hoverData.pointX + 14),
+                  Math.max(10, (chartContainerRef.current?.clientWidth ?? 560) - 220)
+                )}px`,
+                top: `${Math.max(8, Math.min(hoverData.pointY - 12, 130))}px`,
+              }}
+            >
+              <div className="font-bold text-[var(--text-primary)] border-b border-[var(--border-subtle)] pb-0.5">
+                {hoverData.date}
+              </div>
+              {visibleSeries.alphaLab && hoverData.alphaVal != null && (
+                <div className="flex justify-between gap-2 text-cyan-700 dark:text-cyan-300 font-bold">
+                  <span>Alpha Lab</span>
+                  <span>{formatUSD(hoverData.alphaVal)}</span>
+                </div>
+              )}
+              {visibleSeries.btc && hoverData.btcVal != null && (
+                <div className="flex justify-between gap-2 text-emerald-700 dark:text-emerald-300 font-bold">
+                  <span>Smart DCA</span>
+                  <span>{formatUSD(hoverData.btcVal)}</span>
+                </div>
+              )}
+              {visibleSeries.fixedBtc && hoverData.fixedBtcVal != null && (
+                <div className="flex justify-between gap-2 text-purple-700 dark:text-purple-300">
+                  <span>{isVi ? 'DCA cố định' : 'Fixed DCA'}</span>
+                  <span>{formatUSD(hoverData.fixedBtcVal)}</span>
+                </div>
+              )}
+              {visibleSeries.gold && hoverData.goldVal != null && (
+                <div className="flex justify-between gap-2 text-amber-700 dark:text-amber-300">
+                  <span>{isVi ? 'Vàng SJC' : 'SJC Gold'}</span>
+                  <span>{formatUSD(hoverData.goldVal)}</span>
+                </div>
+              )}
+              {visibleSeries.bank && hoverData.bankVal != null && (
+                <div className="flex justify-between gap-2 text-sky-700 dark:text-sky-300">
+                  <span>
+                    {isVi
+                      ? `Tiết kiệm ${(params.vndBankAnnualRate * 100).toFixed(1)}%`
+                      : `Bank ${(params.vndBankAnnualRate * 100).toFixed(1)}%`}
+                  </span>
+                  <span>{formatUSD(hoverData.bankVal)}</span>
+                </div>
+              )}
+              {visibleSeries.base && hoverData.baseVal != null && (
+                <div className="flex justify-between gap-2 text-[var(--text-muted)]">
+                  <span>{isVi ? 'Vốn gốc' : 'Base'}</span>
+                  <span>{formatUSD(hoverData.baseVal)}</span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Expandable Monthly Execution Ledger */}
@@ -973,7 +1076,7 @@ export const RealReturnBacktester: React.FC = () => {
                         data-label="Sats"
                         className="py-2 px-3 text-amber-700 dark:text-amber-300 font-bold tabular-nums"
                       >
-                        {item.satsBought.toLocaleString()} sats
+                        {item.satsBought.toLocaleString('en-US')} sats
                       </td>
                       <td
                         data-label={isVi ? 'Giá vốn TB' : 'Cum. Avg'}

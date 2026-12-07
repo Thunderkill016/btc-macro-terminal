@@ -23,6 +23,33 @@ import {
 
 type MacroChartTab = 'net_liq' | 'vix';
 
+export function buildMacroNonOverlappingXTicks<T extends { date: string }>(
+  series: T[],
+  xAt: (i: number) => number,
+  minPixelGap = 62
+): { i: number; x: number; label: string }[] {
+  const len = series.length;
+  if (len === 0) return [];
+  if (len === 1) return [{ i: 0, x: xAt(0), label: series[0].date.slice(5) }];
+  const step = Math.max(1, Math.ceil((len - 1) / 5));
+  const picked: { i: number; x: number; label: string }[] = [];
+  for (let i = 0; i < len; i += step) {
+    const x = xAt(i);
+    if (picked.length === 0 || x - picked[picked.length - 1].x >= minPixelGap) {
+      picked.push({ i, x, label: series[i].date.slice(5) });
+    }
+  }
+  const lastIdx = len - 1;
+  const lastX = xAt(lastIdx);
+  while (picked.length > 1 && lastX - picked[picked.length - 1].x < minPixelGap) {
+    picked.pop();
+  }
+  if (picked[picked.length - 1]?.i !== lastIdx) {
+    picked.push({ i: lastIdx, x: lastX, label: series[lastIdx].date.slice(5) });
+  }
+  return picked;
+}
+
 function getRegimeMeta(
   regime: string | undefined,
   isVi: boolean
@@ -131,10 +158,7 @@ export const FedNetLiquidityAndMacroRadar: React.FC = () => {
       const val = yMax - f * (yMax - yMin);
       return { y: padT + f * innerH, val };
     });
-    const xStep = Math.max(1, Math.ceil(netLiqSeries.length / 6));
-    const xTicks = netLiqSeries
-      .map((d, i) => ({ i, x: xAt(i), label: d.date.slice(5) }))
-      .filter((_, idx) => idx === 0 || idx === netLiqSeries.length - 1 || idx % xStep === 0);
+    const xTicks = buildMacroNonOverlappingXTicks(netLiqSeries, xAt, 62);
 
     return { width, height, padL, padR, padT, padB, innerW, innerH, xAt, yAt, linePath, areaPoly, yTicks, xTicks };
   }, [netLiqSeries]);
@@ -167,10 +191,7 @@ export const FedNetLiquidityAndMacroRadar: React.FC = () => {
       const val = yMax - f * (yMax - yMin);
       return { y: padT + f * innerH, val };
     });
-    const xStep = Math.max(1, Math.ceil(vixSeries.length / 6));
-    const xTicks = vixSeries
-      .map((d, i) => ({ i, x: xAt(i), label: d.date.slice(5) }))
-      .filter((_, idx) => idx === 0 || idx === vixSeries.length - 1 || idx % xStep === 0);
+    const xTicks = buildMacroNonOverlappingXTicks(vixSeries, xAt, 62);
 
     return { width, height, padL, padR, padT, padB, innerW, innerH, xAt, yAt, linePath, y20, y25, yTicks, xTicks };
   }, [vixSeries]);
@@ -535,18 +556,196 @@ export const FedNetLiquidityAndMacroRadar: React.FC = () => {
           {/* SVG Body */}
           {chartTab === 'net_liq' ? (
             netLiqChart ? (
+              <div className="relative">
+                <svg
+                  viewBox={`0 0 ${netLiqChart.width} ${netLiqChart.height}`}
+                  role="img"
+                  aria-label={isVi ? 'Biểu đồ Thanh khoản ròng Fed 52 tuần' : '52-Week Fed Net Liquidity Chart'}
+                  className="w-full h-auto block select-none"
+                  onMouseMove={(e) => {
+                    if (netLiqSeries.length <= 1) {
+                      setHoverIdx(0);
+                      return;
+                    }
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    if (rect.width <= 0) return;
+                    const viewX = ((e.clientX - rect.left) / rect.width) * netLiqChart.width;
+                    const ratio = Math.max(
+                      0,
+                      Math.min(1, (viewX - netLiqChart.padL) / Math.max(1, netLiqChart.innerW))
+                    );
+                    setHoverIdx(Math.round(ratio * (netLiqSeries.length - 1)));
+                  }}
+                  onMouseLeave={() => setHoverIdx(null)}
+                >
+                  {netLiqChart.yTicks.map((t, idx) => (
+                    <g key={idx}>
+                      <line
+                        x1={netLiqChart.padL}
+                        x2={netLiqChart.width - netLiqChart.padR}
+                        y1={t.y}
+                        y2={t.y}
+                        stroke="currentColor"
+                        strokeOpacity={0.09}
+                        strokeDasharray="3 3"
+                      />
+                      <text
+                        x={netLiqChart.padL - 8}
+                        y={t.y + 4}
+                        textAnchor="end"
+                        fontSize="10"
+                        fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                        fill="var(--text-muted)"
+                      >
+                        ${t.val.toFixed(2)}T
+                      </text>
+                    </g>
+                  ))}
+                  <polygon points={netLiqChart.areaPoly} fill="#2563EB" fillOpacity={0.14} />
+                  <path
+                    d={netLiqChart.linePath}
+                    fill="none"
+                    stroke="#2563EB"
+                    strokeWidth={2.4}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  {activeIdx !== null && (
+                    <line
+                      x1={netLiqChart.xAt(activeIdx)}
+                      x2={netLiqChart.xAt(activeIdx)}
+                      y1={netLiqChart.padT}
+                      y2={netLiqChart.padT + netLiqChart.innerH}
+                      stroke="#2563EB"
+                      strokeOpacity={0.35}
+                      strokeDasharray="3 3"
+                    />
+                  )}
+                  {netLiqSeries.map((pt, i) => {
+                    const cx = netLiqChart.xAt(i);
+                    const cy = netLiqChart.yAt(pt.netLiqTrillions);
+                    const isActive = activeIdx === i;
+                    return (
+                      <g key={pt.date}>
+                        {(isActive || i === netLiqSeries.length - 1) && (
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r={isActive ? 5 : 3.5}
+                            fill="#2563EB"
+                            stroke="#FFFFFF"
+                            strokeWidth={1.5}
+                          />
+                        )}
+                        <rect
+                          x={cx - Math.max(8, netLiqChart.innerW / Math.max(2, netLiqSeries.length * 2))}
+                          y={netLiqChart.padT}
+                          width={Math.max(16, netLiqChart.innerW / Math.max(1, netLiqSeries.length))}
+                          height={netLiqChart.innerH}
+                          fill="transparent"
+                          className="cursor-pointer"
+                          onMouseEnter={() => setHoverIdx(i)}
+                        />
+                      </g>
+                    );
+                  })}
+                  {netLiqChart.xTicks.map((t) => (
+                    <text
+                      key={t.i}
+                      x={t.x}
+                      y={netLiqChart.height - 10}
+                      textAnchor="middle"
+                      fontSize="10"
+                      fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                      fill="var(--text-muted)"
+                    >
+                      {t.label}
+                    </text>
+                  ))}
+                </svg>
+                {hoverIdx !== null && netLiqSeries[hoverIdx] && (
+                  <div
+                    data-testid="fed-netliq-floating-tooltip"
+                    className="pointer-events-none absolute z-20 min-w-[175px] rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)]/95 px-2.5 py-2 text-[10.5px] font-mono shadow-lg backdrop-blur-sm space-y-1"
+                    style={(() => {
+                      const pt = netLiqSeries[hoverIdx];
+                      const xPct = (netLiqChart.xAt(hoverIdx) / netLiqChart.width) * 100;
+                      const yPct = (netLiqChart.yAt(pt.netLiqTrillions) / netLiqChart.height) * 100;
+                      return {
+                        ...(xPct > 65
+                          ? { right: `${Math.max(3, 100 - xPct + 2).toFixed(1)}%` }
+                          : { left: `${Math.min(72, Math.max(5, xPct + 2)).toFixed(1)}%` }),
+                        top: `${Math.max(6, Math.min(54, yPct - 8)).toFixed(1)}%`,
+                      };
+                    })()}
+                  >
+                    <div className="font-bold text-[var(--text-primary)] border-b border-[var(--border-subtle)] pb-0.5">
+                      {netLiqSeries[hoverIdx].date}
+                    </div>
+                    <div className="flex justify-between gap-2 text-[#2563EB] dark:text-sky-300 font-bold">
+                      <span>Net Liq</span>
+                      <span>${netLiqSeries[hoverIdx].netLiqTrillions.toFixed(2)}T</span>
+                    </div>
+                    <div className="flex justify-between gap-2 text-[var(--text-secondary)]">
+                      <span>WALCL</span>
+                      <span>${netLiqSeries[hoverIdx].walclTrillions.toFixed(2)}T</span>
+                    </div>
+                    {netLiqSeries[hoverIdx].tgaBillions != null && (
+                      <div className="flex justify-between gap-2 text-[var(--text-muted)]">
+                        <span>TGA · RRP</span>
+                        <span>
+                          ${netLiqSeries[hoverIdx].tgaBillions.toFixed(0)}B · $
+                          {(netLiqSeries[hoverIdx].rrpBillions ?? 0).toFixed(0)}B
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+                {isVi
+                  ? 'Đang chờ chuỗi thanh khoản ròng Fed H.4.1...'
+                  : 'Waiting for 52W Fed Net Liquidity H.4.1 series...'}
+              </div>
+            )
+          ) : vixChart ? (
+            <div className="relative">
               <svg
-                viewBox={`0 0 ${netLiqChart.width} ${netLiqChart.height}`}
+                viewBox={`0 0 ${vixChart.width} ${vixChart.height}`}
                 role="img"
-                aria-label={isVi ? 'Biểu đồ Thanh khoản ròng Fed 52 tuần' : '52-Week Fed Net Liquidity Chart'}
+                aria-label={isVi ? 'Biểu đồ CBOE VIX 90 ngày' : '90-Day CBOE VIX Chart'}
                 className="w-full h-auto block select-none"
+                onMouseMove={(e) => {
+                  if (vixSeries.length <= 1) {
+                    setHoverIdx(0);
+                    return;
+                  }
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  if (rect.width <= 0) return;
+                  const viewX = ((e.clientX - rect.left) / rect.width) * vixChart.width;
+                  const ratio = Math.max(
+                    0,
+                    Math.min(1, (viewX - vixChart.padL) / Math.max(1, vixChart.innerW))
+                  );
+                  setHoverIdx(Math.round(ratio * (vixSeries.length - 1)));
+                }}
                 onMouseLeave={() => setHoverIdx(null)}
               >
-                {netLiqChart.yTicks.map((t, idx) => (
+                {/* Risk-off zone >= 25 */}
+                <rect
+                  x={vixChart.padL}
+                  y={vixChart.padT}
+                  width={vixChart.innerW}
+                  height={Math.max(0, vixChart.y25 - vixChart.padT)}
+                  fill="#DC5757"
+                  fillOpacity={0.08}
+                />
+                {vixChart.yTicks.map((t, idx) => (
                   <g key={idx}>
                     <line
-                      x1={netLiqChart.padL}
-                      x2={netLiqChart.width - netLiqChart.padR}
+                      x1={vixChart.padL}
+                      x2={vixChart.width - vixChart.padR}
                       y1={t.y}
                       y2={t.y}
                       stroke="currentColor"
@@ -554,58 +753,76 @@ export const FedNetLiquidityAndMacroRadar: React.FC = () => {
                       strokeDasharray="3 3"
                     />
                     <text
-                      x={netLiqChart.padL - 8}
+                      x={vixChart.padL - 8}
                       y={t.y + 4}
                       textAnchor="end"
                       fontSize="10"
                       fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
                       fill="var(--text-muted)"
                     >
-                      ${t.val.toFixed(2)}T
+                      {t.val.toFixed(0)}
                     </text>
                   </g>
                 ))}
-                <polygon points={netLiqChart.areaPoly} fill="#2563EB" fillOpacity={0.14} />
+                {/* VIX 20 & 25 reference lines */}
+                <line
+                  x1={vixChart.padL}
+                  x2={vixChart.width - vixChart.padR}
+                  y1={vixChart.y20}
+                  y2={vixChart.y20}
+                  stroke="#D97706"
+                  strokeOpacity={0.55}
+                  strokeDasharray="4 3"
+                />
+                <line
+                  x1={vixChart.padL}
+                  x2={vixChart.width - vixChart.padR}
+                  y1={vixChart.y25}
+                  y2={vixChart.y25}
+                  stroke="#DC5757"
+                  strokeOpacity={0.65}
+                  strokeDasharray="4 3"
+                />
                 <path
-                  d={netLiqChart.linePath}
+                  d={vixChart.linePath}
                   fill="none"
-                  stroke="#2563EB"
-                  strokeWidth={2.4}
+                  stroke="#DC5757"
+                  strokeWidth={2.2}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
                 {activeIdx !== null && (
                   <line
-                    x1={netLiqChart.xAt(activeIdx)}
-                    x2={netLiqChart.xAt(activeIdx)}
-                    y1={netLiqChart.padT}
-                    y2={netLiqChart.padT + netLiqChart.innerH}
-                    stroke="#2563EB"
+                    x1={vixChart.xAt(activeIdx)}
+                    x2={vixChart.xAt(activeIdx)}
+                    y1={vixChart.padT}
+                    y2={vixChart.padT + vixChart.innerH}
+                    stroke="#DC5757"
                     strokeOpacity={0.35}
                     strokeDasharray="3 3"
                   />
                 )}
-                {netLiqSeries.map((pt, i) => {
-                  const cx = netLiqChart.xAt(i);
-                  const cy = netLiqChart.yAt(pt.netLiqTrillions);
+                {vixSeries.map((pt, i) => {
+                  const cx = vixChart.xAt(i);
+                  const cy = vixChart.yAt(pt.value);
                   const isActive = activeIdx === i;
                   return (
                     <g key={pt.date}>
-                      {(isActive || i === netLiqSeries.length - 1) && (
+                      {(isActive || i === vixSeries.length - 1) && (
                         <circle
                           cx={cx}
                           cy={cy}
                           r={isActive ? 5 : 3.5}
-                          fill="#2563EB"
+                          fill={pt.value >= 25 ? '#DC5757' : pt.value >= 20 ? '#D97706' : '#16865C'}
                           stroke="#FFFFFF"
                           strokeWidth={1.5}
                         />
                       )}
                       <rect
-                        x={cx - Math.max(8, netLiqChart.innerW / Math.max(2, netLiqSeries.length * 2))}
-                        y={netLiqChart.padT}
-                        width={Math.max(16, netLiqChart.innerW / Math.max(1, netLiqSeries.length))}
-                        height={netLiqChart.innerH}
+                        x={cx - Math.max(5, vixChart.innerW / Math.max(2, vixSeries.length * 2))}
+                        y={vixChart.padT}
+                        width={Math.max(10, vixChart.innerW / Math.max(1, vixSeries.length))}
+                        height={vixChart.innerH}
                         fill="transparent"
                         className="cursor-pointer"
                         onMouseEnter={() => setHoverIdx(i)}
@@ -613,11 +830,11 @@ export const FedNetLiquidityAndMacroRadar: React.FC = () => {
                     </g>
                   );
                 })}
-                {netLiqChart.xTicks.map((t) => (
+                {vixChart.xTicks.map((t) => (
                   <text
                     key={t.i}
                     x={t.x}
-                    y={netLiqChart.height - 10}
+                    y={vixChart.height - 10}
                     textAnchor="middle"
                     fontSize="10"
                     fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
@@ -627,133 +844,42 @@ export const FedNetLiquidityAndMacroRadar: React.FC = () => {
                   </text>
                 ))}
               </svg>
-            ) : (
-              <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-                {isVi
-                  ? 'Đang chờ chuỗi thanh khoản ròng Fed H.4.1...'
-                  : 'Waiting for 52W Fed Net Liquidity H.4.1 series...'}
-              </div>
-            )
-          ) : vixChart ? (
-            <svg
-              viewBox={`0 0 ${vixChart.width} ${vixChart.height}`}
-              role="img"
-              aria-label={isVi ? 'Biểu đồ CBOE VIX 90 ngày' : '90-Day CBOE VIX Chart'}
-              className="w-full h-auto block select-none"
-              onMouseLeave={() => setHoverIdx(null)}
-            >
-              {/* Risk-off zone >= 25 */}
-              <rect
-                x={vixChart.padL}
-                y={vixChart.padT}
-                width={vixChart.innerW}
-                height={Math.max(0, vixChart.y25 - vixChart.padT)}
-                fill="#DC5757"
-                fillOpacity={0.08}
-              />
-              {vixChart.yTicks.map((t, idx) => (
-                <g key={idx}>
-                  <line
-                    x1={vixChart.padL}
-                    x2={vixChart.width - vixChart.padR}
-                    y1={t.y}
-                    y2={t.y}
-                    stroke="currentColor"
-                    strokeOpacity={0.09}
-                    strokeDasharray="3 3"
-                  />
-                  <text
-                    x={vixChart.padL - 8}
-                    y={t.y + 4}
-                    textAnchor="end"
-                    fontSize="10"
-                    fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-                    fill="var(--text-muted)"
-                  >
-                    {t.val.toFixed(0)}
-                  </text>
-                </g>
-              ))}
-              {/* VIX 20 & 25 reference lines */}
-              <line
-                x1={vixChart.padL}
-                x2={vixChart.width - vixChart.padR}
-                y1={vixChart.y20}
-                y2={vixChart.y20}
-                stroke="#D97706"
-                strokeOpacity={0.55}
-                strokeDasharray="4 3"
-              />
-              <line
-                x1={vixChart.padL}
-                x2={vixChart.width - vixChart.padR}
-                y1={vixChart.y25}
-                y2={vixChart.y25}
-                stroke="#DC5757"
-                strokeOpacity={0.65}
-                strokeDasharray="4 3"
-              />
-              <path
-                d={vixChart.linePath}
-                fill="none"
-                stroke="#DC5757"
-                strokeWidth={2.2}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              {activeIdx !== null && (
-                <line
-                  x1={vixChart.xAt(activeIdx)}
-                  x2={vixChart.xAt(activeIdx)}
-                  y1={vixChart.padT}
-                  y2={vixChart.padT + vixChart.innerH}
-                  stroke="#DC5757"
-                  strokeOpacity={0.35}
-                  strokeDasharray="3 3"
-                />
-              )}
-              {vixSeries.map((pt, i) => {
-                const cx = vixChart.xAt(i);
-                const cy = vixChart.yAt(pt.value);
-                const isActive = activeIdx === i;
-                return (
-                  <g key={pt.date}>
-                    {(isActive || i === vixSeries.length - 1) && (
-                      <circle
-                        cx={cx}
-                        cy={cy}
-                        r={isActive ? 5 : 3.5}
-                        fill={pt.value >= 25 ? '#DC5757' : pt.value >= 20 ? '#D97706' : '#16865C'}
-                        stroke="#FFFFFF"
-                        strokeWidth={1.5}
-                      />
-                    )}
-                    <rect
-                      x={cx - Math.max(5, vixChart.innerW / Math.max(2, vixSeries.length * 2))}
-                      y={vixChart.padT}
-                      width={Math.max(10, vixChart.innerW / Math.max(1, vixSeries.length))}
-                      height={vixChart.innerH}
-                      fill="transparent"
-                      className="cursor-pointer"
-                      onMouseEnter={() => setHoverIdx(i)}
-                    />
-                  </g>
-                );
-              })}
-              {vixChart.xTicks.map((t) => (
-                <text
-                  key={t.i}
-                  x={t.x}
-                  y={vixChart.height - 10}
-                  textAnchor="middle"
-                  fontSize="10"
-                  fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-                  fill="var(--text-muted)"
+              {hoverIdx !== null && vixSeries[hoverIdx] && (
+                <div
+                  data-testid="vix-floating-tooltip"
+                  className="pointer-events-none absolute z-20 min-w-[165px] rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)]/95 px-2.5 py-2 text-[10.5px] font-mono shadow-lg backdrop-blur-sm space-y-1"
+                  style={(() => {
+                    const pt = vixSeries[hoverIdx];
+                    const xPct = (vixChart.xAt(hoverIdx) / vixChart.width) * 100;
+                    const yPct = (vixChart.yAt(pt.value) / vixChart.height) * 100;
+                    return {
+                      ...(xPct > 65
+                        ? { right: `${Math.max(3, 100 - xPct + 2).toFixed(1)}%` }
+                        : { left: `${Math.min(72, Math.max(5, xPct + 2)).toFixed(1)}%` }),
+                      top: `${Math.max(6, Math.min(54, yPct - 8)).toFixed(1)}%`,
+                    };
+                  })()}
                 >
-                  {t.label}
-                </text>
-              ))}
-            </svg>
+                  <div className="font-bold text-[var(--text-primary)] border-b border-[var(--border-subtle)] pb-0.5">
+                    {vixSeries[hoverIdx].date}
+                  </div>
+                  <div className="flex justify-between gap-2 font-bold">
+                    <span className="text-[var(--text-secondary)]">CBOE VIX</span>
+                    <span
+                      className={
+                        vixSeries[hoverIdx].value >= 25
+                          ? 'text-[#DC5757] dark:text-rose-400'
+                          : vixSeries[hoverIdx].value >= 20
+                            ? 'text-[#D97706] dark:text-amber-400'
+                            : 'text-[#16865C] dark:text-emerald-400'
+                      }
+                    >
+                      {vixSeries[hoverIdx].value.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
           ) : (
             <div className="py-10 text-center text-xs text-[var(--text-muted)]">
               {isVi

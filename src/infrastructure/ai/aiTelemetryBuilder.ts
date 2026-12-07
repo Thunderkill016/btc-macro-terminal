@@ -288,27 +288,27 @@ export function buildOfflineQuantFallbackReply(
     if (locale === 'vi') {
       return [
         `⚠️ **Trợ lý AI đám mây tạm gián đoạn** — Tóm tắt nhanh dễ hiểu từ dữ liệu trực tiếp trên màn hình:`,
-        `- **Đánh giá hiện tại**: BTC đang ở **$${Number(mkt.priceUsd || 0).toLocaleString()}** | Điểm cơ hội **${score}/100** → *${verdictVi}*.`,
-        `- **Gợi ý mua định kỳ**: Khoảng **$${Number(kelly.recommendedTrancheUsd || conf.weeklyTotalUsd || 0).toLocaleString()}/kỳ** (hệ số **${kelly.kellyMultiplier ?? conf.tacticalMultiplier ?? 1}x** so với ngân sách gốc).`,
-        `- **Vùng giá dự kiến 90 ngày**: Thấp khoảng **$${Number(ou.p10Usd || 0).toLocaleString()}**, trung bình **$${Number(ou.p50MedianUsd || 0).toLocaleString()}**, lạc quan **$${Number(ou.p90Usd || 0).toLocaleString()}**. Mốc sàn dài hạn 4 năm ở **$${Number(cyc.floor200wMaUsd || 0).toLocaleString()}**.`,
+        `- **Đánh giá hiện tại**: BTC đang ở **$${Number(mkt.priceUsd || 0).toLocaleString('en-US')}** | Điểm cơ hội **${score}/100** → *${verdictVi}*.`,
+        `- **Gợi ý mua định kỳ**: Khoảng **$${Number(kelly.recommendedTrancheUsd || conf.weeklyTotalUsd || 0).toLocaleString('en-US')}/kỳ** (hệ số **${kelly.kellyMultiplier ?? conf.tacticalMultiplier ?? 1}x** so với ngân sách gốc).`,
+        `- **Vùng giá dự kiến 90 ngày**: Thấp khoảng **$${Number(ou.p10Usd || 0).toLocaleString('en-US')}**, trung bình **$${Number(ou.p50MedianUsd || 0).toLocaleString('en-US')}**, lạc quan **$${Number(ou.p90Usd || 0).toLocaleString('en-US')}**. Mốc sàn dài hạn 4 năm ở **$${Number(cyc.floor200wMaUsd || 0).toLocaleString('en-US')}**.`,
         `- *Câu hỏi của bạn*: "${question.slice(0, 120)}" — Bạn có thể thử gửi lại sau vài giây để nhận phân tích chi tiết hơn.`,
       ].join('\n');
     }
 
     return [
       `⚠️ **Cloud AI Temporarily Unreachable** — Plain-language summary from your live screen data:`,
-      `- **Current Verdict**: BTC is at **$${Number(mkt.priceUsd || 0).toLocaleString()}** | Opportunity Score **${score}/100** → *${verdictEn}*.`,
-      `- **Suggested Periodic Buy**: Around **$${Number(kelly.recommendedTrancheUsd || conf.weeklyTotalUsd || 0).toLocaleString()}/period** (**${kelly.kellyMultiplier ?? conf.tacticalMultiplier ?? 1}x** base budget).`,
-      `- **Expected 90-Day Range**: Conservative **$${Number(ou.p10Usd || 0).toLocaleString()}**, base **$${Number(ou.p50MedianUsd || 0).toLocaleString()}**, optimistic **$${Number(ou.p90Usd || 0).toLocaleString()}** (4-year long-term floor near **$${Number(cyc.floor200wMaUsd || 0).toLocaleString()}**).`,
+      `- **Current Verdict**: BTC is at **$${Number(mkt.priceUsd || 0).toLocaleString('en-US')}** | Opportunity Score **${score}/100** → *${verdictEn}*.`,
+      `- **Suggested Periodic Buy**: Around **$${Number(kelly.recommendedTrancheUsd || conf.weeklyTotalUsd || 0).toLocaleString('en-US')}/period** (**${kelly.kellyMultiplier ?? conf.tacticalMultiplier ?? 1}x** base budget).`,
+      `- **Expected 90-Day Range**: Conservative **$${Number(ou.p10Usd || 0).toLocaleString('en-US')}**, base **$${Number(ou.p50MedianUsd || 0).toLocaleString('en-US')}**, optimistic **$${Number(ou.p90Usd || 0).toLocaleString('en-US')}** (4-year long-term floor near **$${Number(cyc.floor200wMaUsd || 0).toLocaleString('en-US')}**).`,
     ].join('\n');
   }
 
   if (locale === 'vi') {
     return [
       `⚠️ **Kết nối Cloud AI tạm gián đoạn** — Chế độ tổng hợp định lượng cục bộ (**Offline SSOT Engine · Institutional**) phản hồi từ dữ liệu live:`,
-      `- **Spot & Confluence / Markov 4 Trạng thái**: BTC **$${Number(mkt.priceUsd || 0).toLocaleString()}** | Master Score **${conf.masterCycleScore6Pillar0to100 ?? '--'}/100** | Confluence **${conf.tacticalConfluenceScore0to100 ?? '--'}/100** | Markov **${markov.labelVi ?? markov.regime ?? '--'} (${markov.probabilityPct ?? '--'}%)**.`,
-      `- **Optimal Kelly & Nón OU 90D**: Kelly **${kelly.kellyMultiplier ?? '--'}x** (**$${Number(kelly.recommendedTrancheUsd || 0).toLocaleString()}**/kỳ • Payoff **${kelly.payoffRatio ?? '--'}x**) | OU Anchor **$${Number(ou.equilibriumPriceUsd || 0).toLocaleString()}** (P10–P50–P90: **$${Number(ou.p10Usd || 0).toLocaleString()} → $${Number(ou.p50MedianUsd || 0).toLocaleString()} → $${Number(ou.p90Usd || 0).toLocaleString()}**).`,
-      `- **3 Lớp Sàn Giá Vốn**: 200W MA Floor **$${Number(cyc.floor200wMaUsd || 0).toLocaleString()}** | True Market Mean **$${Number(kelly.trueMarketMeanUsd || 0).toLocaleString()}** | Realized **$${Number(cyc.realizedPriceUsd || 0).toLocaleString()}** (MVRV **${cyc.mvrvRatio ?? '--'}**).`,
+      `- **Spot & Confluence / Markov 4 Trạng thái**: BTC **$${Number(mkt.priceUsd || 0).toLocaleString('en-US')}** | Master Score **${conf.masterCycleScore6Pillar0to100 ?? '--'}/100** | Confluence **${conf.tacticalConfluenceScore0to100 ?? '--'}/100** | Markov **${markov.labelVi ?? markov.regime ?? '--'} (${markov.probabilityPct ?? '--'}%)**.`,
+      `- **Optimal Kelly & Nón OU 90D**: Kelly **${kelly.kellyMultiplier ?? '--'}x** (**$${Number(kelly.recommendedTrancheUsd || 0).toLocaleString('en-US')}**/kỳ • Payoff **${kelly.payoffRatio ?? '--'}x**) | OU Anchor **$${Number(ou.equilibriumPriceUsd || 0).toLocaleString('en-US')}** (P10–P50–P90: **$${Number(ou.p10Usd || 0).toLocaleString('en-US')} → $${Number(ou.p50MedianUsd || 0).toLocaleString('en-US')} → $${Number(ou.p90Usd || 0).toLocaleString('en-US')}**).`,
+      `- **3 Lớp Sàn Giá Vốn**: 200W MA Floor **$${Number(cyc.floor200wMaUsd || 0).toLocaleString('en-US')}** | True Market Mean **$${Number(kelly.trueMarketMeanUsd || 0).toLocaleString('en-US')}** | Realized **$${Number(cyc.realizedPriceUsd || 0).toLocaleString('en-US')}** (MVRV **${cyc.mvrvRatio ?? '--'}**).`,
       `- **Walk-Forward OOS Tearsheet**: Sharpe **${oos.quantSharpe ?? '--'}** | Sortino **${oos.quantSortino ?? '--'}** | Brier Score **${oos.brierScore ?? '--'}** | US10Y **${fred.us10yYieldPct ?? '--'}%**.`,
       `- *Gợi ý cho câu hỏi*: "${question.slice(0, 120)}" — Vui lòng thử lại sau vài giây hoặc thêm BYOK API Key (Gemini/OpenAI/OpenRouter) trong biểu tượng chìa khóa.`,
     ].join('\n');
@@ -316,9 +316,9 @@ export function buildOfflineQuantFallbackReply(
 
   return [
     `⚠️ **Cloud AI Temporarily Unreachable** — Offline SSOT Engine (Institutional) synthesis:`,
-    `- **Spot & Confluence / Markov**: BTC **$${Number(mkt.priceUsd || 0).toLocaleString()}** | Confluence **${conf.tacticalConfluenceScore0to100 ?? '--'}/100** | Markov **${markov.labelEn ?? markov.regime ?? '--'} (${markov.probabilityPct ?? '--'}%)**.`,
-    `- **Kelly & 90D OU Cone**: Kelly **${kelly.kellyMultiplier ?? '--'}x** (**$${Number(kelly.recommendedTrancheUsd || 0).toLocaleString()}**/tranche • Payoff **${kelly.payoffRatio ?? '--'}x**) | Anchor **$${Number(ou.equilibriumPriceUsd || 0).toLocaleString()}** (P10–P50–P90: **$${Number(ou.p10Usd || 0).toLocaleString()} → $${Number(ou.p50MedianUsd || 0).toLocaleString()} → $${Number(ou.p90Usd || 0).toLocaleString()}**).`,
-    `- **3-Layer Cost Floors**: 200W MA **$${Number(cyc.floor200wMaUsd || 0).toLocaleString()}** | True Market Mean **$${Number(kelly.trueMarketMeanUsd || 0).toLocaleString()}** | MVRV **${cyc.mvrvRatio ?? '--'}**.`,
+    `- **Spot & Confluence / Markov**: BTC **$${Number(mkt.priceUsd || 0).toLocaleString('en-US')}** | Confluence **${conf.tacticalConfluenceScore0to100 ?? '--'}/100** | Markov **${markov.labelEn ?? markov.regime ?? '--'} (${markov.probabilityPct ?? '--'}%)**.`,
+    `- **Kelly & 90D OU Cone**: Kelly **${kelly.kellyMultiplier ?? '--'}x** (**$${Number(kelly.recommendedTrancheUsd || 0).toLocaleString('en-US')}**/tranche • Payoff **${kelly.payoffRatio ?? '--'}x**) | Anchor **$${Number(ou.equilibriumPriceUsd || 0).toLocaleString('en-US')}** (P10–P50–P90: **$${Number(ou.p10Usd || 0).toLocaleString('en-US')} → $${Number(ou.p50MedianUsd || 0).toLocaleString('en-US')} → $${Number(ou.p90Usd || 0).toLocaleString('en-US')}**).`,
+    `- **3-Layer Cost Floors**: 200W MA **$${Number(cyc.floor200wMaUsd || 0).toLocaleString('en-US')}** | True Market Mean **$${Number(kelly.trueMarketMeanUsd || 0).toLocaleString('en-US')}** | MVRV **${cyc.mvrvRatio ?? '--'}**.`,
     `- **OOS Tearsheet**: Sharpe **${oos.quantSharpe ?? '--'}** | Sortino **${oos.quantSortino ?? '--'}** | Brier **${oos.brierScore ?? '--'}**.`,
   ].join('\n');
 }
