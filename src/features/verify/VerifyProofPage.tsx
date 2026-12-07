@@ -396,7 +396,7 @@ export const VerifyProofPage: React.FC = () => {
           }
           delta={
             wf?.evaluatedWindows
-              ? `${wf.evaluatedWindows.toLocaleString()} ${isVi ? 'cửa sổ' : 'windows'}`
+              ? `${wf.evaluatedWindows.toLocaleString('en-US')} ${isVi ? 'cửa sổ' : 'windows'}`
               : undefined
           }
           tone={wf?.brierSkillScore != null && wf.brierSkillScore > 0 ? 'positive' : 'info'}
@@ -737,8 +737,8 @@ export const VerifyProofPage: React.FC = () => {
                           {row.confluenceScore.toFixed(1)}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                          ${Math.round(row.quantiles30D.p15).toLocaleString()}–$
-                          {Math.round(row.quantiles30D.p85).toLocaleString()}
+                          ${Math.round(row.quantiles30D.p15).toLocaleString('en-US')}–$
+                          {Math.round(row.quantiles30D.p85).toLocaleString('en-US')}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums">
                           {((row.events?.pDrawdownOver15Pct30D ?? 0) * 100).toFixed(1)}%

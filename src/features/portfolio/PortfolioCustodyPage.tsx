@@ -450,12 +450,12 @@ export const PortfolioCustodyPage: React.FC = () => {
           }
           plainExplanation={
             isVi
-              ? `Mốc hỗ trợ lịch sử 200 tuần hiện ở $${Math.round(sma200w).toLocaleString()} (${
+              ? `Mốc hỗ trợ lịch sử 200 tuần hiện ở $${Math.round(sma200w).toLocaleString('en-US')} (${
                   distTo200wPct >= 0
                     ? `+${distTo200wPct.toFixed(1)}% trên 200W MA`
-                    : `${distTo200wPct.toFixed(1)}% dưới 200W MA — theo dõi Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()})`
+                    : `${distTo200wPct.toFixed(1)}% dưới 200W MA — theo dõi Realized Price ($${Math.round(unified.realizedPrice).toLocaleString('en-US')})`
                 }).`
-              : `Historical 200W MA support sits at $${Math.round(sma200w).toLocaleString()} (${
+              : `Historical 200W MA support sits at $${Math.round(sma200w).toLocaleString('en-US')} (${
                   distTo200wPct >= 0
                     ? `+${distTo200wPct.toFixed(1)}% above 200W`
                     : `${distTo200wPct.toFixed(1)}% below 200W MA`
@@ -484,11 +484,11 @@ export const PortfolioCustodyPage: React.FC = () => {
           plainExplanation={
             totalBtc <= 0
               ? isVi
-                ? 'Chưa ghi nhận giao dịch mua Spot nào. Hãy bấm "+ Ghi nhận giao dịch" để theo dõi giá vốn và lãi/lỗ thực tế.'
-                : 'No Spot purchases logged yet. Click "+ Log Transaction" to track your cost basis and live unrealized PnL.'
+                ? 'Chưa ghi nhận giao dịch mua Spot nào. Hãy bấm "+ Thêm giao dịch" để theo dõi giá vốn và lãi/lỗ thực tế.'
+                : 'No Spot purchases logged yet. Click "+ Add Transaction" to track your cost basis and live unrealized PnL.'
               : isVi
-                ? `Tổng vốn đã giải ngân: ${fmtMoney(investedUsd)}. Mục tiêu nhân đôi (2× giá vốn): $${Math.round(avgCostUsd * 2).toLocaleString()}.`
-                : `Total capital deployed: ${fmtMoney(investedUsd)}. 2× cost target: $${Math.round(avgCostUsd * 2).toLocaleString()}.`
+                ? `Tổng vốn đã giải ngân: ${fmtMoney(investedUsd)}. Mục tiêu nhân đôi (2× giá vốn): $${Math.round(avgCostUsd * 2).toLocaleString('en-US')}.`
+                : `Total capital deployed: ${fmtMoney(investedUsd)}. 2× cost target: $${Math.round(avgCostUsd * 2).toLocaleString('en-US')}.`
           }
         />
 
@@ -499,7 +499,7 @@ export const PortfolioCustodyPage: React.FC = () => {
           badgeText={isVi ? 'Sẵn sàng bắt đáy' : 'Ready Reserve'}
           plainExplanation={
             isVi
-              ? `Khoản USDT dự trữ để giải ngân từng phần khi thị trường điều chỉnh về vùng Realized Price ($${Math.round(unified.realizedPrice).toLocaleString()}) hoặc đáy chu kỳ Power-Law ($${Math.round(unified.powerLawFloorSupport).toLocaleString()}).`
+              ? `Khoản USDT dự trữ để giải ngân từng phần khi thị trường điều chỉnh về vùng Realized Price ($${Math.round(unified.realizedPrice).toLocaleString('en-US')}) hoặc đáy chu kỳ Power-Law ($${Math.round(unified.powerLawFloorSupport).toLocaleString('en-US')}).`
               : 'Liquid stablecoin reserve ready for high-confluence limit orders during market flushes.'
           }
         />
@@ -553,10 +553,19 @@ export const PortfolioCustodyPage: React.FC = () => {
               <div className="text-lg font-extrabold font-mono text-[var(--text-primary)] tabular-nums">
                 {Math.round(vnBenchmarkComparison.simulatedGoldValueVnd / 1e6).toLocaleString('vi-VN')} tr ₫
               </div>
-              <div className="font-mono text-[11px] text-[#D97706] font-bold">
-                +{vnBenchmarkComparison.goldRoiPct.toFixed(1)}% ({isVi ? 'Chênh' : 'Diff'}:{' '}
-                {vnBenchmarkComparison.alphaVsGoldPct >= 0 ? '+' : ''}
-                {vnBenchmarkComparison.alphaVsGoldPct.toFixed(1)}%)
+              <div className="font-mono text-[11px] font-bold">
+                <span className="text-[#D97706]">+{vnBenchmarkComparison.goldRoiPct.toFixed(1)}%</span>{' '}
+                <span
+                  className={
+                    vnBenchmarkComparison.alphaVsGoldPct >= 0
+                      ? 'text-[#16865C] dark:text-emerald-400'
+                      : 'text-[#DC5757] dark:text-rose-400'
+                  }
+                >
+                  ({isVi ? 'Chênh' : 'Diff'}:{' '}
+                  {vnBenchmarkComparison.alphaVsGoldPct >= 0 ? '+' : ''}
+                  {vnBenchmarkComparison.alphaVsGoldPct.toFixed(1)}%)
+                </span>
               </div>
             </div>
 
@@ -567,10 +576,21 @@ export const PortfolioCustodyPage: React.FC = () => {
               <div className="text-lg font-extrabold font-mono text-[var(--text-primary)] tabular-nums">
                 {Math.round(vnBenchmarkComparison.simulatedBankValueVnd / 1e6).toLocaleString('vi-VN')} tr ₫
               </div>
-              <div className="font-mono text-[11px] text-[#16865C] font-bold">
-                +{vnBenchmarkComparison.bankRoiPct.toFixed(1)}% ({isVi ? 'Chênh' : 'Diff'}:{' '}
-                {vnBenchmarkComparison.alphaVsBankPct >= 0 ? '+' : ''}
-                {vnBenchmarkComparison.alphaVsBankPct.toFixed(1)}%)
+              <div className="font-mono text-[11px] font-bold">
+                <span className="text-[#16865C] dark:text-emerald-400">
+                  +{vnBenchmarkComparison.bankRoiPct.toFixed(1)}%
+                </span>{' '}
+                <span
+                  className={
+                    vnBenchmarkComparison.alphaVsBankPct >= 0
+                      ? 'text-[#16865C] dark:text-emerald-400'
+                      : 'text-[#DC5757] dark:text-rose-400'
+                  }
+                >
+                  ({isVi ? 'Chênh' : 'Diff'}:{' '}
+                  {vnBenchmarkComparison.alphaVsBankPct >= 0 ? '+' : ''}
+                  {vnBenchmarkComparison.alphaVsBankPct.toFixed(1)}%)
+                </span>
               </div>
             </div>
           </div>

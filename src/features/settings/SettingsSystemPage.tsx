@@ -168,7 +168,7 @@ export const SettingsSystemPage: React.FC = () => {
                         : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-card)]'
                     }`}
                   >
-                    ${preset.toLocaleString()}
+                    ${preset.toLocaleString('en-US')}
                   </button>
                 ))}
               </div>
@@ -312,17 +312,17 @@ export const SettingsSystemPage: React.FC = () => {
                   </div>
                 </div>
               </div>
-              <span className="text-xs font-semibold text-[#2563EB]">{isVi ? 'Cấu hình →' : 'Configure →'}</span>
+              <span className="text-xs font-semibold text-[#2563EB] whitespace-nowrap shrink-0">{isVi ? 'Cấu hình →' : 'Configure →'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setBinanceModalOpen(true)}
-              className="w-full p-3 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] hover:border-[#2563EB]/40 flex items-center justify-between text-left cursor-pointer"
+              className="w-full p-3 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] hover:border-[#2563EB]/40 flex items-center justify-between gap-2 text-left cursor-pointer"
             >
-              <div className="flex items-center gap-2.5">
-                <Key className="w-4 h-4 text-[#D97706]" />
-                <div>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Key className="w-4 h-4 text-[#D97706] shrink-0" />
+                <div className="min-w-0">
                   <div className="text-xs font-bold text-[var(--text-primary)]">
                     {isVi ? 'Đồng Bộ Ví Binance (Read-Only)' : 'Binance Read-Only Sync'}
                   </div>
@@ -331,17 +331,17 @@ export const SettingsSystemPage: React.FC = () => {
                   </div>
                 </div>
               </div>
-              <span className="text-xs font-semibold text-[#2563EB]">{isVi ? 'Kết nối →' : 'Connect →'}</span>
+              <span className="text-xs font-semibold text-[#2563EB] whitespace-nowrap shrink-0">{isVi ? 'Kết nối →' : 'Connect →'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setForecastLedgerModalOpen(true)}
-              className="w-full p-3 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] hover:border-[#2563EB]/40 flex items-center justify-between text-left cursor-pointer"
+              className="w-full p-3 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] hover:border-[#2563EB]/40 flex items-center justify-between gap-2 text-left cursor-pointer"
             >
-              <div className="flex items-center gap-2.5">
-                <FileCheck2 className="w-4 h-4 text-[#16865C]" />
-                <div>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <FileCheck2 className="w-4 h-4 text-[#16865C] shrink-0" />
+                <div className="min-w-0">
                   <div className="text-xs font-bold text-[var(--text-primary)]">
                     {isVi ? 'Sổ Cái Dự Báo & Kiểm Toán Chuỗi Hash' : 'Forecast Ledger & Hash Chain Audit'}
                   </div>
@@ -350,7 +350,7 @@ export const SettingsSystemPage: React.FC = () => {
                   </div>
                 </div>
               </div>
-              <span className="text-xs font-semibold text-[#2563EB]">{isVi ? 'Mở sổ →' : 'Inspect →'}</span>
+              <span className="text-xs font-semibold text-[#2563EB] whitespace-nowrap shrink-0">{isVi ? 'Mở sổ →' : 'Inspect →'}</span>
             </button>
 
             <div className="grid grid-cols-2 gap-2.5 pt-1">
@@ -430,11 +430,11 @@ export const SettingsSystemPage: React.FC = () => {
               </div>
             </div>
           </div>
-          <div className="space-y-2">
+          <div className="space-y-2 min-w-0">
             <div className="font-bold text-[var(--text-primary)]">
-              {isVi ? 'Cấu hình MCP Client (`mcpServers`):' : 'MCP Client Configuration:'}
+              {isVi ? 'Cấu hình MCP Client:' : 'MCP Client Configuration:'}
             </div>
-            <pre className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] font-mono text-[10.5px] overflow-x-auto text-[var(--text-secondary)]">
+            <pre className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] font-mono text-[10.5px] whitespace-pre-wrap break-all text-[var(--text-secondary)]">
               {mcpConfigJson}
             </pre>
           </div>

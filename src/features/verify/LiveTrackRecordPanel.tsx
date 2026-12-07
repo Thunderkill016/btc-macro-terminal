@@ -402,11 +402,11 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
                       key={tier.tierId}
                       className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-3 flex flex-col justify-between gap-2"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-[var(--text-primary)] truncate">
+                      <div className="flex flex-wrap items-start justify-between gap-1.5">
+                        <span className="text-xs font-bold text-[var(--text-primary)] leading-snug">
                           {isVi ? tier.labelVi : tier.labelEn}
                         </span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-muted)] shrink-0">
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-muted)] whitespace-nowrap shrink-0">
                           {tier.ruleLabel}
                         </span>
                       </div>

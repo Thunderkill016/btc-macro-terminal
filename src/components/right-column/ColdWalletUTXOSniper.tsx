@@ -81,11 +81,11 @@ export const ColdWalletUTXOSniper: React.FC = () => {
             <p className="text-[11px] text-gray-600 leading-relaxed font-normal">
               {isSafeToWithdraw
                 ? (isVi
-                  ? `Số dư của bạn đã đạt ${totalSats.toLocaleString()} sats và phí mạng cực thấp (${fee.toFixed(1)} sat/vB). Đây là thời điểm lý tưởng để rút về Trezor, Coldcard hoặc BitBox02.`
-                  : `Your balance has reached ${totalSats.toLocaleString()} sats with optimal fee (${fee.toFixed(1)} sat/vB). Ideal time to withdraw to hardware wallet.`)
+                  ? `Số dư của bạn đã đạt ${totalSats.toLocaleString('en-US')} sats và phí mạng cực thấp (${fee.toFixed(1)} sat/vB). Đây là thời điểm lý tưởng để rút về Trezor, Coldcard hoặc BitBox02.`
+                  : `Your balance has reached ${totalSats.toLocaleString('en-US')} sats with optimal fee (${fee.toFixed(1)} sat/vB). Ideal time to withdraw to hardware wallet.`)
                 : (isVi
-                  ? `Số dư hiện tại (${totalSats.toLocaleString()} sats ≈ ${formatUSD(totalBtc * livePrice, 2)}) còn nhỏ. Rút lúc này sẽ chịu phí cố định của sàn và tốn phí gộp về sau. Hãy tiếp tục tích lũy đến mốc 500.000 sats (~$380) rồi hãy rút một lần.`
-                  : `Balance (${totalSats.toLocaleString()} sats) is small. Keep stacking on exchange until 500,000 sats (~$380) to minimize withdrawal and future consolidation fees.`)}
+                  ? `Số dư hiện tại (${totalSats.toLocaleString('en-US')} sats ≈ ${formatUSD(totalBtc * livePrice, 2)}) còn nhỏ. Rút lúc này sẽ chịu phí cố định của sàn và tốn phí gộp về sau. Hãy tiếp tục tích lũy đến mốc 500,000 sats (~$380) rồi hãy rút một lần.`
+                  : `Balance (${totalSats.toLocaleString('en-US')} sats) is small. Keep stacking on exchange until 500,000 sats (~$380) to minimize withdrawal and future consolidation fees.`)}
             </p>
           </div>
         </div>
@@ -106,8 +106,8 @@ export const ColdWalletUTXOSniper: React.FC = () => {
           </div>
 
           <div className="flex justify-between text-[10px] text-gray-500 font-mono">
-            <span>{totalSats.toLocaleString()} sats</span>
-            <span>Mục tiêu: {safeThresholdSats.toLocaleString()} sats (0.005 BTC)</span>
+            <span>{totalSats.toLocaleString('en-US')} sats</span>
+            <span>Mục tiêu: {safeThresholdSats.toLocaleString('en-US')} sats (0.005 BTC)</span>
           </div>
         </div>
       </div>
@@ -151,7 +151,7 @@ export const ColdWalletUTXOSniper: React.FC = () => {
           </div>
           <div className="flex justify-between items-center text-gray-500 text-[10px]">
             <span className="font-sans">{isVi ? 'Gộp 10 địa chỉ (800 vB):' : 'Consolidate 10 UTXOs:'}</span>
-            <span>~{Math.round(800 * fee).toLocaleString()} sats (~{formatVND(Math.round(((800 * fee) / 1e8) * livePrice * p2pRate))})</span>
+            <span>~{Math.round(800 * fee).toLocaleString('en-US')} sats (~{formatVND(Math.round(((800 * fee) / 1e8) * livePrice * p2pRate))})</span>
           </div>
         </div>
       </div>

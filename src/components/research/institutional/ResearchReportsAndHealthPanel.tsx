@@ -320,13 +320,13 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
               </h3>
             </div>
             <span
-              className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase border ${
+              className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase border whitespace-nowrap shrink-0 ${
                 dqAudit.overallHealth === 'healthy'
                   ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
                   : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
               }`}
             >
-              {dqAudit.overallHealth} • {dqAudit.validBars} bars
+              {dqAudit.overallHealth} • {dqAudit.validBars.toLocaleString('en-US')} bars
             </span>
           </div>
 
@@ -365,7 +365,7 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
                 {isVi ? 'Hồ Sơ Khối Lượng Theo Vùng Giá (180D Volume Profile & POC)' : '180D Price Volume Profile & Point of Control (POC)'}
               </h3>
             </div>
-            <span className="text-[11px] font-mono text-[var(--text-muted)]">14 Bins</span>
+            <span className="text-[11px] font-mono text-[var(--text-muted)] whitespace-nowrap shrink-0">14 Bins</span>
           </div>
 
           <div className="space-y-1.5">

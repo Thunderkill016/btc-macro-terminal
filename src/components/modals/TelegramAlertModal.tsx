@@ -443,8 +443,8 @@ export const TelegramAlertModal: React.FC = () => {
       key: 'alertLimitTier',
       titleVi: 'Chạm vùng Limit T2 / T3 (Mặc định BẬT)',
       titleEn: 'Limit Tier 2 / Tier 3 Fill Zone (Default ON)',
-      descVi: `Nhắc ngay khi Spot chạm mốc chờ $${t2.limitPriceUsd.toLocaleString()} hoặc $${t3.limitPriceUsd.toLocaleString()}.`,
-      descEn: `Triggers when live Spot reaches anchored limit levels $${t2.limitPriceUsd.toLocaleString()} or $${t3.limitPriceUsd.toLocaleString()}.`,
+      descVi: `Nhắc ngay khi Spot chạm mốc chờ $${t2.limitPriceUsd.toLocaleString('en-US')} hoặc $${t3.limitPriceUsd.toLocaleString('en-US')}.`,
+      descEn: `Triggers when live Spot reaches anchored limit levels $${t2.limitPriceUsd.toLocaleString('en-US')} or $${t3.limitPriceUsd.toLocaleString('en-US')}.`,
       defaultBadge: true,
     },
     {
@@ -713,7 +713,7 @@ export const TelegramAlertModal: React.FC = () => {
                 data-testid="custom-alert-op-select"
                 value={customOp}
                 onChange={(e) => setCustomOp(e.target.value as CustomOp)}
-                className="sm:col-span-2 min-h-9 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-2 py-1.5 font-mono font-bold text-[var(--text-primary)] focus:outline-none focus:border-[#2563EB]"
+                className="sm:col-span-1 min-h-9 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-1.5 py-1.5 font-mono font-bold text-center text-[var(--text-primary)] focus:outline-none focus:border-[#2563EB]"
               >
                 <option value="lte">&lt;=</option>
                 <option value="lt">&lt;</option>
@@ -737,7 +737,7 @@ export const TelegramAlertModal: React.FC = () => {
                 data-testid="custom-alert-cooldown-select"
                 value={customCooldown}
                 onChange={(e) => setCustomCooldown(Number(e.target.value))}
-                className="sm:col-span-2 min-h-9 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-2 py-1.5 font-mono text-[var(--text-primary)] focus:outline-none focus:border-[#2563EB]"
+                className="sm:col-span-3 min-h-9 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[var(--text-primary)] focus:outline-none focus:border-[#2563EB]"
               >
                 <option value={4}>{isVi ? 'Lặp: 4h' : 'CD: 4h'}</option>
                 <option value={12}>{isVi ? 'Lặp: 12h' : 'CD: 12h'}</option>
@@ -786,7 +786,10 @@ export const TelegramAlertModal: React.FC = () => {
                           {isVi ? meta?.labelVi || rule.metric_key : meta?.labelEn || rule.metric_key}
                         </span>
                         <code className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] font-mono font-bold text-[#2563EB] dark:text-blue-300">
-                          {formatOpLabel(rule.operator)} {rule.threshold}
+                          {formatOpLabel(rule.operator)}{' '}
+                          {rule.metric_key === 'btc_price_usd'
+                            ? `$${Math.round(Number(rule.threshold)).toLocaleString('en-US')}`
+                            : rule.threshold}
                         </code>
                         <span className="text-[10px] font-mono text-[var(--text-muted)]">
                           Cooldown {rule.cooldown_hours}h
@@ -856,25 +859,25 @@ export const TelegramAlertModal: React.FC = () => {
                 ₿ @AtorynBot · {isPro ? (isVi ? 'Chuyên sâu' : 'Pro') : isVi ? 'Dễ hiểu' : 'Simple'}
               </div>
               <div>
-                • BTC: <strong>${Math.round(livePrice).toLocaleString()}</strong> ·{' '}
+                • BTC: <strong>${Math.round(livePrice).toLocaleString('en-US')}</strong> ·{' '}
                 {isVi ? 'Điểm chu kỳ' : 'Cycle Score'}:{' '}
                 <strong>{scoreExact.toFixed(1)}/100</strong>
               </div>
               <div>
-                • Kernel v3.0: ${periodBaseBudget} ({dcaFrequency}) ×{' '}
+                • Kernel v3.0: ${periodBaseBudget.toLocaleString('en-US')} ({dcaFrequency}) ×{' '}
                 <strong className="text-emerald-400">
                   {v3Allocation.valuationMultiplier.toFixed(2)}x
                 </strong>{' '}
-                = <strong>${Math.round(v3Allocation.totalBudgetUsd).toLocaleString()}</strong> (~
+                = <strong>${Math.round(v3Allocation.totalBudgetUsd).toLocaleString('en-US')}</strong> (~
                 {Math.round(v3Allocation.totalBudgetUsd * p2pRate).toLocaleString('vi-VN')} ₫)
               </div>
               <div>
-                • T1 ${t1.limitPriceUsd.toLocaleString()} (${Math.round(t1.amountUsd)}) | T2 $
-                {t2.limitPriceUsd.toLocaleString()} (${Math.round(t2.amountUsd)}) | T3 $
-                {t3.limitPriceUsd.toLocaleString()} (${Math.round(t3.amountUsd)})
+                • T1 ${t1.limitPriceUsd.toLocaleString('en-US')} (${Math.round(t1.amountUsd).toLocaleString('en-US')}) | T2 $
+                {t2.limitPriceUsd.toLocaleString('en-US')} (${Math.round(t2.amountUsd).toLocaleString('en-US')}) | T3 $
+                {t3.limitPriceUsd.toLocaleString('en-US')} (${Math.round(t3.amountUsd).toLocaleString('en-US')})
               </div>
               <div className="text-slate-400">
-                • 200W Floor: ${Math.round(unified.floorSma200w).toLocaleString()} · Fee:{' '}
+                • 200W Floor: ${Math.round(unified.floorSma200w).toLocaleString('en-US')} · Fee:{' '}
                 {feeSat} sat/vB
               </div>
             </div>

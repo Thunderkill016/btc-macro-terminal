@@ -226,8 +226,8 @@ export function buildUnifiedExitPlan(input: BuildUnifiedExitPlanInput): UnifiedE
       modeBadgeEn: '[Fixed Limit - Capital Lock]',
       titleVi: 'Giảm Nhiệt Vốn Ban Đầu (15%)',
       titleEn: 'Initial Capital De-Risking (15%)',
-      triggerLabelVi: 'MVRV chạm 1.85x • AVIV Z >= +1.5σ (Bán Limit chủ động)',
-      triggerLabelEn: 'MVRV hits 1.85x • AVIV Z >= +1.5σ (Fixed Limit)',
+      triggerLabelVi: 'MVRV chạm 1.85x • AVIV Z ≥ +1.5σ (Bán Limit chủ động)',
+      triggerLabelEn: 'MVRV hits 1.85x • AVIV Z ≥ +1.5σ (Fixed Limit)',
     },
     {
       trancheNumber: 2,
@@ -241,8 +241,8 @@ export function buildUnifiedExitPlan(input: BuildUnifiedExitPlanInput): UnifiedE
       modeBadgeEn: '[Fixed Limit - Capital Lock]',
       titleVi: 'Phân Phối Chu Kỳ Tổ Chức (25%)',
       titleEn: 'Institutional Cycle Distribution (25%)',
-      triggerLabelVi: 'MVRV chạm 2.15x • Hoặc Phân kỳ Vĩ mô/ETF >= 75đ',
-      triggerLabelEn: 'MVRV hits 2.15x • Or Macro/ETF Divergence >= 75',
+      triggerLabelVi: 'MVRV chạm 2.15x • Hoặc Phân kỳ Vĩ mô/ETF ≥ 75đ',
+      triggerLabelEn: 'MVRV hits 2.15x • Or Macro/ETF Divergence ≥ 75',
     },
     {
       trancheNumber: 3,
@@ -370,13 +370,13 @@ export function buildUnifiedExitPlan(input: BuildUnifiedExitPlanInput): UnifiedE
       descriptionVi:
         ssot?.descriptionVi ||
         (trailingStopPriceUsd
-          ? `Nạp đạn ${pct}% (${satsAmount.toLocaleString()} sats) khi MVRV chạm ${mvrvTarget.toFixed(2)}x ($${targetPriceUsd.toLocaleString()}). Trailing Stop STH: $${trailingStopPriceUsd.toLocaleString()}.`
-          : `Chốt cố định ${pct}% vị thế (${satsAmount.toLocaleString()} sats) tại $${targetPriceUsd.toLocaleString()} (MVRV ${mvrvTarget.toFixed(2)}x).`),
+          ? `Nạp đạn ${pct}% (${satsAmount.toLocaleString('en-US')} sats) khi MVRV chạm ${mvrvTarget.toFixed(2)}x ($${targetPriceUsd.toLocaleString('en-US')}). Trailing Stop STH: $${trailingStopPriceUsd.toLocaleString('en-US')}.`
+          : `Chốt cố định ${pct}% vị thế (${satsAmount.toLocaleString('en-US')} sats) tại $${targetPriceUsd.toLocaleString('en-US')} (MVRV ${mvrvTarget.toFixed(2)}x).`),
       descriptionEn:
         ssot?.descriptionEn ||
         (trailingStopPriceUsd
-          ? `Arm trailing stop on ${pct}% (${satsAmount.toLocaleString()} sats) at MVRV ${mvrvTarget.toFixed(2)}x ($${targetPriceUsd.toLocaleString()}). STH Trailing Stop: $${trailingStopPriceUsd.toLocaleString()}.`
-          : `Fixed limit sell ${pct}% (${satsAmount.toLocaleString()} sats) at $${targetPriceUsd.toLocaleString()} (MVRV ${mvrvTarget.toFixed(2)}x).`),
+          ? `Arm trailing stop on ${pct}% (${satsAmount.toLocaleString('en-US')} sats) at MVRV ${mvrvTarget.toFixed(2)}x ($${targetPriceUsd.toLocaleString('en-US')}). STH Trailing Stop: $${trailingStopPriceUsd.toLocaleString('en-US')}.`
+          : `Fixed limit sell ${pct}% (${satsAmount.toLocaleString('en-US')} sats) at $${targetPriceUsd.toLocaleString('en-US')} (MVRV ${mvrvTarget.toFixed(2)}x).`),
     };
   });
 
@@ -411,8 +411,8 @@ export function buildUnifiedExitPlan(input: BuildUnifiedExitPlanInput): UnifiedE
     hybridStatus: 'COLD_HOLD',
     statusLabelVi: 'HODL Vĩnh Viễn',
     statusLabelEn: 'Permanent HODL',
-    descriptionVi: `Giữ nguyên ${coldHoldPct}% vị thế (${coldBagSats.toLocaleString()} sats) trong ví lạnh cá nhân làm lõi tài sản xuyên chu kỳ.`,
-    descriptionEn: `Retain ${coldHoldPct}% (${coldBagSats.toLocaleString()} sats) permanently in hardware cold custody across market cycles.`,
+    descriptionVi: `Giữ nguyên ${coldHoldPct}% vị thế (${coldBagSats.toLocaleString('en-US')} sats) trong ví lạnh cá nhân làm lõi tài sản xuyên chu kỳ.`,
+    descriptionEn: `Retain ${coldHoldPct}% (${coldBagSats.toLocaleString('en-US')} sats) permanently in hardware cold custody across market cycles.`,
   };
 
   const allRungs = [...sellRungs, coldHoldRung];

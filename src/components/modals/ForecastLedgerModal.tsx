@@ -182,9 +182,9 @@ export const ForecastLedgerModal: React.FC<Props> = ({ isOpen, onClose }) => {
                       <tr key={row.index} className="hover:bg-purple-50/30 transition-colors">
                         <td className="py-2.5 px-3 text-gray-400">{row.index + 1}</td>
                         <td className="py-2.5 px-3 font-semibold text-[#111827]">{row.date}</td>
-                        <td className="py-2.5 px-3 text-[#7C3AED] font-bold">${row.snapshotPrice.toLocaleString()}</td>
+                        <td className="py-2.5 px-3 text-[#7C3AED] font-bold">${row.snapshotPrice.toLocaleString('en-US')}</td>
                         <td className="py-2.5 px-3 font-bold text-emerald-700">{row.confluenceScore}/100</td>
-                        <td className="py-2.5 px-3 text-gray-700">${row.quantiles30D.p50.toLocaleString()}</td>
+                        <td className="py-2.5 px-3 text-gray-700">${row.quantiles30D.p50.toLocaleString('en-US')}</td>
                         <td className="py-2.5 px-3">
                           <button
                             type="button"
