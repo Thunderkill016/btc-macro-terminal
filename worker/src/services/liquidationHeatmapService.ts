@@ -198,7 +198,7 @@ export function computeEstimatedLiquidationHeatmap(
     top_long_magnet: topLongBin
       ? {
           priceUsd: topLongBin.midPrice,
-          priceRangeLabel: `$${topLongBin.priceLow.toLocaleString()}–$${topLongBin.priceHigh.toLocaleString()}`,
+          priceRangeLabel: `$${topLongBin.priceLow.toLocaleString('en-US')}–$${topLongBin.priceHigh.toLocaleString('en-US')}`,
           estLiqUsd: topLongBin.longLiqEstUsd,
           distancePct: topLongBin.distancePct,
         }
@@ -206,7 +206,7 @@ export function computeEstimatedLiquidationHeatmap(
     top_short_magnet: topShortBin
       ? {
           priceUsd: topShortBin.midPrice,
-          priceRangeLabel: `$${topShortBin.priceLow.toLocaleString()}–$${topShortBin.priceHigh.toLocaleString()}`,
+          priceRangeLabel: `$${topShortBin.priceLow.toLocaleString('en-US')}–$${topShortBin.priceHigh.toLocaleString('en-US')}`,
           estLiqUsd: topShortBin.shortLiqEstUsd,
           distancePct: topShortBin.distancePct,
         }

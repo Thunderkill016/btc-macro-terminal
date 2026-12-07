@@ -1,14 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Flame, RefreshCw, ShieldAlert, Sliders } from 'lucide-react';
+import { Clock, Flame, RefreshCw, ShieldAlert, Sliders } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { selectUnifiedMetrics } from '../../lib/metricsSelector';
+import { formatRelativeLatestTag } from '../../lib/formatters';
 import {
   formatDivergenceCodeLabel,
   formatFreshnessStatusLabel,
 } from '../../lib/derivativesCopy';
 import {
   computeHeatmapIntensityIndex,
+  evaluateCrowdedLongRisk,
   hasOrderbookWallConfluence,
+  normalizeLeveragePercentileDelta,
   resolveVenueCategory,
   type OiVenueCategoryTab,
 } from '../../domain/quant/derivativesViewHelpers';
@@ -45,6 +48,7 @@ export const DerivativesRiskPage: React.FC = () => {
   const portfolioSummary = useTerminalStore((s) => s.portfolioSummary);
   const orderbookDepth = useTerminalStore((s) => s.orderbookDepth);
   const fetchOrderbookLiquidity = useTerminalStore((s) => s.fetchOrderbookLiquidity);
+  const openAiWithContext = useTerminalStore((s) => s.openAiWithContext);
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
@@ -53,6 +57,7 @@ export const DerivativesRiskPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [shockPct, setShockPct] = useState<number>(-25);
   const [selectedBinIdx, setSelectedBinIdx] = useState<number | null>(null);
+  const [hoveredBinIdx, setHoveredBinIdx] = useState<number | null>(null);
   const [oiTab, setOiTab] = useState<OiVenueCategoryTab>('all');
   const [minIntensity, setMinIntensity] = useState<number>(0);
   const [maxIntensity, setMaxIntensity] = useState<number>(100);
@@ -156,6 +161,19 @@ export const DerivativesRiskPage: React.FC = () => {
     derivData?.options_surface?.term_structure_regime ??
     deribitOptions?.termStructureRegime ??
     'UNAVAILABLE';
+  const dvolIndex = derivData?.options_surface?.dvol_index ?? baseDvolPct;
+  const longShortRatio = derivData?.summary?.long_short_ratio ?? null;
+  const crowdedLongEval = useMemo(
+    () =>
+      evaluateCrowdedLongRisk({
+        longShortRatio,
+        atmIvPct: atmIv,
+        dvolPct: dvolIndex,
+        isVi,
+      }),
+    [longShortRatio, atmIv, dvolIndex, isVi]
+  );
+  const heatmapLatestTag = formatRelativeLatestTag(derivData?.ingested_at ?? null, isVi);
 
   const fundingTone: SignalTone =
     funding8h > 0.03 ? 'negative' : funding8h < 0 ? 'positive' : 'info';
@@ -300,6 +318,16 @@ export const DerivativesRiskPage: React.FC = () => {
                 : `All ${totalCount}/${totalCount} venues reporting Live and included in mean averages.`
               : undefined;
           })()}
+          secondaryBadge={
+            crowdedLongEval.badgeText
+              ? {
+                  text: crowdedLongEval.badgeText,
+                  tone: crowdedLongEval.badgeTone,
+                  tooltip: crowdedLongEval.warningLine ?? undefined,
+                }
+              : null
+          }
+          warningNote={crowdedLongEval.warningLine}
           plainExplanation={
             isVi
               ? derivData?.summary?.oi_coverage_note_vi ||
@@ -310,7 +338,19 @@ export const DerivativesRiskPage: React.FC = () => {
           defaultOpenTechnical={isPro}
           technicalDetails={
             <>
-              <div>Long/Short Ratio (1H): {derivData?.summary?.long_short_ratio?.toFixed(2) ?? '--'}</div>
+              <div>
+                Long/Short Ratio (1H):{' '}
+                <span
+                  className={
+                    crowdedLongEval.isCrowdedLong
+                      ? 'font-bold text-[#D97706] dark:text-amber-300'
+                      : undefined
+                  }
+                >
+                  {longShortRatio != null ? `${longShortRatio.toFixed(2)}x` : '--'}
+                  {crowdedLongEval.isCrowdedLong ? ' (Crowded Long > 2.0x)' : ''}
+                </span>
+              </div>
               <div>
                 {isVi ? 'Mẫu Thanh Lý OKX' : 'OKX Liq Sample'} (
                 {derivData?.liquidations_24h?.window_hours
@@ -318,7 +358,7 @@ export const DerivativesRiskPage: React.FC = () => {
                   : formatFreshnessStatusLabel(derivData?.liquidations_24h?.freshness_status, isVi)}
                 ):{' '}
                 {derivData?.liquidations_24h?.total_liq_24h_usd != null
-                  ? `$${(derivData.liquidations_24h.total_liq_24h_usd / 1e6).toFixed(2)}M (Long $${Math.round((derivData.liquidations_24h.long_liq_24h_usd ?? 0) / 1e3).toLocaleString()}K / Short $${Math.round((derivData.liquidations_24h.short_liq_24h_usd ?? 0) / 1e3).toLocaleString()}K)`
+                  ? `$${(derivData.liquidations_24h.total_liq_24h_usd / 1e6).toFixed(2)}M (Long $${Math.round((derivData.liquidations_24h.long_liq_24h_usd ?? 0) / 1e3).toLocaleString('en-US')}K / Short $${Math.round((derivData.liquidations_24h.short_liq_24h_usd ?? 0) / 1e3).toLocaleString('en-US')}K)`
                   : '--'}
               </div>
             </>
@@ -387,9 +427,9 @@ export const DerivativesRiskPage: React.FC = () => {
               optOiBtc > 0
                 ? optOiBtc >= 1000
                   ? `OI ${(optOiBtc / 1000).toFixed(1)}K BTC`
-                  : `OI ${Math.round(optOiBtc).toLocaleString()} BTC`
+                  : `OI ${Math.round(optOiBtc).toLocaleString('en-US')} BTC`
                 : '';
-            const mpPart = maxPain > 0 ? `Max Pain $${Math.round(maxPain).toLocaleString()}` : '';
+            const mpPart = maxPain > 0 ? `Max Pain $${Math.round(maxPain).toLocaleString('en-US')}` : '';
             return [mpPart, optPart].filter(Boolean).join(' · ') || undefined;
           })()}
           tone={putCall > 0.9 ? 'warning' : 'positive'}
@@ -397,14 +437,14 @@ export const DerivativesRiskPage: React.FC = () => {
           badgeText={putCall > 0.9 ? (isVi ? 'Phòng thủ cao' : 'Defensive') : isVi ? 'Cân bằng' : 'Balanced'}
           plainExplanation={
             isVi
-              ? `Tổng Options OI: ${Math.round(derivData?.options_surface?.total_options_oi_btc ?? 0).toLocaleString()} BTC (${derivData?.options_surface?.total_contracts?.toLocaleString() ?? 0} hợp đồng). Chỉ số > 0.9 cho thấy lực mua bảo hiểm giảm giá cao.`
-              : `Total Options OI: ${Math.round(derivData?.options_surface?.total_options_oi_btc ?? 0).toLocaleString()} BTC. Higher Put/Call (> 0.9) reflects heavier downside hedging demand.`
+              ? `Tổng Options OI: ${Math.round(derivData?.options_surface?.total_options_oi_btc ?? 0).toLocaleString('en-US')} BTC (${(derivData?.options_surface?.total_contracts ?? 0).toLocaleString('en-US')} hợp đồng). Chỉ số > 0.9 cho thấy lực mua bảo hiểm giảm giá cao.`
+              : `Total Options OI: ${Math.round(derivData?.options_surface?.total_options_oi_btc ?? 0).toLocaleString('en-US')} BTC (${(derivData?.options_surface?.total_contracts ?? 0).toLocaleString('en-US')} contracts). Higher Put/Call (> 0.9) reflects heavier downside hedging demand.`
           }
           defaultOpenTechnical={isPro}
           technicalDetails={
             <>
-              <div>Max Pain Strike: {maxPain > 0 ? `$${Math.round(maxPain).toLocaleString()}` : '--'}</div>
-              <div>Options OI: {Math.round(derivData?.options_surface?.total_options_oi_btc ?? 0).toLocaleString()} BTC</div>
+              <div>Max Pain Strike: {maxPain > 0 ? `$${Math.round(maxPain).toLocaleString('en-US')}` : '--'}</div>
+              <div>Options OI: {Math.round(derivData?.options_surface?.total_options_oi_btc ?? 0).toLocaleString('en-US')} BTC</div>
             </>
           }
         />
@@ -414,6 +454,25 @@ export const DerivativesRiskPage: React.FC = () => {
       {derivData?.divergence_scanner && (
         <SectionCard
           title={isVi ? 'Bộ Quét Phân Kỳ Giá – Open Interest – Funding' : 'Price – OI – Funding Divergence Scanner'}
+          onAskAi={() =>
+            openAiWithContext(
+              isVi ? 'Bộ Quét Phân Kỳ & Đòn Bẩy Đa Sàn' : 'Price–OI–Funding Divergence & Multi-Venue OI',
+              isVi
+                ? `Đánh giá trạng thái ${derivData.divergence_scanner.label_vi} (${derivData.divergence_scanner.code}) với Tracked OI ${oiBillions != null ? `$${oiBillions.toFixed(2)}B` : '--'}, Funding 8h ${funding8h >= 0 ? '+' : ''}${funding8h.toFixed(4)}%, L/S 1H ${longShortRatio != null ? `${longShortRatio.toFixed(2)}x` : '--'} và IV/DVOL ${Math.max(atmIv, dvolIndex).toFixed(1)}%. Có rủi ro bẫy Crowded Long / quét hai đầu không?`
+                : `Evaluate ${derivData.divergence_scanner.label_en} (${derivData.divergence_scanner.code}) given Tracked OI ${oiBillions != null ? `$${oiBillions.toFixed(2)}B` : '--'}, 8H Funding ${funding8h.toFixed(4)}%, 1H L/S ${longShortRatio != null ? `${longShortRatio.toFixed(2)}x` : '--'}, and IV/DVOL ${Math.max(atmIv, dvolIndex).toFixed(1)}%. Assess two-way sweep or crowded-long trap risk.`,
+              isVi
+                ? [
+                    'Giải thích vì sao L/S cao hoặc IV >= 75% dễ gây quét thanh lý hai đầu dù Funding âm?',
+                    'So sánh tỷ trọng OI giữa CEX, Hyperliquid/dYdX và CME Bitcoin Futures hiện tại',
+                    'Nếu BTC biến động ±10% trong 48h tới, phe Long hay Short dễ bị ép đóng hơn?',
+                  ]
+                : [
+                    'Why can elevated L/S or IV >= 75% still trigger two-way sweeps during negative funding?',
+                    'Break down current OI concentration across CEX, Hyperliquid/dYdX, and CME Futures',
+                    'Over a ±10% 48H move, which side faces heavier forced unwinding?',
+                  ]
+            )
+          }
           action={
             <button
               type="button"
@@ -426,11 +485,16 @@ export const DerivativesRiskPage: React.FC = () => {
           }
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <TrafficLightBadge tone="info">
                   {isVi ? derivData.divergence_scanner.label_vi : derivData.divergence_scanner.label_en}
                 </TrafficLightBadge>
+                {crowdedLongEval.badgeText && (
+                  <TrafficLightBadge tone={crowdedLongEval.badgeTone}>
+                    {crowdedLongEval.badgeText}
+                  </TrafficLightBadge>
+                )}
                 {derivData.summary?.post_cascade_oi_reset && (
                   <TrafficLightBadge tone="positive">
                     Leverage Reset · OI{' '}
@@ -447,6 +511,14 @@ export const DerivativesRiskPage: React.FC = () => {
               <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
                 {isVi ? derivData.divergence_scanner.detail_vi : derivData.divergence_scanner.detail_en}
               </p>
+              {crowdedLongEval.warningLine && (
+                <div
+                  data-testid="divergence-crowded-warning"
+                  className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11.5px] font-medium text-[#B45309] dark:text-amber-300"
+                >
+                  {crowdedLongEval.warningLine}
+                </div>
+              )}
             </div>
           </div>
 
@@ -468,9 +540,9 @@ export const DerivativesRiskPage: React.FC = () => {
                         : `Recent OKX Liquidation Sample (${winH ? `~${winH}h` : 'recent'}${cnt ? ` · ${cnt} fills` : ''} — Single Venue, Not Global 24H)`}
                     </span>
                     <span className="font-mono text-[11px] text-[var(--text-secondary)]">
-                      Long Liq: <strong className="text-[#DC5757]">${Math.round(longUsd).toLocaleString()} ({longPct}%)</strong>
+                      Long Liq: <strong className="text-[#DC5757]">${Math.round(longUsd).toLocaleString('en-US')} ({longPct}%)</strong>
                       {' · '}
-                      Short Liq: <strong className="text-[#16865C]">${Math.round(shortUsd).toLocaleString()} ({shortPct}%)</strong>
+                      Short Liq: <strong className="text-[#16865C]">${Math.round(shortUsd).toLocaleString('en-US')} ({shortPct}%)</strong>
                     </span>
                   </div>
                   <div className="h-2.5 w-full rounded-full bg-[var(--bg-subtle)] overflow-hidden flex">
@@ -638,7 +710,7 @@ export const DerivativesRiskPage: React.FC = () => {
                                   <div className="text-[10.5px] text-[var(--text-muted)]">
                                     {btcOi >= 1000
                                       ? `${(btcOi / 1000).toFixed(1)}K BTC`
-                                      : `${btcOi.toLocaleString()} BTC`}
+                                      : `${btcOi.toLocaleString('en-US')} BTC`}
                                     {ex.oi_change_24h_pct != null && (
                                       <span
                                         className={`ml-1.5 font-semibold ${
@@ -725,7 +797,12 @@ export const DerivativesRiskPage: React.FC = () => {
       )}
 
       {/* Row 1.2: 1Y Leverage Percentile Comparison Card (7 Days Ago vs Today) */}
-      {derivData?.leverage_percentile_1y && (
+      {derivData?.leverage_percentile_1y && (() => {
+        const levPct = normalizeLeveragePercentileDelta({
+          currentPct: derivData.leverage_percentile_1y.current_pct,
+          sevenDaysAgoPct: derivData.leverage_percentile_1y.seven_days_ago_pct,
+        });
+        return (
         <SectionCard
           title={
             <span data-testid="leverage-percentile-card">
@@ -742,9 +819,9 @@ export const DerivativesRiskPage: React.FC = () => {
           action={
             <TrafficLightBadge
               tone={
-                derivData.leverage_percentile_1y.current_pct >= 75
+                levPct.currentInt >= 75
                   ? 'negative'
-                  : derivData.leverage_percentile_1y.current_pct <= 35
+                  : levPct.currentInt <= 35
                   ? 'positive'
                   : 'info'
               }
@@ -761,14 +838,17 @@ export const DerivativesRiskPage: React.FC = () => {
                 <span className="font-semibold text-[var(--text-muted)]">
                   {isVi ? '7 Ngày Trước' : '7 Days Ago'}
                 </span>
-                <span className="font-mono font-bold text-[var(--text-primary)] tabular-nums">
-                  P{derivData.leverage_percentile_1y.seven_days_ago_pct.toFixed(0)}/100
+                <span
+                  data-testid="lev-pct-7d"
+                  className="font-mono font-bold text-[var(--text-primary)] tabular-nums"
+                >
+                  P{levPct.sevenDaysAgoInt}/100
                 </span>
               </div>
               <div className="h-2.5 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
                 <div
                   className="h-full rounded-full bg-[var(--text-muted)]"
-                  style={{ width: `${derivData.leverage_percentile_1y.seven_days_ago_pct}%` }}
+                  style={{ width: `${levPct.sevenDaysAgoInt}%` }}
                 />
               </div>
             </div>
@@ -778,22 +858,25 @@ export const DerivativesRiskPage: React.FC = () => {
                 <span className="font-semibold text-[var(--text-muted)]">
                   {isVi ? 'Hiện Tại' : 'Today'}
                 </span>
-                <span className="font-mono font-bold text-[#2563EB] dark:text-blue-400 tabular-nums">
-                  P{derivData.leverage_percentile_1y.current_pct.toFixed(0)}/100 (
-                  {derivData.leverage_percentile_1y.delta_7d_pct >= 0 ? '+' : ''}
-                  {derivData.leverage_percentile_1y.delta_7d_pct.toFixed(1)})
+                <span
+                  data-testid="lev-pct-now"
+                  className="font-mono font-bold text-[#2563EB] dark:text-blue-400 tabular-nums"
+                >
+                  P{levPct.currentInt}/100 ({levPct.deltaInt >= 0 ? '+' : ''}
+                  {levPct.deltaInt})
                 </span>
               </div>
               <div className="h-2.5 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
                 <div
                   className="h-full rounded-full bg-[#2563EB]"
-                  style={{ width: `${derivData.leverage_percentile_1y.current_pct}%` }}
+                  style={{ width: `${levPct.currentInt}%` }}
                 />
               </div>
             </div>
           </div>
         </SectionCard>
-      )}
+        );
+      })()}
 
       {/* Row 1.5: CoinGlass-Style Sweep-Decayed Liquidation Intensity Map & Key Levels */}
       {derivData?.liquidation_heatmap && derivData.liquidation_heatmap.bins.length > 0 && (() => {
@@ -811,9 +894,10 @@ export const DerivativesRiskPage: React.FC = () => {
           .slice(0, 5)
           .sort((a, b) => b.midPrice - a.midPrice);
 
+        const inspectedBinIdx = hoveredBinIdx ?? selectedBinIdx;
         const activeBin =
-          selectedBinIdx != null && hm.bins[selectedBinIdx]
-            ? hm.bins[selectedBinIdx]
+          inspectedBinIdx != null && hm.bins[inspectedBinIdx]
+            ? hm.bins[inspectedBinIdx]
             : null;
         const maxLongIntensity = topLongLevels.length > 0 ? Math.max(...topLongLevels.map((l) => computeHeatmapIntensityIndex(l.intensity))) : 0;
         const maxShortIntensity = topShortLevels.length > 0 ? Math.max(...topShortLevels.map((l) => computeHeatmapIntensityIndex(l.intensity))) : 0;
@@ -821,6 +905,18 @@ export const DerivativesRiskPage: React.FC = () => {
           hm.total_long_cluster_usd + hm.total_short_cluster_usd > 0
             ? Math.round((hm.total_long_cluster_usd / (hm.total_long_cluster_usd + hm.total_short_cluster_usd)) * 100)
             : 50;
+        const longBandBin = hm.top_long_magnet
+          ? hm.bins.find((b) => b.midPrice === hm.top_long_magnet?.priceUsd)
+          : undefined;
+        const shortBandBin = hm.top_short_magnet
+          ? hm.bins.find((b) => b.midPrice === hm.top_short_magnet?.priceUsd)
+          : undefined;
+        const longBandLabel = longBandBin
+          ? `$${longBandBin.priceLow.toLocaleString('en-US')}–$${longBandBin.priceHigh.toLocaleString('en-US')}`
+          : hm.top_long_magnet?.priceRangeLabel ?? '—';
+        const shortBandLabel = shortBandBin
+          ? `$${shortBandBin.priceLow.toLocaleString('en-US')}–$${shortBandBin.priceHigh.toLocaleString('en-US')}`
+          : hm.top_short_magnet?.priceRangeLabel ?? '—';
 
         return (
           <SectionCard
@@ -830,9 +926,42 @@ export const DerivativesRiskPage: React.FC = () => {
                 : 'Liquidation Relative Intensity Map & Key Price Levels'
             }
             subtitle={
-              isVi
-                ? `Thang cường độ tương đối 0–100 tính trên ${hm.candle_hours} nến 1H (${hm.candle_source}) — không gắn ký hiệu tiền tệ ($) vào dữ liệu mô hình ước tính.`
-                : `Relative Intensity Index (0–100) calibrated over ${hm.candle_hours}h 1H bars (${hm.candle_source}).`
+              <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <span>
+                  {isVi
+                    ? `Thang cường độ tương đối 0–100 tính trên ${hm.candle_hours} nến 1H (${hm.candle_source}) — không gắn ký hiệu tiền tệ ($) vào dữ liệu mô hình ước tính.`
+                    : `Relative Intensity Index (0–100) calibrated over ${hm.candle_hours}h 1H bars (${hm.candle_source}).`}
+                </span>
+                {heatmapLatestTag && (
+                  <span
+                    data-testid="heatmap-latest-tag"
+                    title={heatmapLatestTag.utcTooltip}
+                    className="inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold text-[var(--text-secondary)] bg-[var(--bg-elevated)] border border-[var(--border-card)] rounded-md px-1.5 py-0.5 cursor-help whitespace-nowrap"
+                  >
+                    <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>{heatmapLatestTag.label}</span>
+                  </span>
+                )}
+              </span>
+            }
+            onAskAi={() =>
+              openAiWithContext(
+                isVi ? 'Bản Đồ Cụm Thanh Lý & Mức Trọng Yếu' : 'Liquidation Intensity Map & Key Levels',
+                isVi
+                  ? `Phân tích Bản đồ cụm thanh lý quanh Spot snapshot $${hm.spot_price_usd.toLocaleString('en-US')}: Mốc quét Long chính ${hm.top_long_magnet ? `$${hm.top_long_magnet.priceUsd.toLocaleString('en-US')} (${hm.top_long_magnet.distancePct.toFixed(1)}%, I${maxLongIntensity})` : '--'}, Mốc quét Short chính ${hm.top_short_magnet ? `$${hm.top_short_magnet.priceUsd.toLocaleString('en-US')} (+${hm.top_short_magnet.distancePct.toFixed(1)}%, I${maxShortIntensity})` : '--'}, cán cân cụm thanh lý Long ${longDominantShare}% / Short ${100 - longDominantShare}%. Vùng nào dễ hút giá trước?`
+                  : `Analyze liquidation clusters around Spot $${hm.spot_price_usd.toLocaleString('en-US')}: Primary Long sweep ${hm.top_long_magnet ? `$${hm.top_long_magnet.priceUsd.toLocaleString('en-US')} (${hm.top_long_magnet.distancePct.toFixed(1)}%, I${maxLongIntensity})` : '--'}, Primary Short squeeze ${hm.top_short_magnet ? `$${hm.top_short_magnet.priceUsd.toLocaleString('en-US')} (+${hm.top_short_magnet.distancePct.toFixed(1)}%, I${maxShortIntensity})` : '--'}, pool balance Long ${longDominantShare}% / Short ${100 - longDominantShare}%. Which magnet pulls liquidity first?`,
+                isVi
+                  ? [
+                      'Mốc giá nào có hợp lưu vừa cụm thanh lý lớn vừa tường lệnh sổ lệnh?',
+                      'Xác suất quét xuống cụm Long trước rồi mới bật lên quét Short?',
+                      'Cách đặt giá mua Spot DCA chia lưới dựa trên các mốc Key Levels trên?',
+                    ]
+                  : [
+                      'Which liquidation magnets overlap with live spot orderbook walls?',
+                      'Likelihood of a downward long flush before a short squeeze bounce?',
+                      'How should spot DCA tranches scale around these key liquidation levels?',
+                    ]
+              )
             }
             action={
               <TrafficLightBadge tone="warning" showDot={false}>
@@ -859,7 +988,7 @@ export const DerivativesRiskPage: React.FC = () => {
                     </span>
                   </div>
                   <div className="text-[10.5px] font-mono text-[var(--text-muted)] mt-0.5">
-                    {hm.top_long_magnet ? `${isVi ? 'Vùng giá' : 'Band'}: ${hm.top_long_magnet.priceRangeLabel}` : '—'}
+                    {hm.top_long_magnet ? `${isVi ? 'Vùng giá' : 'Band'}: ${longBandLabel}` : '—'}
                   </div>
                 </div>
 
@@ -878,7 +1007,7 @@ export const DerivativesRiskPage: React.FC = () => {
                     </span>
                   </div>
                   <div className="text-[10.5px] font-mono text-[var(--text-muted)] mt-0.5">
-                    {hm.top_short_magnet ? `${isVi ? 'Vùng giá' : 'Band'}: ${hm.top_short_magnet.priceRangeLabel}` : '—'}
+                    {hm.top_short_magnet ? `${isVi ? 'Vùng giá' : 'Band'}: ${shortBandLabel}` : '—'}
                   </div>
                 </div>
 
@@ -895,7 +1024,8 @@ export const DerivativesRiskPage: React.FC = () => {
                     </span>
                   </div>
                   <div className="text-[10.5px] font-mono text-[var(--text-muted)] mt-0.5">
-                    Spot: ${hm.spot_price_usd.toLocaleString('en-US')} · OI ${(hm.tracked_oi_usd / 1e9).toFixed(2)}B
+                    Spot snapshot: ${hm.spot_price_usd.toLocaleString('en-US')} · OI ${(hm.tracked_oi_usd / 1e9).toFixed(2)}B
+                    {heatmapLatestTag ? ` · ${heatmapLatestTag.label}` : ''}
                   </div>
                 </div>
               </div>
@@ -941,7 +1071,7 @@ export const DerivativesRiskPage: React.FC = () => {
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                     <span className="font-semibold text-[var(--text-primary)]">
                       {activeBin
-                        ? `${activeBin.dominantSide === 'LONG_LIQ' ? (isVi ? 'Cụm Long' : 'Long Pool') : (isVi ? 'Cụm Short' : 'Short Pool')}: $${activeBin.priceLow.toLocaleString()}–$${activeBin.priceHigh.toLocaleString()} (${activeBin.distancePct >= 0 ? '+' : ''}${activeBin.distancePct.toFixed(1)}%) → Cường độ ${computeHeatmapIntensityIndex(activeBin.intensity)}/100`
+                        ? `${activeBin.dominantSide === 'LONG_LIQ' ? (isVi ? 'Cụm Long' : 'Long Pool') : (isVi ? 'Cụm Short' : 'Short Pool')}: $${activeBin.priceLow.toLocaleString('en-US')}–$${activeBin.priceHigh.toLocaleString('en-US')} (${activeBin.distancePct >= 0 ? '+' : ''}${activeBin.distancePct.toFixed(1)}%) → Cường độ ${computeHeatmapIntensityIndex(activeBin.intensity)}/100`
                         : isVi
                         ? 'Di chuột hoặc chạm vào cột giá để xem chỉ số cường độ thanh lý (0–100)'
                         : 'Hover or tap any bucket to inspect relative liquidation intensity (0–100)'}
@@ -962,56 +1092,139 @@ export const DerivativesRiskPage: React.FC = () => {
                     </span>
                   </div>
 
-                  <div
-                    className="grid gap-1 items-end h-48 pt-2"
-                    style={{ gridTemplateColumns: `repeat(${hm.bins.length}, minmax(0, 1fr))` }}
-                  >
-                    {hm.bins.map((bin, idx) => {
-                      const isSpotBin =
-                        hm.spot_price_usd >= bin.priceLow && hm.spot_price_usd <= bin.priceHigh;
-                      const scoreIdx = computeHeatmapIntensityIndex(bin.intensity);
-                      const inRange = isSpotBin || (scoreIdx >= lowThresh && scoreIdx <= highThresh);
-                      const heightPct = isSpotBin
-                        ? 100
-                        : inRange
-                        ? Math.max(8, scoreIdx)
-                        : 3;
-                      const isSelected = selectedBinIdx === idx;
-                      const barColor = isSpotBin
-                        ? 'bg-[#2563EB]'
-                        : !inRange
-                        ? 'bg-[var(--border-subtle)] opacity-30'
-                        : bin.dominantSide === 'LONG_LIQ'
-                        ? scoreIdx > 65
-                          ? 'bg-[#DC2626]'
-                          : 'bg-[#DC5757]/80'
-                        : scoreIdx > 65
-                        ? 'bg-[#059669]'
-                        : 'bg-[#16865C]/80';
+                  {/* Chart with Y-Axis (0-100) + Gridlines + Floating Tooltip */}
+                  <div className="flex items-stretch gap-1.5 pt-2">
+                    <div
+                      data-testid="liq-y-axis"
+                      aria-label={isVi ? 'Trục cường độ 0 đến 100' : 'Intensity Y-axis 0 to 100'}
+                      className="w-8 shrink-0 h-52 flex flex-col justify-between items-end pr-1.5 text-[10px] font-mono text-[var(--text-muted)] tabular-nums select-none border-r border-[var(--border-card)]"
+                    >
+                      <span>100</span>
+                      <span>75</span>
+                      <span>50</span>
+                      <span>25</span>
+                      <span>0</span>
+                    </div>
 
-                      return (
-                        <button
-                          key={bin.priceLow}
-                          type="button"
-                          onMouseEnter={() => setSelectedBinIdx(idx)}
-                          onFocus={() => setSelectedBinIdx(idx)}
-                          onClick={() => setSelectedBinIdx(idx)}
-                          aria-label={`$${bin.priceLow.toLocaleString()}–$${bin.priceHigh.toLocaleString()}: Intensity ${scoreIdx}`}
-                          title={`$${bin.priceLow.toLocaleString()}–$${bin.priceHigh.toLocaleString()} (${bin.distancePct >= 0 ? '+' : ''}${bin.distancePct.toFixed(1)}%): Cường độ ${scoreIdx}/100`}
-                          className="flex flex-col items-center justify-end h-full group cursor-pointer focus:outline-none"
-                        >
+                    <div
+                      className="relative flex-1 h-52"
+                      onMouseLeave={() => setHoveredBinIdx(null)}
+                    >
+                      {/* Horizontal dashed reference lines */}
+                      {[25, 50, 75, 100].map((tick) => (
+                        <div
+                          key={tick}
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-x-0 border-t border-dashed border-[var(--border-card)]/70"
+                          style={{ bottom: `${tick}%` }}
+                        />
+                      ))}
+
+                      {/* Floating Cursor/Selection Tooltip */}
+                      {inspectedBinIdx != null && activeBin && (() => {
+                        const pctX = ((inspectedBinIdx + 0.5) / hm.bins.length) * 100;
+                        const translateX =
+                          pctX > 72 ? '-90%' : pctX < 28 ? '-10%' : '-50%';
+                        const isSpotTooltip =
+                          hm.spot_price_usd >= activeBin.priceLow &&
+                          hm.spot_price_usd <= activeBin.priceHigh;
+                        const scoreIdx = computeHeatmapIntensityIndex(activeBin.intensity);
+                        const sideLabel = isSpotTooltip
+                          ? isVi
+                            ? 'Vùng Spot Hiện Tại'
+                            : 'Current Spot Band'
+                          : activeBin.dominantSide === 'LONG_LIQ'
+                          ? isVi
+                            ? 'Cụm Quét Long (< Spot)'
+                            : 'Long Sweep Pool (< Spot)'
+                          : isVi
+                          ? 'Cụm Quét Short (> Spot)'
+                          : 'Short Squeeze Pool (> Spot)';
+                        const dotColorClass = isSpotTooltip
+                          ? 'bg-[#2563EB]'
+                          : activeBin.dominantSide === 'LONG_LIQ'
+                          ? 'bg-[#DC2626]'
+                          : 'bg-[#16865C]';
+                        return (
                           <div
-                            className={`w-full rounded-t-sm transition-all duration-200 ${barColor} ${
-                              isSelected ? 'ring-2 ring-[#2563EB] opacity-100' : 'opacity-90 group-hover:opacity-100'
-                            }`}
-                            style={{ height: `${heightPct}%` }}
-                          />
-                        </button>
-                      );
-                    })}
+                            data-testid="liq-floating-tooltip"
+                            role="status"
+                            style={{
+                              left: `${pctX.toFixed(1)}%`,
+                              transform: `translateX(${translateX})`,
+                            }}
+                            className="pointer-events-none absolute top-1 z-20 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)]/95 backdrop-blur-sm shadow-lg px-2.5 py-1.5 text-[10.5px] font-mono whitespace-nowrap"
+                          >
+                            <div className="flex items-center gap-1.5 font-sans font-bold text-[var(--text-primary)]">
+                              <span className={`w-2 h-2 rounded-full ${dotColorClass}`} />
+                              <span>{sideLabel}</span>
+                            </div>
+                            <div className="text-[var(--text-secondary)] mt-0.5 tabular-nums">
+                              ${activeBin.priceLow.toLocaleString('en-US')} – $
+                              {activeBin.priceHigh.toLocaleString('en-US')} (
+                              {activeBin.distancePct >= 0 ? '+' : ''}
+                              {activeBin.distancePct.toFixed(1)}%)
+                            </div>
+                            <div className="text-[var(--text-primary)] font-bold tabular-nums">
+                              {isVi ? 'Cường độ:' : 'Intensity:'} {scoreIdx}/100
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      <div
+                        className="relative z-10 grid gap-1 items-end h-full"
+                        style={{ gridTemplateColumns: `repeat(${hm.bins.length}, minmax(0, 1fr))` }}
+                      >
+                        {hm.bins.map((bin, idx) => {
+                          const isSpotBin =
+                            hm.spot_price_usd >= bin.priceLow && hm.spot_price_usd <= bin.priceHigh;
+                          const scoreIdx = computeHeatmapIntensityIndex(bin.intensity);
+                          const inRange = isSpotBin || (scoreIdx >= lowThresh && scoreIdx <= highThresh);
+                          const heightPct = isSpotBin
+                            ? 100
+                            : inRange
+                            ? Math.max(8, scoreIdx)
+                            : 3;
+                          const isSelected = inspectedBinIdx === idx;
+                          const barColor = isSpotBin
+                            ? 'bg-[#2563EB]'
+                            : !inRange
+                            ? 'bg-[var(--border-subtle)] opacity-30'
+                            : bin.dominantSide === 'LONG_LIQ'
+                            ? scoreIdx > 65
+                              ? 'bg-[#DC2626]'
+                              : 'bg-[#DC5757]/80'
+                            : scoreIdx > 65
+                            ? 'bg-[#059669]'
+                            : 'bg-[#16865C]/80';
+
+                          return (
+                            <button
+                              key={bin.priceLow}
+                              type="button"
+                              data-testid={`liq-bin-${idx}`}
+                              onMouseEnter={() => setHoveredBinIdx(idx)}
+                              onFocus={() => setHoveredBinIdx(idx)}
+                              onClick={() => setSelectedBinIdx(idx)}
+                              aria-label={`$${bin.priceLow.toLocaleString('en-US')}–$${bin.priceHigh.toLocaleString('en-US')}: Intensity ${scoreIdx}`}
+                              title={`$${bin.priceLow.toLocaleString('en-US')}–$${bin.priceHigh.toLocaleString('en-US')} (${bin.distancePct >= 0 ? '+' : ''}${bin.distancePct.toFixed(1)}%): Cường độ ${scoreIdx}/100`}
+                              className="flex flex-col items-center justify-end h-full group cursor-pointer focus:outline-none"
+                            >
+                              <div
+                                className={`w-full rounded-t-sm transition-all duration-200 ${barColor} ${
+                                  isSelected ? 'ring-2 ring-[#2563EB] opacity-100' : 'opacity-90 group-hover:opacity-100'
+                                }`}
+                                style={{ height: `${heightPct}%` }}
+                              />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)] pt-1 border-t border-[var(--border-card)]">
+                  <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)] pt-1 pl-9 border-t border-[var(--border-card)]">
                     <span>${hm.bins[0]?.priceLow.toLocaleString('en-US')} (-14%)</span>
                     <span className="font-bold text-[#2563EB]">
                       Spot ${hm.spot_price_usd.toLocaleString('en-US')}
@@ -1025,8 +1238,11 @@ export const DerivativesRiskPage: React.FC = () => {
                   data-testid="key-liquidation-levels"
                   className="lg:col-span-4 rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5 flex flex-col justify-between space-y-2 text-[11px]"
                 >
-                  <div className="font-bold text-[var(--text-primary)] border-b border-[var(--border-card)] pb-2">
-                    {isVi ? 'Mức Thanh Lý Trọng Yếu (Key Levels)' : 'Key Liquidation Levels'}
+                  <div className="font-bold text-[var(--text-primary)] border-b border-[var(--border-card)] pb-2 flex items-center justify-between gap-2">
+                    <span>{isVi ? 'Mức Thanh Lý Trọng Yếu (Key Levels)' : 'Key Liquidation Levels'}</span>
+                    <span className="text-[10px] font-mono font-normal text-[var(--text-muted)]">
+                      {isVi ? 'Short Xanh · Long Đỏ' : 'Short Green · Long Red'}
+                    </span>
                   </div>
 
                   <div className="space-y-1">
@@ -1036,13 +1252,17 @@ export const DerivativesRiskPage: React.FC = () => {
                       return (
                         <div
                           key={`s-${lvl.priceLow}`}
-                          className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#DC5757]/[0.06] font-mono"
+                          data-level-side="short"
+                          className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#16865C]/[0.07] font-mono"
                         >
                           <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
-                            <span className="w-2 h-2 rounded-full bg-[#DC2626]" />
+                            <span
+                              data-testid="key-level-dot-short"
+                              className="w-2 h-2 rounded-full bg-[#16865C]"
+                            />
                             ${Math.round(lvl.midPrice).toLocaleString('en-US')}
                           </span>
-                          <span className="text-[10px] text-[#DC5757] flex items-center gap-1">
+                          <span className="text-[10px] text-[#16865C] dark:text-emerald-400 flex items-center gap-1">
                             {snap.matched && (
                               <span className="px-1 py-0.2 rounded bg-amber-500/20 text-[#B45309] dark:text-amber-300 font-sans font-bold">
                                 {isVi ? 'Hợp lưu OB' : 'OB Snap'}
@@ -1065,13 +1285,17 @@ export const DerivativesRiskPage: React.FC = () => {
                       return (
                         <div
                           key={`l-${lvl.priceLow}`}
-                          className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#16865C]/[0.07] font-mono"
+                          data-level-side="long"
+                          className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#DC5757]/[0.07] font-mono"
                         >
                           <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
-                            <span className="w-2 h-2 rounded-full bg-[#16865C]" />
+                            <span
+                              data-testid="key-level-dot-long"
+                              className="w-2 h-2 rounded-full bg-[#DC2626]"
+                            />
                             ${Math.round(lvl.midPrice).toLocaleString('en-US')}
                           </span>
-                          <span className="text-[10px] text-[#16865C] dark:text-emerald-400 flex items-center gap-1">
+                          <span className="text-[10px] text-[#DC5757] dark:text-rose-400 flex items-center gap-1">
                             {snap.matched && (
                               <span className="px-1 py-0.2 rounded bg-amber-500/20 text-[#B45309] dark:text-amber-300 font-sans font-bold">
                                 {isVi ? 'Hợp lưu tường lệnh' : 'OB Wall Snap'}
@@ -1223,6 +1447,25 @@ export const DerivativesRiskPage: React.FC = () => {
           isVi
             ? 'Ước lượng mức lỗ tối đa trong ngày xấu nhất theo xác suất 95% và 99% (có hiệu chỉnh đuôi béo Cornish-Fisher).'
             : 'Historical, Normal, and Cornish-Fisher skewness/kurtosis-adjusted tail risk metrics.'
+        }
+        onAskAi={() =>
+          openAiWithContext(
+            isVi ? 'Đo Lường Rủi Ro Đuôi VaR / CVaR & Drawdown' : 'Statistical Tail Risk (VaR/CVaR & Drawdowns)',
+            isVi
+              ? `Phân tích rủi ro đuôi danh mục quanh BTC $${Math.round(unified.livePrice).toLocaleString('en-US')} (IV ${atmIv.toFixed(1)}%, DVOL ${dvolIndex.toFixed(1)}%, Put/Call ${putCall.toFixed(2)}). Giải thích ý nghĩa Cornish-Fisher VaR 99% & CVaR so với Normal VaR và cách phòng hộ khi Underwater Drawdown sâu.`
+              : `Analyze tail risk at BTC $${Math.round(unified.livePrice).toLocaleString('en-US')} (IV ${atmIv.toFixed(1)}%, DVOL ${dvolIndex.toFixed(1)}%, Put/Call ${putCall.toFixed(2)}). Compare Cornish-Fisher 99% VaR & CVaR against Normal VaR and discuss hedging under deep Underwater Drawdown.`,
+            isVi
+              ? [
+                  'Vì sao Cornish-Fisher VaR lại lớn hơn Parametric Normal VaR ở BTC?',
+                  'Cách dùng Tỷ lệ dự trữ tiền mặt + chia lệnh DCA theo Underwater Drawdown',
+                  'Kịch bản nào trong Ma trận 5 Cú Sốc đang có xác suất cao nhất theo Options IV?',
+                ]
+              : [
+                  'Why does Cornish-Fisher VaR diverge from Normal VaR for BTC returns?',
+                  'How to calibrate cash buffer and DCA sizing during deep drawdowns?',
+                  'Which tail-shock scenario aligns closest with current Options IV?',
+                ]
+          )
         }
         action={
           <TrafficLightBadge tone="warning" showDot={false}>

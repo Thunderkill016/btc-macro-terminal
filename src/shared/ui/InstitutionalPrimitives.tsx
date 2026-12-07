@@ -154,6 +154,8 @@ export const MetricKpiCard: React.FC<{
   tone?: SignalTone;
   badgeText?: string;
   badgeTooltip?: string;
+  secondaryBadge?: { text: string; tone: SignalTone; tooltip?: string } | null;
+  warningNote?: React.ReactNode;
   observedAtUtc?: string | number | null;
   onAskAi?: () => void;
   plainExplanation: string;
@@ -171,6 +173,8 @@ export const MetricKpiCard: React.FC<{
   tone = 'neutral',
   badgeText,
   badgeTooltip,
+  secondaryBadge,
+  warningNote,
   observedAtUtc,
   onAskAi,
   plainExplanation,
@@ -217,15 +221,26 @@ export const MetricKpiCard: React.FC<{
             </button>
           )}
         </span>
-        {badgeText && (
-          <div className="shrink-0">
-            <TrafficLightBadge
-              tone={tone}
-              title={badgeTooltip}
-              className={badgeTooltip ? 'cursor-help' : undefined}
-            >
-              {badgeText}
-            </TrafficLightBadge>
+        {(badgeText || secondaryBadge) && (
+          <div className="max-w-full min-w-0 flex flex-wrap items-center gap-1">
+            {badgeText && (
+              <TrafficLightBadge
+                tone={tone}
+                title={badgeTooltip}
+                className={badgeTooltip ? 'cursor-help' : undefined}
+              >
+                {badgeText}
+              </TrafficLightBadge>
+            )}
+            {secondaryBadge && (
+              <TrafficLightBadge
+                tone={secondaryBadge.tone}
+                title={secondaryBadge.tooltip}
+                className={secondaryBadge.tooltip ? 'cursor-help' : undefined}
+              >
+                {secondaryBadge.text}
+              </TrafficLightBadge>
+            )}
           </div>
         )}
       </div>
@@ -253,6 +268,14 @@ export const MetricKpiCard: React.FC<{
         {gaugePct !== undefined && <SemiCircleGauge valuePct={gaugePct} tone={tone} />}
       </div>
       <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{plainExplanation}</p>
+      {warningNote && (
+        <div
+          data-testid="kpi-warning-note"
+          className="text-[11px] leading-snug rounded-lg border border-amber-500/30 bg-amber-500/10 text-[#B45309] dark:text-amber-300 px-2.5 py-1.5 font-medium"
+        >
+          {warningNote}
+        </div>
+      )}
       {(latestTag || onAskAi) && (
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[10.5px] font-mono tabular-nums text-[var(--text-muted)]">
           {latestTag ? (

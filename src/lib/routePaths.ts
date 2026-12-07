@@ -66,7 +66,7 @@ export const TERMINAL_ROUTES: readonly RouteDefinition[] = [
     shortLabelEn: 'Risk',
     titleVi: 'Phái Sinh, Đòn Bẩy & Quản Trị Rủi Ro | BTC Quant Analytics',
     titleEn: 'Derivatives & Risk Analytics | BTC Quant Analytics',
-    descriptionVi: 'Thị trường đòn bẩy có quá nóng không và danh mục chịu sốc giá giảm sâu cỡ nào?',
+    descriptionVi: 'Đòn bẩy có đang quá nóng và danh mục chịu sốc giảm sâu tới đâu?',
     descriptionEn: 'Funding, Open Interest, Deribit Options, VaR/CVaR, and interactive crash stress test.',
   },
   {

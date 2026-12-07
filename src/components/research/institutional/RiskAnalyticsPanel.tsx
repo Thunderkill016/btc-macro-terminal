@@ -185,7 +185,11 @@ export const RiskAnalyticsPanel: React.FC = () => {
             Min {risk.maxDrawdownPct.toFixed(2)}% • {risk.lookbackBars}D
           </span>
         </div>
-        <DrawdownSvg series={risk.drawdownSeries} />
+        <DrawdownSvg
+          series={risk.drawdownSeries}
+          isVi={isVi}
+          maxDrawdownPct={risk.maxDrawdownPct}
+        />
       </section>
 
       {/* 5-Scenario Stress Testing Matrix */}
@@ -242,26 +246,183 @@ export const RiskAnalyticsPanel: React.FC = () => {
   );
 };
 
-const DrawdownSvg: React.FC<{ series: Array<{ time: string; drawdownPct: number }> }> = ({ series }) => {
+const DrawdownSvg: React.FC<{
+  series: Array<{ time: string; drawdownPct: number }>;
+  isVi: boolean;
+  maxDrawdownPct: number;
+}> = ({ series, isVi, maxDrawdownPct }) => {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   if (series.length < 2) return null;
-  const w = 720;
-  const h = 160;
-  const pad = 24;
-  const minDd = Math.min(-5, ...series.map((s) => s.drawdownPct));
-  const sx = (i: number) => pad + (i / (series.length - 1)) * (w - 2 * pad);
-  const sy = (v: number) => pad + (v / minDd) * (h - 2 * pad);
 
-  const linePts = series.map((s, i) => `${sx(i).toFixed(1)},${sy(s.drawdownPct).toFixed(1)}`).join(' ');
-  const areaPts = `${pad},${pad} ${linePts} ${w - pad},${pad}`;
+  const w = 720;
+  const h = 192;
+  const padLeft = 46;
+  const padRight = 14;
+  const padTop = 14;
+  const padBottom = 28;
+  const plotW = w - padLeft - padRight;
+  const plotH = h - padTop - padBottom;
+
+  const rawMinDd = Math.min(-5, ...series.map((s) => s.drawdownPct));
+  const tickStep = Math.abs(rawMinDd) > 60 ? 20 : Math.abs(rawMinDd) > 20 ? 10 : 5;
+  const absFloor = Math.max(10, Math.ceil(Math.abs(rawMinDd) / tickStep) * tickStep);
+  const axisFloor = -absFloor;
+
+  const yTicks: number[] = [];
+  for (let v = 0; v >= axisFloor; v -= tickStep) {
+    yTicks.push(v);
+  }
+  if (yTicks[yTicks.length - 1] !== axisFloor) {
+    yTicks.push(axisFloor);
+  }
+
+  const sx = (i: number) => padLeft + (i / (series.length - 1)) * plotW;
+  const sy = (v: number) => padTop + (Math.max(axisFloor, Math.min(0, v)) / axisFloor) * plotH;
+
+  const linePts = series
+    .map((s, i) => `${sx(i).toFixed(1)},${sy(s.drawdownPct).toFixed(1)}`)
+    .join(' ');
+  const areaPts = `${padLeft},${padTop} ${linePts} ${w - padRight},${padTop}`;
+
+  const activePoint =
+    hoverIdx != null && hoverIdx >= 0 && hoverIdx < series.length ? series[hoverIdx] : null;
+  const midIdx = Math.floor((series.length - 1) / 2);
+
+  const updateHoverFromClientX = (clientX: number, rect: DOMRect) => {
+    if (rect.width <= 0) return;
+    const svgX = ((clientX - rect.left) / rect.width) * w;
+    const frac = Math.max(0, Math.min(1, (svgX - padLeft) / plotW));
+    const idx = Math.max(0, Math.min(series.length - 1, Math.round(frac * (series.length - 1))));
+    setHoverIdx(idx);
+  };
+
+  const activePctX = hoverIdx != null ? (sx(hoverIdx) / w) * 100 : 50;
+  const tooltipTransform =
+    activePctX > 74 ? '-90%' : activePctX < 26 ? '-10%' : '-50%';
 
   return (
-    <div className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-3">
-      <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-36" role="img" aria-label="Underwater Drawdown Chart">
-        <line x1={pad} y1={pad} x2={w - pad} y2={pad} stroke="currentColor" strokeOpacity="0.25" />
+    <div
+      className="relative rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-3 select-none"
+      data-testid="drawdown-chart-container"
+      onMouseLeave={() => setHoverIdx(null)}
+    >
+      {activePoint && hoverIdx != null && (
+        <div
+          data-testid="drawdown-floating-tooltip"
+          role="status"
+          style={{
+            left: `${activePctX.toFixed(1)}%`,
+            transform: `translateX(${tooltipTransform})`,
+          }}
+          className="pointer-events-none absolute top-2 z-20 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)]/95 backdrop-blur-sm shadow-lg px-2.5 py-1.5 text-[10.5px] font-mono whitespace-nowrap"
+        >
+          <div className="font-bold text-[var(--text-primary)]">{activePoint.time}</div>
+          <div className="text-[#DC5757] dark:text-rose-400 font-bold tabular-nums">
+            Drawdown: {activePoint.drawdownPct.toFixed(2)}%
+          </div>
+          <div className="text-[var(--text-muted)] tabular-nums">
+            {isVi ? 'Sâu nhất kỳ' : 'Max DD'}: {maxDrawdownPct.toFixed(2)}%
+          </div>
+        </div>
+      )}
+
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        className="w-full h-44 cursor-crosshair"
+        role="img"
+        aria-label="Underwater Drawdown Chart"
+        onMouseMove={(e) => updateHoverFromClientX(e.clientX, e.currentTarget.getBoundingClientRect())}
+        onTouchMove={(e) => {
+          if (e.touches[0]) {
+            updateHoverFromClientX(e.touches[0].clientX, e.currentTarget.getBoundingClientRect());
+          }
+        }}
+      >
+        <g data-testid="drawdown-y-axis">
+          <line
+            x1={padLeft}
+            y1={padTop}
+            x2={padLeft}
+            y2={padTop + plotH}
+            stroke="currentColor"
+            strokeOpacity="0.2"
+          />
+          {yTicks.map((v) => {
+            const yPos = sy(v);
+            return (
+              <g key={v}>
+                <line
+                  x1={padLeft}
+                  y1={yPos}
+                  x2={w - padRight}
+                  y2={yPos}
+                  stroke="currentColor"
+                  strokeOpacity={v === 0 ? '0.25' : '0.12'}
+                  strokeDasharray={v === 0 ? undefined : '3 3'}
+                />
+                <text
+                  x={padLeft - 6}
+                  y={yPos + 3.5}
+                  textAnchor="end"
+                  className="fill-current text-[10px] font-mono opacity-70 tabular-nums"
+                >
+                  {v}%
+                </text>
+              </g>
+            );
+          })}
+        </g>
+
         <polygon points={areaPts} fill="#DC5757" fillOpacity="0.18" />
         <polyline fill="none" stroke="#DC5757" strokeWidth={2} points={linePts} />
-        <text x={pad} y={h - 6} className="fill-current text-[10px] font-mono opacity-65">
-          {series[0].time} → {series[series.length - 1].time} • Peak-to-Trough Floor {minDd.toFixed(1)}%
+
+        {activePoint && hoverIdx != null && (
+          <g pointerEvents="none">
+            <line
+              x1={sx(hoverIdx)}
+              y1={padTop}
+              x2={sx(hoverIdx)}
+              y2={padTop + plotH}
+              stroke="#DC5757"
+              strokeWidth={1}
+              strokeDasharray="3 3"
+              strokeOpacity="0.7"
+            />
+            <circle
+              cx={sx(hoverIdx)}
+              cy={sy(activePoint.drawdownPct)}
+              r={4.5}
+              fill="#DC2626"
+              stroke="#FFFFFF"
+              strokeWidth={1.5}
+            />
+          </g>
+        )}
+
+        {/* X-axis dates */}
+        <text
+          x={padLeft}
+          y={h - 7}
+          textAnchor="start"
+          className="fill-current text-[10px] font-mono opacity-65 tabular-nums"
+        >
+          {series[0].time}
+        </text>
+        <text
+          x={sx(midIdx)}
+          y={h - 7}
+          textAnchor="middle"
+          className="fill-current text-[10px] font-mono opacity-65 tabular-nums"
+        >
+          {series[midIdx].time}
+        </text>
+        <text
+          x={w - padRight}
+          y={h - 7}
+          textAnchor="end"
+          className="fill-current text-[10px] font-mono opacity-65 tabular-nums"
+        >
+          {series[series.length - 1].time} • Floor {rawMinDd.toFixed(1)}%
         </text>
       </svg>
     </div>

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeHeatmapIntensityIndex,
+  evaluateCrowdedLongRisk,
   hasOrderbookWallConfluence,
+  normalizeLeveragePercentileDelta,
   resolveVenueCategory,
 } from '../domain/quant/derivativesViewHelpers';
 import {
@@ -115,5 +117,53 @@ describe('Phase 21: Master Spec v6.1 Week 3-4 Chart Ergonomics, ETF Cost Basis, 
     createMainChartSeries(fakeChart, { isDarkChart: false, chartType: 'area' });
     const titledCount = mockSeriesCalls.filter((o) => Boolean(o.title) && String(o.title).trim().length > 0).length;
     expect(titledCount).toBeLessThanOrEqual(2);
+  });
+
+  it('triggers Crowded Long (>2.0x) badge, IV/DVOL >= 75% sweep warning, and exact integer leverage percentile delta', () => {
+    const crowdedBoth = evaluateCrowdedLongRisk({
+      longShortRatio: 2.18,
+      atmIvPct: 78.7,
+      dvolPct: 78.6,
+      isVi: true,
+    });
+    expect(crowdedBoth.isCrowdedLong).toBe(true);
+    expect(crowdedBoth.isHighVol).toBe(true);
+    expect(crowdedBoth.badgeText).toBe('Crowded Long (>2.0x)');
+    expect(crowdedBoth.badgeTone).toBe('warning');
+    expect(crowdedBoth.warningLine).toContain('2.18x');
+    expect(crowdedBoth.warningLine).toContain('78.7%');
+
+    const extremeCrowded = evaluateCrowdedLongRisk({
+      longShortRatio: 2.35,
+      atmIvPct: 60,
+      dvolPct: 58,
+      isVi: true,
+    });
+    expect(extremeCrowded.badgeTone).toBe('negative');
+
+    const highVolOnly = evaluateCrowdedLongRisk({
+      longShortRatio: 1.31,
+      atmIvPct: 78.69,
+      dvolPct: 78.58,
+      isVi: true,
+    });
+    expect(highVolOnly.isCrowdedLong).toBe(false);
+    expect(highVolOnly.badgeText).toBeNull();
+    expect(highVolOnly.isHighVol).toBe(true);
+    expect(highVolOnly.warningLine).toContain('IV/DVOL');
+
+    const calm = evaluateCrowdedLongRisk({
+      longShortRatio: 1.31,
+      atmIvPct: 52,
+      dvolPct: 51,
+      isVi: true,
+    });
+    expect(calm.badgeText).toBeNull();
+    expect(calm.warningLine).toBeNull();
+
+    const pct1 = normalizeLeveragePercentileDelta({ currentPct: 45.5, sevenDaysAgoPct: 32.1 });
+    expect(pct1).toEqual({ currentInt: 46, sevenDaysAgoInt: 32, deltaInt: 14 });
+    const pct2 = normalizeLeveragePercentileDelta({ currentPct: 47.5, sevenDaysAgoPct: 32.1 });
+    expect(pct2).toEqual({ currentInt: 48, sevenDaysAgoInt: 32, deltaInt: 16 });
   });
 });
