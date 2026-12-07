@@ -399,7 +399,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
       yMin = Math.min(yMin, ...extra) * 0.94;
       yMax = Math.max(yMax, ...extra) * 1.05;
     } else if (metric === 'sopr') {
-      yMin = Math.min(yMin, 0.975);
+      yMin = Math.min(yMin, 0.968);
       yMax = Math.max(yMax, 1.035);
     } else if (metric === 'nupl') {
       yMin = Math.min(yMin, -5);
@@ -776,81 +776,31 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
               </g>
             )}
 
-            {/* Threshold Reference Lines */}
+            {/* Threshold Reference Dashed Lines (Drawn beneath primary path) */}
             {metric !== 'cost_basis' ? (
               <>
-                {cfg.bottomThreshold >= geometry.yMin && cfg.bottomThreshold <= geometry.yMax && (() => {
-                  const threshY = geometry.toY(cfg.bottomThreshold);
-                  const pillText = isVi ? cfg.bottomLabelVi : cfg.bottomLabelEn;
-                  const pillW = Math.max(115, pillText.length * 5.7 + 16);
-                  const pillY = Math.min(PAD_T + chartH - 18, threshY + 4);
-                  return (
-                    <g>
-                      <line
-                        x1={PAD_L}
-                        y1={threshY}
-                        x2={PAD_L + chartW}
-                        y2={threshY}
-                        stroke="#16865C"
-                        strokeWidth="1.2"
-                        strokeDasharray="5 4"
-                      />
-                      <rect
-                        x={PAD_L + 4}
-                        y={pillY}
-                        width={pillW}
-                        height={15}
-                        rx={4}
-                        fill="rgba(15, 23, 42, 0.84)"
-                      />
-                      <text
-                        x={PAD_L + 10}
-                        y={pillY + 10.5}
-                        fontSize="9.5"
-                        fontWeight="700"
-                        fill="#34D399"
-                      >
-                        {pillText}
-                      </text>
-                    </g>
-                  );
-                })()}
-                {cfg.topThreshold >= geometry.yMin && cfg.topThreshold <= geometry.yMax && (() => {
-                  const topY = geometry.toY(cfg.topThreshold);
-                  const pillText = isVi ? cfg.topLabelVi : cfg.topLabelEn;
-                  const pillW = Math.max(105, pillText.length * 5.7 + 16);
-                  const pillY = Math.max(PAD_T + 2, topY - 17);
-                  return (
-                    <g>
-                      <line
-                        x1={PAD_L}
-                        y1={topY}
-                        x2={PAD_L + chartW}
-                        y2={topY}
-                        stroke="#DC5757"
-                        strokeWidth="1.2"
-                        strokeDasharray="5 4"
-                      />
-                      <rect
-                        x={PAD_L + 4}
-                        y={pillY}
-                        width={pillW}
-                        height={15}
-                        rx={4}
-                        fill="rgba(15, 23, 42, 0.84)"
-                      />
-                      <text
-                        x={PAD_L + 10}
-                        y={pillY + 10.5}
-                        fontSize="9.5"
-                        fontWeight="700"
-                        fill="#FCA5A5"
-                      >
-                        {pillText}
-                      </text>
-                    </g>
-                  );
-                })()}
+                {cfg.bottomThreshold >= geometry.yMin && cfg.bottomThreshold <= geometry.yMax && (
+                  <line
+                    x1={PAD_L}
+                    y1={geometry.toY(cfg.bottomThreshold)}
+                    x2={PAD_L + chartW}
+                    y2={geometry.toY(cfg.bottomThreshold)}
+                    stroke="#16865C"
+                    strokeWidth="1.2"
+                    strokeDasharray="5 4"
+                  />
+                )}
+                {cfg.topThreshold >= geometry.yMin && cfg.topThreshold <= geometry.yMax && (
+                  <line
+                    x1={PAD_L}
+                    y1={geometry.toY(cfg.topThreshold)}
+                    x2={PAD_L + chartW}
+                    y2={geometry.toY(cfg.topThreshold)}
+                    stroke="#DC5757"
+                    strokeWidth="1.2"
+                    strokeDasharray="5 4"
+                  />
+                )}
               </>
             ) : (
               (() => {
@@ -954,6 +904,65 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
               strokeLinejoin="round"
               strokeLinecap="round"
             />
+
+            {/* Threshold Badge Pills (Pinned cleanly to zone edges above plot strokes so curves never cross text) */}
+            {metric !== 'cost_basis' && (
+              <>
+                {cfg.bottomThreshold >= geometry.yMin && cfg.bottomThreshold <= geometry.yMax && (() => {
+                  const pillText = isVi ? cfg.bottomLabelVi : cfg.bottomLabelEn;
+                  const pillW = Math.max(124, pillText.length * 5.9 + 18);
+                  const pillY = PAD_T + chartH - 19;
+                  return (
+                    <g data-testid="onchain-bottom-threshold-pill">
+                      <rect
+                        x={PAD_L + 6}
+                        y={pillY}
+                        width={pillW}
+                        height={16}
+                        rx={4}
+                        fill="rgba(2, 6, 23, 0.85)"
+                      />
+                      <text
+                        x={PAD_L + 14}
+                        y={pillY + 11}
+                        fontSize="9.5"
+                        fontWeight="700"
+                        fill="#34D399"
+                      >
+                        {pillText}
+                      </text>
+                    </g>
+                  );
+                })()}
+                {cfg.topThreshold >= geometry.yMin && cfg.topThreshold <= geometry.yMax && (() => {
+                  const topY = geometry.toY(cfg.topThreshold);
+                  const pillText = isVi ? cfg.topLabelVi : cfg.topLabelEn;
+                  const pillW = Math.max(115, pillText.length * 5.9 + 18);
+                  const pillY = Math.max(PAD_T + 3, topY - 19);
+                  return (
+                    <g data-testid="onchain-top-threshold-pill">
+                      <rect
+                        x={PAD_L + 6}
+                        y={pillY}
+                        width={pillW}
+                        height={16}
+                        rx={4}
+                        fill="rgba(2, 6, 23, 0.85)"
+                      />
+                      <text
+                        x={PAD_L + 14}
+                        y={pillY + 11}
+                        fontSize="9.5"
+                        fontWeight="700"
+                        fill="#FCA5A5"
+                      >
+                        {pillText}
+                      </text>
+                    </g>
+                  );
+                })()}
+              </>
+            )}
 
             {/* Hover Crosshair & Active Dot */}
             {activePoint && (
