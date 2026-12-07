@@ -57,6 +57,7 @@ export const TrafficLightBadge: React.FC<{
 
 export const SectionCard: React.FC<{
   id?: string;
+  'data-testid'?: string;
   title?: React.ReactNode;
   subtitle?: React.ReactNode;
   action?: React.ReactNode;
@@ -65,9 +66,10 @@ export const SectionCard: React.FC<{
   children: React.ReactNode;
   className?: string;
   bodyClassName?: string;
-}> = ({ id, title, subtitle, action, onAskAi, askAiLabel, children, className = '', bodyClassName = 'p-5' }) => (
+}> = ({ id, 'data-testid': dataTestId, title, subtitle, action, onAskAi, askAiLabel, children, className = '', bodyClassName = 'p-5' }) => (
   <section
     id={id}
+    data-testid={dataTestId}
     className={`rounded-xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-[var(--shadow-card)] ${className}`}
   >
     {(title || action || onAskAi) && (

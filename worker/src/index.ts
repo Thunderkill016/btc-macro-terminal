@@ -70,6 +70,7 @@ import {
   type OtsAnchorRecord,
 } from './services/otsAnchorService';
 import { fetchLiveStablecoinLiquidity } from './services/stablecoinLiquidityService';
+import { fetchDeribitStrikeWalls } from './services/deribitOptions';
 import { computeUrpdLiteDistribution } from '../../src/domain/quant/urpdLiteEngine';
 import { resolveFedNetLiquidity, type MacroMetricValue } from './services/fredMacroService';
 import { fetchInstitutionalOnchainFlows } from './services/onchainFlowsService';
@@ -1735,6 +1736,33 @@ export default {
         browserCacheMaxAgeSec: 60,
         shouldCache: (data) => data?.source !== 'fallback_model',
         producer: () => fetchLiveDerivativesMicrostructureSnapshot(),
+      });
+    }
+    if (url.pathname === '/api/v1/deribit/strike-walls' && request.method === 'GET') {
+      const rawExpiry = (url.searchParams.get('expiry') || 'ALL').trim().toUpperCase();
+      const safeExpiry =
+        rawExpiry === 'ALL' || /^\d{1,2}[A-Z]{3}\d{2}$/.test(rawExpiry) ? rawExpiry : 'ALL';
+      return serveJsonWithSWR({
+        db: env.DB,
+        ctx,
+        cacheKey: `deribit_strike_walls_v1_${safeExpiry}`,
+        freshTtlMs: 300_000, // 5m fresh edge cache
+        maxStaleMs: 24 * 3600_000, // 24h D1 LKG safety net
+        bypassCache: bypassSwr,
+        corsHeaders,
+        browserCacheMaxAgeSec: 120,
+        shouldCache: (data) => (data?.totalCallOiBtc ?? 0) + (data?.totalPutOiBtc ?? 0) > 0,
+        producer: async () => {
+          const cachedState = await readD1EdgeCache<{ live?: { price?: number } }>(
+            env.DB,
+            'terminal_state_v4'
+          ).catch(() => null);
+          const fallbackSpot =
+            Number(cachedState?.data?.live?.price) > 1000
+              ? Number(cachedState!.data.live!.price)
+              : (await getLiveMarketSnapshot()).price;
+          return fetchDeribitStrikeWalls(safeExpiry, fallbackSpot);
+        },
       });
     }
     if (url.pathname === '/api/v1/candles/history' && request.method === 'GET') {

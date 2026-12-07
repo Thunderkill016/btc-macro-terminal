@@ -867,3 +867,44 @@ export async function saveInstitutionalExperiment(input: {
   writeLocalList(LOCAL_EXPERIMENTS_KEY, [record, ...prev.filter((r) => r.id !== record.id)]);
   return record;
 }
+
+export interface StrikeOiBucket {
+  strike: number;
+  callOiBtc: number;
+  putOiBtc: number;
+  totalOiBtc: number;
+  distFromSpotPct: number;
+}
+
+export interface OptionsStrikeView {
+  selectedExpiry: string;
+  callWall: { strike: number; oiBtc: number } | null;
+  putWall: { strike: number; oiBtc: number } | null;
+  maxPainStrike: number | null;
+  totalCallOiBtc: number;
+  totalPutOiBtc: number;
+  putCallOiRatio: number;
+  buckets: StrikeOiBucket[];
+}
+
+export interface OptionsStrikeSummary extends OptionsStrikeView {
+  updatedAtUtc: string;
+  spotUsd: number;
+  source?: 'deribit_public_v2' | 'okx_options_v5';
+  expiries: { expiry: string; totalOiBtc: number }[];
+  byExpiry?: Record<string, OptionsStrikeView>;
+}
+
+export async function fetchDeribitStrikeWalls(
+  expiry = 'ALL',
+  forceRefresh = false
+): Promise<OptionsStrikeSummary | null> {
+  const safeExpiry = encodeURIComponent(expiry || 'ALL');
+  const url = `${EDGE_WORKER_BASE}/api/v1/deribit/strike-walls?expiry=${safeExpiry}`;
+  return fetchJsonTimed<OptionsStrikeSummary>(
+    forceRefresh ? `${url}&fresh=1` : url,
+    undefined,
+    7000,
+    forceRefresh
+  );
+}

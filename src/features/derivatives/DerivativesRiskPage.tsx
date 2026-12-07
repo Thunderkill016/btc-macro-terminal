@@ -21,6 +21,7 @@ import {
   InstitutionalDerivativesResponse,
 } from '../../infrastructure/api/institutionalQuantClient';
 import { RiskAnalyticsPanel } from '../../components/research/institutional/RiskAnalyticsPanel';
+import { OptionsStrikeWallChart } from '../../components/derivatives/OptionsStrikeWallChart';
 import {
   MetricKpiCard,
   PlainGuideBanner,
@@ -1331,6 +1332,15 @@ export const DerivativesRiskPage: React.FC = () => {
           </SectionCard>
         );
       })()}
+
+      {/* Block 1.6: Deribit Options OI by Strike (Put Wall / Max Pain / Call Wall) */}
+      <OptionsStrikeWallChart
+        isVi={isVi}
+        liveSpotUsd={unified.livePrice}
+        onAskAi={(title, prompt, suggestions, chartCtx) =>
+          openAiWithContext(title, prompt, suggestions, chartCtx)
+        }
+      />
 
       {/* Row 2: Interactive Crash / Rally Stress Simulator for Everyday Investors */}
       <SectionCard
