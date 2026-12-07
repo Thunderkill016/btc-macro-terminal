@@ -70,7 +70,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     ).catch(() => null),
     readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
       env.DB,
-      'etf_flows_live_v2'
+      'etf_flows_live_v4'
     ).catch(() => null),
   ]);
   const ctOverrides = {
@@ -410,7 +410,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       const [cachedEtf, cachedOc] = await Promise.all([
         readD1EdgeCache<{ flow7dMillionsUSD?: number | null; flow30dMillionsUSD?: number | null }>(
           env.DB,
-          'etf_flows_live_v2'
+          'etf_flows_live_v4'
         ).catch(() => null),
         readD1EdgeCache<{ metrics?: Record<string, { value?: number | null }> }>(
           env.DB,
@@ -522,7 +522,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
               (etfFlows.recent20Sessions?.length ?? 0) >= 5)
           ) {
             const nowUtc = new Date().toISOString();
-            await writeD1EdgeCache(env.DB, 'etf_flows_live_v2', etfFlows);
+            await writeD1EdgeCache(env.DB, 'etf_flows_live_v4', etfFlows);
             await upsertD1PitFeatureSnapshot(env.DB, {
               featureDate: etfFlows.latestDateIso || nowUtc.slice(0, 10),
               availableAtUtc: nowUtc,
@@ -539,7 +539,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
             });
           }
         } catch (e) {
-          console.error('Pre-warm etf_flows_live_v2 failed:', e);
+          console.error('Pre-warm etf_flows_live_v4 failed:', e);
         }
 
         try {
@@ -705,7 +705,7 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
     const deribitOpt = await fetchLiveDeribitOptionsSurface(live.price).catch(() => null);
     const cachedEtf = await readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
       env.DB,
-      'etf_flows_live_v2'
+      'etf_flows_live_v4'
     ).catch(() => null);
 
     const dailySnap = buildEdgeQuantSnapshot(live, false, {
@@ -779,7 +779,7 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
       (Math.abs(etfFlows.dayNetInflowMillionsUSD ?? 0) > 0.001 ||
         (etfFlows.recent20Sessions?.length ?? 0) >= 5)
     ) {
-      await writeD1EdgeCache(env.DB, 'etf_flows_live_v2', etfFlows);
+      await writeD1EdgeCache(env.DB, 'etf_flows_live_v4', etfFlows);
     }
 
     const wfAudit = await fetchLiveWalkForwardBrierAudit().catch(() => null);

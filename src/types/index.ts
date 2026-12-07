@@ -696,6 +696,8 @@ export interface AllQuantitativeApiPayload {
   timestamp: number;
 }
 
+import type { MacroMetricValue } from '../lib/macroMetricHelpers';
+
 export interface LiveFredMacroSnapshot {
   usM2Billions: number;
   usM2YoYPct: number;
@@ -708,6 +710,9 @@ export interface LiveFredMacroSnapshot {
   fedRrpBillions?: number | null;
   fedNetLiquidityTrillions?: number | null;
   fedNetLiquidity4wRocPct?: number | null;
+  fedNetLiquidityUpdatedAt?: string | null;
+  fedNetLiquidityIsStale?: boolean;
+  fedNetLiquidityMeta?: MacroMetricValue;
   fedNetLiquiditySource?: 'fred_live' | 'fed_h41_live' | 'unavailable';
   fedBankReservesTrillions?: number | null;
   us10yYieldPct: number;

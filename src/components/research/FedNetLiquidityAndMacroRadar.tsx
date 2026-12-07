@@ -9,6 +9,11 @@ import {
 } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import {
+  formatShortDateDdMm,
+  readFedNetLiqLkg,
+  resolveFedNetLiquidityMetric,
+} from '../../lib/macroMetricHelpers';
+import {
   FormulaDisclosure,
   MetricKpiCard,
   SectionCard,
@@ -84,6 +89,12 @@ export const FedNetLiquidityAndMacroRadar: React.FC = () => {
   const curve10y2y = fredMacro?.yieldCurve10y2yBps ?? null;
   const curve10y3m = fredMacro?.yieldCurve10y3mBps ?? null;
   const vixVal = fredMacro?.vixIndex ?? null;
+
+  const fedNetLiqMetric = useMemo(
+    () => resolveFedNetLiquidityMetric(fredMacro, readFedNetLiqLkg()),
+    [fredMacro]
+  );
+  const fedNetLiqShortDate = formatShortDateDdMm(fedNetLiqMetric.updatedAt);
 
   const netLiqChart = useMemo(() => {
     if (netLiqSeries.length === 0) return null;
@@ -227,26 +238,32 @@ export const FedNetLiquidityAndMacroRadar: React.FC = () => {
           <MetricKpiCard
             label={isVi ? 'Thanh Khoản Ròng Fed (WALCL − TGA − RRP)' : 'True Fed Net Liquidity'}
             value={
-              fredMacro?.fedNetLiquidityTrillions != null
-                ? `$${fredMacro.fedNetLiquidityTrillions.toFixed(2)}T`
+              fedNetLiqMetric.value != null
+                ? `$${fedNetLiqMetric.value.toFixed(2)}T`
                 : '—'
             }
             delta={
-              fredMacro?.fedNetLiquidity4wRocPct != null
-                ? `${fredMacro.fedNetLiquidity4wRocPct >= 0 ? '+' : ''}${fredMacro.fedNetLiquidity4wRocPct.toFixed(2)}% (4W)`
-                : fredMacro?.fedWalclDate
+              fedNetLiqMetric.deltaPct != null
+                ? `${fedNetLiqMetric.deltaPct >= 0 ? '+' : ''}${fedNetLiqMetric.deltaPct.toFixed(2)}% (4W)${fedNetLiqShortDate ? ` • ${fedNetLiqShortDate}` : ''}`
+                : fedNetLiqShortDate
+                  ? `${isVi ? 'Cập nhật' : 'Updated'} ${fedNetLiqShortDate}`
+                  : fredMacro?.fedWalclDate
             }
             tone={
-              fredMacro?.fedNetLiquidity4wRocPct != null
-                ? fredMacro.fedNetLiquidity4wRocPct >= 0.4
+              fedNetLiqMetric.deltaPct != null
+                ? fedNetLiqMetric.deltaPct >= 0.4
                   ? 'positive'
-                  : fredMacro.fedNetLiquidity4wRocPct <= -0.8
+                  : fedNetLiqMetric.deltaPct <= -0.8
                   ? 'negative'
                   : 'info'
                 : 'neutral'
             }
             badgeText={
-              fredMacro?.fedNetLiquiditySource === 'fed_h41_live'
+              fedNetLiqMetric.isStale
+                ? isVi
+                  ? `LKG ${fedNetLiqShortDate ?? ''}`.trim()
+                  : `LKG ${fedNetLiqShortDate ?? ''}`.trim()
+                : fredMacro?.fedNetLiquiditySource === 'fed_h41_live'
                 ? 'Fed H.4.1 Live'
                 : fredMacro?.fedNetLiquiditySource === 'fred_live'
                 ? 'FRED API Live'
@@ -254,11 +271,16 @@ export const FedNetLiquidityAndMacroRadar: React.FC = () => {
                 ? 'Đang đồng bộ'
                 : 'Syncing'
             }
+            observedAtUtc={fedNetLiqMetric.updatedAt}
             plainExplanation={
-              fredMacro?.fedNetLiquidityTrillions != null
+              fedNetLiqMetric.value != null && fredMacro
                 ? isVi
                   ? `WALCL $${fredMacro.fedWalclTrillions.toFixed(2)}T − TGA $${(fredMacro.fedTgaBillions ?? 0).toFixed(0)}B − RRP $${(fredMacro.fedRrpBillions ?? 0).toFixed(0)}B.`
                   : `Assets $${fredMacro.fedWalclTrillions.toFixed(2)}T − TGA $${(fredMacro.fedTgaBillions ?? 0).toFixed(0)}B − RRP $${(fredMacro.fedRrpBillions ?? 0).toFixed(0)}B.`
+                : fedNetLiqMetric.value != null
+                ? isVi
+                  ? `Đang dùng bản ghi D1/LKG gần nhất (${fedNetLiqMetric.updatedAt ?? 'gần đây'}).`
+                  : `Serving latest Last-Known-Good Fed Net Liquidity (${fedNetLiqMetric.updatedAt ?? 'recent'}).`
                 : isVi
                 ? 'Đang chờ làm mới chuỗi H.4.1 từ Edge Worker.'
                 : 'Waiting for H.4.1 balance-sheet telemetry.'

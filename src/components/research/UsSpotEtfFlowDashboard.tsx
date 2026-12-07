@@ -13,13 +13,17 @@ import {
   SpotEtfFundDetail,
 } from '../../data/macroEtfData';
 import {
+  formatCompactBtc,
+  formatShortDateDdMm,
+} from '../../lib/macroMetricHelpers';
+import { EtfFlowLightweightChart } from './EtfFlowLightweightChart';
+import {
   Building2,
   TrendingUp,
   ShieldCheck,
   Zap,
   ArrowUpRight,
   ArrowDownRight,
-  Scale,
   PieChart,
   RefreshCw,
 } from 'lucide-react';
@@ -28,6 +32,8 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
   const locale = useTerminalStore((s) => s.locale);
   const metrics = useUnifiedMetrics();
   const livePrice = metrics.livePrice;
+  const candles = useTerminalStore((s) => s.candles);
+  const resolvedTheme = useTerminalStore((s) => s.resolvedTheme);
   const fetchRealData = useTerminalStore((s) => s.fetchRealData);
   const isLoadingRealData = useTerminalStore((s) => s.isLoadingRealData);
   const isVi = locale === 'vi';
@@ -75,14 +81,21 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
   );
 
   const activeDailyFlows = useMemo(() => {
-    if (isLiveEtf && liveEtf && liveEtf.recent20Sessions.length >= 5) {
-      return liveEtf.recent20Sessions.map((r) => ({
-        date: r.dateLabel,
-        netFlowMillionsUSD: r.netFlowMillionsUSD,
-        cumulativeMillionsUSD: 0,
-        btcAbsorbed: r.btcAbsorbed,
-        minerDailySupply: r.minerDailySupply,
-      }));
+    if (isLiveEtf && liveEtf) {
+      const sourceRows =
+        liveEtf.dailyHistory && liveEtf.dailyHistory.length >= 5
+          ? liveEtf.dailyHistory
+          : liveEtf.recent20Sessions;
+      if (sourceRows.length >= 5) {
+        return sourceRows.map((r) => ({
+          dateIso: r.dateIso,
+          date: r.dateLabel,
+          netFlowMillionsUSD: r.netFlowMillionsUSD,
+          cumulativeMillionsUSD: 0,
+          btcAbsorbed: r.btcAbsorbed,
+          minerDailySupply: r.minerDailySupply,
+        }));
+      }
     }
     return RECENT_ETF_DAILY_FLOWS;
   }, [isLiveEtf, liveEtf]);
@@ -162,11 +175,6 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
       setSortAsc(false);
     }
   };
-
-  const maxFlow = Math.max(
-    ...activeDailyFlows.map((f) => Math.abs(f.netFlowMillionsUSD)),
-    400
-  );
 
   return (
     <section
@@ -269,166 +277,133 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
       </div>
 
       {/* 4 High-Level Summary Stat Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 my-5">
-        <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] space-y-1">
-          <span className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5">
-            <ShieldCheck className="w-3.5 h-3.5 text-[#7C3AED] dark:text-[#C4B5FD]" aria-hidden="true" />
-            {isVi ? 'Tổng BTC các quỹ nắm giữ' : 'Total BTC In ETF Reserves'}
+      <div
+        data-testid="etf-summary-kpi-grid"
+        className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 my-5"
+      >
+        <div className="min-w-0 p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5">
+          <span
+            title={isVi ? 'Tổng BTC các quỹ nắm giữ' : 'Total BTC In ETF Reserves'}
+            className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5 min-w-0"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-[#7C3AED] dark:text-[#C4B5FD] shrink-0" aria-hidden="true" />
+            <span className="truncate">{isVi ? 'Tổng BTC lưu ký ETF' : 'Total BTC In ETFs'}</span>
           </span>
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-xl sm:text-2xl font-bold font-mono tracking-tight text-[var(--text-primary)] tabular-nums">
-              {ETF_AGGREGATE_SUMMARY.totalBtcHeld.toLocaleString()}
-            </span>
-            <span className="text-xs text-amber-700 dark:text-amber-300 font-mono">BTC</span>
+          <div
+            title={`${ETF_AGGREGATE_SUMMARY.totalBtcHeld.toLocaleString('en-US')} BTC`}
+            className="text-lg font-semibold font-mono tracking-tight text-[var(--text-primary)] tabular-nums whitespace-nowrap"
+          >
+            {formatCompactBtc(ETF_AGGREGATE_SUMMARY.totalBtcHeld)}
           </div>
-          <span className="text-[10px] text-[#7C3AED] dark:text-[#C4B5FD] font-mono font-medium block">
-            {ETF_AGGREGATE_SUMMARY.pctOfCirculating}%{' '}
-            {isVi ? 'Tổng cung lưu hành' : 'of circulating supply'}
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+            <span className="text-[#7C3AED] dark:text-[#C4B5FD] font-medium whitespace-nowrap">
+              {ETF_AGGREGATE_SUMMARY.pctOfCirculating}% {isVi ? 'tổng cung' : 'supply'}
+            </span>
+            <span className="text-[var(--text-muted)] whitespace-nowrap">
+              {isVi ? 'Cập nhật' : 'Updated'}{' '}
+              {formatShortDateDdMm(liveEtf?.latestDateIso ?? ETF_PROVENANCE_TAG.lastUpdated) ?? activeLatestDateShort}
+            </span>
+          </div>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] space-y-1">
-          <span className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5">
-            <TrendingUp className="w-3.5 h-3.5 text-[#7C3AED] dark:text-[#C4B5FD]" aria-hidden="true" />
-            {isVi ? 'Tổng AUM (Giá Live)' : 'Total ETF AUM (Live)'}
+        <div className="min-w-0 p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5">
+          <span
+            title={isVi ? 'Tổng AUM (Giá Live)' : 'Total ETF AUM (Live)'}
+            className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5 min-w-0"
+          >
+            <TrendingUp className="w-3.5 h-3.5 text-[#7C3AED] dark:text-[#C4B5FD] shrink-0" aria-hidden="true" />
+            <span className="truncate">{isVi ? 'Tổng AUM (Giá Live)' : 'Total ETF AUM (Live)'}</span>
           </span>
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-xl sm:text-2xl font-bold font-mono tracking-tight text-[#7C3AED] dark:text-[#C4B5FD] tabular-nums">
-              ${dynamicTotalAumB}B
-            </span>
-            <span className="text-xs text-[var(--text-muted)] font-mono">USD</span>
+          <div
+            title={`$${dynamicTotalAumB}B USD`}
+            className="text-lg font-semibold font-mono tracking-tight text-[#7C3AED] dark:text-[#C4B5FD] tabular-nums whitespace-nowrap"
+          >
+            ${dynamicTotalAumB}B USD
           </div>
-          <span className="text-[10px] text-[var(--text-secondary)] font-mono font-medium block">
-            {isVi ? 'Vốn ròng lũy kế:' : 'Cum. Inflow:'} +$
-            {ETF_AGGREGATE_SUMMARY.cumulativeInflowsBillionsUSD}B
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+            <span className="text-[var(--text-secondary)] font-medium whitespace-nowrap">
+              {isVi ? 'Vốn ròng:' : 'Cum:'} +${ETF_AGGREGATE_SUMMARY.cumulativeInflowsBillionsUSD}B
+            </span>
+            <span className="text-[var(--text-muted)] whitespace-nowrap">
+              {isVi ? 'Cập nhật' : 'Updated'} {activeLatestDateShort}
+            </span>
+          </div>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] space-y-1">
-          <span className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5">
+        <div className="min-w-0 p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5">
+          <span
+            title={isVi ? `Bội số hấp thụ thợ đào (${activeLatestDateShort})` : `Miner Supply Absorption (${activeLatestDateShort})`}
+            className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5 min-w-0"
+          >
             <Zap
-              className={`w-3.5 h-3.5 ${
+              className={`w-3.5 h-3.5 shrink-0 ${
                 dynamicAbsorptionMultiple >= 0
                   ? 'text-amber-600 dark:text-amber-400'
                   : 'text-rose-600 dark:text-rose-400'
               }`}
               aria-hidden="true"
             />
-            {isVi ? `Bội số hấp thụ thợ đào (${activeLatestDateShort})` : `Miner Supply Absorption (${activeLatestDateShort})`}
-          </span>
-          <div className="flex items-baseline gap-1.5">
-            <span
-              className={`text-xl sm:text-2xl font-bold font-mono tracking-tight tabular-nums ${
-                dynamicAbsorptionMultiple >= 0
-                  ? 'text-amber-700 dark:text-amber-300'
-                  : 'text-rose-700 dark:text-rose-300'
-              }`}
-            >
-              {dynamicAbsorptionMultiple >= 0 ? `${dynamicAbsorptionMultiple}x` : `${dynamicAbsorptionMultiple}x`}
+            <span className="truncate">
+              {isVi ? 'Hấp thụ thợ đào' : 'Miner Absorption'}
             </span>
-          </div>
-          <span
-            className={`text-[10px] font-mono font-medium block ${
+          </span>
+          <div
+            title={`${dynamicAbsorptionMultiple}x (${dynamicBtcAbsorbed >= 0 ? '+' : ''}${dynamicBtcAbsorbed.toLocaleString('en-US')} BTC vs 450/day)`}
+            className={`text-lg font-semibold font-mono tracking-tight tabular-nums whitespace-nowrap ${
               dynamicAbsorptionMultiple >= 0
                 ? 'text-amber-700 dark:text-amber-300'
                 : 'text-rose-700 dark:text-rose-300'
             }`}
           >
-            {dynamicBtcAbsorbed >= 0 ? '+' : ''}
-            {dynamicBtcAbsorbed.toLocaleString()} BTC vs 450/day
-          </span>
+            {dynamicAbsorptionMultiple}x
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+            <span
+              className={`font-medium whitespace-nowrap ${
+                dynamicAbsorptionMultiple >= 0
+                  ? 'text-amber-700 dark:text-amber-300'
+                  : 'text-rose-700 dark:text-rose-300'
+              }`}
+            >
+              {dynamicBtcAbsorbed >= 0 ? '+' : ''}
+              {dynamicBtcAbsorbed.toLocaleString('en-US')} BTC
+            </span>
+            <span className="text-[var(--text-muted)] whitespace-nowrap">
+              ({activeLatestDateShort})
+            </span>
+          </div>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] space-y-1">
-          <span className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5">
-            <PieChart className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-            {isVi ? 'Thị phần BlackRock (IBIT)' : 'BlackRock IBIT Share'}
+        <div className="min-w-0 p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5">
+          <span
+            title={isVi ? 'Thị phần BlackRock (IBIT)' : 'BlackRock IBIT Share'}
+            className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5 min-w-0"
+          >
+            <PieChart className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+            <span className="truncate">{isVi ? 'Thị phần BlackRock (IBIT)' : 'BlackRock IBIT Share'}</span>
           </span>
-          <div className="text-xl sm:text-2xl font-bold font-mono tracking-tight text-emerald-700 dark:text-emerald-300 tabular-nums">
+          <div
+            title={`${ETF_AGGREGATE_SUMMARY.blackRockDominationPct}%`}
+            className="text-lg font-semibold font-mono tracking-tight text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap"
+          >
             {ETF_AGGREGATE_SUMMARY.blackRockDominationPct}%
           </div>
-          <span className="text-[10px] text-emerald-700 dark:text-emerald-300 font-mono font-medium block">
-            {isVi ? 'Quỹ ETF dẫn đầu thanh khoản' : 'Primary institutional liquidity'}
-          </span>
-        </div>
-      </div>
-
-      {/* 20-Day Daily Net Flows Bar Chart */}
-      <div className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 sm:p-5 mb-5">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
-          <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)] flex items-center gap-1.5">
-            <Scale className="w-3.5 h-3.5 text-[#7C3AED] dark:text-[#C4B5FD]" aria-hidden="true" />
-            {isVi
-              ? 'Dòng tiền mua/bán ròng hàng ngày ($ Triệu USD)'
-              : 'Daily Net Inflow / Outflow ($M USD)'}
-          </span>
-          <div className="flex items-center gap-4 text-xs font-mono">
-            <div className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" aria-hidden="true" />
-              <span className="text-[var(--text-secondary)] text-[11px]">
-                {isVi ? 'Mua ròng' : 'Net Inflow'}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm bg-rose-500" aria-hidden="true" />
-              <span className="text-[var(--text-secondary)] text-[11px]">
-                {isVi ? 'Bán ròng' : 'Net Outflow'}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <p className="sm:hidden text-[10px] font-mono text-[var(--text-muted)] text-right mb-1.5">
-          ↔ {isVi ? 'Vuốt ngang để xem 20 phiên' : 'Swipe horizontally for all 20 sessions'}
-        </p>
-
-        <div className="w-full overflow-x-auto pb-1">
-          <div className="flex items-end justify-between gap-1.5 sm:gap-2 h-44 pt-4 px-2 min-w-[540px]">
-            {activeDailyFlows.map((item, idx) => {
-              const isInflow = item.netFlowMillionsUSD >= 0;
-              const barHeightPct = Math.max(
-                8,
-                Math.min(100, (Math.abs(item.netFlowMillionsUSD) / maxFlow) * 100)
-              );
-
-              return (
-                <div
-                  key={idx}
-                  className="flex-1 flex flex-col items-center justify-end h-full group relative"
-                >
-                  <div className="opacity-0 group-hover:opacity-100 transition-opacity absolute -top-12 z-20 pointer-events-none whitespace-nowrap bg-[var(--bg-surface)] border border-[var(--border-card)] px-2.5 py-1 rounded-lg text-[10px] font-mono shadow-md text-center">
-                    <div className="text-[var(--text-secondary)]">{item.date}</div>
-                    <div
-                      className={
-                        isInflow
-                          ? 'text-emerald-700 dark:text-emerald-300 font-bold'
-                          : 'text-rose-700 dark:text-rose-300 font-bold'
-                      }
-                    >
-                      {isInflow
-                        ? `+$${item.netFlowMillionsUSD}M`
-                        : `-$${Math.abs(item.netFlowMillionsUSD)}M`}
-                    </div>
-                  </div>
-
-                  <div
-                    style={{ height: `${barHeightPct}%` }}
-                    className={`w-full max-w-[20px] rounded-t-sm transition-all duration-200 group-hover:brightness-110 ${
-                      isInflow
-                        ? 'bg-gradient-to-t from-emerald-600 to-emerald-400'
-                        : 'bg-gradient-to-t from-rose-600 to-rose-400'
-                    }`}
-                  />
-
-                  <span className="text-[9px] font-mono text-[var(--text-muted)] mt-2 truncate w-full text-center group-hover:text-[var(--text-primary)]">
-                    {item.date}
-                  </span>
-                </div>
-              );
-            })}
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+            <span className="text-emerald-700 dark:text-emerald-300 font-medium whitespace-nowrap">
+              {isVi ? 'Quỹ dẫn đầu thanh khoản' : 'Primary liquidity'}
+            </span>
           </div>
         </div>
       </div>
+
+      {/* Dual Y-Axis Lightweight Charts Daily Net Flows + BTC Spot & Cost Basis */}
+      <EtfFlowLightweightChart
+        rows={activeDailyFlows}
+        candles={candles}
+        liveSpotPrice={livePrice}
+        isVi={isVi}
+        isDark={resolvedTheme === 'dark'}
+      />
 
       {/* 11 Spot ETFs Responsive Table */}
       <div className="space-y-3">

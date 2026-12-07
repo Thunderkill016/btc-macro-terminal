@@ -611,6 +611,14 @@ export interface LiveEtfFlowsResponse {
     minerDailySupply: number;
     perFundMillionsUSD: Record<string, number>;
   }>;
+  dailyHistory?: Array<{
+    dateIso: string;
+    dateLabel: string;
+    netFlowMillionsUSD: number;
+    btcAbsorbed: number;
+    minerDailySupply: number;
+    perFundMillionsUSD: Record<string, number>;
+  }>;
 }
 
 const ETF_FLOW_CACHE_KEY = 'btc_terminal_etf_7d_cache_v1';

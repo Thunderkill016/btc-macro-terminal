@@ -58,6 +58,7 @@ import {
   type OtsAnchorRecord,
 } from './services/otsAnchorService';
 import { fetchLiveStablecoinLiquidity } from './services/stablecoinLiquidityService';
+import { resolveFedNetLiquidity, type MacroMetricValue } from './services/fredMacroService';
 import { fetchInstitutionalOnchainFlows } from './services/onchainFlowsService';
 import {
   computeLiveTrackRecord,
@@ -198,7 +199,7 @@ export default {
               ).catch(() => null),
               readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
                 env.DB,
-                'etf_flows_live_v2'
+                'etf_flows_live_v4'
               ).catch(() => null),
             ]);
             const snap = buildEdgeQuantSnapshot(live, false, {
@@ -654,6 +655,44 @@ export default {
         producer: async () => {
           // Fetch Fed data first (<= 4 sockets/batch), then Deribit + P2P + FX + Stablecoins (4 sockets)
           const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY);
+
+          // Shared Fed Net Liquidity LKG persistence & fallback in D1
+          const fedNetLiqLkgKey = 'fed_net_liq_lkg_v1';
+          if (typeof fred.fedNetLiquidityTrillions === 'number' && Number.isFinite(fred.fedNetLiquidityTrillions)) {
+            const lkgPayload: MacroMetricValue = {
+              value: fred.fedNetLiquidityTrillions,
+              deltaPct: fred.fedNetLiquidity4wRocPct ?? null,
+              deltaLabel: '4W',
+              updatedAt: fred.fedNetLiquidityUpdatedAt ?? fred.fedWalclDate ?? null,
+              isStale: false,
+            };
+            ctx.waitUntil(writeD1EdgeCache(env.DB, fedNetLiqLkgKey, lkgPayload));
+          } else {
+            const cachedLkg = await readD1EdgeCache<MacroMetricValue>(env.DB, fedNetLiqLkgKey);
+            const fallbackVal = resolveFedNetLiquidity({
+              fedNetLiquidity: fred.fedNetLiquidityTrillions,
+              walcl: fred.fedWalclTrillions,
+              tga: typeof fred.fedTgaBillions === 'number' ? fred.fedTgaBillions / 1000 : null,
+              rrp: typeof fred.fedRrpBillions === 'number' ? fred.fedRrpBillions / 1000 : null,
+              lastKnownGood: cachedLkg?.data?.value ?? null,
+            });
+            if (fallbackVal != null) {
+              fred.fedNetLiquidityTrillions = fallbackVal;
+              fred.fedNetLiquidity4wRocPct =
+                fred.fedNetLiquidity4wRocPct ?? cachedLkg?.data?.deltaPct ?? null;
+              fred.fedNetLiquidityUpdatedAt =
+                fred.fedNetLiquidityUpdatedAt ?? cachedLkg?.data?.updatedAt ?? fred.fedWalclDate ?? null;
+              fred.fedNetLiquidityIsStale = true;
+              fred.fedNetLiquidityMeta = {
+                value: fallbackVal,
+                deltaPct: fred.fedNetLiquidity4wRocPct,
+                deltaLabel: '4W',
+                updatedAt: fred.fedNetLiquidityUpdatedAt,
+                isStale: true,
+              };
+            }
+          }
+
           const [deribitOptions, p2pQuote, fxJson, stablecoinLiquidity] = await Promise.all([
             fetchLiveDeribitOptionsSurface(Number(url.searchParams.get('spot')) || 65000),
             fetchLiveVietnamP2PQuote(25603),
@@ -793,7 +832,7 @@ export default {
             ).catch(() => null),
             readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
               env.DB,
-              'etf_flows_live_v2'
+              'etf_flows_live_v4'
             ).catch(() => null),
           ]);
           const snap = buildEdgeQuantSnapshot(live, false, {
@@ -985,7 +1024,7 @@ export default {
       return serveJsonWithSWR({
         db: env.DB,
         ctx,
-        cacheKey: 'etf_flows_live_v2',
+        cacheKey: 'etf_flows_live_v4',
         freshTtlMs: 1800_000, // 30m fresh TTL (US ETF settles once per NY trading day)
         maxStaleMs: 24 * 3600_000,
         bypassCache: bypassSwr,

@@ -400,6 +400,7 @@ export const VerifyProofPage: React.FC = () => {
               : undefined
           }
           tone={wf?.brierSkillScore != null && wf.brierSkillScore > 0 ? 'positive' : 'info'}
+          observedAtUtc={wf?.computedAtUtc ?? null}
           badgeText={
             wf?.status === 'verified_causal_walk_forward'
               ? 'Zero Look-Ahead'

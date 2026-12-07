@@ -33,6 +33,7 @@ export interface LiveEtfFlowsPayload {
   perFundLatestMillionsUSD: Record<string, number>;
   perFund7dMillionsUSD: Record<string, number>;
   recent20Sessions: LiveEtfDailyRow[];
+  dailyHistory: LiveEtfDailyRow[];
 }
 
 const MONTH_MAP: Record<string, string> = {
@@ -126,7 +127,7 @@ export function parseBitboEtfHtml(
     perFundMillionsUSD: Record<string, number>;
   }> = [];
 
-  for (let i = headerRowIdx + 1; i < Math.min(trMatches.length, headerRowIdx + 65); i++) {
+  for (let i = headerRowIdx + 1; i < Math.min(trMatches.length, headerRowIdx + 380); i++) {
     const cells = [...trMatches[i][1].matchAll(/<t[hd][^>]*>([\s\S]*?)<\/t[hd]>/gi)].map((m) =>
       m[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
     );
@@ -197,16 +198,48 @@ export async function fetchLiveUsSpotEtfFlows(spotPriceUsd: number): Promise<Liv
   const nowIso = new Date().toISOString();
   const refSpot = Number.isFinite(spotPriceUsd) && spotPriceUsd > 1000 ? spotPriceUsd : 65000;
   const MINER_DAILY_BTC = 450;
+  const startDay365 = new Date(Date.now() - 365 * 86400_000).toISOString().slice(0, 10);
 
-  // Tier 1: Bitbo.io open public per-fund daily table
+  // Tier 1: Bitbo.io open public per-fund daily table (+ optional BGeometrics 365D aggregate backfill)
   const bitboHtml = await fetchTextTimed('https://bitbo.io/treasuries/etf-flows/', 6000);
   const bitboRows = parseBitboEtfHtml(bitboHtml || '', refSpot);
+
+  const fetchBgeometricsRows = async (): Promise<LiveEtfDailyRow[]> => {
+    const bgRaw = await fetchTextTimed(
+      `https://bitcoin-data.com/v1/etf-flow-btc?startday=${startDay365}`,
+      4500
+    );
+    if (!bgRaw) return [];
+    try {
+      const arr = JSON.parse(bgRaw) as Array<{ d?: string; etfFlow?: string | number }>;
+      return (Array.isArray(arr) ? arr : [])
+        .map((x) => ({
+          dateIso: String(x.d || '').slice(0, 10),
+          btcFlow: Number(x.etfFlow),
+        }))
+        .filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x.dateIso) && Number.isFinite(x.btcFlow))
+        .sort((a, b) => a.dateIso.localeCompare(b.dateIso))
+        .map((x) => {
+          const [, mm, dd] = x.dateIso.split('-');
+          const usdM = Number(((x.btcFlow * refSpot) / 1_000_000).toFixed(1));
+          return {
+            dateIso: x.dateIso,
+            dateLabel: `${dd}/${mm}`,
+            netFlowMillionsUSD: usdM,
+            btcAbsorbed: Math.round(x.btcFlow),
+            minerDailySupply: MINER_DAILY_BTC,
+            perFundMillionsUSD: {},
+          };
+        });
+    } catch {
+      return [];
+    }
+  };
 
   if (bitboRows.length >= 5) {
     const latest = bitboRows[0];
     const last5TradingDays = bitboRows.slice(0, 5); // ~7 calendar days = 5 US trading sessions
     const last21TradingDays = bitboRows.slice(0, 21); // ~30 calendar days = 21 US trading sessions
-    const last20Asc = [...bitboRows.slice(0, 20)].reverse();
 
     const flow7dMillionsUSD = Number(
       last5TradingDays.reduce((s, r) => s + r.totalMillionsUSD, 0).toFixed(1)
@@ -225,7 +258,7 @@ export async function fetchLiveUsSpotEtfFlows(spotPriceUsd: number): Promise<Liv
     const dayBtcAbsorbed = Math.round((latest.totalMillionsUSD * 1_000_000) / refSpot);
     const absorptionMultiple = Number((dayBtcAbsorbed / MINER_DAILY_BTC).toFixed(2));
 
-    const recent20Sessions: LiveEtfDailyRow[] = last20Asc.map((r) => {
+    const toDailyRow = (r: (typeof bitboRows)[number]): LiveEtfDailyRow => {
       const [, mm, dd] = r.dateIso.split('-');
       return {
         dateIso: r.dateIso,
@@ -235,7 +268,20 @@ export async function fetchLiveUsSpotEtfFlows(spotPriceUsd: number): Promise<Liv
         minerDailySupply: MINER_DAILY_BTC,
         perFundMillionsUSD: r.perFundMillionsUSD,
       };
-    });
+    };
+
+    const bitboAsc = [...bitboRows].reverse().map(toDailyRow);
+    const bgHistory = bitboAsc.length < 40 ? await fetchBgeometricsRows() : [];
+
+    // Merge 365D BGeometrics aggregate baseline + exact Bitbo per-fund sessions on overlapping dates
+    const mergedMap = new Map<string, LiveEtfDailyRow>();
+    for (const row of bgHistory) mergedMap.set(row.dateIso, row);
+    for (const row of bitboAsc) mergedMap.set(row.dateIso, row);
+
+    const dailyHistory = Array.from(mergedMap.values()).sort((a, b) =>
+      a.dateIso.localeCompare(b.dateIso)
+    );
+    const recent20Sessions = dailyHistory.slice(-20);
 
     const [, lmm, ldd] = latest.dateIso.split('-');
     return {
@@ -252,68 +298,40 @@ export async function fetchLiveUsSpotEtfFlows(spotPriceUsd: number): Promise<Liv
       perFundLatestMillionsUSD: latest.perFundMillionsUSD,
       perFund7dMillionsUSD: perFund7d,
       recent20Sessions,
+      dailyHistory,
     };
   }
 
   // Tier 2: BGeometrics Public BTC ETF Flow API fallback
-  const startDay = new Date(Date.now() - 45 * 86400_000).toISOString().slice(0, 10);
-  const bgRaw = await fetchTextTimed(
-    `https://bitcoin-data.com/v1/etf-flow-btc?startday=${startDay}`,
-    4500
-  );
-  if (bgRaw) {
-    try {
-      const arr = JSON.parse(bgRaw) as Array<{ d?: string; etfFlow?: string | number }>;
-      const valid = (Array.isArray(arr) ? arr : [])
-        .map((x) => ({
-          dateIso: String(x.d || '').slice(0, 10),
-          btcFlow: Number(x.etfFlow),
-        }))
-        .filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x.dateIso) && Number.isFinite(x.btcFlow))
-        .sort((a, b) => a.dateIso.localeCompare(b.dateIso));
-
-      if (valid.length >= 5) {
-        const recent20 = valid.slice(-20).map((x) => {
-          const [, mm, dd] = x.dateIso.split('-');
-          const usdM = Number(((x.btcFlow * refSpot) / 1_000_000).toFixed(1));
-          return {
-            dateIso: x.dateIso,
-            dateLabel: `${dd}/${mm}`,
-            netFlowMillionsUSD: usdM,
-            btcAbsorbed: Math.round(x.btcFlow),
-            minerDailySupply: MINER_DAILY_BTC,
-            perFundMillionsUSD: {},
-          };
-        });
-        const latest = recent20[recent20.length - 1];
-        const flow7d = Number(
-          recent20.slice(-5).reduce((s, r) => s + r.netFlowMillionsUSD, 0).toFixed(1)
-        );
-        const flow30d = Number(
-          valid
-            .slice(-21)
-            .reduce((s, r) => s + (r.btcFlow * refSpot) / 1_000_000, 0)
-            .toFixed(1)
-        );
-        return {
-          source: 'bgeometrics_btc_live',
-          sourceLabel: 'BGeometrics Public BTC ETF Netflow API (Auto-Live)',
-          fetchedAtUtc: nowIso,
-          latestDateIso: latest.dateIso,
-          latestDateLabel: `${latest.dateLabel}/${latest.dateIso.slice(0, 4)}`,
-          dayNetInflowMillionsUSD: latest.netFlowMillionsUSD,
-          dayBtcAbsorbed: latest.btcAbsorbed,
-          absorptionMultiple: Number((latest.btcAbsorbed / MINER_DAILY_BTC).toFixed(2)),
-          flow7dMillionsUSD: flow7d,
-          flow30dMillionsUSD: flow30d,
-          perFundLatestMillionsUSD: {},
-          perFund7dMillionsUSD: {},
-          recent20Sessions: recent20,
-        };
-      }
-    } catch {
-      // Ignore parse errors
-    }
+  const bgDailyHistory = await fetchBgeometricsRows();
+  if (bgDailyHistory.length >= 5) {
+    const recent20 = bgDailyHistory.slice(-20);
+    const latest = recent20[recent20.length - 1];
+    const flow7d = Number(
+      recent20.slice(-5).reduce((s, r) => s + r.netFlowMillionsUSD, 0).toFixed(1)
+    );
+    const flow30d = Number(
+      bgDailyHistory
+        .slice(-21)
+        .reduce((s, r) => s + r.netFlowMillionsUSD, 0)
+        .toFixed(1)
+    );
+    return {
+      source: 'bgeometrics_btc_live',
+      sourceLabel: 'BGeometrics Public BTC ETF Netflow API (Auto-Live)',
+      fetchedAtUtc: nowIso,
+      latestDateIso: latest.dateIso,
+      latestDateLabel: `${latest.dateLabel}/${latest.dateIso.slice(0, 4)}`,
+      dayNetInflowMillionsUSD: latest.netFlowMillionsUSD,
+      dayBtcAbsorbed: latest.btcAbsorbed,
+      absorptionMultiple: Number((latest.btcAbsorbed / MINER_DAILY_BTC).toFixed(2)),
+      flow7dMillionsUSD: flow7d,
+      flow30dMillionsUSD: flow30d,
+      perFundLatestMillionsUSD: {},
+      perFund7dMillionsUSD: {},
+      recent20Sessions: recent20,
+      dailyHistory: bgDailyHistory,
+    };
   }
 
   return {
@@ -330,5 +348,6 @@ export async function fetchLiveUsSpotEtfFlows(spotPriceUsd: number): Promise<Liv
     perFundLatestMillionsUSD: {},
     perFund7dMillionsUSD: {},
     recent20Sessions: [],
+    dailyHistory: [],
   };
 }

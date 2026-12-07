@@ -126,3 +126,45 @@ export function formatCountdown(targetEpochMs: number): {
       .padStart(2, '0')}m ${seconds.toString().padStart(2, '0')}s`,
   };
 }
+
+/**
+ * Formats a timestamp / ISO date as a Glassnode-style `Latest: X phút/giờ trước` label
+ * paired with an exact UTC tooltip string.
+ */
+export function formatRelativeLatestTag(
+  input: string | number | null | undefined,
+  isVi: boolean
+): { label: string; utcTooltip: string; ageMinutes: number } | null {
+  if (input == null || input === '') return null;
+  let ms = typeof input === 'number' ? input : Date.parse(String(input));
+  if (!Number.isFinite(ms)) return null;
+  // Handle YYYY-MM-DD strings interpreted at 00:00Z
+  if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) {
+    ms = Date.parse(`${input.trim()}T00:00:00.000Z`);
+  }
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  const ageMinutes = Math.floor(diffSec / 60);
+  const utcIso = new Date(ms).toISOString();
+  const utcTooltip = `${utcIso.slice(0, 16).replace('T', ' ')} UTC`;
+
+  let rel: string;
+  if (diffSec < 60) {
+    rel = isVi ? 'vừa cập nhật' : 'just now';
+  } else if (ageMinutes < 60) {
+    rel = isVi ? `${ageMinutes} phút trước` : `${ageMinutes}m ago`;
+  } else {
+    const hours = Math.floor(ageMinutes / 60);
+    if (hours < 48) {
+      rel = isVi ? `${hours} giờ trước` : `${hours}h ago`;
+    } else {
+      const days = Math.floor(hours / 24);
+      rel = isVi ? `${days} ngày trước` : `${days}d ago`;
+    }
+  }
+
+  return {
+    label: `Latest: ${rel}`,
+    utcTooltip: `UTC: ${utcIso} (${utcTooltip})`,
+    ageMinutes,
+  };
+}

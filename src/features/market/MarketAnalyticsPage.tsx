@@ -85,6 +85,7 @@ export const MarketAnalyticsPage: React.FC = () => {
           value={fmtSpot(livePrice)}
           delta={`${change24h >= 0 ? '+' : ''}${change24h.toFixed(2)}%`}
           tone={change24h >= 0 ? 'positive' : 'negative'}
+          observedAtUtc={ticker.lastUpdated || null}
           badgeText={change24h >= 0 ? (isVi ? 'Tăng 24h' : '24H Up') : isVi ? 'Giảm 24h' : '24H Down'}
           plainExplanation={
             isVi
@@ -116,6 +117,7 @@ export const MarketAnalyticsPage: React.FC = () => {
           }
           tone={crossExchangeEval.tone}
           badgeText={crossExchangeEval.badgeText}
+          observedAtUtc={crossEx?.checked_at ?? null}
           plainExplanation={
             crossEx?.is_lkg && crossExCheckedTime
               ? isVi
@@ -148,6 +150,7 @@ export const MarketAnalyticsPage: React.FC = () => {
           label={isVi ? 'Cán Cân Sổ Lệnh (±3% Quanh Giá)' : 'Orderbook Imbalance (±3%)'}
           value={`${imbPct >= 0 ? '+' : ''}${imbPct.toFixed(1)}%`}
           tone={imbPct >= 5 ? 'positive' : imbPct <= -5 ? 'negative' : 'neutral'}
+          observedAtUtc={orderbookDepth?.updatedAt || null}
           badgeText={
             imbPct >= 5
               ? isVi
@@ -188,6 +191,7 @@ export const MarketAnalyticsPage: React.FC = () => {
           label={isVi ? 'Độ Biến Động Trung Bình Ngày (ATR 14)' : 'Daily Volatility Range (ATR 14)'}
           value={`±${atrPct.toFixed(1)}%`}
           tone={atrPct <= 3.5 ? 'positive' : atrPct <= 5.5 ? 'warning' : 'negative'}
+          observedAtUtc={candles[candles.length - 1]?.time ?? null}
           badgeText={atrPct <= 3.5 ? (isVi ? 'Êm ả' : 'Calm') : isVi ? 'Biến động mạnh' : 'Volatile'}
           plainExplanation={
             isVi

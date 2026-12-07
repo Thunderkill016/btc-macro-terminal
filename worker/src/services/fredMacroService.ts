@@ -20,6 +20,42 @@ export interface NetLiquidityPoint {
   bankReservesTrillions: number;
 }
 
+export interface MacroMetricValue {
+  value: number | null;
+  deltaPct?: number | null;
+  deltaLabel?: string; // e.g. "4W", "30D"
+  updatedAt?: string | null; // ISO date
+  isStale?: boolean;
+}
+
+/**
+ * Shared normalizer between Worker and Frontend (all inputs in Trillions USD).
+ */
+export function resolveFedNetLiquidity(m: {
+  fedNetLiquidity?: number | null;
+  walcl?: number | null;
+  tga?: number | null;
+  rrp?: number | null;
+  lastKnownGood?: number | null;
+}): number | null {
+  if (typeof m.fedNetLiquidity === 'number' && Number.isFinite(m.fedNetLiquidity)) {
+    return m.fedNetLiquidity;
+  }
+  if (
+    typeof m.walcl === 'number' &&
+    Number.isFinite(m.walcl) &&
+    typeof m.tga === 'number' &&
+    Number.isFinite(m.tga) &&
+    typeof m.rrp === 'number' &&
+    Number.isFinite(m.rrp)
+  ) {
+    return Number((m.walcl - m.tga - m.rrp).toFixed(3));
+  }
+  return typeof m.lastKnownGood === 'number' && Number.isFinite(m.lastKnownGood)
+    ? m.lastKnownGood
+    : null;
+}
+
 export interface LiveFredMacroSnapshot {
   usM2Billions: number;
   usM2YoYPct: number;
@@ -32,6 +68,9 @@ export interface LiveFredMacroSnapshot {
   fedRrpBillions?: number | null;
   fedNetLiquidityTrillions?: number | null;
   fedNetLiquidity4wRocPct?: number | null;
+  fedNetLiquidityUpdatedAt?: string | null;
+  fedNetLiquidityIsStale?: boolean;
+  fedNetLiquidityMeta?: MacroMetricValue;
   fedNetLiquiditySource?: 'fred_live' | 'fed_h41_live' | 'unavailable';
   fedBankReservesTrillions?: number | null;
   us10yYieldPct: number;
@@ -686,11 +725,18 @@ export async function fetchLiveFredMacroSeries(
     );
   }
 
+  let fedNetLiquidityUpdatedAt: string | null = fedWalclDate || null;
   if (netLiquidityHistory52W.length > 0) {
     const latestPt = netLiquidityHistory52W[netLiquidityHistory52W.length - 1];
     fedTgaBillions = latestPt.tgaBillions;
     fedRrpBillions = latestPt.rrpBillions;
-    fedNetLiquidityTrillions = latestPt.netLiqTrillions;
+    fedNetLiquidityTrillions = resolveFedNetLiquidity({
+      fedNetLiquidity: latestPt.netLiqTrillions,
+      walcl: fedWalclTrillions,
+      tga: fedTgaBillions / 1000,
+      rrp: fedRrpBillions / 1000,
+    });
+    fedNetLiquidityUpdatedAt = latestPt.date || fedWalclDate || null;
     fedNetLiquiditySource =
       netLiqMethod !== 'unavailable'
         ? netLiqMethod
@@ -699,9 +745,9 @@ export async function fetchLiveFredMacroSeries(
         : 'fred_live';
     if (netLiquidityHistory52W.length >= 5) {
       const prev4w = netLiquidityHistory52W[netLiquidityHistory52W.length - 5];
-      if (prev4w.netLiqTrillions > 1) {
+      if (prev4w.netLiqTrillions > 1 && fedNetLiquidityTrillions != null) {
         fedNetLiquidity4wRocPct = Number(
-          (((latestPt.netLiqTrillions - prev4w.netLiqTrillions) / prev4w.netLiqTrillions) * 100).toFixed(2)
+          (((fedNetLiquidityTrillions - prev4w.netLiqTrillions) / prev4w.netLiqTrillions) * 100).toFixed(2)
         );
       }
     }
@@ -712,7 +758,13 @@ export async function fetchLiveFredMacroSeries(
     const netLiqB = latestWalclB - latestTgaB - latestRrpB;
     fedTgaBillions = Number(latestTgaB.toFixed(1));
     fedRrpBillions = Number(latestRrpB.toFixed(1));
-    fedNetLiquidityTrillions = Number((netLiqB / 1000).toFixed(3));
+    fedNetLiquidityTrillions = resolveFedNetLiquidity({
+      fedNetLiquidity: Number((netLiqB / 1000).toFixed(3)),
+      walcl: latestWalclB / 1000,
+      tga: fedTgaBillions / 1000,
+      rrp: fedRrpBillions / 1000,
+    });
+    fedNetLiquidityUpdatedAt = walclRows[walclRows.length - 1].date || fedWalclDate || null;
     fedNetLiquiditySource = netLiqMethod !== 'unavailable' ? netLiqMethod : 'fred_live';
 
     if (walclRows.length >= 5 && wtregenRows.length >= 5 && rrpRows.length >= 5) {
@@ -724,7 +776,25 @@ export async function fetchLiveFredMacroSeries(
         fedNetLiquidity4wRocPct = Number((((netLiqB - prevNetLiqB) / prevNetLiqB) * 100).toFixed(2));
       }
     }
+  } else if (
+    fedWalclTrillions > 0 &&
+    typeof fedTgaBillions === 'number' &&
+    typeof fedRrpBillions === 'number'
+  ) {
+    fedNetLiquidityTrillions = resolveFedNetLiquidity({
+      walcl: fedWalclTrillions,
+      tga: fedTgaBillions / 1000,
+      rrp: fedRrpBillions / 1000,
+    });
   }
+
+  const fedNetLiquidityMeta: MacroMetricValue = {
+    value: fedNetLiquidityTrillions,
+    deltaPct: fedNetLiquidity4wRocPct,
+    deltaLabel: '4W',
+    updatedAt: fedNetLiquidityUpdatedAt,
+    isStale: false,
+  };
 
   let hyCreditSpreadPct: number | null = null;
   let hyCreditSpread30dDeltaBps: number | null = null;
@@ -778,6 +848,9 @@ export async function fetchLiveFredMacroSeries(
     fedRrpBillions,
     fedNetLiquidityTrillions,
     fedNetLiquidity4wRocPct,
+    fedNetLiquidityUpdatedAt,
+    fedNetLiquidityIsStale: false,
+    fedNetLiquidityMeta,
     fedNetLiquiditySource,
     fedBankReservesTrillions,
     us10yYieldPct,

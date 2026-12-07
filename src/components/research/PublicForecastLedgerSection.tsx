@@ -1,4 +1,11 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  createChart,
+  ColorType,
+  IChartApi,
+  ISeriesApi,
+  LineStyle,
+} from 'lightweight-charts';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import {
   INITIAL_PUBLIC_FORECAST_LEDGER,
@@ -9,8 +16,20 @@ import {
   buildVerifiedClientForecastChain,
   verifyForecastLedgerChain,
 } from '../../domain/quant/modernForecastModels';
+import {
+  buildForecastChartSeriesData,
+  evaluateForecastLedgerOutcomes,
+  filterEvaluatedForecastRows,
+  type ForecastHorizon,
+  type ForecastStatusFilter,
+} from '../../domain/quant/forecastLedgerOutcome';
 import { computeInstitutionalStrategyTearsheet } from '../../domain/quant/quantEngine';
-import { fetchEdgeForecastLedger } from '../../infrastructure/api/edgeQuantClient';
+import { HISTORICAL_DAILY_CANDLES } from '../../data/historicalMultiCycleCandles';
+import {
+  fetchEdgeForecastLedger,
+  fetchVerifyProofBundle,
+  type SettledTrackRecordRow,
+} from '../../infrastructure/api/edgeQuantClient';
 import { useUnifiedMetrics } from '../../lib/metricsSelector';
 import { formatUSD } from '../../lib/formatters';
 import {
@@ -24,6 +43,8 @@ import {
   ChevronUp,
   RefreshCw,
   Lock,
+  Search,
+  TrendingUp,
 } from 'lucide-react';
 
 export const PublicForecastLedgerSection: React.FC = () => {
@@ -33,6 +54,8 @@ export const PublicForecastLedgerSection: React.FC = () => {
   const edgeLedgerVerified = useTerminalStore((s) => s.edgeLedgerVerified);
   const tickerPrice = useTerminalStore((s) => s.ticker.price);
   const derivativesDvol = useTerminalStore((s) => s.derivatives.dvolIndex);
+  const storeCandles = useTerminalStore((s) => s.candles);
+  const resolvedTheme = useTerminalStore((s) => s.resolvedTheme);
   const unifiedMetrics = useUnifiedMetrics();
   const confluenceScoreExact = unifiedMetrics.confluenceScoreExact;
   const isVi = locale === 'vi';
@@ -43,6 +66,32 @@ export const PublicForecastLedgerSection: React.FC = () => {
   const [clientVerifiedChain, setClientVerifiedChain] = useState<ForecastLedgerEntry[] | null>(null);
   const [liveD1Entries, setLiveD1Entries] = useState<ForecastLedgerEntry[] | null>(null);
   const [liveD1Verified, setLiveD1Verified] = useState<boolean>(false);
+  const [trackRecordRows, setTrackRecordRows] = useState<SettledTrackRecordRow[]>([]);
+  const [horizon, setHorizon] = useState<ForecastHorizon>('30D');
+  const [statusFilter, setStatusFilter] = useState<ForecastStatusFilter>('ALL');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [chartHover, setChartHover] = useState<{
+    date: string;
+    actualPrice?: number;
+    p15?: number;
+    p85?: number;
+    status?: string;
+  } | null>(null);
+  const forecastChartContainerRef = useRef<HTMLDivElement>(null);
+  const forecastChartRef = useRef<IChartApi | null>(null);
+  const forecastSeriesRefs = useRef<{
+    p85: ISeriesApi<'Line'> | null;
+    p15: ISeriesApi<'Line'> | null;
+    actual: ISeriesApi<'Line'> | null;
+  }>({ p85: null, p15: null, actual: null });
+  const forecastLookupRef = useRef<Record<string, {
+    actualPrice?: number;
+    p15?: number;
+    p50?: number;
+    p85?: number;
+    status?: string;
+  }>>({});
+  const forecastLastWidthRef = useRef<number>(0);
   const [verifyReport, setVerifyReport] = useState<{
     verified: boolean;
     verifiedCount: number;
@@ -72,8 +121,18 @@ export const PublicForecastLedgerSection: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
+    fetchVerifyProofBundle()
+      .then((bundle) => {
+        if (!cancelled && bundle?.trackRecord?.rows && Array.isArray(bundle.trackRecord.rows)) {
+          setTrackRecordRows(bundle.trackRecord.rows);
+        }
+      })
+      .catch(() => {});
+
     if (edgeForecastLedger && edgeForecastLedger.length > 0) {
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
     const spot = tickerPrice > 1000 ? tickerPrice : 63636;
     const rawDvol = derivativesDvol ?? 44.5;
@@ -155,6 +214,180 @@ export const PublicForecastLedgerSection: React.FC = () => {
   const toggleExpand = (idx: number) => {
     setExpandedRow((prev) => (prev === idx ? null : idx));
   };
+
+  const activeCandles = useMemo(
+    () => (storeCandles && storeCandles.length > 0 ? storeCandles : HISTORICAL_DAILY_CANDLES),
+    [storeCandles]
+  );
+
+  const stableSpotPrice = useMemo(() => {
+    if (activeCandles.length > 0) {
+      const last = activeCandles[activeCandles.length - 1];
+      if (last && Number.isFinite(last.close) && last.close > 1000) {
+        return Math.round(last.close);
+      }
+    }
+    return tickerPrice > 1000 ? Math.round(tickerPrice / 500) * 500 : 68500;
+  }, [activeCandles, activeCandles.length > 0 ? 0 : Math.round(tickerPrice / 500)]);
+
+  const { rows: evaluatedRows, summary: outcomeSummary } = useMemo(
+    () =>
+      evaluateForecastLedgerOutcomes(
+        ledgerEntries,
+        trackRecordRows,
+        activeCandles,
+        horizon,
+        stableSpotPrice
+      ),
+    [ledgerEntries, trackRecordRows, activeCandles, horizon, stableSpotPrice]
+  );
+
+  const filteredRows = useMemo(
+    () => filterEvaluatedForecastRows(evaluatedRows, statusFilter, searchQuery),
+    [evaluatedRows, statusFilter, searchQuery]
+  );
+
+  const forecastSeriesPayload = useMemo(
+    () => buildForecastChartSeriesData(evaluatedRows, activeCandles, stableSpotPrice),
+    [evaluatedRows, activeCandles, stableSpotPrice]
+  );
+
+  forecastLookupRef.current = forecastSeriesPayload.lookupByDate;
+
+  // Effect 1: Chart lifecycle (create once per theme)
+  useEffect(() => {
+    const container = forecastChartContainerRef.current;
+    if (!container) return;
+
+    if (forecastChartRef.current) {
+      forecastChartRef.current.remove();
+      forecastChartRef.current = null;
+    }
+
+    const initialW = Math.max(280, Math.floor(container.clientWidth));
+    forecastLastWidthRef.current = initialW;
+
+    const isDark = resolvedTheme === 'dark';
+    const gridColor = isDark ? 'rgba(255, 255, 255, 0.06)' : '#F1F5F9';
+    const borderColor = isDark ? '#334155' : '#E2E8F0';
+    const textColor = isDark ? '#94A3B8' : '#64748B';
+
+    const chart = createChart(container, {
+      width: initialW,
+      height: 270,
+      layout: {
+        background: { type: ColorType.Solid, color: 'transparent' },
+        textColor,
+        fontSize: 11,
+        fontFamily: 'monospace',
+      },
+      grid: {
+        vertLines: { color: gridColor },
+        horzLines: { color: gridColor },
+      },
+      timeScale: {
+        borderColor,
+        timeVisible: false,
+        rightOffset: 3,
+      },
+      rightPriceScale: {
+        borderColor,
+        scaleMargins: { top: 0.12, bottom: 0.1 },
+      },
+      crosshair: {
+        vertLine: {
+          color: 'rgba(56, 189, 248, 0.45)',
+          width: 1,
+          style: LineStyle.Dashed,
+          labelBackgroundColor: isDark ? '#1E293B' : '#111827',
+        },
+        horzLine: {
+          color: 'rgba(56, 189, 248, 0.45)',
+          width: 1,
+          style: LineStyle.Dashed,
+          labelBackgroundColor: isDark ? '#1E293B' : '#111827',
+        },
+      },
+    });
+
+    forecastChartRef.current = chart;
+
+    forecastSeriesRefs.current.p85 = chart.addLineSeries({
+      color: 'rgba(56, 189, 248, 0.78)',
+      lineWidth: 2,
+      lineStyle: LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+
+    forecastSeriesRefs.current.p15 = chart.addLineSeries({
+      color: 'rgba(56, 189, 248, 0.78)',
+      lineWidth: 2,
+      lineStyle: LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+
+    forecastSeriesRefs.current.actual = chart.addLineSeries({
+      color: '#f59e0b',
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+    });
+
+    chart.subscribeCrosshairMove((param) => {
+      if (!param || !param.time) {
+        setChartHover(null);
+        return;
+      }
+      const dateStr = String(param.time);
+      const info = forecastLookupRef.current[dateStr];
+      if (!info) {
+        setChartHover({ date: dateStr });
+        return;
+      }
+      setChartHover({
+        date: dateStr,
+        actualPrice: info.actualPrice,
+        p15: info.p15,
+        p85: info.p85,
+        status: info.status,
+      });
+    });
+
+    const ro = new ResizeObserver((entries) => {
+      if (!entries || entries.length === 0 || !forecastChartRef.current) return;
+      const w = Math.floor(entries[0].contentRect.width);
+      if (w > 0 && w !== forecastLastWidthRef.current) {
+        forecastLastWidthRef.current = w;
+        forecastChartRef.current.applyOptions({ width: w, height: 270 });
+        forecastChartRef.current.timeScale().fitContent();
+      }
+    });
+    ro.observe(container);
+
+    return () => {
+      ro.disconnect();
+      forecastSeriesRefs.current = { p85: null, p15: null, actual: null };
+      if (forecastChartRef.current) {
+        forecastChartRef.current.remove();
+        forecastChartRef.current = null;
+      }
+    };
+  }, [resolvedTheme]);
+
+  // Effect 2: Update series data & markers without tearing down chart
+  useEffect(() => {
+    const chart = forecastChartRef.current;
+    const { p85, p15, actual } = forecastSeriesRefs.current;
+    if (!chart || !p85 || !p15 || !actual) return;
+
+    p85.setData(forecastSeriesPayload.p85Data);
+    p15.setData(forecastSeriesPayload.p15Data);
+    actual.setData(forecastSeriesPayload.actualPriceData);
+    actual.setMarkers(forecastSeriesPayload.markers);
+    chart.timeScale().fitContent();
+  }, [forecastSeriesPayload, resolvedTheme]);
 
   return (
     <section
@@ -584,8 +817,113 @@ export const PublicForecastLedgerSection: React.FC = () => {
         </div>
       </div>
 
+      {/* Forecast vs Actual BTC Price Chart */}
+      <div
+        data-testid="forecast-vs-actual-chart"
+        className="rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <TrendingUp className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
+            <h3 className="text-xs font-bold text-[var(--text-primary)] truncate">
+              {isVi
+                ? `Dự báo vs Giá Thực Tế (Kênh [P15–P85] ${horizon})`
+                : `Forecast vs Actual BTC Price ([P15–P85] ${horizon} Channel)`}
+            </h3>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label={isVi ? 'Chân trời kiểm định dự báo' : 'Forecast Evaluation Horizon'}
+              className="inline-flex items-center rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-0.5"
+            >
+              {(['30D', '90D'] as const).map((h) => {
+                const active = horizon === h;
+                return (
+                  <button
+                    key={h}
+                    type="button"
+                    data-testid={`forecast-horizon-${h.toLowerCase()}`}
+                    aria-pressed={active}
+                    onClick={() => setHorizon(h)}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-[#7C3AED] text-white'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {h}
+                  </button>
+                );
+              })}
+            </div>
+
+            <span
+              data-testid="forecast-hit-rate-badge"
+              className={`px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold border whitespace-nowrap ${
+                outcomeSummary.maturedCount > 0
+                  ? (outcomeSummary.hitRatePct ?? 0) >= 65
+                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                    : 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25'
+                  : 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25'
+              }`}
+            >
+              {outcomeSummary.maturedCount > 0 && outcomeSummary.hitRatePct !== null
+                ? `Hit Rate ${horizon}: ${outcomeSummary.hitRatePct.toFixed(0)}% • n=${outcomeSummary.maturedCount}`
+                : isVi
+                ? `Đang chạy ${horizon}: 0/${outcomeSummary.total} đáo hạn • MTM ${outcomeSummary.mtmInBandPct.toFixed(0)}%`
+                : `Running ${horizon}: 0/${outcomeSummary.total} matured • MTM ${outcomeSummary.mtmInBandPct.toFixed(0)}%`}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-card)] tabular-nums">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 text-amber-700 dark:text-amber-300 whitespace-nowrap">
+              <span className="w-2.5 h-0.5 bg-amber-500" aria-hidden="true" />
+              {isVi ? 'Giá BTC thực tế' : 'Actual BTC'}
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-sky-700 dark:text-sky-300 whitespace-nowrap">
+              <span className="w-2.5 h-0.5 border-t border-dashed border-sky-400" aria-hidden="true" />
+              P15–P85 ({horizon})
+            </span>
+            <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+              <span className="w-2 h-2 rounded-full bg-emerald-500" aria-hidden="true" />
+              Hit
+            </span>
+            <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-300 whitespace-nowrap">
+              <span className="w-2 h-2 rounded-full bg-rose-500" aria-hidden="true" />
+              Miss
+            </span>
+          </div>
+
+          {chartHover && (
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-[var(--text-muted)] whitespace-nowrap">{chartHover.date}</span>
+              {chartHover.actualPrice != null && (
+                <span className="text-amber-700 dark:text-amber-300 font-bold whitespace-nowrap">
+                  BTC {formatUSD(chartHover.actualPrice, 0)}
+                </span>
+              )}
+              {chartHover.p15 != null && chartHover.p85 != null && (
+                <span className="text-sky-700 dark:text-sky-300 whitespace-nowrap">
+                  [{formatUSD(chartHover.p15, 0)}–{formatUSD(chartHover.p85, 0)}]
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div
+          ref={forecastChartContainerRef}
+          className="w-full h-[270px] overflow-hidden relative"
+          aria-label={isVi ? 'Biểu đồ dự báo P15 P85 và giá BTC thực tế' : 'Forecast P15 P85 vs Actual BTC Chart'}
+        />
+      </div>
+
       {/* Cryptographic Append-Only Forecast Ledger */}
-      <div className="rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 space-y-2.5">
+      <div className="rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs">
           <h3 className="font-bold text-[var(--text-primary)] flex items-center gap-1.5">
             <Hash className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
@@ -595,10 +933,63 @@ export const PublicForecastLedgerSection: React.FC = () => {
                 : 'Append-Only Cryptographic Forecast Ledger'}
             </span>
           </h3>
-          <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-1">
+          <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-1 whitespace-nowrap">
             <GitCommit className="w-3 h-3" aria-hidden="true" />
             <span>SHA-256 Hash Chained • Genesis Verified</span>
           </span>
+        </div>
+
+        {/* 1-Row Instant Table Filter Bar */}
+        <div
+          data-testid="forecast-ledger-filter-bar"
+          className="flex flex-wrap items-center justify-between gap-2 pt-1"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { key: 'ALL', labelVi: `Tất cả (${outcomeSummary.total})`, labelEn: `All (${outcomeSummary.total})` },
+                { key: 'RUNNING', labelVi: `Đang chạy (${outcomeSummary.runningCount})`, labelEn: `Running (${outcomeSummary.runningCount})` },
+                { key: 'HIT', labelVi: `Trúng dải (${outcomeSummary.hitCount})`, labelEn: `Hit (${outcomeSummary.hitCount})` },
+                { key: 'MISS', labelVi: `Lệch dải (${outcomeSummary.missCount})`, labelEn: `Miss (${outcomeSummary.missCount})` },
+              ] as const
+            ).map((btn) => {
+              const active = statusFilter === btn.key;
+              return (
+                <button
+                  key={btn.key}
+                  type="button"
+                  data-testid={`ledger-filter-${btn.key.toLowerCase()}`}
+                  aria-pressed={active}
+                  onClick={() => setStatusFilter(btn.key)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-[#7C3AED] border-[#7C3AED] text-white'
+                      : 'bg-[var(--bg-surface)] border-[var(--border-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {isVi ? btn.labelVi : btn.labelEn}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2 min-w-[200px] flex-1 sm:flex-initial sm:w-64">
+            <div className="relative w-full">
+              <Search
+                className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                data-testid="forecast-ledger-search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={isVi ? 'Tìm YYYY-MM-DD hoặc SHA-256...' : 'Search date or SHA-256...'}
+                aria-label={isVi ? 'Tìm ngày hoặc SHA-256' : 'Search date or SHA-256 hash'}
+                className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-card)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#7C3AED]"
+              />
+            </div>
+          </div>
         </div>
 
         <div
@@ -623,6 +1014,9 @@ export const PublicForecastLedgerSection: React.FC = () => {
                   Spot
                 </th>
                 <th scope="col" className="py-2.5 px-3 text-center">
+                  {isVi ? `Trạng thái (${horizon})` : `Status (${horizon})`}
+                </th>
+                <th scope="col" className="py-2.5 px-3 text-center">
                   Confluence
                 </th>
                 <th scope="col" className="py-2.5 px-3 text-center">
@@ -640,71 +1034,107 @@ export const PublicForecastLedgerSection: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-card)]">
-              {ledgerEntries.map((entry) => {
-                const isExpanded = expandedRow === entry.index;
-                return (
-                  <React.Fragment key={entry.index}>
-                    <tr className="hover:bg-[var(--bg-surface)] transition-colors">
-                      <th scope="row" className="py-2.5 px-3 text-[var(--text-muted)] font-bold">
-                        #{entry.index}
-                      </th>
-                      <td data-label="UTC" className="py-2.5 px-3 text-[var(--text-secondary)]">
-                        {entry.timestampUtc}
-                      </td>
-                      <td
-                        data-label="Spot"
-                        className="py-2.5 px-3 text-right font-bold text-[var(--text-primary)] tabular-nums"
+              {filteredRows.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-6 px-3 text-center text-xs text-[var(--text-muted)] font-sans">
+                    {isVi
+                      ? 'Không có bản ghi nào khớp bộ lọc hiện tại.'
+                      : 'No forecast ledger records match the active filter.'}
+                  </td>
+                </tr>
+              ) : (
+                filteredRows.map((evalRow) => {
+                  const entry = evalRow.entry;
+                  const isExpanded = expandedRow === entry.index;
+                  return (
+                    <React.Fragment key={entry.index}>
+                      <tr
+                        data-testid="forecast-ledger-row"
+                        className="hover:bg-[var(--bg-surface)] transition-colors"
                       >
-                        {formatUSD(entry.currentPrice, 0)}
-                      </td>
-                      <td data-label="Confluence" className="py-2.5 px-3 text-center">
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-500/25">
-                          {entry.confluenceScore.toFixed(1)}
-                        </span>
-                      </td>
-                      <td
-                        data-label="90D Prob"
-                        className="py-2.5 px-3 text-center text-sky-700 dark:text-sky-300 font-bold tabular-nums"
-                      >
-                        {(entry.calibratedProb90D * 100).toFixed(1)}%
-                      </td>
-                      <td
-                        data-label="30D Band"
-                        className="py-2.5 px-3 text-right text-[var(--text-secondary)] tabular-nums whitespace-nowrap"
-                      >
-                        {formatUSD(entry.quantiles30D.p15, 0)} – {formatUSD(entry.quantiles30D.p85, 0)}
-                      </td>
-                      <td
-                        data-label="90D Band"
-                        className="py-2.5 px-3 text-right text-[var(--text-secondary)] tabular-nums whitespace-nowrap"
-                      >
-                        {formatUSD(entry.quantiles90D.p15, 0)} – {formatUSD(entry.quantiles90D.p85, 0)}
-                      </td>
-                      <td data-label="Hash" className="py-2.5 px-3 text-right">
-                        <button
-                          type="button"
-                          aria-expanded={isExpanded}
-                          onClick={() => toggleExpand(entry.index)}
-                          className="inline-flex items-center justify-end gap-1 text-emerald-700 dark:text-emerald-300 text-[10px] hover:underline cursor-pointer font-mono"
-                        >
-                          <span className="truncate max-w-[110px]" title={entry.entryHash}>
-                            {entry.entryHash.slice(0, 10)}...{entry.entryHash.slice(-6)}
-                          </span>
-                          {isExpanded ? (
-                            <ChevronUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                          ) : (
-                            <ChevronDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                          )}
-                        </button>
-                      </td>
-                    </tr>
-
-                    {isExpanded && (
-                      <tr className="bg-[var(--bg-surface)]">
+                        <th scope="row" className="py-2.5 px-3 text-[var(--text-muted)] font-bold">
+                          #{entry.index}
+                        </th>
+                        <td data-label="UTC" className="py-2.5 px-3 text-[var(--text-secondary)]">
+                          {entry.timestampUtc}
+                        </td>
                         <td
-                          colSpan={8}
-                          className="p-3.5 text-[11px] font-mono space-y-2 border-b border-[var(--border-card)]"
+                          data-label="Spot"
+                          className="py-2.5 px-3 text-right font-bold text-[var(--text-primary)] tabular-nums"
                         >
+                          {formatUSD(entry.currentPrice, 0)}
+                        </td>
+                        <td data-label="Status" className="py-2.5 px-3 text-center">
+                          <span
+                            className={`px-2 py-0.5 rounded font-semibold border whitespace-nowrap text-[10px] ${
+                              evalRow.status === 'HIT'
+                                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                                : evalRow.status === 'MISS'
+                                ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25'
+                                : 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25'
+                            }`}
+                          >
+                            {evalRow.status === 'HIT'
+                              ? isVi
+                                ? 'Trúng dải'
+                                : 'Hit'
+                              : evalRow.status === 'MISS'
+                              ? isVi
+                                ? 'Lệch dải'
+                                : 'Miss'
+                              : isVi
+                              ? 'Đang chạy'
+                              : 'Running'}
+                          </span>
+                        </td>
+                        <td data-label="Confluence" className="py-2.5 px-3 text-center">
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-500/25">
+                            {entry.confluenceScore.toFixed(1)}
+                          </span>
+                        </td>
+                        <td
+                          data-label="90D Prob"
+                          className="py-2.5 px-3 text-center text-sky-700 dark:text-sky-300 font-bold tabular-nums"
+                        >
+                          {(entry.calibratedProb90D * 100).toFixed(1)}%
+                        </td>
+                        <td
+                          data-label="30D Band"
+                          className="py-2.5 px-3 text-right text-[var(--text-secondary)] tabular-nums whitespace-nowrap"
+                        >
+                          {formatUSD(entry.quantiles30D.p15, 0)} – {formatUSD(entry.quantiles30D.p85, 0)}
+                        </td>
+                        <td
+                          data-label="90D Band"
+                          className="py-2.5 px-3 text-right text-[var(--text-secondary)] tabular-nums whitespace-nowrap"
+                        >
+                          {formatUSD(entry.quantiles90D.p15, 0)} – {formatUSD(entry.quantiles90D.p85, 0)}
+                        </td>
+                        <td data-label="Hash" className="py-2.5 px-3 text-right">
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            onClick={() => toggleExpand(entry.index)}
+                            className="inline-flex items-center justify-end gap-1 text-emerald-700 dark:text-emerald-300 text-[10px] hover:underline cursor-pointer font-mono"
+                          >
+                            <span className="truncate max-w-[110px]" title={entry.entryHash}>
+                              {entry.entryHash.slice(0, 10)}...{entry.entryHash.slice(-6)}
+                            </span>
+                            {isExpanded ? (
+                              <ChevronUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            )}
+                          </button>
+                        </td>
+                      </tr>
+
+                      {isExpanded && (
+                        <tr className="bg-[var(--bg-surface)]">
+                          <td
+                            colSpan={9}
+                            className="p-3.5 text-[11px] font-mono space-y-2 border-b border-[var(--border-card)]"
+                          >
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[var(--text-secondary)]">
                             <div>
                               <span className="text-[var(--text-muted)]">Model Version:</span>{' '}
@@ -760,10 +1190,11 @@ export const PublicForecastLedgerSection: React.FC = () => {
                           </div>
                         </td>
                       </tr>
-                    )}
-                  </React.Fragment>
-                );
-              })}
+                      )}
+                    </React.Fragment>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>

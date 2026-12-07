@@ -146,6 +146,7 @@ export const OnchainCyclesPage: React.FC = () => {
     label: string;
     value: string;
     delta?: string;
+    observedAtUtc?: string | number | null;
     tone: SignalTone;
     badge: string;
     gaugePct: number;
@@ -154,6 +155,7 @@ export const OnchainCyclesPage: React.FC = () => {
   }> = [
     {
       id: 'mvrv',
+      observedAtUtc: onchainData?.cointime_utxo?.realizedPriceDate || onchainData?.ingested_at || null,
       label: isVi ? 'Độ Lãi Toàn Thị Trường (MVRV & NUPL)' : 'Market Profit Ratio (MVRV & NUPL)',
       value: `${unified.mvrv.toFixed(2)}×`,
       tone: unified.livePrice < unified.sthCostBasis ? 'warning' : unified.mvrv < 1.5 ? 'positive' : 'negative',
@@ -190,6 +192,7 @@ export const OnchainCyclesPage: React.FC = () => {
     },
     {
       id: 'mayer',
+      observedAtUtc: onchainData?.ingested_at || null,
       label: isVi ? 'Độ Giãn So Với Trung Bình 200 Ngày' : '200-Day Stretch (Mayer)',
       value: `${unified.mayerMultiple.toFixed(2)}×`,
       tone: unified.mayerMultiple <= 1.1 ? 'positive' : unified.mayerMultiple <= 1.8 ? 'info' : 'negative',
@@ -218,6 +221,7 @@ export const OnchainCyclesPage: React.FC = () => {
     },
     {
       id: 'wrsi',
+      observedAtUtc: onchainData?.ingested_at || null,
       label: isVi ? 'Động Lượng Khung Tuần (Weekly RSI)' : 'Weekly Momentum (RSI 14W)',
       value: weeklyRsi.toFixed(1),
       tone: weeklyRsi <= 55 ? 'positive' : weeklyRsi <= 72 ? 'info' : 'negative',
@@ -258,6 +262,7 @@ export const OnchainCyclesPage: React.FC = () => {
     },
     {
       id: 'picycle',
+      observedAtUtc: onchainData?.ingested_at || null,
       label: isVi ? 'Khoảng Cách Tới Đỉnh Pi Cycle (1.555×350DMA)' : 'Distance to Dynamic Pi Cycle Top',
       value: `${piGapPct.toFixed(0)}%`,
       tone: piGapPct > 25 ? 'positive' : piGapPct > 10 ? 'warning' : 'negative',
@@ -270,6 +275,7 @@ export const OnchainCyclesPage: React.FC = () => {
     },
     {
       id: 'fng',
+      observedAtUtc: onchainData?.ingested_at || null,
       label: isVi ? 'Chỉ Số Sợ Hãi & Tham Lam' : 'Fear & Greed Index',
       value: `${Math.round(fng)}/100`,
       tone: fng <= 35 ? 'positive' : fng <= 65 ? 'info' : 'negative',
@@ -298,6 +304,7 @@ export const OnchainCyclesPage: React.FC = () => {
     },
     {
       id: 'sopr',
+      observedAtUtc: onchainData?.cointime_utxo?.sthSoprDate || onchainData?.metrics?.find((m) => m.key === 'sopr')?.observed_at || onchainData?.ingested_at || null,
       label: isVi ? 'Chỉ Số Chốt Lời Thực (SOPR)' : 'Spent Output Profit Ratio (SOPR)',
       value: liveSopr != null ? liveSopr.toFixed(4) : '—',
       tone: liveSopr == null ? 'info' : liveSopr < 1.0 ? 'positive' : liveSopr <= 1.04 ? 'info' : 'negative',
@@ -330,6 +337,7 @@ export const OnchainCyclesPage: React.FC = () => {
     },
     {
       id: 'supply_profit',
+      observedAtUtc: liveSupplyProfitDate || onchainData?.ingested_at || null,
       label: isVi ? 'Nguồn Cung Đang Có Lãi (%)' : 'Percent Supply in Profit (%)',
       value: liveSupplyProfitPct != null ? `${liveSupplyProfitPct.toFixed(1)}%` : '—',
       delta: liveSupplyProfitDate
@@ -526,6 +534,7 @@ export const OnchainCyclesPage: React.FC = () => {
               label={g.label}
               value={g.value}
               delta={g.delta}
+              observedAtUtc={g.observedAtUtc}
               tone={g.tone}
               badgeText={g.badge}
               gaugePct={g.gaugePct}

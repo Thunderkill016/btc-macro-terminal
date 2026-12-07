@@ -39,7 +39,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     readD1EdgeCache<any>(env.DB, 'terminal_state_v4').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'derivatives_inst_live_v9').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'macro_live_v9').catch(() => null),
-    readD1EdgeCache<any>(env.DB, 'etf_flows_live_v2').catch(() => null),
+    readD1EdgeCache<any>(env.DB, 'etf_flows_live_v4').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'cointime_utxo_v3').catch(() => null),
     readStrategyGateEvents(env.DB, 10).catch(() => []),
   ]);
@@ -156,7 +156,7 @@ export async function handleMcpJsonRpcRequest(
       toolResult = deriv?.data ?? { status: 'cache_warming' };
     } else if (toolName === 'get_onchain_etf_flows') {
       const [etf, cointime, macro] = await Promise.all([
-        readD1EdgeCache<any>(env.DB, 'etf_flows_live_v2').catch(() => null),
+        readD1EdgeCache<any>(env.DB, 'etf_flows_live_v4').catch(() => null),
         readD1EdgeCache<any>(env.DB, 'cointime_utxo_v3').catch(() => null),
         readD1EdgeCache<any>(env.DB, 'macro_live_v9').catch(() => null),
       ]);

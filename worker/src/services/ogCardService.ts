@@ -110,7 +110,7 @@ export async function collectOgCardSnapshot(env: Env): Promise<OgCardSnapshot> {
       ).catch(() => null),
       readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
         env.DB,
-        'etf_flows_live_v2'
+        'etf_flows_live_v4'
       ).catch(() => null),
     ]);
     const snap = buildEdgeQuantSnapshot(live, false, {

@@ -59,14 +59,55 @@ export const RealReturnBacktester: React.FC = () => {
 
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const seriesMapRef = useRef<{
+    btc: ISeriesApi<'Area'> | null;
+    fixedBtc: ISeriesApi<'Line'> | null;
+    gold: ISeriesApi<'Line'> | null;
+    bank: ISeriesApi<'Line'> | null;
+    base: ISeriesApi<'Line'> | null;
+  }>({
+    btc: null,
+    fixedBtc: null,
+    gold: null,
+    bank: null,
+    base: null,
+  });
+
+  const [visibleSeries, setVisibleSeries] = useState<{
+    btc: boolean;
+    fixedBtc: boolean;
+    gold: boolean;
+    bank: boolean;
+    base: boolean;
+  }>({
+    btc: true,
+    fixedBtc: true,
+    gold: true,
+    bank: true,
+    base: true,
+  });
 
   const [hoverData, setHoverData] = useState<{
     date?: string;
     btcVal?: number;
+    fixedBtcVal?: number;
     goldVal?: number;
     bankVal?: number;
     baseVal?: number;
   } | null>(null);
+
+  const toggleSeriesVisibility = (
+    key: 'btc' | 'fixedBtc' | 'gold' | 'bank' | 'base'
+  ) => {
+    setVisibleSeries((prev) => {
+      const nextVal = !prev[key];
+      const targetSeries = seriesMapRef.current[key];
+      if (targetSeries) {
+        targetSeries.applyOptions({ visible: nextVal });
+      }
+      return { ...prev, [key]: nextVal };
+    });
+  };
 
   useEffect(() => {
     const container = chartContainerRef.current;
@@ -125,26 +166,34 @@ export const RealReturnBacktester: React.FC = () => {
       color: '#94a3b8',
       lineWidth: 1,
       lineStyle: LineStyle.Dashed,
-      title: isVi ? 'Vốn nạp' : 'Invested',
+      priceLineVisible: false,
+      lastValueVisible: false,
+      visible: visibleSeries.base,
     });
 
     const bankSeries: ISeriesApi<'Line'> = chart.addLineSeries({
       color: '#38bdf8',
       lineWidth: 2,
-      title: isVi ? 'Tiết kiệm VND' : 'VND Bank',
+      priceLineVisible: false,
+      lastValueVisible: false,
+      visible: visibleSeries.bank,
     });
 
     const goldSeries: ISeriesApi<'Line'> = chart.addLineSeries({
       color: '#f59e0b',
       lineWidth: 2,
-      title: isVi ? 'Vàng SJC' : 'SJC Gold',
+      priceLineVisible: false,
+      lastValueVisible: false,
+      visible: visibleSeries.gold,
     });
 
     const fixedBtcSeries: ISeriesApi<'Line'> = chart.addLineSeries({
       color: '#a855f7',
       lineWidth: 2,
       lineStyle: LineStyle.Dashed,
-      title: isVi ? 'BTC DCA đều' : 'BTC Fixed DCA',
+      priceLineVisible: false,
+      lastValueVisible: false,
+      visible: visibleSeries.fixedBtc,
     });
 
     const btcSeries: ISeriesApi<'Area'> = chart.addAreaSeries({
@@ -152,8 +201,18 @@ export const RealReturnBacktester: React.FC = () => {
       bottomColor: 'rgba(16, 185, 129, 0.00)',
       lineColor: '#10b981',
       lineWidth: 2,
-      title: 'BTC Spot (Smart DCA)',
+      priceLineVisible: false,
+      lastValueVisible: true,
+      visible: visibleSeries.btc,
     });
+
+    seriesMapRef.current = {
+      btc: btcSeries,
+      fixedBtc: fixedBtcSeries,
+      gold: goldSeries,
+      bank: bankSeries,
+      base: baseSeries,
+    };
 
     if (timeline.length > 0) {
       baseSeries.setData(timeline.map((pt) => ({ time: pt.date, value: pt.cumulativeInvested })));
@@ -172,6 +231,7 @@ export const RealReturnBacktester: React.FC = () => {
         return;
       }
       const btcVal = param.seriesData.get(btcSeries) as { value?: number } | undefined;
+      const fixedBtcVal = param.seriesData.get(fixedBtcSeries) as { value?: number } | undefined;
       const goldVal = param.seriesData.get(goldSeries) as { value?: number } | undefined;
       const bankVal = param.seriesData.get(bankSeries) as { value?: number } | undefined;
       const baseVal = param.seriesData.get(baseSeries) as { value?: number } | undefined;
@@ -179,17 +239,20 @@ export const RealReturnBacktester: React.FC = () => {
       setHoverData({
         date: String(param.time),
         btcVal: btcVal?.value,
+        fixedBtcVal: fixedBtcVal?.value,
         goldVal: goldVal?.value,
         bankVal: bankVal?.value,
         baseVal: baseVal?.value,
       });
     });
 
+    let lastWidth = Math.max(300, Math.floor(container.clientWidth));
     const resizeObserver = new ResizeObserver((entries) => {
       if (!entries || entries.length === 0) return;
-      const { width } = entries[0].contentRect;
-      if (width > 0 && chartRef.current) {
-        chartRef.current.applyOptions({ width, height: 300 });
+      const w = Math.floor(entries[0].contentRect.width);
+      if (w > 0 && w !== lastWidth && chartRef.current) {
+        lastWidth = w;
+        chartRef.current.applyOptions({ width: w, height: 300 });
       }
     });
 
@@ -626,32 +689,85 @@ export const RealReturnBacktester: React.FC = () => {
                 : 'Cumulative Multi-Asset Equity Growth'}
             </h3>
           </div>
+          {hoverData?.date && (
+            <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums whitespace-nowrap">
+              {hoverData.date}
+            </span>
+          )}
+        </div>
 
-          <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums">
-            <span className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" aria-hidden="true" />
-              <span>
-                BTC: {hoverData?.btcVal ? formatUSD(hoverData.btcVal) : formatUSD(btc.currentValueUsd)}
-              </span>
-            </span>
-            <span className="flex items-center gap-1.5 text-amber-700 dark:text-amber-300">
-              <span className="w-2.5 h-2.5 rounded-full bg-amber-500" aria-hidden="true" />
-              <span>
-                SJC: {hoverData?.goldVal ? formatUSD(hoverData.goldVal) : formatUSD(gold.currentValueUsd)}
-              </span>
-            </span>
-            <span className="flex items-center gap-1.5 text-sky-700 dark:text-sky-300">
-              <span className="w-2.5 h-2.5 rounded-full bg-sky-500" aria-hidden="true" />
-              <span>
-                Bank: {hoverData?.bankVal ? formatUSD(hoverData.bankVal) : formatUSD(bank.currentValueUsd)}
-              </span>
-            </span>
-            <span className="flex items-center gap-1.5 text-[var(--text-muted)]">
-              <span>
-                Base: {hoverData?.baseVal ? formatUSD(hoverData.baseVal) : formatUSD(btc.totalInvestedUsd)}
-              </span>
-            </span>
-          </div>
+        {/* Interactive Legend Bar (replaces stacked right-edge axis tags) */}
+        <div
+          data-testid="backtest-interactive-legend"
+          className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums"
+        >
+          {(
+            [
+              {
+                key: 'btc',
+                label: isVi ? 'BTC Spot Smart DCA' : 'BTC Smart DCA',
+                dotColor: '#10b981',
+                textClass: 'text-emerald-700 dark:text-emerald-300',
+                val: hoverData?.btcVal ?? btc.currentValueUsd,
+              },
+              {
+                key: 'fixedBtc',
+                label: isVi ? 'Fixed DCA' : 'BTC Fixed DCA',
+                dotColor: '#a855f7',
+                textClass: 'text-purple-700 dark:text-purple-300',
+                val:
+                  hoverData?.fixedBtcVal ??
+                  timeline[timeline.length - 1]?.fixedBtcValue ??
+                  btc.currentValueUsd,
+              },
+              {
+                key: 'gold',
+                label: isVi ? 'Vàng SJC' : 'SJC Gold',
+                dotColor: '#f59e0b',
+                textClass: 'text-amber-700 dark:text-amber-300',
+                val: hoverData?.goldVal ?? gold.currentValueUsd,
+              },
+              {
+                key: 'bank',
+                label: isVi ? 'Tiết kiệm 5.8%' : `VND Bank ${(params.vndBankAnnualRate * 100).toFixed(1)}%`,
+                dotColor: '#38bdf8',
+                textClass: 'text-sky-700 dark:text-sky-300',
+                val: hoverData?.bankVal ?? bank.currentValueUsd,
+              },
+              {
+                key: 'base',
+                label: isVi ? 'Vốn gốc' : 'Invested Base',
+                dotColor: '#94a3b8',
+                textClass: 'text-[var(--text-secondary)]',
+                val: hoverData?.baseVal ?? btc.totalInvestedUsd,
+              },
+            ] as const
+          ).map((item) => {
+            const active = visibleSeries[item.key];
+            return (
+              <button
+                key={item.key}
+                type="button"
+                aria-pressed={active}
+                data-series-key={item.key}
+                onClick={() => toggleSeriesVisibility(item.key)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-all cursor-pointer whitespace-nowrap ${
+                  active
+                    ? `bg-[var(--bg-surface)] border-[var(--border-card)] ${item.textClass} font-semibold shadow-sm`
+                    : 'bg-transparent border-[var(--border-card)] text-[var(--text-muted)] opacity-45 line-through'
+                }`}
+              >
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: item.dotColor }}
+                  aria-hidden="true"
+                />
+                <span>
+                  {item.label} • {formatUSD(item.val)}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
         <div ref={chartContainerRef} className="w-full h-[300px] rounded-lg overflow-hidden relative" />

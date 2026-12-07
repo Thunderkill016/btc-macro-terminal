@@ -182,6 +182,7 @@ export const DerivativesRiskPage: React.FC = () => {
           label={isVi ? 'Phí Giữ Đòn Bẩy (Funding 8h)' : 'Perpetual Funding (8H)'}
           value={`${funding8h >= 0 ? '+' : ''}${funding8h.toFixed(4)}%`}
           tone={fundingTone}
+          observedAtUtc={derivData?.ingested_at ?? null}
           badgeText={
             funding8h > 0.03
               ? isVi
@@ -241,6 +242,7 @@ export const DerivativesRiskPage: React.FC = () => {
               ? 'warning'
               : 'info'
           }
+          observedAtUtc={derivData?.ingested_at ?? null}
           badgeText={(() => {
             if (oiBillions == null) {
               return derivData == null
@@ -327,6 +329,7 @@ export const DerivativesRiskPage: React.FC = () => {
           label={isVi ? 'Biến Động Kỳ Vọng Quyền Chọn (IV)' : 'Deribit Options ATM IV'}
           value={`${atmIv.toFixed(1)}%`}
           tone={termRegime === 'INVERTED_STRESS' ? 'negative' : atmIv > 70 ? 'warning' : 'info'}
+          observedAtUtc={derivData?.options_surface?.fetched_at_utc ?? derivData?.ingested_at ?? null}
           badgeText={
             termRegime === 'INVERTED_STRESS'
               ? isVi
@@ -390,6 +393,7 @@ export const DerivativesRiskPage: React.FC = () => {
             return [mpPart, optPart].filter(Boolean).join(' · ') || undefined;
           })()}
           tone={putCall > 0.9 ? 'warning' : 'positive'}
+          observedAtUtc={derivData?.options_surface?.fetched_at_utc ?? derivData?.ingested_at ?? null}
           badgeText={putCall > 0.9 ? (isVi ? 'Phòng thủ cao' : 'Defensive') : isVi ? 'Cân bằng' : 'Balanced'}
           plainExplanation={
             isVi

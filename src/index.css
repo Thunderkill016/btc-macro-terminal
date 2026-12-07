@@ -995,7 +995,11 @@ h4 {
   border-inline-end: 1px solid var(--border-card);
 }
 
-.tabular-nums {
+.tabular-nums,
+table,
+th,
+td,
+[role="tooltip"] {
   font-variant-numeric: tabular-nums;
 }
 

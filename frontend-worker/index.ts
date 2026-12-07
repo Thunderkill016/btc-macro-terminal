@@ -125,7 +125,7 @@ async function readEdgeSsrSnapshot(env: FrontendWorkerEnv): Promise<EdgeSsrBoots
   if (env.DB) {
     try {
       const res = await env.DB.prepare(
-        `SELECT cache_key, payload_json, updated_at FROM edge_json_cache WHERE cache_key IN ('terminal_state_v4', 'macro_live_v9', 'cointime_utxo_v3', 'etf_flows_live_v2')`
+        `SELECT cache_key, payload_json, updated_at FROM edge_json_cache WHERE cache_key IN ('terminal_state_v4', 'macro_live_v9', 'cointime_utxo_v3', 'etf_flows_live_v4')`
       ).all<{ cache_key: string; payload_json: string; updated_at: number }>();
 
       for (const row of res.results || []) {
@@ -138,7 +138,7 @@ async function readEdgeSsrSnapshot(env: FrontendWorkerEnv): Promise<EdgeSsrBoots
             macro = parsed;
           } else if (row.cache_key === 'cointime_utxo_v3') {
             cointime = parsed;
-          } else if (row.cache_key === 'etf_flows_live_v2') {
+          } else if (row.cache_key === 'etf_flows_live_v4') {
             etf = parsed;
           }
         } catch {

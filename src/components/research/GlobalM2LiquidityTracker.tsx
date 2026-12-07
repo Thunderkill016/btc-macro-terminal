@@ -1,5 +1,11 @@
-import React, { useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { useTerminalStore } from '../../store/useTerminalStore';
+import {
+  formatShortDateDdMm,
+  readFedNetLiqLkg,
+  resolveFedNetLiquidityMetric,
+  writeFedNetLiqLkg,
+} from '../../lib/macroMetricHelpers';
 import {
   GLOBAL_M2_SERIES,
   CURRENT_GLOBAL_M2_STATS,
@@ -34,6 +40,24 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
     fredMacro?.source === 'fred_live_api' ||
     fredMacro?.source === 'fed_board_live_ddp' ||
     fredMacro?.source === 'fred_live_csv';
+
+  const initialFedNetLiqLkg = useMemo(() => readFedNetLiqLkg(), []);
+  const fedNetLiqMetric = useMemo(
+    () => resolveFedNetLiquidityMetric(fredMacro, initialFedNetLiqLkg),
+    [fredMacro, initialFedNetLiqLkg]
+  );
+
+  useEffect(() => {
+    if (
+      fedNetLiqMetric.value != null &&
+      !fedNetLiqMetric.isStale &&
+      fredMacro?.fedNetLiquidityTrillions != null
+    ) {
+      writeFedNetLiqLkg(fedNetLiqMetric);
+    }
+  }, [fedNetLiqMetric, fredMacro?.fedNetLiquidityTrillions]);
+
+  const fedNetLiqShortDate = formatShortDateDdMm(fedNetLiqMetric.updatedAt);
 
   const fredLiveM2Series = useMemo(() => {
     const hist = fredMacro?.m2History24M || [];
@@ -278,70 +302,246 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
       </div>
 
       {/* Live St. Louis Fed (FRED) Telemetry Strip */}
-      {fredMacro && (
+      {!fredMacro && isLoadingRealData ? (
+        <div
+          data-testid="fred-live-macro-skeleton"
+          className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3"
+          aria-busy="true"
+        >
+          {[0, 1, 2, 3].map((idx) => (
+            <div
+              key={idx}
+              className="h-[88px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-3 animate-pulse flex flex-col justify-between"
+            >
+              <div className="h-3 w-28 rounded bg-[var(--border-card)]" />
+              <div className="h-5 w-20 rounded bg-[var(--border-card)]" />
+              <div className="h-3 w-24 rounded bg-[var(--border-card)]" />
+            </div>
+          ))}
+        </div>
+      ) : (
         <div
           data-testid="fred-live-macro-strip"
-          className="mt-3.5 grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs font-mono"
+          className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 text-xs font-mono"
         >
-          <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex items-center justify-between gap-2">
-            <span className="text-[11px] font-sans text-[var(--text-muted)]">Fed US M2 (M2SL)</span>
-            <strong className="text-[var(--text-primary)] tabular-nums">
-              ${(fredMacro.usM2Billions / 1000).toFixed(2)}T ({fredMacro.usM2YoYPct >= 0 ? '+' : ''}{fredMacro.usM2YoYPct.toFixed(1)}%)
-            </strong>
-          </div>
-          <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex items-center justify-between gap-2">
-            <span className="text-[11px] font-sans text-[var(--text-muted)]">
-              {fredMacro.fedNetLiquidityTrillions != null ? 'Fed Net Liq (WALCL−TGA−RRP)' : 'Fed WALCL (4W Δ)'}
-            </span>
-            <strong className="text-[var(--text-primary)] tabular-nums">
-              {fredMacro.fedNetLiquidityTrillions != null
-                ? `$${fredMacro.fedNetLiquidityTrillions.toFixed(2)}T (${(fredMacro.fedNetLiquidity4wRocPct ?? 0) >= 0 ? '+' : ''}${(fredMacro.fedNetLiquidity4wRocPct ?? 0).toFixed(1)}% 4W)`
-                : `$${fredMacro.fedWalclTrillions.toFixed(2)}T (${fredMacro.fedWalcl4wDeltaBillions >= 0 ? '+' : ''}${fredMacro.fedWalcl4wDeltaBillions.toFixed(0)}B)`}
-            </strong>
-          </div>
-          <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex items-center justify-between gap-2">
-            <span className="text-[11px] font-sans text-[var(--text-muted)]">US10Y (DGS10)</span>
-            <strong className="text-amber-700 dark:text-amber-300 tabular-nums">
-              {fredMacro.us10yYieldPct.toFixed(2)}%
-            </strong>
-          </div>
-          <div
-            title={isVi ? 'Trade-Weighted Broad USD Index của St. Louis Fed (DTWEXBGS), không phải ICE DXY (~103.9)' : 'St. Louis Fed Trade-Weighted Broad USD Index (DTWEXBGS), distinct from ICE DXY (~103.9)'}
-            className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex items-center justify-between gap-2"
-          >
-            <span className="text-[11px] font-sans text-[var(--text-muted)]">Broad USD (DTWEXBGS)</span>
-            <strong className="text-[#7C3AED] dark:text-[#C4B5FD] tabular-nums">
-              {fredMacro.dxyBroadIndex.toFixed(1)} ({fredMacro.dxy30dChangePct >= 0 ? '+' : ''}{fredMacro.dxy30dChangePct.toFixed(1)}%)
-            </strong>
-          </div>
-          {fredMacro.hyCreditSpreadPct != null && (
-            <div
-              title={isVi ? 'Chênh lệch trái phiếu doanh nghiệp rủi ro cao Mỹ (FRED BAMLH0A0HYM2) — thước đo căng thẳng tín dụng hệ thống' : 'ICE BofA US High-Yield OAS Credit Spread (FRED BAMLH0A0HYM2) — systemic credit stress gauge'}
-              className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex items-center justify-between gap-2"
-            >
-              <span className="text-[11px] font-sans text-[var(--text-muted)]">US HY OAS (Credit)</span>
+          {fredMacro && (
+            <div className="min-w-0 p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5">
+              <span
+                title="Fed US M2 (M2SL)"
+                className="text-[11px] font-sans font-medium text-[var(--text-muted)] truncate"
+              >
+                Fed US M2 (M2SL)
+              </span>
               <strong
-                className={`tabular-nums ${
+                title={`$${(fredMacro.usM2Billions / 1000).toFixed(2)}T (${fredMacro.usM2YoYPct >= 0 ? '+' : ''}${fredMacro.usM2YoYPct.toFixed(1)}% YoY)`}
+                className="text-lg font-semibold leading-tight text-[var(--text-primary)] tabular-nums whitespace-nowrap"
+              >
+                ${(fredMacro.usM2Billions / 1000).toFixed(2)}T
+              </strong>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span
+                  className={`px-1.5 py-0.5 rounded font-medium whitespace-nowrap ${
+                    fredMacro.usM2YoYPct >= 0
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  {fredMacro.usM2YoYPct >= 0 ? '+' : ''}
+                  {fredMacro.usM2YoYPct.toFixed(1)}% YoY
+                </span>
+                {formatShortDateDdMm(fredMacro.usM2Date) && (
+                  <span className="text-[var(--text-muted)] whitespace-nowrap">
+                    {isVi ? 'Cập nhật' : 'Updated'} {formatShortDateDdMm(fredMacro.usM2Date)}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Always render Fed Net Liq KPI Card via shared resolver + D1/localStorage LKG */}
+          <div
+            data-testid="kpi-fed-net-liq"
+            className="min-w-0 p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5"
+          >
+            <span
+              title="Fed Net Liq (WALCL − TGA − RRP)"
+              className="text-[11px] font-sans font-medium text-[var(--text-muted)] truncate"
+            >
+              Fed Net Liq (WALCL − TGA − RRP)
+            </span>
+            <strong
+              title={
+                fedNetLiqMetric.value != null
+                  ? `Fed Net Liq: $${fedNetLiqMetric.value.toFixed(3)}T`
+                  : fredMacro
+                  ? `Fed WALCL: $${fredMacro.fedWalclTrillions.toFixed(2)}T`
+                  : 'Fed Net Liquidity'
+              }
+              className="text-lg font-semibold leading-tight text-[var(--text-primary)] tabular-nums whitespace-nowrap"
+            >
+              {fedNetLiqMetric.value != null
+                ? `$${fedNetLiqMetric.value.toFixed(2)}T`
+                : fredMacro
+                ? `$${fredMacro.fedWalclTrillions.toFixed(2)}T`
+                : isVi
+                ? 'Đang tải...'
+                : 'Syncing...'}
+            </strong>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              {fedNetLiqMetric.deltaPct != null ? (
+                <span
+                  className={`px-1.5 py-0.5 rounded font-medium whitespace-nowrap ${
+                    fedNetLiqMetric.deltaPct >= 0
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  {fedNetLiqMetric.deltaPct >= 0 ? '+' : ''}
+                  {fedNetLiqMetric.deltaPct.toFixed(1)}% 4W
+                </span>
+              ) : fredMacro ? (
+                <span className="px-1.5 py-0.5 rounded font-medium bg-[var(--bg-card)] text-[var(--text-secondary)] whitespace-nowrap">
+                  WALCL {fredMacro.fedWalcl4wDeltaBillions >= 0 ? '+' : ''}
+                  {fredMacro.fedWalcl4wDeltaBillions.toFixed(0)}B
+                </span>
+              ) : null}
+              <span className="text-[var(--text-muted)] whitespace-nowrap">
+                {fedNetLiqShortDate
+                  ? `${isVi ? 'Cập nhật' : 'Updated'} ${fedNetLiqShortDate}`
+                  : isVi
+                  ? 'Đồng bộ D1'
+                  : 'D1 Cache'}
+              </span>
+            </div>
+          </div>
+
+          {fredMacro && (
+            <div className="min-w-0 p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5">
+              <span
+                title="US10Y (DGS10)"
+                className="text-[11px] font-sans font-medium text-[var(--text-muted)] truncate"
+              >
+                US10Y (DGS10)
+              </span>
+              <strong
+                title={`US10Y: ${fredMacro.us10yYieldPct.toFixed(2)}%`}
+                className="text-lg font-semibold leading-tight text-amber-700 dark:text-amber-300 tabular-nums whitespace-nowrap"
+              >
+                {fredMacro.us10yYieldPct.toFixed(2)}%
+              </strong>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                {fredMacro.us10yRealYieldPct != null && (
+                  <span className="px-1.5 py-0.5 rounded font-medium bg-amber-500/10 text-amber-700 dark:text-amber-300 whitespace-nowrap">
+                    Real {fredMacro.us10yRealYieldPct.toFixed(2)}%
+                  </span>
+                )}
+                {formatShortDateDdMm(fredMacro.us10yDate) && (
+                  <span className="text-[var(--text-muted)] whitespace-nowrap">
+                    {isVi ? 'Cập nhật' : 'Updated'} {formatShortDateDdMm(fredMacro.us10yDate)}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {fredMacro && (
+            <div
+              title={
+                isVi
+                  ? 'Trade-Weighted Broad USD Index của St. Louis Fed (DTWEXBGS), không phải ICE DXY (~103.9)'
+                  : 'St. Louis Fed Trade-Weighted Broad USD Index (DTWEXBGS), distinct from ICE DXY (~103.9)'
+              }
+              className="min-w-0 p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5"
+            >
+              <span
+                title="Broad USD (DTWEXBGS)"
+                className="text-[11px] font-sans font-medium text-[var(--text-muted)] truncate"
+              >
+                Broad USD (DTWEXBGS)
+              </span>
+              <strong
+                title={`Broad USD DTWEXBGS: ${fredMacro.dxyBroadIndex.toFixed(2)}`}
+                className="text-lg font-semibold leading-tight text-[#7C3AED] dark:text-[#C4B5FD] tabular-nums whitespace-nowrap"
+              >
+                {fredMacro.dxyBroadIndex.toFixed(1)}
+              </strong>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span
+                  className={`px-1.5 py-0.5 rounded font-medium whitespace-nowrap ${
+                    fredMacro.dxy30dChangePct <= 0
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  {fredMacro.dxy30dChangePct >= 0 ? '+' : ''}
+                  {fredMacro.dxy30dChangePct.toFixed(1)}% 30D
+                </span>
+                {formatShortDateDdMm(fredMacro.dxyDate) && (
+                  <span className="text-[var(--text-muted)] whitespace-nowrap">
+                    {isVi ? 'Cập nhật' : 'Updated'} {formatShortDateDdMm(fredMacro.dxyDate)}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {fredMacro?.hyCreditSpreadPct != null && (
+            <div
+              title={
+                isVi
+                  ? 'Chênh lệch trái phiếu doanh nghiệp rủi ro cao Mỹ (FRED BAMLH0A0HYM2) — thước đo căng thẳng tín dụng hệ thống'
+                  : 'ICE BofA US High-Yield OAS Credit Spread (FRED BAMLH0A0HYM2) — systemic credit stress gauge'
+              }
+              className="min-w-0 p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5"
+            >
+              <span
+                title="US HY OAS (Credit)"
+                className="text-[11px] font-sans font-medium text-[var(--text-muted)] truncate"
+              >
+                US HY OAS (Credit)
+              </span>
+              <strong
+                className={`text-lg font-semibold leading-tight tabular-nums whitespace-nowrap ${
                   fredMacro.hyCreditSpreadPct >= 4.5
                     ? 'text-[#DC5757] dark:text-rose-400'
                     : 'text-[var(--text-primary)]'
                 }`}
               >
                 {fredMacro.hyCreditSpreadPct.toFixed(2)}%
-                {fredMacro.hyCreditSpread30dDeltaBps != null
-                  ? ` (${fredMacro.hyCreditSpread30dDeltaBps >= 0 ? '+' : ''}${fredMacro.hyCreditSpread30dDeltaBps}bp)`
-                  : ''}
               </strong>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                {fredMacro.hyCreditSpread30dDeltaBps != null && (
+                  <span className="px-1.5 py-0.5 rounded font-medium bg-[var(--bg-card)] text-[var(--text-secondary)] whitespace-nowrap">
+                    {fredMacro.hyCreditSpread30dDeltaBps >= 0 ? '+' : ''}
+                    {fredMacro.hyCreditSpread30dDeltaBps}bp 30D
+                  </span>
+                )}
+                {formatShortDateDdMm(fredMacro.hyCreditSpreadDate) && (
+                  <span className="text-[var(--text-muted)] whitespace-nowrap">
+                    {isVi ? 'Cập nhật' : 'Updated'} {formatShortDateDdMm(fredMacro.hyCreditSpreadDate)}
+                  </span>
+                )}
+              </div>
             </div>
           )}
-          {fredMacro.vixIndex != null && (
+
+          {fredMacro?.vixIndex != null && (
             <div
-              title={isVi ? 'Chỉ số biến động S&P 500 CBOE VIX (FRED VIXCLS) — biến dự báo tail-risk liên thị trường' : 'CBOE S&P 500 Volatility Index (FRED VIXCLS) — cross-asset tail-risk predictor'}
-              className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex items-center justify-between gap-2"
+              title={
+                isVi
+                  ? 'Chỉ số biến động S&P 500 CBOE VIX (FRED VIXCLS) — biến dự báo tail-risk liên thị trường'
+                  : 'CBOE S&P 500 Volatility Index (FRED VIXCLS) — cross-asset tail-risk predictor'
+              }
+              className="min-w-0 p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5"
             >
-              <span className="text-[11px] font-sans text-[var(--text-muted)]">CBOE VIX (VIXCLS)</span>
+              <span
+                title="CBOE VIX (VIXCLS)"
+                className="text-[11px] font-sans font-medium text-[var(--text-muted)] truncate"
+              >
+                CBOE VIX (VIXCLS)
+              </span>
               <strong
-                className={`tabular-nums ${
+                className={`text-lg font-semibold leading-tight tabular-nums whitespace-nowrap ${
                   fredMacro.vixIndex >= 24
                     ? 'text-[#DC5757] dark:text-rose-400'
                     : fredMacro.vixIndex >= 19
@@ -351,18 +551,39 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
               >
                 {fredMacro.vixIndex.toFixed(1)}
               </strong>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                {fredMacro.vix30dChangePct != null && (
+                  <span className="px-1.5 py-0.5 rounded font-medium bg-[var(--bg-card)] text-[var(--text-secondary)] whitespace-nowrap">
+                    {fredMacro.vix30dChangePct >= 0 ? '+' : ''}
+                    {fredMacro.vix30dChangePct.toFixed(1)}% 30D
+                  </span>
+                )}
+                {formatShortDateDdMm(fredMacro.vixDate) && (
+                  <span className="text-[var(--text-muted)] whitespace-nowrap">
+                    {isVi ? 'Cập nhật' : 'Updated'} {formatShortDateDdMm(fredMacro.vixDate)}
+                  </span>
+                )}
+              </div>
             </div>
           )}
+
           {stablecoinLiquidity && stablecoinLiquidity.source === 'defillama_live' && (
             <div
-              title={isVi ? 'Tổng cung Stablecoin toàn cầu (DefiLlama) & đà mở rộng thanh khoản 30 ngày' : 'Global Stablecoin Circulating Supply (DefiLlama) & 30-day crypto liquidity momentum'}
-              className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex items-center justify-between gap-2 col-span-2 lg:col-span-2"
+              title={
+                isVi
+                  ? 'Tổng cung Stablecoin toàn cầu (DefiLlama) & đà mở rộng thanh khoản 30 ngày'
+                  : 'Global Stablecoin Circulating Supply (DefiLlama) & 30-day crypto liquidity momentum'
+              }
+              className="min-w-0 p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5 sm:col-span-2"
             >
-              <span className="text-[11px] font-sans text-[var(--text-muted)]">
+              <span
+                title={isVi ? 'Thanh khoản Stablecoin (DefiLlama)' : 'Global Stablecoin Liquidity (DefiLlama)'}
+                className="text-[11px] font-sans font-medium text-[var(--text-muted)] truncate"
+              >
                 {isVi ? 'Thanh khoản Stablecoin (DefiLlama)' : 'Global Stablecoin Liquidity (DefiLlama)'}
               </span>
               <strong
-                className={`tabular-nums ${
+                className={`text-lg font-semibold leading-tight tabular-nums whitespace-nowrap ${
                   stablecoinLiquidity.change30dPct >= 1.5
                     ? 'text-[#16865C] dark:text-emerald-400'
                     : stablecoinLiquidity.change30dPct <= -1
@@ -370,87 +591,112 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
                     : 'text-[var(--text-primary)]'
                 }`}
               >
-                ${stablecoinLiquidity.totalSupplyBillionsUsd.toFixed(1)}B (
-                {stablecoinLiquidity.change30dPct >= 0 ? '+' : ''}
-                {stablecoinLiquidity.change30dPct.toFixed(2)}% 30D)
+                ${stablecoinLiquidity.totalSupplyBillionsUsd.toFixed(1)}B
               </strong>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span
+                  className={`px-1.5 py-0.5 rounded font-medium whitespace-nowrap ${
+                    stablecoinLiquidity.change30dPct >= 0
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  {stablecoinLiquidity.change30dPct >= 0 ? '+' : ''}
+                  {stablecoinLiquidity.change30dPct.toFixed(2)}% 30D
+                </span>
+                <span className="text-[var(--text-muted)] whitespace-nowrap">
+                  DefiLlama Live
+                </span>
+              </div>
             </div>
           )}
         </div>
       )}
 
       {/* 4 High-Level Stat Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 my-5">
-        <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] space-y-1">
-          <span className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5">
-            <Layers className="w-3.5 h-3.5 text-[#7C3AED] dark:text-[#C4B5FD]" aria-hidden="true" />
-            {isVi ? 'Tổng M2 G4 (Snapshot 11/2026)' : 'G4 Global M2 (Snapshot)'}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 my-5">
+        <div className="min-w-0 p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5">
+          <span
+            title={isVi ? 'Tổng M2 G4 (Snapshot 11/2026)' : 'G4 Global M2 (Snapshot)'}
+            className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5 min-w-0"
+          >
+            <Layers className="w-3.5 h-3.5 text-[#7C3AED] dark:text-[#C4B5FD] shrink-0" aria-hidden="true" />
+            <span className="truncate">{isVi ? 'Tổng M2 G4 (11/2026)' : 'G4 Global M2'}</span>
           </span>
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-xl sm:text-2xl font-bold font-mono tracking-tight text-[var(--text-primary)] tabular-nums">
-              ${totalGlobalM2T}T
-            </span>
-            <span className="text-xs text-[var(--text-muted)] font-mono">USD</span>
+          <div
+            title={`$${totalGlobalM2T}T USD`}
+            className="text-lg font-semibold font-mono tracking-tight text-[var(--text-primary)] tabular-nums whitespace-nowrap"
+          >
+            ${totalGlobalM2T}T USD
           </div>
-          <span className="text-[10px] text-[#7C3AED] dark:text-[#C4B5FD] font-mono font-medium block">
+          <span className="text-[11px] text-[#7C3AED] dark:text-[#C4B5FD] font-mono font-medium whitespace-nowrap">
             Fed + PBoC + ECB + BoJ
           </span>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] space-y-1">
-          <span className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5">
-            <TrendingUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-            {isVi
-              ? isFredLive
-                ? 'US M2 YoY (FRED Live)'
-                : 'Tốc độ tăng M2 YoY'
-              : isFredLive
-              ? 'US M2 YoY (FRED Live)'
-              : 'M2 YoY Growth'}
+        <div className="min-w-0 p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5">
+          <span
+            title={isFredLive ? 'US M2 YoY (FRED Live)' : isVi ? 'Tốc độ tăng M2 YoY' : 'M2 YoY Growth'}
+            className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5 min-w-0"
+          >
+            <TrendingUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+            <span className="truncate">
+              {isFredLive ? 'US M2 YoY (FRED)' : isVi ? 'Tăng trưởng M2 YoY' : 'M2 YoY Growth'}
+            </span>
           </span>
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-xl sm:text-2xl font-bold font-mono tracking-tight text-emerald-700 dark:text-emerald-300 tabular-nums">
+          <div className="flex items-center gap-1.5">
+            <span className="text-lg font-semibold font-mono tracking-tight text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap">
               {(isFredLive && fredMacro ? fredMacro.usM2YoYPct : CURRENT_GLOBAL_M2_STATS.yoyGrowthPct) >= 0 ? '+' : ''}
               {(isFredLive && fredMacro ? fredMacro.usM2YoYPct : CURRENT_GLOBAL_M2_STATS.yoyGrowthPct).toFixed(1)}%
             </span>
-            <ArrowUpRight className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            <ArrowUpRight className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
           </div>
-          <span className="text-[10px] text-amber-700 dark:text-amber-300 font-mono font-medium block">
-            {isFredLive && fredMacro
-              ? isVi
-                ? `M2SL $${(fredMacro.usM2Billions / 1000).toFixed(2)}T · Cập nhật ${fredMacro.usM2Date}`
-                : `M2SL $${(fredMacro.usM2Billions / 1000).toFixed(2)}T · As of ${fredMacro.usM2Date}`
-              : isVi
-              ? 'Tăng chậm · Bị kiềm tỏa bởi US10Y'
-              : 'Modest · Constrained by US10Y'}
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+            {isFredLive && fredMacro ? (
+              <>
+                <span className="text-amber-700 dark:text-amber-300 font-medium whitespace-nowrap">
+                  M2SL ${(fredMacro.usM2Billions / 1000).toFixed(2)}T
+                </span>
+                {formatShortDateDdMm(fredMacro.usM2Date) && (
+                  <span className="text-[var(--text-muted)] whitespace-nowrap">
+                    {isVi ? 'Cập nhật' : 'Updated'} {formatShortDateDdMm(fredMacro.usM2Date)}
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="text-amber-700 dark:text-amber-300 font-medium whitespace-nowrap">
+                {isVi ? 'Tăng chậm · US10Y cao' : 'Modest · US10Y cap'}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="min-w-0 p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5">
+          <span
+            title={isVi ? 'Độ trễ dẫn dắt' : 'Lead Horizon'}
+            className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5 min-w-0"
+          >
+            <Activity className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+            <span className="truncate">{isVi ? 'Độ trễ dẫn dắt' : 'Lead Horizon'}</span>
+          </span>
+          <div className="text-lg font-semibold font-mono tracking-tight text-amber-700 dark:text-amber-300 tabular-nums whitespace-nowrap">
+            ~60–90 {isVi ? 'Ngày' : 'Days'}
+          </div>
+          <span className="text-[11px] text-amber-700 dark:text-amber-300 font-mono font-medium whitespace-nowrap">
+            {isVi ? `Tương quan ${CURRENT_GLOBAL_M2_STATS.leadLagCorrelation}` : `${CURRENT_GLOBAL_M2_STATS.leadLagCorrelation} corr`}
           </span>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] space-y-1">
-          <span className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5">
-            <Activity className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-            {isVi ? 'Độ trễ dẫn dắt' : 'Lead Horizon'}
-          </span>
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-xl sm:text-2xl font-bold font-mono tracking-tight text-amber-700 dark:text-amber-300 tabular-nums">
-              ~60-90
-            </span>
-            <span className="text-xs text-[var(--text-muted)] font-mono">
-              {isVi ? 'Ngày' : 'Days'}
-            </span>
-          </div>
-          <span className="text-[10px] text-amber-700 dark:text-amber-300 font-mono font-medium block">
-            {isVi ? `Tương quan ${CURRENT_GLOBAL_M2_STATS.leadLagCorrelation} chu kỳ` : `${CURRENT_GLOBAL_M2_STATS.leadLagCorrelation} cycle correlation`}
-          </span>
-        </div>
-
-        <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] space-y-1">
-          <span className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-            {isVi ? 'Trạng thái vĩ mô' : 'Macro Regime'}
+        <div className="min-w-0 p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5">
+          <span
+            title={isVi ? 'Trạng thái vĩ mô' : 'Macro Regime'}
+            className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5 min-w-0"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+            <span className="truncate">{isVi ? 'Trạng thái vĩ mô' : 'Macro Regime'}</span>
           </span>
           <div
-            className={`text-base sm:text-lg font-bold font-mono tracking-tight ${
+            className={`text-base font-semibold font-mono tracking-tight truncate ${
               fredMacro?.macroStressRegime === 'RISK_OFF_SHOCK'
                 ? 'text-[#DC5757] dark:text-rose-400'
                 : fredMacro?.macroStressRegime === 'LIQUIDITY_TAILWIND'
@@ -459,29 +705,46 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
                 ? 'text-[#2563EB] dark:text-blue-400'
                 : 'text-amber-700 dark:text-amber-300'
             }`}
+            title={
+              fredMacro?.macroStressRegime === 'RISK_OFF_SHOCK'
+                ? isVi
+                  ? 'CẢNH BÁO RISK-OFF (VIX CAO)'
+                  : 'CROSS-ASSET RISK-OFF'
+                : fredMacro?.macroStressRegime === 'LIQUIDITY_TAILWIND'
+                ? isVi
+                  ? 'BƠM THANH KHOẢN THUẬN LỢI'
+                  : 'LIQUIDITY TAILWIND'
+                : fredMacro?.macroStressRegime === 'NEUTRAL_BALANCED'
+                ? isVi
+                  ? 'TRUNG TÍNH CÂN BẰNG'
+                  : 'NEUTRAL BALANCED'
+                : isVi
+                ? 'THẮT CHẶT / THẬN TRỌNG'
+                : 'TIGHTENING WATCH'
+            }
           >
             {fredMacro?.macroStressRegime === 'RISK_OFF_SHOCK'
               ? isVi
-                ? 'CẢNH BÁO RISK-OFF (VIX CAO)'
-                : 'CROSS-ASSET RISK-OFF'
+                ? 'RISK-OFF (VIX CAO)'
+                : 'RISK-OFF SHOCK'
               : fredMacro?.macroStressRegime === 'LIQUIDITY_TAILWIND'
               ? isVi
-                ? 'BƠM THANH KHOẢN THUẬN LỢI'
+                ? 'THUẬN LỢI MỞ RỘNG'
                 : 'LIQUIDITY TAILWIND'
               : fredMacro?.macroStressRegime === 'NEUTRAL_BALANCED'
               ? isVi
-                ? 'TRUNG TÍNH CÂN BẰNG'
+                ? 'TRUNG TÍNH'
                 : 'NEUTRAL BALANCED'
               : isVi
-              ? 'THẮT CHẶT / THẬN TRỌNG'
+              ? 'THẬN TRỌNG'
               : 'TIGHTENING WATCH'}
           </div>
-          <span className="text-[10px] text-[var(--text-muted)] font-mono font-medium block">
+          <span className="text-[11px] text-[var(--text-muted)] font-mono font-medium whitespace-nowrap truncate">
             {fredMacro
-              ? `Broad USD ${fredMacro.dxyBroadIndex.toFixed(1)} · US10Y ${fredMacro.us10yYieldPct.toFixed(2)}%${
+              ? `USD ${fredMacro.dxyBroadIndex.toFixed(1)} · 10Y ${fredMacro.us10yYieldPct.toFixed(2)}%${
                   fredMacro.vixIndex != null ? ` · VIX ${fredMacro.vixIndex.toFixed(1)}` : ''
                 }`
-              : `ICE DXY ~${CURRENT_GLOBAL_M2_STATS.macroConstraints.dxyIndex} · US10Y ${CURRENT_GLOBAL_M2_STATS.macroConstraints.us10yRealYield}%`}
+              : `DXY ~${CURRENT_GLOBAL_M2_STATS.macroConstraints.dxyIndex} · 10Y ${CURRENT_GLOBAL_M2_STATS.macroConstraints.us10yRealYield}%`}
           </span>
         </div>
       </div>

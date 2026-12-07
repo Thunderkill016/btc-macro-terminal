@@ -415,10 +415,10 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
           <table data-testid="live-provenance-table" className="w-full table-fixed text-xs border-collapse">
             <thead>
               <tr className="border-b border-[var(--border-card)] bg-[var(--bg-elevated)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                <th scope="col" className="w-[54%] px-3 py-2 text-left font-bold">
+                <th scope="col" className="w-[52%] px-3 py-2 text-left font-bold">
                   {isVi ? 'Nguồn dữ liệu & Ghi chú' : 'Provider & Provenance Note'}
                 </th>
-                <th scope="col" className="w-[18%] px-3 py-2 text-left font-bold">
+                <th scope="col" className="w-[20%] px-3 py-2 text-left font-bold">
                   {isVi ? 'Trạng Thái' : 'Status'}
                 </th>
                 <th scope="col" className="w-[28%] px-3 py-2 text-left font-bold">
@@ -443,9 +443,9 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
                       </div>
                     )}
                   </th>
-                  <td className="px-3 py-2.5 whitespace-normal break-words">
+                  <td className="px-3 py-2.5">
                     <span
-                      className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-mono uppercase border whitespace-normal break-words ${
+                      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase border whitespace-nowrap ${
                         p.status === 'live'
                           ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
                           : p.status === 'delayed'

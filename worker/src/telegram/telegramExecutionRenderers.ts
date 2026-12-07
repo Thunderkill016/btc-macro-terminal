@@ -67,7 +67,7 @@ export async function computeEdgeV3AllocationPlan(
     }>(env.DB, 'derivatives_inst_live_v9').catch(() => null),
     readD1EdgeCache<{ flow7dMillionsUSD?: number | null; rolling7dNetFlowMillionsUSD?: number | null }>(
       env.DB,
-      'etf_flows_live_v2'
+      'etf_flows_live_v4'
     ).catch(() => null),
     readD1EdgeCache<{
       fred?: { vixIndex?: number | null; fedNetLiquidity4wRocPct?: number | null };

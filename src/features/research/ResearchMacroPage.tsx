@@ -210,7 +210,7 @@ export const ResearchMacroPage: React.FC = () => {
       {activeSection === 'macro_news' && (
         <div className="space-y-6">
           <FedNetLiquidityAndMacroRadar />
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
+          <div className="space-y-6">
             <GlobalM2LiquidityTracker />
             <UsSpotEtfFlowDashboard />
           </div>
