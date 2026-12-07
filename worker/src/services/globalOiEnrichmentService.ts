@@ -325,17 +325,19 @@ export async function fetchCoinGeckoBtcDerivativesFallback(
     return cached.data;
   }
 
-  // Primary enrichment: CoinMarketCap v3 Tier-1 perpetual + dated futures market pairs (2 sockets)
-  const [cmcPerpRes, cmcFutRes] = await Promise.all([
+  // Primary enrichment: CoinMarketCap v3 Tier-1 perpetual + dated futures market pairs (2 sockets, limit=150 covers Kraken/KuCoin)
+  const [cmcPerpSettled, cmcFutSettled] = await Promise.allSettled([
     fetchJsonWithRetry<{ data?: { marketPairs?: CoinMarketCapMarketPairRow[] } }>(
-      'https://api.coinmarketcap.com/data-api/v3/cryptocurrency/market-pairs/latest?slug=bitcoin&category=perpetual&start=1&limit=100',
+      'https://api.coinmarketcap.com/data-api/v3/cryptocurrency/market-pairs/latest?slug=bitcoin&category=perpetual&start=1&limit=150',
       { timeoutMs: 4500, retries: 0 }
     ),
     fetchJsonWithRetry<{ data?: { marketPairs?: CoinMarketCapMarketPairRow[] } }>(
-      'https://api.coinmarketcap.com/data-api/v3/cryptocurrency/market-pairs/latest?slug=bitcoin&category=futures&start=1&limit=100',
+      'https://api.coinmarketcap.com/data-api/v3/cryptocurrency/market-pairs/latest?slug=bitcoin&category=futures&start=1&limit=150',
       { timeoutMs: 4500, retries: 0 }
     ),
   ]);
+  const cmcPerpRes = cmcPerpSettled.status === 'fulfilled' ? cmcPerpSettled.value : { data: null };
+  const cmcFutRes = cmcFutSettled.status === 'fulfilled' ? cmcFutSettled.value : { data: null };
   const cmcPairs = [
     ...(cmcPerpRes.data?.data?.marketPairs || []),
     ...(cmcFutRes.data?.data?.marketPairs || []),

@@ -636,7 +636,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
       {/* RIGHT MAIN COLUMN (64px Sticky Header + Main Workspace Canvas)    */}
       {/* ================================================================ */}
       <div className="min-w-0 flex flex-col">
-        <header className="terminal-persistent-header sticky top-0 z-30 bg-[var(--bg-surface)]/95 backdrop-blur-sm border-b border-[var(--border-card)]">
+        <header className="terminal-persistent-header sticky top-0 z-30 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200 dark:border-white/10">
           <div className="h-14 sm:h-16 max-w-[1440px] mx-auto px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3">
             {/* Left: Mobile Menu Button + Page Heading */}
             <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">

@@ -13,10 +13,15 @@ import {
 import { useTerminalStore } from '../../store/useTerminalStore';
 import {
   EDGE_WORKER_BASE,
+  fetchEdgeForecastLedger,
   fetchVerifyProofBundle,
   triggerOtsUpgradeCheck,
   type VerifyProofBundleResponse,
 } from '../../infrastructure/api/edgeQuantClient';
+import {
+  readCachedWalkForwardAudit,
+  writeCachedWalkForwardAudit,
+} from '../../lib/swrCacheHelpers';
 import {
   computeCanonicalForecastSha256,
   computeMerkleRootSha256,
@@ -86,11 +91,14 @@ async function computeStrategyGateSha256Browser(ev: StrategyGateEventClient): Pr
 export const VerifyProofPage: React.FC = () => {
   const locale = useTerminalStore((s) => s.locale);
   const edgeForecastLedger = useTerminalStore((s) => s.edgeForecastLedger);
+  const edgeWalkForwardAudit = useTerminalStore((s) => s.edgeWalkForwardAudit);
+  const setEdgeForecastLedgerAndAudit = useTerminalStore((s) => s.setEdgeForecastLedgerAndAudit);
   const isVi = locale === 'vi';
   const tableHeadingId = useId();
 
   const [bundle, setBundle] = useState<VerifyProofBundleResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [wfTimedOutFallback, setWfTimedOutFallback] = useState<boolean>(false);
   const [verifyingLocal, setVerifyingLocal] = useState<boolean>(false);
   const [localResult, setLocalResult] = useState<LocalCryptoVerificationResult | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -101,14 +109,40 @@ export const VerifyProofPage: React.FC = () => {
 
   const loadProofBundle = async () => {
     setLoading(true);
+    const timeoutFallback = new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000));
     const [data, gatesRes] = await Promise.all([
-      fetchVerifyProofBundle(),
-      fetch(`${EDGE_WORKER_BASE}/api/v1/verify/strategy-gates?limit=20`)
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
+      Promise.race([fetchVerifyProofBundle(), timeoutFallback]),
+      Promise.race([
+        fetch(`${EDGE_WORKER_BASE}/api/v1/verify/strategy-gates?limit=20`)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        timeoutFallback,
+      ]),
     ]);
-    if (data) {
-      setBundle(data);
+    let resolvedBundle = data;
+    if (!resolvedBundle || !resolvedBundle.walkForwardAudit) {
+      // 8s timeout fallback: query lightweight /api/forecast-ledger D1 Walk-Forward record
+      const d1Fallback = await fetchEdgeForecastLedger().catch(() => null);
+      if (d1Fallback) {
+        resolvedBundle = resolvedBundle
+          ? {
+              ...resolvedBundle,
+              walkForwardAudit: resolvedBundle.walkForwardAudit ?? d1Fallback.walkForwardAudit,
+            }
+          : d1Fallback;
+      }
+      setWfTimedOutFallback(true);
+    }
+    if (resolvedBundle) {
+      setBundle(resolvedBundle);
+      if (resolvedBundle.walkForwardAudit?.status === 'verified_causal_walk_forward') {
+        writeCachedWalkForwardAudit(resolvedBundle.walkForwardAudit);
+      }
+      setEdgeForecastLedgerAndAudit(
+        resolvedBundle.entries ?? null,
+        Boolean(resolvedBundle.chainVerified),
+        resolvedBundle.walkForwardAudit ?? null
+      );
     }
     const evList = Array.isArray((gatesRes as { events?: StrategyGateEventClient[] } | null)?.events)
       ? ((gatesRes as { events: StrategyGateEventClient[] }).events)
@@ -142,6 +176,10 @@ export const VerifyProofPage: React.FC = () => {
 
   useEffect(() => {
     void loadProofBundle();
+    const timer8s = setTimeout(() => {
+      setWfTimedOutFallback(true);
+    }, 8000);
+    return () => clearTimeout(timer8s);
   }, []);
 
   const entries: VerifiedForecastLedgerEntry[] = useMemo(() => {
@@ -243,7 +281,7 @@ export const VerifyProofPage: React.FC = () => {
 
   const activeMerkleRoot =
     localResult?.localMerkleRoot || bundle?.merkleRoot || bundle?.anchorProtocol?.merkleRoot || '—';
-  const wf = bundle?.walkForwardAudit ?? null;
+  const wf = bundle?.walkForwardAudit ?? edgeWalkForwardAudit ?? readCachedWalkForwardAudit() ?? null;
   const selectedEntry = useMemo(
     () =>
       selectedDate
@@ -365,14 +403,18 @@ export const VerifyProofPage: React.FC = () => {
           badgeText={
             wf?.status === 'verified_causal_walk_forward'
               ? 'Zero Look-Ahead'
+              : wfTimedOutFallback || !loading
+              ? isVi
+                ? 'Dự phòng D1 / Offline'
+                : 'D1 Fallback'
               : isVi
               ? 'Đang tải'
               : 'Loading'
           }
           plainExplanation={
             isVi
-              ? `Độ phủ thực nghiệm dải 80% ACI: ${wf?.empiricalCoverage80Pct ?? '--'}% (Mục tiêu 80%).`
-              : `Empirical 80% Online ACI coverage: ${wf?.empiricalCoverage80Pct ?? '--'}% (Target 80%).`
+              ? `Độ phủ thực nghiệm dải 80% ACI: ${wf?.empiricalCoverage80Pct != null ? `${wf.empiricalCoverage80Pct}%` : '--'} (Mục tiêu 80%).`
+              : `Empirical 80% Online ACI coverage: ${wf?.empiricalCoverage80Pct != null ? `${wf.empiricalCoverage80Pct}%` : '--'} (Target 80%).`
           }
         />
 

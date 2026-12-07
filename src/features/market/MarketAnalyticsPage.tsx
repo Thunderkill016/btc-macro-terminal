@@ -3,8 +3,8 @@ import { Layers, RefreshCw } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { calculateWilderAtr14 } from '../../domain/quant/sharedCoreMath';
 import {
-  DataHealthResponse,
-  fetchInstitutionalDataHealth,
+  fetchMarketCrossExchange,
+  type MarketCrossExchangeResponse,
 } from '../../infrastructure/api/institutionalQuantClient';
 import { evaluateCrossExchangeStatus } from './crossExchangeStatus';
 import { AppleCycleChart as InteractiveCycleChart } from './InteractiveCycleChart';
@@ -28,13 +28,13 @@ export const MarketAnalyticsPage: React.FC = () => {
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
 
-  const [health, setHealth] = useState<DataHealthResponse | null>(null);
+  const [crossEx, setCrossEx] = useState<MarketCrossExchangeResponse | null>(null);
   const [loadingHealth, setLoadingHealth] = useState(false);
 
   const refreshCrossExchange = async (force = false) => {
     setLoadingHealth(true);
-    const data = await fetchInstitutionalDataHealth(force);
-    if (data) setHealth(data);
+    const data = await fetchMarketCrossExchange(force);
+    if (data) setCrossEx(data);
     setLoadingHealth(false);
   };
 
@@ -49,7 +49,13 @@ export const MarketAnalyticsPage: React.FC = () => {
       ? `${((usd * p2pRate) / 1e9).toFixed(2)} tỷ ₫`
       : `$${Math.round(usd).toLocaleString('en-US')}`;
   const change24h = Number.isFinite(ticker.change24h) ? ticker.change24h : 0;
-  const crossExchangeEval = evaluateCrossExchangeStatus(health?.cross_exchange_consistency, isVi);
+  const crossExchangeEval = evaluateCrossExchangeStatus(crossEx?.cross_exchange_consistency, isVi);
+  const crossExCheckedTime = crossEx?.checked_at
+    ? new Date(crossEx.checked_at).toLocaleTimeString(isVi ? 'vi-VN' : 'en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : null;
   const imbPct = orderbookDepth?.bidAskImbalancePct ?? 0;
   const highLowRangeUsd = Math.max(
     livePrice * 0.01,
@@ -101,21 +107,38 @@ export const MarketAnalyticsPage: React.FC = () => {
               : 'Cross-Exchange Spread (Coinbase / OKX / Deribit)'
           }
           value={crossExchangeEval.valueText}
+          delta={
+            crossEx?.is_lkg && crossExCheckedTime
+              ? `${isVi ? 'Dữ liệu gần nhất' : 'Last-Known-Good'} · ${crossExCheckedTime}`
+              : crossExCheckedTime
+              ? `${crossExchangeEval.validCount} ${isVi ? 'sàn' : 'venues'} · ${crossExCheckedTime}`
+              : undefined
+          }
           tone={crossExchangeEval.tone}
           badgeText={crossExchangeEval.badgeText}
           plainExplanation={
-            isVi
+            crossEx?.is_lkg && crossExCheckedTime
+              ? isVi
+                ? `Hiển thị bản ghi đối chiếu hợp lệ gần nhất lúc ${crossExCheckedTime} (Last-Known-Good) trong lúc API nguồn đang gián đoạn.`
+                : `Serving Last-Known-Good multi-exchange snapshot (${crossExCheckedTime}) while upstream feed recovers.`
+              : isVi
               ? 'Kiểm tra độ khớp giá giữa sàn Mỹ (Coinbase) và sàn quốc tế. Chênh lệch nhỏ chứng tỏ thanh khoản thị trường bình thường.'
               : 'Compares US spot (Coinbase) against global spot venues to confirm clean price discovery.'
           }
           defaultOpenTechnical={isPro}
           technicalDetails={
             <>
-              <div>Coinbase: {health?.cross_exchange_consistency?.coinbase_spot_usd ? `$${health.cross_exchange_consistency.coinbase_spot_usd.toLocaleString()}` : '--'}</div>
-              <div>OKX: {health?.cross_exchange_consistency?.okx_spot_usd ? `$${health.cross_exchange_consistency.okx_spot_usd.toLocaleString()}` : '--'}</div>
-              <div>Deribit Index: {health?.cross_exchange_consistency?.deribit_index_usd ? `$${health.cross_exchange_consistency.deribit_index_usd.toLocaleString()}` : '--'}</div>
-              {health?.cross_exchange_consistency?.kraken_spot_usd && (
-                <div>Kraken: ${health.cross_exchange_consistency.kraken_spot_usd.toLocaleString()}</div>
+              <div>Coinbase: {crossEx?.cross_exchange_consistency?.coinbase_spot_usd ? `$${crossEx.cross_exchange_consistency.coinbase_spot_usd.toLocaleString()}` : '--'}</div>
+              <div>OKX: {crossEx?.cross_exchange_consistency?.okx_spot_usd ? `$${crossEx.cross_exchange_consistency.okx_spot_usd.toLocaleString()}` : '--'}</div>
+              <div>Deribit Index: {crossEx?.cross_exchange_consistency?.deribit_index_usd ? `$${crossEx.cross_exchange_consistency.deribit_index_usd.toLocaleString()}` : '--'}</div>
+              {crossEx?.cross_exchange_consistency?.kraken_spot_usd && (
+                <div>Kraken: ${crossEx.cross_exchange_consistency.kraken_spot_usd.toLocaleString()}</div>
+              )}
+              {crossExCheckedTime && (
+                <div>
+                  {isVi ? 'Cập nhật:' : 'Checked:'} {crossExCheckedTime}
+                  {crossEx?.is_lkg ? ' (LKG)' : ''}
+                </div>
               )}
             </>
           }

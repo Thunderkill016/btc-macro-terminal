@@ -1,6 +1,224 @@
-import { readD1EdgeCache, recordD1DataQualityEvent } from '../core/edgeCache';
+import { readD1EdgeCache, recordD1DataQualityEvent, writeD1EdgeCache } from '../core/edgeCache';
 import { getOrRefreshCointimeUtxo } from './cointimeUtxoService';
 import { fetchJsonWithRetry, postJsonTimed, type InstitutionalEnv, type LiveSnapshotSummary } from './instSharedHelpers';
+
+export interface CrossExchangeConsistencySnapshot {
+  primary_spot_usd: number | null;
+  coinbase_spot_usd: number | null;
+  okx_spot_usd: number | null;
+  deribit_index_usd: number | null;
+  kraken_spot_usd: number | null;
+  valid_venues_count: number;
+  spread_pct: number | null;
+  status: 'pass' | 'warn' | 'fail';
+}
+
+export interface CrossExchangeEndpointPayload {
+  asset: string;
+  checked_at: string;
+  probe_latency_ms: number;
+  is_lkg: boolean;
+  cross_exchange_consistency: CrossExchangeConsistencySnapshot;
+}
+
+const CROSS_EX_EDGE_CACHE_KEY = 'cross_exchange_15s_v1';
+const CROSS_EX_LKG_CACHE_KEY = 'cross_exchange_lkg_v1';
+const CROSS_EX_EDGE_TTL_MS = 15_000;
+
+async function fetchJsonAbortTimeout<T>(url: string, timeoutMs = 3000): Promise<T | null> {
+  const signal =
+    typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function'
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let controller: AbortController | undefined;
+  if (!signal) {
+    controller = new AbortController();
+    timer = setTimeout(() => controller!.abort(), timeoutMs);
+  }
+  try {
+    const res = await fetch(url, {
+      signal: signal ?? controller?.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        Accept: 'application/json',
+      },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Probes Coinbase, OKX, Deribit Index, and Kraken concurrently in one `Promise.allSettled`
+ * pass with 3s per-venue abort timeouts, 15s Edge cache, and D1 Last-Known-Good fallback.
+ */
+export async function fetchCrossExchangeConsistency(
+  db: D1Database | undefined,
+  primarySpotFallback: number,
+  forceRefresh = false
+): Promise<CrossExchangeEndpointPayload & { hlOiBtc: number; coinbaseObservedAt: string | null }> {
+  const t0 = Date.now();
+  const nowIso = new Date().toISOString();
+
+  if (!forceRefresh && db) {
+    const cached15s = await readD1EdgeCache<CrossExchangeEndpointPayload>(
+      db,
+      CROSS_EX_EDGE_CACHE_KEY
+    ).catch(() => null);
+    if (
+      cached15s?.data?.cross_exchange_consistency &&
+      cached15s.data.cross_exchange_consistency.valid_venues_count >= 2 &&
+      Date.now() - cached15s.updatedAt < CROSS_EX_EDGE_TTL_MS
+    ) {
+      return {
+        ...cached15s.data,
+        hlOiBtc: NaN,
+        coinbaseObservedAt: cached15s.data.checked_at,
+      };
+    }
+  }
+
+  const [cbSettled, okxSettled, derSettled, krkSettled] = await Promise.allSettled([
+    fetchJsonAbortTimeout<{ price?: string; time?: string }>(
+      'https://api.exchange.coinbase.com/products/BTC-USD/ticker',
+      3000
+    ),
+    fetchJsonAbortTimeout<{ data?: Array<{ last?: string }> }>(
+      'https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT',
+      3000
+    ),
+    fetchJsonAbortTimeout<{ result?: { index_price?: number } }>(
+      'https://www.deribit.com/api/v2/public/get_index_price?index_name=btc_usd',
+      3000
+    ),
+    fetchJsonAbortTimeout<{ result?: { XXBTZUSD?: { c?: string[] } } }>(
+      'https://api.kraken.com/0/public/Ticker?pair=XBTUSD',
+      3000
+    ),
+  ]);
+
+  const coinbaseTicker = cbSettled.status === 'fulfilled' ? cbSettled.value : null;
+  const okxTicker = okxSettled.status === 'fulfilled' ? okxSettled.value : null;
+  const deribitProbe = derSettled.status === 'fulfilled' ? derSettled.value : null;
+  const krakenTicker = krkSettled.status === 'fulfilled' ? krkSettled.value : null;
+
+  const coinbasePrice = Number(coinbaseTicker?.price);
+  const okxPrice = Number(okxTicker?.data?.[0]?.last);
+  const deribitIndex = Number(deribitProbe?.result?.index_price);
+  const krakenPrice = Number(krakenTicker?.result?.XXBTZUSD?.c?.[0]);
+
+  const validVenues: number[] = [];
+  if (Number.isFinite(coinbasePrice) && coinbasePrice > 1000) validVenues.push(coinbasePrice);
+  if (Number.isFinite(okxPrice) && okxPrice > 1000) validVenues.push(okxPrice);
+  if (Number.isFinite(deribitIndex) && deribitIndex > 1000) validVenues.push(deribitIndex);
+  if (Number.isFinite(krakenPrice) && krakenPrice > 1000) validVenues.push(krakenPrice);
+  const validVenuesCount = validVenues.length;
+
+  const primarySpot =
+    Number.isFinite(primarySpotFallback) && primarySpotFallback > 1000 ? primarySpotFallback : okxPrice;
+  const counterSpot =
+    Number.isFinite(okxPrice) && okxPrice > 1000
+      ? okxPrice
+      : Number.isFinite(krakenPrice) && krakenPrice > 1000
+      ? krakenPrice
+      : Number.isFinite(deribitIndex) && deribitIndex > 1000
+      ? deribitIndex
+      : NaN;
+  const referenceSpot =
+    Number.isFinite(coinbasePrice) &&
+    coinbasePrice > 1000 &&
+    Math.abs(primarySpot - coinbasePrice) < 0.01 &&
+    Number.isFinite(counterSpot)
+      ? counterSpot
+      : primarySpot;
+  const baseVenue =
+    Number.isFinite(coinbasePrice) && coinbasePrice > 1000
+      ? coinbasePrice
+      : Number.isFinite(krakenPrice) && krakenPrice > 1000
+      ? krakenPrice
+      : NaN;
+  const crossExchangeSpreadPct =
+    validVenuesCount >= 2 && Number.isFinite(referenceSpot) && Number.isFinite(baseVenue) && baseVenue > 1000
+      ? Number((((referenceSpot - baseVenue) / baseVenue) * 100).toFixed(4))
+      : null;
+
+  const latencyMs = Date.now() - t0;
+
+  if (validVenuesCount >= 2 && crossExchangeSpreadPct !== null) {
+    const livePayload: CrossExchangeEndpointPayload = {
+      asset: 'BTC/USDT',
+      checked_at: nowIso,
+      probe_latency_ms: latencyMs,
+      is_lkg: false,
+      cross_exchange_consistency: {
+        primary_spot_usd: Number.isFinite(referenceSpot) ? Number(referenceSpot.toFixed(2)) : null,
+        coinbase_spot_usd: Number.isFinite(coinbasePrice) ? Number(coinbasePrice.toFixed(2)) : null,
+        okx_spot_usd: Number.isFinite(okxPrice) ? Number(okxPrice.toFixed(2)) : null,
+        deribit_index_usd: Number.isFinite(deribitIndex) ? Number(deribitIndex.toFixed(2)) : null,
+        kraken_spot_usd: Number.isFinite(krakenPrice) ? Number(krakenPrice.toFixed(2)) : null,
+        valid_venues_count: validVenuesCount,
+        spread_pct: crossExchangeSpreadPct,
+        status:
+          Math.abs(crossExchangeSpreadPct) <= 0.5
+            ? 'pass'
+            : Math.abs(crossExchangeSpreadPct) <= 1.25
+            ? 'warn'
+            : 'fail',
+      },
+    };
+    if (db) {
+      await Promise.all([
+        writeD1EdgeCache(db, CROSS_EX_EDGE_CACHE_KEY, livePayload).catch(() => {}),
+        writeD1EdgeCache(db, CROSS_EX_LKG_CACHE_KEY, livePayload).catch(() => {}),
+      ]);
+    }
+    return {
+      ...livePayload,
+      hlOiBtc: NaN,
+      coinbaseObservedAt: coinbaseTicker?.time || nowIso,
+    };
+  }
+
+  // Fallback to D1 Last-Known-Good cross-exchange quote snapshot
+  if (db) {
+    const lkg = await readD1EdgeCache<CrossExchangeEndpointPayload>(db, CROSS_EX_LKG_CACHE_KEY).catch(
+      () => null
+    );
+    if (lkg?.data?.cross_exchange_consistency && lkg.data.cross_exchange_consistency.valid_venues_count >= 2) {
+      return {
+        ...lkg.data,
+        is_lkg: true,
+        probe_latency_ms: latencyMs,
+        hlOiBtc: NaN,
+        coinbaseObservedAt: lkg.data.checked_at,
+      };
+    }
+  }
+
+  return {
+    asset: 'BTC/USDT',
+    checked_at: nowIso,
+    probe_latency_ms: latencyMs,
+    is_lkg: false,
+    cross_exchange_consistency: {
+      primary_spot_usd: Number.isFinite(referenceSpot) ? Number(referenceSpot.toFixed(2)) : null,
+      coinbase_spot_usd: Number.isFinite(coinbasePrice) ? Number(coinbasePrice.toFixed(2)) : null,
+      okx_spot_usd: Number.isFinite(okxPrice) ? Number(okxPrice.toFixed(2)) : null,
+      deribit_index_usd: Number.isFinite(deribitIndex) ? Number(deribitIndex.toFixed(2)) : null,
+      kraken_spot_usd: Number.isFinite(krakenPrice) ? Number(krakenPrice.toFixed(2)) : null,
+      valid_venues_count: validVenuesCount,
+      spread_pct: null,
+      status: 'warn',
+    },
+    hlOiBtc: NaN,
+    coinbaseObservedAt: coinbaseTicker?.time || nowIso,
+  };
+}
 
 export async function handleDataHealthEndpoint(
   env: InstitutionalEnv,
@@ -10,44 +228,28 @@ export async function handleDataHealthEndpoint(
   const nowIso = new Date().toISOString();
   const t0 = Date.now();
 
-  // Batch 1 (3 sockets): Coinbase, OKX, Kraken spot probes with browser-compatible User-Agent & retry
-  const [coinbaseRetry, okxRetry, krakenRetry] = await Promise.all([
-    fetchJsonWithRetry<{ price?: string; volume?: string; time?: string }>(
-      'https://api.exchange.coinbase.com/products/BTC-USD/ticker',
-      { timeoutMs: 3800, retries: 1 }
-    ),
-    fetchJsonWithRetry<{ data?: Array<{ last?: string; volCcy24h?: string }> }>(
-      'https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT',
-      { timeoutMs: 3800, retries: 1 }
-    ),
-    fetchJsonWithRetry<{ result?: { XXBTZUSD?: { c?: string[] } } }>(
-      'https://api.kraken.com/0/public/Ticker?pair=XBTUSD',
-      { timeoutMs: 3800, retries: 1 }
-    ),
-  ]);
-
-  // Batch 2 (3 sockets): CoinMetrics, Deribit Index, Hyperliquid OI
-  const [coinMetricsRetry, deribitRetry, hlProbe] = await Promise.all([
+  const [crossExResult, coinMetricsRetry, hlProbe] = await Promise.all([
+    fetchCrossExchangeConsistency(env.DB, live.price, true),
     fetchJsonWithRetry<{ data?: Array<{ time?: string; CapMrktCurUSD?: string }> }>(
       'https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMrktCurUSD&page_size=2',
-      { timeoutMs: 4200, retries: 1 }
-    ),
-    fetchJsonWithRetry<{ result?: { index_price?: number } }>(
-      'https://www.deribit.com/api/v2/public/get_index_price?index_name=btc_usd',
-      { timeoutMs: 3800, retries: 1 }
+      { timeoutMs: 4000, retries: 0 }
     ),
     postJsonTimed<[unknown, Array<{ markPx?: string; openInterest?: string }>]>(
       'https://api.hyperliquid.xyz/info',
       { type: 'metaAndAssetCtxs' },
-      3800
+      3500
     ),
   ]);
 
-  const coinbaseTicker = coinbaseRetry.data;
-  const okxTicker = okxRetry.data;
-  const krakenTicker = krakenRetry.data;
   const coinMetricsProbe = coinMetricsRetry.data;
-  const deribitProbe = deribitRetry.data;
+  const cx = crossExResult.cross_exchange_consistency;
+  const coinbasePrice = cx.coinbase_spot_usd ?? NaN;
+  const okxPrice = cx.okx_spot_usd ?? NaN;
+  const deribitIndex = cx.deribit_index_usd ?? NaN;
+  const referenceSpot = cx.primary_spot_usd ?? live.price;
+  const validVenuesCount = cx.valid_venues_count;
+  const crossExchangeSpreadPct = cx.spread_pct;
+  const coinbaseObservedAt = crossExResult.coinbaseObservedAt || nowIso;
 
   const [cachedMacro, cachedDeriv, cachedOptionsFallback, cachedOkxLiqFallback] = env.DB
     ? await Promise.all([
@@ -59,7 +261,7 @@ export async function handleDataHealthEndpoint(
           ingested_at?: string;
           options_surface?: { source?: string; freshness_status?: string; fetched_at_utc?: string };
           liquidations_24h?: { freshness_status?: string; fetched_at_utc?: string; total_liq_24h_usd?: number | null };
-        }>(env.DB, 'derivatives_inst_live_v8').catch(() => null),
+        }>(env.DB, 'derivatives_inst_live_v9').catch(() => null),
         readD1EdgeCache<{
           source?: string;
           dvolIndex?: number;
@@ -73,10 +275,6 @@ export async function handleDataHealthEndpoint(
     : [null, null, null, null];
 
   const latencyMs = Date.now() - t0;
-  const coinbasePrice = Number(coinbaseTicker?.price);
-  const okxPrice = Number(okxTicker?.data?.[0]?.last);
-  const deribitIndex = Number(deribitProbe?.result?.index_price);
-  const krakenPrice = Number(krakenTicker?.result?.XXBTZUSD?.c?.[0]);
   const hlOiBtc = Array.isArray(hlProbe) && Array.isArray(hlProbe[1]) ? Number(hlProbe[1]?.[0]?.openInterest) : NaN;
 
   const isLiveOptionsSource = (src?: string) => src === 'deribit_public_v2' || src === 'okx_options_v5';
@@ -97,36 +295,6 @@ export async function handleDataHealthEndpoint(
   const hasD1CachedOkxLiq =
     Boolean(cachedOkxLiqFallback?.data?.fetched_at_utc && (cachedOkxLiqFallback.data.total_liq_24h_usd || 0) > 0) &&
     Date.now() - (cachedOkxLiqFallback?.updatedAt || 0) <= 6 * 3600_000;
-
-  const validVenues: number[] = [];
-  if (Number.isFinite(coinbasePrice) && coinbasePrice > 1000) validVenues.push(coinbasePrice);
-  if (Number.isFinite(okxPrice) && okxPrice > 1000) validVenues.push(okxPrice);
-  if (Number.isFinite(deribitIndex) && deribitIndex > 1000) validVenues.push(deribitIndex);
-  if (Number.isFinite(krakenPrice) && krakenPrice > 1000) validVenues.push(krakenPrice);
-  const validVenuesCount = validVenues.length;
-
-  const primarySpot = Number.isFinite(live.price) && live.price > 1000 ? live.price : okxPrice;
-  const counterSpot =
-    Number.isFinite(okxPrice) && okxPrice > 1000
-      ? okxPrice
-      : Number.isFinite(krakenPrice) && krakenPrice > 1000
-        ? krakenPrice
-        : Number.isFinite(deribitIndex) && deribitIndex > 1000
-          ? deribitIndex
-          : NaN;
-  // When Binance is geo-blocked and live.price fell back to Coinbase, compare Coinbase vs OKX/Kraken/Deribit
-  // instead of comparing Coinbase to itself (which produced a misleading 0.000% spread).
-  const referenceSpot =
-    Number.isFinite(coinbasePrice) &&
-    coinbasePrice > 1000 &&
-    Math.abs(primarySpot - coinbasePrice) < 0.01 &&
-    Number.isFinite(counterSpot)
-      ? counterSpot
-      : primarySpot;
-  const crossExchangeSpreadPct =
-    validVenuesCount >= 2 && Number.isFinite(referenceSpot) && Number.isFinite(coinbasePrice) && coinbasePrice > 1000
-      ? Number((((referenceSpot - coinbasePrice) / coinbasePrice) * 100).toFixed(4))
-      : null;
 
   const coinMetricsLatestTime =
     coinMetricsProbe?.data && coinMetricsProbe.data.length > 0
@@ -164,7 +332,7 @@ export async function handleDataHealthEndpoint(
       status: Number.isFinite(coinbasePrice) && coinbasePrice > 1000 ? 'live' : 'degraded',
       configured: true,
       update_frequency: 'Real-time REST',
-      observed_at: coinbaseTicker?.time || nowIso,
+      observed_at: coinbaseObservedAt || nowIso,
       reference_price_usd: Number.isFinite(coinbasePrice) ? Number(coinbasePrice.toFixed(2)) : null,
       note: 'US institutional USD spot benchmark for composite median & consistency checks.',
     },
@@ -358,23 +526,8 @@ export async function handleDataHealthEndpoint(
       asset: 'BTC/USDT',
       checked_at: nowIso,
       probe_latency_ms: latencyMs,
-      cross_exchange_consistency: {
-        primary_spot_usd: Number.isFinite(referenceSpot) ? Number(referenceSpot.toFixed(2)) : null,
-        coinbase_spot_usd: Number.isFinite(coinbasePrice) ? Number(coinbasePrice.toFixed(2)) : null,
-        okx_spot_usd: Number.isFinite(okxPrice) ? Number(okxPrice.toFixed(2)) : null,
-        deribit_index_usd: Number.isFinite(deribitIndex) ? Number(deribitIndex.toFixed(2)) : null,
-        kraken_spot_usd: Number.isFinite(krakenPrice) ? Number(krakenPrice.toFixed(2)) : null,
-        valid_venues_count: validVenuesCount,
-        spread_pct: crossExchangeSpreadPct,
-        status:
-          crossExchangeSpreadPct === null || validVenuesCount < 2
-            ? 'warn'
-            : Math.abs(crossExchangeSpreadPct) <= 0.5
-            ? 'pass'
-            : Math.abs(crossExchangeSpreadPct) <= 1.25
-            ? 'warn'
-            : 'fail',
-      },
+      cross_exchange_consistency: cx,
+      is_lkg: crossExResult.is_lkg,
       providers,
       recent_events: recentEvents,
     }),

@@ -66,7 +66,10 @@ export const OverviewPage: React.FC = () => {
     instDesk,
     v3Allocation,
     v61HardGate,
+    isAllocationHydrated,
+    isSwrRevalidating,
   } = useLiveV3Allocation();
+  const showKernelSkeleton = !isAllocationHydrated;
   const score = Math.round(quantData.masterScore);
   const dualSynthesis = buildDualHorizonSynthesis({
     cycleScore: score,
@@ -268,7 +271,7 @@ export const OverviewPage: React.FC = () => {
       </div>
 
       {/* Indicator Health Banner (Spec v6.1 Section 3.3) */}
-      {!isColdLoading && v61HardGate.indicatorHealth.alertTextVi && (
+      {isAllocationHydrated && v61HardGate.indicatorHealth.alertTextVi && (
         <div
           data-testid="indicator-health-banner"
           className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 flex items-start gap-2.5 text-xs text-[var(--text-primary)]"
@@ -302,26 +305,32 @@ export const OverviewPage: React.FC = () => {
           }
           action={
             <div className="flex flex-wrap items-center gap-2">
-              {isColdLoading ? (
+              {showKernelSkeleton ? (
                 <div
-                  aria-label={isVi ? 'Đang đồng bộ điểm cơ hội' : 'Syncing opportunity score'}
-                  className="h-7 w-48 rounded-full bg-[var(--bg-subtle)] animate-pulse"
+                  data-testid="overview-score-skeleton"
+                  aria-label={isVi ? 'Đang đồng bộ điểm định giá tích sản' : 'Syncing contrarian valuation score'}
+                  className="h-7 w-56 rounded-full bg-[var(--bg-subtle)] animate-pulse"
                 />
               ) : (
                 <TrafficLightBadge tone={scoreTone} wrap>
-                  {isPro
-                    ? isVi
-                      ? 'Điểm Định Giá Tích Sản (Contrarian)'
-                      : 'Contrarian Valuation'
-                    : isVi
-                    ? 'Điểm Cơ Hội Mua'
-                    : 'Buy Opportunity Score'}{' '}
-                  · {score}/100
-                  {isLoadingRealData && !isQuantPipelineInitialized && (
-                    <span className="ml-1 opacity-80 font-normal">
-                      · {isVi ? 'Đang đồng bộ...' : 'Syncing...'}
-                    </span>
-                  )}
+                  <span data-testid="overview-valuation-score-badge">
+                    {isPro
+                      ? isVi
+                        ? 'Điểm Định Giá Tích Sản (Contrarian)'
+                        : 'Contrarian Valuation'
+                      : isVi
+                      ? 'Điểm Cơ Hội Mua'
+                      : 'Buy Opportunity Score'}{' '}
+                    · {score}/100
+                    {(isSwrRevalidating || (isLoadingRealData && !isQuantPipelineInitialized)) && (
+                      <span
+                        data-testid="overview-swr-refreshing-badge"
+                        className="ml-1 opacity-80 font-normal"
+                      >
+                        · {isVi ? 'Đang làm mới...' : 'Refreshing...'}
+                      </span>
+                    )}
+                  </span>
                 </TrafficLightBadge>
               )}
               {!aiRailOpen && (
@@ -340,8 +349,11 @@ export const OverviewPage: React.FC = () => {
         >
           <div className="space-y-5">
             {/* Dual-Horizon Synthesis Card (1-3Y Cycle Value vs 30D Momentum) */}
-            {isColdLoading ? (
-              <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 space-y-2.5">
+            {showKernelSkeleton ? (
+              <div
+                data-testid="overview-dual-horizon-skeleton"
+                className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 space-y-2.5"
+              >
                 <div className="h-5 w-3/4 rounded bg-[var(--bg-subtle)] animate-pulse" />
                 <div className="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
@@ -398,8 +410,8 @@ export const OverviewPage: React.FC = () => {
                 <div className="text-[11px] font-semibold text-[var(--text-muted)]">
                   {isVi ? `Số tiền gợi ý mua ${periodLabelVi}` : `Suggested Buy ${periodLabelEn}`}
                 </div>
-                {isColdLoading ? (
-                  <div className="space-y-2 mt-2">
+                {showKernelSkeleton ? (
+                  <div className="space-y-2 mt-2" data-testid="overview-buy-skeleton">
                     <div className="h-7 w-28 rounded bg-[var(--bg-subtle)] animate-pulse" />
                     <div className="h-3.5 w-36 rounded bg-[var(--bg-subtle)] animate-pulse" />
                   </div>
@@ -420,32 +432,42 @@ export const OverviewPage: React.FC = () => {
 
               <div
                 className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5"
-                title={v3Allocation.formulaBreakdown}
+                title={showKernelSkeleton ? undefined : v3Allocation.formulaBreakdown}
               >
                 <div className="text-[11px] font-semibold text-[var(--text-muted)]">
                   {isVi
                     ? 'Hệ số áp dụng sau Khóa an toàn (Hard Gate)'
                     : 'Hard Gate Applied Multiplier'}
                 </div>
-                <div className="flex flex-col gap-0.5 mt-1 min-w-0">
-                  <span
-                    data-testid="hard-gate-applied-mult"
-                    className="text-2xl font-extrabold text-[#2563EB] dark:text-blue-400 tabular-nums shrink-0"
-                  >
-                    {mult.toFixed(2)}×
-                  </span>
-                  <span
-                    data-testid="hard-gate-optimal-kelly"
-                    className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums whitespace-normal break-words"
-                  >
-                    {isVi ? 'Optimal Kelly:' : 'Optimal Kelly:'} {v61HardGate.rawOptimalKelly.toFixed(2)}×
-                  </span>
-                </div>
-                <div className="text-[10.5px] text-[var(--text-muted)] mt-0.5 leading-snug">
-                  {isVi
-                    ? `Trần an toàn [${v61HardGate.minMultiplier.toFixed(1)}×–${v61HardGate.maxMultiplier.toFixed(1)}×] · Hồi quy cũ ${v61HardGate.legacyRegressionWeightPct}% (<20%)`
-                    : `Gate band [${v61HardGate.minMultiplier.toFixed(1)}×–${v61HardGate.maxMultiplier.toFixed(1)}×] · Legacy Reg ${v61HardGate.legacyRegressionWeightPct}%`}
-                </div>
+                {showKernelSkeleton ? (
+                  <div className="space-y-2 mt-2" data-testid="overview-hardgate-skeleton">
+                    <div className="h-7 w-20 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                    <div className="h-3.5 w-32 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                    <div className="h-3 w-40 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-col gap-0.5 mt-1 min-w-0">
+                      <span
+                        data-testid="hard-gate-applied-mult"
+                        className="text-2xl font-extrabold text-[#2563EB] dark:text-blue-400 tabular-nums shrink-0"
+                      >
+                        {mult.toFixed(2)}×
+                      </span>
+                      <span
+                        data-testid="hard-gate-optimal-kelly"
+                        className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums whitespace-normal break-words"
+                      >
+                        {isVi ? 'Optimal Kelly:' : 'Optimal Kelly:'} {v61HardGate.rawOptimalKelly.toFixed(2)}×
+                      </span>
+                    </div>
+                    <div className="text-[10.5px] text-[var(--text-muted)] mt-0.5 leading-snug">
+                      {isVi
+                        ? `Trần an toàn [${v61HardGate.minMultiplier.toFixed(1)}×–${v61HardGate.maxMultiplier.toFixed(1)}×] · Hồi quy cũ ${v61HardGate.legacyRegressionWeightPct}% (<20%)`
+                        : `Gate band [${v61HardGate.minMultiplier.toFixed(1)}×–${v61HardGate.maxMultiplier.toFixed(1)}×] · Legacy Reg ${v61HardGate.legacyRegressionWeightPct}%`}
+                    </div>
+                  </>
+                )}
               </div>
 
               <div className="min-w-0 overflow-hidden rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-3.5">
@@ -480,7 +502,10 @@ export const OverviewPage: React.FC = () => {
             </div>
 
             {/* 3-Tier Execution Plan (Plain language in Simple Mode, full Kernel v3.0 telemetry in Pro Mode) */}
-            <div className="rounded-xl border border-[#2563EB]/25 bg-[#2563EB]/[0.03] dark:bg-blue-500/10 p-3.5 space-y-2.5">
+            <div
+              data-testid="overview-3tier-plan-card"
+              className="rounded-xl border border-[#2563EB]/25 bg-[#2563EB]/[0.03] dark:bg-blue-500/10 p-3.5 space-y-2.5"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs font-extrabold text-[var(--text-primary)]">
                   {isPro
@@ -491,12 +516,20 @@ export const OverviewPage: React.FC = () => {
                     ? 'Cách Chia 3 Bước Mua An Toàn (Không Mua Đuổi Một Lần)'
                     : '3-Step Safe Buy Plan (Avoid Buying All at Once)'}
                 </div>
-                {isPro ? (
-                  <span className="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-card)] text-[#2563EB] dark:text-blue-300">
+                {showKernelSkeleton ? (
+                  <span
+                    data-testid="overview-headwind-skeleton"
+                    className="inline-block h-5 w-44 rounded-full bg-[var(--bg-subtle)] animate-pulse"
+                  />
+                ) : isPro ? (
+                  <span
+                    data-testid="overview-headwind-badge"
+                    className="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-card)] text-[#2563EB] dark:text-blue-300"
+                  >
                     {isVi ? 'Gió ngược ngắn hạn H(t):' : 'Headwind H(t):'}{' '}
                     {(v3Allocation.headwindIndex * 100).toFixed(0)}%
                     {v3Allocation.activeHeadwindSignals.length > 0
-                      ? ` (${v3Allocation.activeHeadwindSignals.length} ${isVi ? 'biến' : 'factors'})`
+                      ? ` (${v3Allocation.activeFactorCount} ${isVi ? 'biến' : 'factors'})`
                       : ''}
                   </span>
                 ) : (
@@ -511,6 +544,23 @@ export const OverviewPage: React.FC = () => {
                   </span>
                 )}
               </div>
+              {showKernelSkeleton ? (
+                <div
+                  data-testid="overview-3tier-skeleton"
+                  className="grid grid-cols-1 sm:grid-cols-3 gap-2.5"
+                >
+                  {[0, 1, 2].map((idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5 space-y-2 h-[78px]"
+                    >
+                      <div className="h-3 w-3/4 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                      <div className="h-4 w-2/3 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                      <div className="h-2.5 w-1/2 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                    </div>
+                  ))}
+                </div>
+              ) : (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 {v3Allocation.tranches.map((tr) => {
                   const trVnd = Math.round(tr.amountUsd * p2pRate);
@@ -566,6 +616,7 @@ export const OverviewPage: React.FC = () => {
                   );
                 })}
               </div>
+              )}
             </div>
 
             {/* Model Output Disclaimer + Two-Sided Downside Risk & Invalidation Box */}
@@ -674,7 +725,9 @@ export const OverviewPage: React.FC = () => {
                   <div className="flex justify-between text-[var(--text-secondary)]">
                     <span>Hard Gate / BMA:</span>
                     <strong className="text-[#2563EB] dark:text-blue-400">
-                      {v61HardGate.appliedMultiplier.toFixed(2)}× · {dualSynthesis.momentumTier.probUpPct.toFixed(0)}%
+                      {showKernelSkeleton
+                        ? '—'
+                        : `${v61HardGate.appliedMultiplier.toFixed(2)}× · ${dualSynthesis.momentumTier.probUpPct.toFixed(0)}%`}
                     </strong>
                   </div>
                 </div>

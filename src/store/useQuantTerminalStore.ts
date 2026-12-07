@@ -117,6 +117,14 @@ import type { CurrencyCode, ExperienceMode, ResolvedTheme, ThemePreference } fro
 import { getPathForTab, getTabForPath, normalizePathname, updateDocumentRouteMetadata } from '../lib/routePaths';
 import { runQuantWorkerTask } from '../lib/quantWorkerClient';
 import { yieldToMain } from '../lib/modernScheduler';
+import {
+  readCachedModernForecastSuite,
+  readCachedOverviewSwrSnapshot,
+  readCachedWalkForwardAudit,
+  writeCachedModernForecastSuite,
+  writeCachedOverviewSwrSnapshot,
+  writeCachedWalkForwardAudit,
+} from '../lib/swrCacheHelpers';
 
 import {
   CURRENCY_STORAGE_KEY,
@@ -213,8 +221,11 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
   };
 
   const ssrSnap = readSsrBootstrapSnapshot();
+  const cachedOverviewSwr = readCachedOverviewSwrSnapshot();
+  const cachedModernSuite = readCachedModernForecastSuite() ?? cachedOverviewSwr?.modernForecastSuite ?? null;
+  const cachedWalkForwardAudit = readCachedWalkForwardAudit();
   const cachedEdgeMacro = readCachedEdgeMacroSnapshot();
-  const cachedEtf7d = readCachedEtf7dFlowMillions();
+  const cachedEtf7d = cachedOverviewSwr?.etfNetInflow7dUsd ?? readCachedEtf7dFlowMillions();
   const cachedCointime = readCachedCointimeUtxo();
   const cachedFng = readCachedFearAndGreed(30);
   const cachedDailyKlines = readCachedDailyKlines(1000);
@@ -225,20 +236,24 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
 
   const initialMacro: MacroData = {
     ...SEED_MACRO_DATA,
-    ...(ssrSnap?.us10y != null
+    ...(cachedOverviewSwr?.fredMacro?.us10yYieldPct != null
+      ? { us10y: cachedOverviewSwr.fredMacro.us10yYieldPct }
+      : ssrSnap?.us10y != null
       ? { us10y: ssrSnap.us10y }
       : cachedEdgeMacro?.fred?.us10yYieldPct != null
       ? { us10y: cachedEdgeMacro.fred.us10yYieldPct }
       : {}),
-    ...(ssrSnap?.usM2YoY != null
+    ...(cachedOverviewSwr?.fredMacro?.usM2YoYPct != null
+      ? { globalM2YoY: cachedOverviewSwr.fredMacro.usM2YoYPct }
+      : ssrSnap?.usM2YoY != null
       ? { globalM2YoY: ssrSnap.usM2YoY }
       : cachedEdgeMacro?.fred?.usM2YoYPct != null
       ? { globalM2YoY: cachedEdgeMacro.fred.usM2YoYPct }
       : {}),
-    ...(ssrSnap?.etf7dUsdM != null
-      ? { etfNetInflow7dUsd: ssrSnap.etf7dUsdM }
-      : cachedEtf7d != null
+    ...(cachedEtf7d != null
       ? { etfNetInflow7dUsd: cachedEtf7d }
+      : ssrSnap?.etf7dUsdM != null
+      ? { etfNetInflow7dUsd: ssrSnap.etf7dUsdM }
       : {}),
     ...(ssrSnap?.fngValue != null && Number.isFinite(ssrSnap.fngValue)
       ? {
@@ -375,16 +390,40 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     realMining: null,
     realPrices: null,
     realNews: INITIAL_REAL_NEWS,
-    fredMacro: cachedEdgeMacro?.fred ?? null,
-    stablecoinLiquidity: cachedEdgeMacro?.stablecoinLiquidity ?? null,
-    deribitOptions: cachedEdgeMacro?.deribitOptions ?? null,
-    institutionalDerivatives: null,
+    fredMacro: cachedOverviewSwr?.fredMacro ?? cachedEdgeMacro?.fred ?? null,
+    stablecoinLiquidity:
+      cachedOverviewSwr?.stablecoinLiquidity ?? cachedEdgeMacro?.stablecoinLiquidity ?? null,
+    deribitOptions: cachedOverviewSwr?.deribitOptions ?? cachedEdgeMacro?.deribitOptions ?? null,
+    institutionalDerivatives: cachedOverviewSwr?.institutionalDerivatives ?? null,
     setInstitutionalDerivatives: (data) => set({ institutionalDerivatives: data }),
-    onchainFlows: null,
+    onchainFlows: cachedOverviewSwr?.onchainFlows ?? null,
     setOnchainFlows: (data) => set({ onchainFlows: data }),
-    modernForecastSuite: null,
+    modernForecastSuite: cachedModernSuite,
     edgeForecastLedger: null,
+    edgeWalkForwardAudit: cachedWalkForwardAudit,
     edgeLedgerVerified: false,
+    isOverviewSwrHydrated: Boolean(
+      cachedOverviewSwr && (cachedOverviewSwr.activeFactorCount ?? 0) >= 6
+    ),
+    overviewSwrSavedAt: cachedOverviewSwr?.savedAt ?? null,
+    isLiveDataSettled: false,
+    setEdgeForecastLedgerAndAudit: (entries, verified, wfAudit) => {
+      if (wfAudit?.status === 'verified_causal_walk_forward') {
+        writeCachedWalkForwardAudit(wfAudit);
+      }
+      set((prev) => ({
+        edgeForecastLedger: entries && entries.length > 0 ? entries : prev.edgeForecastLedger,
+        edgeLedgerVerified: verified || prev.edgeLedgerVerified,
+        edgeWalkForwardAudit:
+          wfAudit?.status === 'verified_causal_walk_forward' ? wfAudit : prev.edgeWalkForwardAudit,
+      }));
+    },
+    setEdgeWalkForwardAudit: (wf) => {
+      if (wf?.status === 'verified_causal_walk_forward') {
+        writeCachedWalkForwardAudit(wf);
+      }
+      set({ edgeWalkForwardAudit: wf });
+    },
     isLoadingRealData: false,
     locale: initialLocale,
     activeScenario: 'LIVE',
@@ -1008,23 +1047,58 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           liveCoinMetrics: liveCoinMetricsData,
           quantMaster: nextQuantMaster,
           isLoadingRealData: false,
+          isLiveDataSettled: true,
         });
+
+        writeCachedModernForecastSuite(modernForecastSuite);
+        const factorCount = [
+          true, // hmmBearishProb always derived from candle OHLCV
+          macro.etfNetInflow7dUsd != null,
+          nextInstDeriv?.liquidation_heatmap?.top_long_magnet?.priceUsd != null,
+          (nextInstDeriv?.options_surface?.put_call_25d_skew_pct ??
+            nextDeribitOptions?.putCall25DeltaSkewPct) != null,
+          nextFredMacro?.vixIndex != null,
+          nextFredMacro?.fedNetLiquidity4wRocPct != null,
+          (nextInstDeriv?.options_surface?.iv_term_slope_7d_30d_pct ??
+            nextDeribitOptions?.ivTermSlope7d30dPct) != null,
+        ].filter(Boolean).length;
+        writeCachedOverviewSwrSnapshot({
+          fredMacro: nextFredMacro,
+          stablecoinLiquidity: nextStablecoinLiquidity,
+          deribitOptions: nextDeribitOptions,
+          institutionalDerivatives: nextInstDeriv,
+          onchainFlows: nextOnchainFlows,
+          modernForecastSuite,
+          etfNetInflow7dUsd: macro.etfNetInflow7dUsd ?? null,
+          realizedPrice: realRealizedPrice ?? null,
+          trueMarketMeanPrice: verifiedTmm ?? null,
+          sthRealizedPrice: verifiedSth ?? null,
+          activeFactorCount: factorCount,
+        });
+
         get().fetchOrderbookLiquidity();
         void fetchEdgeForecastLedger({
           spotPrice: currentPrice,
           dvol: updatedDerivatives.dvolIndex || 40.5,
           confluenceScore: nextQuantMaster.masterScore ?? confluence.totalScoreExact,
         }).then((ledgerRes) => {
-          if (ledgerRes?.entries?.length) {
-            set({
-              edgeForecastLedger: ledgerRes.entries,
-              edgeLedgerVerified: ledgerRes.chainVerified,
-            });
+          if (ledgerRes) {
+            const wf = ledgerRes.walkForwardAudit;
+            if (wf?.status === 'verified_causal_walk_forward') {
+              writeCachedWalkForwardAudit(wf);
+            }
+            set((prev) => ({
+              edgeForecastLedger:
+                ledgerRes.entries?.length ? ledgerRes.entries : prev.edgeForecastLedger,
+              edgeLedgerVerified: ledgerRes.chainVerified ?? prev.edgeLedgerVerified,
+              edgeWalkForwardAudit:
+                wf?.status === 'verified_causal_walk_forward' ? wf : prev.edgeWalkForwardAudit,
+            }));
           }
         });
       } catch (err) {
         console.error('Failed to load real data', err);
-        set({ isLoadingRealData: false });
+        set({ isLoadingRealData: false, isLiveDataSettled: true });
       }
     },
 

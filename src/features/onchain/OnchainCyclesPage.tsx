@@ -137,12 +137,15 @@ export const OnchainCyclesPage: React.FC = () => {
     onchainData?.cointime_utxo?.sthSopr ??
     null;
   const liveSupplyProfitPct = onchainData?.cointime_utxo?.supplyInProfitPct ?? null;
+  const liveSupplyProfitDate = onchainData?.cointime_utxo?.supplyInProfitDate ?? null;
+  const liveSupplyProfitIsLkg = Boolean(onchainData?.cointime_utxo?.supplyInProfitIsLkg);
 
   // 7 Bitbo-style Traffic-Light & Gauge On-Chain Indicators
   const gauges: Array<{
     id: string;
     label: string;
     value: string;
+    delta?: string;
     tone: SignalTone;
     badge: string;
     gaugePct: number;
@@ -329,6 +332,11 @@ export const OnchainCyclesPage: React.FC = () => {
       id: 'supply_profit',
       label: isVi ? 'Nguồn Cung Đang Có Lãi (%)' : 'Percent Supply in Profit (%)',
       value: liveSupplyProfitPct != null ? `${liveSupplyProfitPct.toFixed(1)}%` : '—',
+      delta: liveSupplyProfitDate
+        ? liveSupplyProfitIsLkg
+          ? `${isVi ? 'LKG' : 'LKG'} · ${liveSupplyProfitDate}`
+          : liveSupplyProfitDate
+        : undefined,
       tone:
         liveSupplyProfitPct == null
           ? 'info'
@@ -342,6 +350,10 @@ export const OnchainCyclesPage: React.FC = () => {
           ? isVi
             ? 'Đang đồng bộ'
             : 'Syncing'
+          : liveSupplyProfitIsLkg
+          ? isVi
+            ? `Dữ liệu gần nhất`
+            : 'Last-Known-Good'
           : liveSupplyProfitPct < 55
           ? isVi
             ? 'Chiết khấu sâu'
@@ -357,12 +369,12 @@ export const OnchainCyclesPage: React.FC = () => {
       plain:
         liveSupplyProfitPct != null && liveSupplyProfitPct < 55
           ? isVi
-            ? `Chỉ còn ${liveSupplyProfitPct.toFixed(1)}% tổng nguồn cung Bitcoin đang có lời so với lúc di chuyển gần nhất — vùng tích lũy giá trị lịch sử.`
-            : `Only ${liveSupplyProfitPct.toFixed(1)}% of circulating supply sits in unrealized profit — historically a deep cycle value band.`
+            ? `Chỉ còn ${liveSupplyProfitPct.toFixed(1)}% tổng nguồn cung Bitcoin đang có lời${liveSupplyProfitDate ? ` (cập nhật ${liveSupplyProfitDate})` : ''} — vùng tích lũy giá trị lịch sử.`
+            : `Only ${liveSupplyProfitPct.toFixed(1)}% of circulating supply sits in unrealized profit${liveSupplyProfitDate ? ` (as of ${liveSupplyProfitDate})` : ''} — historically a deep cycle value band.`
           : isVi
-          ? 'Tỷ lệ nguồn cung BTC lưu hành có giá vốn UTXO thấp hơn giá thị trường hiện tại (đối chiếu chuẩn Bitbo Panels).'
-          : 'Share of circulating UTXOs with cost basis below current spot price.',
-      tech: `BGeometrics Real UTXO Supply in Profit (${onchainData?.cointime_utxo?.supplyInProfitDate || 'Live UTXO'})`,
+          ? `Tỷ lệ nguồn cung BTC lưu hành có giá vốn UTXO thấp hơn giá hiện tại${liveSupplyProfitDate ? ` (cập nhật ${liveSupplyProfitDate})` : ''} (chuẩn Bitbo Panels).`
+          : `Share of circulating UTXOs with cost basis below current spot price${liveSupplyProfitDate ? ` (as of ${liveSupplyProfitDate})` : ''}.`,
+      tech: `BGeometrics Real UTXO Supply in Profit (${liveSupplyProfitDate || 'Live UTXO'}${liveSupplyProfitIsLkg ? ' · D1 Last-Known-Good' : ''})`,
     },
   ];
 
@@ -513,6 +525,7 @@ export const OnchainCyclesPage: React.FC = () => {
               key={g.id}
               label={g.label}
               value={g.value}
+              delta={g.delta}
               tone={g.tone}
               badgeText={g.badge}
               gaugePct={g.gaugePct}

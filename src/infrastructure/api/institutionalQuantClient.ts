@@ -1,4 +1,10 @@
 import { EDGE_WORKER_BASE } from './edgeQuantClient';
+import {
+  readLkgCrossExchange,
+  readLkgOnchainHybrid,
+  writeLkgCrossExchange,
+  writeLkgOnchainHybrid,
+} from '../../lib/swrCacheHelpers';
 
 export type FreshnessStatus = 'live' | 'delayed' | 'unavailable' | 'simulated' | 'degraded';
 
@@ -78,6 +84,7 @@ export interface CointimeUtxoPayload {
   sthSoprDate?: string | null;
   supplyInProfitPct?: number | null;
   supplyInProfitDate?: string | null;
+  supplyInProfitIsLkg?: boolean;
   liveliness: number | null;
   livelinessDate: string | null;
   impliedThermoCapBillions: number | null;
@@ -238,6 +245,8 @@ export interface InstitutionalDerivativesResponse {
     oi_change_24h_pct?: number | null;
     includes_binance_and_cme?: boolean;
     tracked_venues_count?: number;
+    total_venues_count?: number;
+    degraded_venues?: Array<{ exchange: string; status: string }>;
     tracked_venues_names?: string[];
     oi_coverage_note_vi?: string;
     oi_coverage_note_en?: string;
@@ -382,6 +391,14 @@ async function fetchJsonTimed<T>(
   return run;
 }
 
+export interface MarketCrossExchangeResponse {
+  asset: string;
+  checked_at: string;
+  probe_latency_ms?: number;
+  is_lkg?: boolean;
+  cross_exchange_consistency: DataHealthResponse['cross_exchange_consistency'];
+}
+
 export async function fetchInstitutionalDataHealth(
   forceRefresh = false
 ): Promise<DataHealthResponse | null> {
@@ -393,16 +410,92 @@ export async function fetchInstitutionalDataHealth(
   );
 }
 
+/**
+ * Fetches Coinbase / OKX / Deribit Spot cross-exchange spread from unified Edge endpoint
+ * (Promise.allSettled + 3s timeout + 15s Edge cache) with localStorage LKG fallback.
+ */
+export async function fetchMarketCrossExchange(
+  forceRefresh = false
+): Promise<MarketCrossExchangeResponse | null> {
+  const res = await fetchJsonTimed<MarketCrossExchangeResponse>(
+    `${EDGE_WORKER_BASE}/api/v1/market/cross-exchange`,
+    undefined,
+    5000,
+    forceRefresh
+  );
+  const validVenues = [
+    res?.cross_exchange_consistency?.coinbase_spot_usd,
+    res?.cross_exchange_consistency?.okx_spot_usd,
+    res?.cross_exchange_consistency?.deribit_index_usd,
+    res?.cross_exchange_consistency?.kraken_spot_usd,
+  ].filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 1000).length;
+
+  if (res && validVenues >= 2) {
+    writeLkgCrossExchange(res);
+    return res;
+  }
+
+  // Fallback to browser Last-Known-Good snapshot when network is blocked or upstream fails
+  const lkg = readLkgCrossExchange();
+  if (lkg) {
+    return {
+      asset: 'BTC/USDT',
+      checked_at: lkg.data.checked_at,
+      probe_latency_ms: lkg.data.probe_latency_ms,
+      is_lkg: true,
+      cross_exchange_consistency: lkg.data.cross_exchange_consistency,
+    };
+  }
+  return res;
+}
+
 export async function fetchHybridOnchain(
   mode: 'live' | 'simulated' = 'live',
   forceRefresh = false
 ): Promise<HybridOnchainResponse | null> {
-  return fetchJsonTimed<HybridOnchainResponse>(
+  const res = await fetchJsonTimed<HybridOnchainResponse>(
     `${EDGE_WORKER_BASE}/api/v1/onchain/hybrid?mode=${mode}`,
     undefined,
     10000,
     forceRefresh
   );
+  if (res) {
+    if (mode === 'live') {
+      const lkg = readLkgOnchainHybrid()?.data;
+      const merged: HybridOnchainResponse =
+        lkg?.cointime_utxo && res.cointime_utxo && res.cointime_utxo.supplyInProfitPct == null
+          ? {
+              ...res,
+              cointime_utxo: {
+                ...res.cointime_utxo,
+                supplyInProfitPct: lkg.cointime_utxo.supplyInProfitPct ?? null,
+                supplyInProfitDate: lkg.cointime_utxo.supplyInProfitDate ?? null,
+                supplyInProfitIsLkg: lkg.cointime_utxo.supplyInProfitPct != null,
+              },
+            }
+          : res;
+      writeLkgOnchainHybrid(merged);
+      return merged;
+    }
+    return res;
+  }
+
+  if (mode === 'live') {
+    const lkg = readLkgOnchainHybrid();
+    if (lkg) {
+      return {
+        ...lkg.data,
+        cointime_utxo: lkg.data.cointime_utxo
+          ? {
+              ...lkg.data.cointime_utxo,
+              source: 'd1_cached_cointime',
+              supplyInProfitIsLkg: true,
+            }
+          : lkg.data.cointime_utxo,
+      };
+    }
+  }
+  return null;
 }
 
 export async function fetchInstitutionalOnchainFlows(

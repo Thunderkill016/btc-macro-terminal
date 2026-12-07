@@ -118,7 +118,8 @@ export const SettingsSystemPage: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Personal Preferences (7 cols) */}
         <SectionCard
-          className="lg:col-span-7"
+          id="settings-preferences"
+          className="lg:col-span-7 scroll-mt-20"
           title={isVi ? 'Tùy Chỉnh Ngân Sách & Hiển Thị' : 'Budget & Display Preferences'}
           action={
             <TrafficLightBadge tone="info" showDot={false}>
@@ -290,7 +291,8 @@ export const SettingsSystemPage: React.FC = () => {
 
         {/* Right: Integrations & Quick Tools (5 cols) */}
         <SectionCard
-          className="lg:col-span-5"
+          id="settings-integrations"
+          className="lg:col-span-5 scroll-mt-20"
           title={isVi ? 'Tích Hợp & Tiện Ích Nhanh' : 'Integrations & Institutional Tools'}
         >
           <div className="space-y-2.5">
@@ -375,6 +377,8 @@ export const SettingsSystemPage: React.FC = () => {
 
       {/* Row 1.5: Read-Only JSON API & MCP Server (Pro Integration) */}
       <SectionCard
+        id="settings-mcp-api"
+        className="scroll-mt-20"
         title={
           <span data-testid="mcp-api-panel" className="inline-flex items-center gap-2">
             <Terminal className="w-4 h-4 text-[#2563EB]" aria-hidden="true" />

@@ -32,9 +32,11 @@ export const TrafficLightBadge: React.FC<{
   children: React.ReactNode;
   showDot?: boolean;
   wrap?: boolean;
+  title?: string;
   className?: string;
-}> = ({ tone, children, showDot = true, wrap = false, className = '' }) => (
+}> = ({ tone, children, showDot = true, wrap = false, title, className = '' }) => (
   <span
+    title={title}
     className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${
       wrap ? 'whitespace-normal leading-snug text-left max-w-full' : 'whitespace-nowrap'
     } ${TONE_BADGE_CLASSES[tone]} ${className}`}
@@ -45,14 +47,16 @@ export const TrafficLightBadge: React.FC<{
 );
 
 export const SectionCard: React.FC<{
+  id?: string;
   title?: React.ReactNode;
   subtitle?: React.ReactNode;
   action?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
   bodyClassName?: string;
-}> = ({ title, subtitle, action, children, className = '', bodyClassName = 'p-5' }) => (
+}> = ({ id, title, subtitle, action, children, className = '', bodyClassName = 'p-5' }) => (
   <section
+    id={id}
     className={`rounded-xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-[var(--shadow-card)] ${className}`}
   >
     {(title || action) && (
@@ -131,6 +135,7 @@ export const MetricKpiCard: React.FC<{
   delta?: string;
   tone?: SignalTone;
   badgeText?: string;
+  badgeTooltip?: string;
   plainExplanation: string;
   technicalDetails?: React.ReactNode;
   defaultOpenTechnical?: boolean;
@@ -145,6 +150,7 @@ export const MetricKpiCard: React.FC<{
   delta,
   tone = 'neutral',
   badgeText,
+  badgeTooltip,
   plainExplanation,
   technicalDetails,
   defaultOpenTechnical = false,
@@ -188,7 +194,13 @@ export const MetricKpiCard: React.FC<{
         </span>
         {badgeText && (
           <div className="shrink-0">
-            <TrafficLightBadge tone={tone}>{badgeText}</TrafficLightBadge>
+            <TrafficLightBadge
+              tone={tone}
+              title={badgeTooltip}
+              className={badgeTooltip ? 'cursor-help' : undefined}
+            >
+              {badgeText}
+            </TrafficLightBadge>
           </div>
         )}
       </div>

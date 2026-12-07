@@ -79,21 +79,39 @@ export const QuantModelsPage: React.FC = () => {
   const p90Pct = livePrice > 0 ? ((cone.p90 - livePrice) / livePrice) * 100 : 35;
 
   const [ledgerAudit, setLedgerAudit] = useState<EdgeForecastLedgerResponse | null>(null);
+  const edgeForecastLedger = useTerminalStore((s) => s.edgeForecastLedger);
+  const edgeWalkForwardAudit = useTerminalStore((s) => s.edgeWalkForwardAudit);
+  const edgeLedgerVerified = useTerminalStore((s) => s.edgeLedgerVerified);
+  const setEdgeForecastLedgerAndAudit = useTerminalStore((s) => s.setEdgeForecastLedgerAndAudit);
+
   useEffect(() => {
     let active = true;
     const rawDvol = unified.institutionalInput.impliedVolDvol || 0.405;
     const dvolPct = rawDvol <= 2.5 ? rawDvol * 100 : rawDvol;
+    // Reuse shared store ledger + Walk-Forward 30D audit if already loaded, otherwise fetch & share
+    if (edgeForecastLedger?.length && edgeWalkForwardAudit?.status === 'verified_causal_walk_forward') {
+      setLedgerAudit({
+        entries: edgeForecastLedger,
+        chainVerified: edgeLedgerVerified,
+        source: 'shared_store_cache',
+        walkForwardAudit: edgeWalkForwardAudit,
+      });
+      return;
+    }
     void fetchEdgeForecastLedger({
       spotPrice: livePrice > 1000 ? livePrice : 65000,
       dvol: dvolPct,
       confluenceScore: unified.confluenceScore || 68,
     }).then((res) => {
-      if (active && res) setLedgerAudit(res);
+      if (active && res) {
+        setLedgerAudit(res);
+        setEdgeForecastLedgerAndAudit(res.entries, res.chainVerified, res.walkForwardAudit);
+      }
     });
     return () => {
       active = false;
     };
-    // Intentionally fetch once on mount; D1 edge ledger & 6h walk-forward cache do not vary on 1s WS ticks
+    // Intentionally fetch once on mount; D1 edge ledger & Walk-Forward cache do not vary on 1s WS ticks
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

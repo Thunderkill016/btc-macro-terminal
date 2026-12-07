@@ -14,5 +14,8 @@ database_id = "256a6203-4447-4dd8-b5a9-ad53e2fae0ae"
 [vars]
 ENVIRONMENT = "production"
 
+[placement]
+mode = "smart"
+
 [ai]
 binding = "AI"

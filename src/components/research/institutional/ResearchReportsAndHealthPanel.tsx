@@ -162,7 +162,7 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
   return (
     <div className="space-y-5" data-testid="institutional-reports-and-health">
       {/* Research Report Builder + CSV/PDF Export */}
-      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-card p-4 sm:p-5 space-y-4">
+      <section id="settings-reports" className="scroll-mt-20 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-card p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-sky-500/12 border border-sky-500/25 text-sky-600 dark:text-sky-300 flex items-center justify-center shrink-0">
@@ -310,7 +310,7 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
       </section>
 
       {/* 6-Check Data Quality Audit + Volume Profile POC */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div id="settings-dq-audit" className="scroll-mt-20 grid grid-cols-1 lg:grid-cols-2 gap-4">
         <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-card p-4 sm:p-5 space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -390,7 +390,7 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
       </div>
 
       {/* Live Provider Health & Provenance Matrix */}
-      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-card p-4 sm:p-5 space-y-3">
+      <section id="settings-live-provenance" className="scroll-mt-20 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-card p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 id={`${idBase}-providers-heading`} className="text-sm font-bold text-[var(--text-primary)]">
             {isVi ? 'Sức Khỏe Nguồn Dữ Liệu & Đối Chiếu Đa Sàn (Live Provenance)' : 'Live Data Provider Health & Cross-Exchange Consistency'}

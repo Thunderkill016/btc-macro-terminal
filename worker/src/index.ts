@@ -23,6 +23,7 @@ import {
 } from './forecastQuantEdge';
 import { handleAiChatRequest, WORKERS_AI_MODEL_TIERS } from './aiQuantAgent';
 import {
+  fetchCrossExchangeConsistency,
   handleDataHealthEndpoint,
   handleExperimentsEndpoint,
   handleHistoricalCandlesEndpoint,
@@ -708,7 +709,7 @@ export default {
           true // readOnly = true (closes unauthenticated ledger poisoning vector)
         );
 
-        // Live Causal 30D Walk-Forward Brier Audit (D1 SWR cached 6h so /api/forecast-ledger stays <180ms)
+        // Live Causal 30D Walk-Forward Brier Audit (D1 SWR cached 6h, shared between /api/forecast-ledger & /api/v1/verify/proof)
         let walkForwardAudit: WalkForwardBrierAudit | null = null;
         const wfCached = !bypassSwr
           ? await readD1EdgeCache<WalkForwardBrierAudit>(env.DB, 'walk_forward_brier_v3')
@@ -727,10 +728,14 @@ export default {
             );
           }
         } else {
-          const freshWf = await fetchLiveWalkForwardBrierAudit();
-          walkForwardAudit = freshWf;
-          if (!bypassSwr && freshWf.status === 'verified_causal_walk_forward') {
-            ctx.waitUntil(writeD1EdgeCache(env.DB, 'walk_forward_brier_v3', freshWf));
+          const freshWf = await fetchLiveWalkForwardBrierAudit().catch(() => null);
+          if (freshWf && freshWf.status === 'verified_causal_walk_forward') {
+            walkForwardAudit = freshWf;
+            if (!bypassSwr) {
+              ctx.waitUntil(writeD1EdgeCache(env.DB, 'walk_forward_brier_v3', freshWf));
+            }
+          } else {
+            walkForwardAudit = wfCached?.data ?? freshWf ?? null;
           }
         }
 
@@ -808,6 +813,32 @@ export default {
       );
     }
 
+    if (url.pathname === '/api/v1/market/cross-exchange' && request.method === 'GET') {
+      const cachedState = await readD1EdgeCache<{ live?: { price?: number } }>(
+        env.DB,
+        'terminal_state_v4'
+      ).catch(() => null);
+      const refSpot =
+        Number(cachedState?.data?.live?.price) > 1000
+          ? Number(cachedState!.data.live!.price)
+          : (await getLiveMarketSnapshot()).price;
+      const result = await fetchCrossExchangeConsistency(env.DB, refSpot, bypassSwr);
+      return new Response(
+        JSON.stringify({
+          asset: result.asset,
+          checked_at: result.checked_at,
+          probe_latency_ms: result.probe_latency_ms,
+          is_lkg: result.is_lkg,
+          cross_exchange_consistency: result.cross_exchange_consistency,
+        }),
+        {
+          headers: {
+            ...corsHeaders,
+            'Cache-Control': 'public, max-age=12, s-maxage=15, stale-while-revalidate=60',
+          },
+        }
+      );
+    }
     if (url.pathname === '/api/v1/system/data-health' && request.method === 'GET') {
       return serveJsonWithSWR({
         db: env.DB,
@@ -855,14 +886,16 @@ export default {
       return serveJsonWithSWR({
         db: env.DB,
         ctx,
-        cacheKey: 'onchain_hybrid_live_v6',
+        cacheKey: 'onchain_hybrid_live_v7',
         freshTtlMs: 300_000,
         maxStaleMs: 12 * 3600_000,
         bypassCache: bypassSwr,
         corsHeaders,
         browserCacheMaxAgeSec: 120,
         shouldCache: (data: any) =>
-          (data?.live_count ?? 0) >= 4 && data?.cointime_utxo?.trueMarketMeanUtxoUsd != null,
+          (data?.live_count ?? 0) >= 4 &&
+          data?.cointime_utxo?.trueMarketMeanUtxoUsd != null &&
+          data?.cointime_utxo?.supplyInProfitPct != null,
         producer: async () => {
           const res = await handleHybridOnchainEndpoint(env, url, await getLiveMarketSnapshot(), corsHeaders);
           return await res.json();
@@ -901,7 +934,7 @@ export default {
       return serveJsonWithSWR({
         db: env.DB,
         ctx,
-        cacheKey: 'derivatives_inst_live_v8',
+        cacheKey: 'derivatives_inst_live_v9',
         freshTtlMs: 90_000,
         maxStaleMs: 6 * 3600_000,
         bypassCache: bypassSwr,
@@ -1144,10 +1177,30 @@ export default {
           ctx.waitUntil(upgradeOtsAnchorRecord(env.DB, otsAnchor).catch(() => null));
         }
 
+        // Guarantee /api/v1/verify/proof never returns walkForwardAudit: null if D1 cache expired or cold
+        let resolvedWfAudit = wfCached?.data ?? null;
+        if (!resolvedWfAudit || resolvedWfAudit.status !== 'verified_causal_walk_forward') {
+          const computedWf = await fetchLiveWalkForwardBrierAudit().catch(() => null);
+          if (computedWf?.status === 'verified_causal_walk_forward') {
+            resolvedWfAudit = computedWf;
+            ctx.waitUntil(writeD1EdgeCache(env.DB, 'walk_forward_brier_v3', computedWf));
+          }
+        } else if (wfCached && Date.now() - wfCached.updatedAt > 6 * 3600_000) {
+          ctx.waitUntil(
+            fetchLiveWalkForwardBrierAudit()
+              .then((fresh) => {
+                if (fresh.status === 'verified_causal_walk_forward') {
+                  return writeD1EdgeCache(env.DB, 'walk_forward_brier_v3', fresh);
+                }
+              })
+              .catch(() => {})
+          );
+        }
+
         return new Response(
           JSON.stringify({
             ...ledger,
-            walkForwardAudit: wfCached?.data ?? null,
+            walkForwardAudit: resolvedWfAudit,
             trackRecord,
             matchedEntry,
             otsAnchor: formatOtsAnchor(otsAnchor),

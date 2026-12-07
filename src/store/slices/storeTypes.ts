@@ -33,6 +33,7 @@ import type {
   WatchOnlyColdWalletEntry,
 } from '../../types';
 import type { VerifiedForecastLedgerEntry } from '../../domain/quant/modernForecastModels';
+import type { WalkForwardBrierAudit } from '../../infrastructure/api/edgeQuantClient';
 import type {
   RealCoinMetricsData,
   RealCyclePoint,
@@ -86,7 +87,17 @@ export interface QuantTerminalState {
   setOnchainFlows: (data: InstitutionalOnchainFlowsResponse | null) => void;
   modernForecastSuite: ModernForecastSuiteResult | null;
   edgeForecastLedger: VerifiedForecastLedgerEntry[] | null;
+  edgeWalkForwardAudit: WalkForwardBrierAudit | null;
   edgeLedgerVerified: boolean;
+  isOverviewSwrHydrated: boolean;
+  overviewSwrSavedAt: number | null;
+  isLiveDataSettled: boolean;
+  setEdgeForecastLedgerAndAudit: (
+    entries: VerifiedForecastLedgerEntry[] | null,
+    verified: boolean,
+    walkForwardAudit?: WalkForwardBrierAudit | null
+  ) => void;
+  setEdgeWalkForwardAudit: (wf: WalkForwardBrierAudit | null) => void;
   isLoadingRealData: boolean;
   fetchRealData: () => Promise<void>;
 

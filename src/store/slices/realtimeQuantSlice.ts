@@ -215,40 +215,44 @@ export function createRealtimeQuantActions(
           );
           const winrate180D = calculateHistoricalSpotWinrate180D(payload.dailyKlines);
 
-          set((prev) => ({
-            quantKlines: payload.dailyKlines,
-            quantWeeklyKlines: payload.weeklyKlines,
-            quantCoinMetrics: payload.coinMetrics,
-            quantFearGreed: payload.fearAndGreed,
-            quantMempoolFees: payload.mempoolFees,
-            quantMaster: master,
-            quantSpotOrderFlow: orderFlow,
-            quantDcaFairValueSeries: dcaFairValueSeries,
-            quantScaleOutPlan: scaleOutPlan,
-            quantRecentSignals: recentSignals,
-            quant180DWinrate: winrate180D,
-            isQuantPipelineInitialized: true,
-            ...(latestFng && Number.isFinite(latestFng.value)
-              ? {
-                  macro: {
-                    ...prev.macro,
-                    fearGreedIndex: latestFng.value,
-                    fearGreedLabel: latestFng.value_classification as typeof prev.macro.fearGreedLabel,
-                  },
-                }
-              : {}),
-            liveCoinMetrics: {
-              realizedPrice,
-              mvrv: parseFloat((currentPrice / Math.max(1, realizedPrice)).toFixed(3)),
-              priceUsd: currentPrice,
-              ...(verifiedTmm ? { trueMarketMeanPrice: verifiedTmm } : {}),
-              ...(verifiedSth ? { sthRealizedPrice: verifiedSth } : {}),
-              time:
-                payload.coinMetrics.length > 0
-                  ? payload.coinMetrics[payload.coinMetrics.length - 1].time
-                  : new Date().toISOString(),
-            } as any,
-          }));
+          set((prev) => {
+            // Avoid regressing full live confluence calculated with FRED M2 & hash ribbons
+            const preserveLiveMaster = prev.isLiveDataSettled && prev.quantMaster != null;
+            return {
+              quantKlines: payload.dailyKlines,
+              quantWeeklyKlines: payload.weeklyKlines,
+              quantCoinMetrics: payload.coinMetrics,
+              quantFearGreed: payload.fearAndGreed,
+              quantMempoolFees: payload.mempoolFees,
+              quantMaster: preserveLiveMaster ? prev.quantMaster : master,
+              quantSpotOrderFlow: orderFlow,
+              quantDcaFairValueSeries: dcaFairValueSeries,
+              quantScaleOutPlan: scaleOutPlan,
+              quantRecentSignals: recentSignals,
+              quant180DWinrate: winrate180D,
+              isQuantPipelineInitialized: true,
+              ...(latestFng && Number.isFinite(latestFng.value)
+                ? {
+                    macro: {
+                      ...prev.macro,
+                      fearGreedIndex: latestFng.value,
+                      fearGreedLabel: latestFng.value_classification as typeof prev.macro.fearGreedLabel,
+                    },
+                  }
+                : {}),
+              liveCoinMetrics: {
+                realizedPrice,
+                mvrv: parseFloat((currentPrice / Math.max(1, realizedPrice)).toFixed(3)),
+                priceUsd: currentPrice,
+                ...(verifiedTmm ? { trueMarketMeanPrice: verifiedTmm } : {}),
+                ...(verifiedSth ? { sthRealizedPrice: verifiedSth } : {}),
+                time:
+                  payload.coinMetrics.length > 0
+                    ? payload.coinMetrics[payload.coinMetrics.length - 1].time
+                    : new Date().toISOString(),
+              } as any,
+            };
+          });
 
           if (!get().modernForecastSuite) {
             const klineCandles: CandlestickData[] = payload.dailyKlines.map((k) => ({

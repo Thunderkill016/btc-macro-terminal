@@ -234,24 +234,70 @@ export const DerivativesRiskPage: React.FC = () => {
               chg24h != null ? ` (${chg24h >= 0 ? '+' : ''}${chg24h.toFixed(1)}% 24h)` : '';
             return btcText ? `${btcText}${chgText}` : undefined;
           })()}
-          tone={oiBillions != null ? 'info' : 'neutral'}
-          badgeText={
+          tone={
             oiBillions == null
-              ? derivData == null
+              ? 'neutral'
+              : (derivData?.summary?.degraded_venues?.length ?? 0) > 0
+              ? 'warning'
+              : 'info'
+          }
+          badgeText={(() => {
+            if (oiBillions == null) {
+              return derivData == null
                 ? isVi
                   ? 'Đang Tải'
                   : 'Loading'
                 : isVi
-                  ? 'Tạm Khuyết Dữ Liệu'
-                  : 'Unavailable'
-              : derivData?.summary?.tracked_venues_count
+                ? 'Tạm Khuyết Dữ Liệu'
+                : 'Unavailable';
+            }
+            const exchangeList = derivData?.exchanges ?? [];
+            const liveCount =
+              derivData?.summary?.tracked_venues_count ??
+              exchangeList.filter(
+                (ex) => (ex.status === 'live' || ex.status === 'delayed') && ex.open_interest_usd != null && ex.open_interest_usd > 0
+              ).length;
+            const totalCount =
+              derivData?.summary?.total_venues_count ??
+              (exchangeList.length > 0 ? exchangeList.length : liveCount);
+            if (liveCount > 0 && totalCount >= liveCount) {
+              return isVi ? `${liveCount}/${totalCount} sàn Live` : `${liveCount}/${totalCount} Venues Live`;
+            }
+            return isVi ? 'Đa Sàn Live' : 'Multi-Venue Live';
+          })()}
+          badgeTooltip={(() => {
+            const degradedList =
+              derivData?.summary?.degraded_venues ??
+              (derivData?.exchanges ?? [])
+                .filter(
+                  (ex) => (ex.status !== 'live' && ex.status !== 'delayed') || ex.open_interest_usd == null || ex.open_interest_usd <= 0
+                )
+                .map((ex) => ({ exchange: ex.exchange, status: ex.status }));
+            if (degradedList.length > 0) {
+              const formatted = degradedList
+                .map(
+                  (v) =>
+                    `${v.exchange} (${
+                      v.status === 'maintenance_geo' || v.status === 'geo_blocked'
+                        ? isVi
+                          ? 'geo-block'
+                          : 'geo-blocked'
+                        : v.status
+                    })`
+                )
+                .join(', ');
+              return isVi
+                ? `Cô lập ${degradedList.length} sàn lỗi/geo-block khỏi mẫu số trung bình: ${formatted}`
+                : `Isolated ${degradedList.length} degraded/geo-blocked venue(s) from mean denominator: ${formatted}`;
+            }
+            const totalCount =
+              derivData?.summary?.total_venues_count ?? derivData?.exchanges?.length ?? 0;
+            return totalCount > 0
               ? isVi
-                ? `${derivData.summary.tracked_venues_count} Sàn Live`
-                : `${derivData.summary.tracked_venues_count} Venues Live`
-              : isVi
-              ? 'Đa Sàn Live'
-              : 'Multi-Venue Live'
-          }
+                ? `Toàn bộ ${totalCount}/${totalCount} sàn đang kết nối Live và tham gia mẫu số bình quân.`
+                : `All ${totalCount}/${totalCount} venues reporting Live and included in mean averages.`
+              : undefined;
+          })()}
           plainExplanation={
             isVi
               ? derivData?.summary?.oi_coverage_note_vi ||
@@ -476,10 +522,19 @@ export const DerivativesRiskPage: React.FC = () => {
             return (
               <div className="mt-4 pt-4 border-t border-[var(--border-card)] space-y-3" data-testid="oi-venue-table">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-[11px] font-bold text-[var(--text-primary)]">
+                  <div
+                    className="text-[11px] font-bold text-[var(--text-primary)]"
+                    title={
+                      unavailableExchanges.length > 0
+                        ? isVi
+                          ? `Sàn lỗi / geo-block đang cô lập (${unavailableExchanges.length}): ${unavailableExchanges.map((e) => e.exchange).join(', ')}`
+                          : `Isolated degraded / geo-blocked venues (${unavailableExchanges.length}): ${unavailableExchanges.map((e) => e.exchange).join(', ')}`
+                        : undefined
+                    }
+                  >
                     {isVi
-                      ? `Bảng Open Interest Đa Sàn Chuẩn CoinGlass (${liveExchanges.length} sàn LIVE)`
-                      : `Multi-Exchange Open Interest Table (${liveExchanges.length} LIVE)`}
+                      ? `Bảng Open Interest Đa Sàn Chuẩn CoinGlass (${liveExchanges.length}/${derivData.exchanges.length} sàn Live)`
+                      : `Multi-Exchange Open Interest Table (${liveExchanges.length}/${derivData.exchanges.length} Venues Live)`}
                   </div>
                   <div className="inline-flex flex-wrap rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-0.5 text-[11px] font-semibold">
                     {(

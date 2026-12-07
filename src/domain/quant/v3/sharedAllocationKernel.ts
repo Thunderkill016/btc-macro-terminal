@@ -47,7 +47,15 @@ export interface AllocationOrderTranche {
   rationaleKey: string;
 }
 
+export interface SharedAllocationOptions {
+  requireCompleteInputs?: boolean;
+}
+
 export interface SharedAllocationDecision {
+  allocationStatus?: 'READY' | 'PENDING_INPUTS';
+  activeFactorCount: number;
+  requiredFactorCount: number;
+  isInputsComplete: boolean;
   valuationMultiplier: number;
   isGateLocked: boolean;
   maxGateCap: number;
@@ -59,6 +67,8 @@ export interface SharedAllocationDecision {
   tranches: [AllocationOrderTranche, AllocationOrderTranche, AllocationOrderTranche];
   formulaBreakdown: string;
 }
+
+export const REQUIRED_ALLOCATION_FACTORS = 7;
 
 function clip(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
@@ -75,7 +85,8 @@ function sigmoid(x: number): number {
  */
 export function computeSharedAllocation(
   frame: PointInTimeMarketFrame,
-  baseBudgetUsd: number
+  baseBudgetUsd: number,
+  options?: SharedAllocationOptions
 ): SharedAllocationDecision {
   const spot = Math.max(100, frame.spotPrice);
   const realized = Math.max(100, frame.realizedPrice);
@@ -102,6 +113,7 @@ export function computeSharedAllocation(
   // ---------------------------------------------------------------------------
   let weightedSignalSum = 0;
   let activeAlphaSum = 0;
+  let activeFactorCount = 0;
   const activeHeadwindSignals: string[] = [];
 
   // s_1(t): Causal HMM Bearish Posterior Probability (alpha_1 = 0.35)
@@ -109,6 +121,7 @@ export function computeSharedAllocation(
     const s1 = clip(frame.hmmBearishProb, 0, 1);
     weightedSignalSum += 0.35 * s1;
     activeAlphaSum += 0.35;
+    activeFactorCount++;
     activeHeadwindSignals.push(`HMM_BEARISH:${(s1 * 100).toFixed(1)}%`);
   }
 
@@ -127,6 +140,7 @@ export function computeSharedAllocation(
     }
     weightedSignalSum += 0.25 * s2;
     activeAlphaSum += 0.25;
+    activeFactorCount++;
     activeHeadwindSignals.push(tag);
   }
 
@@ -142,6 +156,7 @@ export function computeSharedAllocation(
     const s3 = hasValidLongMagnet ? 1.0 : 0.0;
     weightedSignalSum += 0.20 * s3;
     activeAlphaSum += 0.20;
+    activeFactorCount++;
     activeHeadwindSignals.push(
       hasValidLongMagnet
         ? `LIQ_MAGNET_NEAR:$${Math.round(frame.longMagnetPrice)}`
@@ -154,6 +169,7 @@ export function computeSharedAllocation(
     const s4 = sigmoid((frame.skew25dPct - 2.0) / 3.0);
     weightedSignalSum += 0.20 * s4;
     activeAlphaSum += 0.20;
+    activeFactorCount++;
     activeHeadwindSignals.push(`SKEW_25D:${frame.skew25dPct.toFixed(1)}%`);
   }
 
@@ -162,6 +178,7 @@ export function computeSharedAllocation(
     const s5 = sigmoid((frame.vixIndex - 22.0) / 3.5);
     weightedSignalSum += 0.20 * s5;
     activeAlphaSum += 0.20;
+    activeFactorCount++;
     activeHeadwindSignals.push(`VIX_STRESS:${frame.vixIndex.toFixed(1)}`);
   }
 
@@ -170,6 +187,7 @@ export function computeSharedAllocation(
     const s6 = clip(-frame.fedNetLiquidity4wRocPct / 2.0, 0, 1);
     weightedSignalSum += 0.15 * s6;
     activeAlphaSum += 0.15;
+    activeFactorCount++;
     activeHeadwindSignals.push(
       frame.fedNetLiquidity4wRocPct < 0
         ? `FED_LIQ_DRAIN:${frame.fedNetLiquidity4wRocPct.toFixed(1)}%`
@@ -182,6 +200,7 @@ export function computeSharedAllocation(
     const s7 = sigmoid((frame.ivTermSlope7d30dPct - 1.5) / 2.5);
     weightedSignalSum += 0.20 * s7;
     activeAlphaSum += 0.20;
+    activeFactorCount++;
     activeHeadwindSignals.push(
       `IV_TERM_SLOPE:${frame.ivTermSlope7d30dPct >= 0 ? '+' : ''}${frame.ivTermSlope7d30dPct.toFixed(1)}%`
     );
@@ -277,18 +296,34 @@ export function computeSharedAllocation(
     },
   ];
 
+  const isInputsComplete = activeFactorCount >= REQUIRED_ALLOCATION_FACTORS;
+  const blockedIncomplete = Boolean(options?.requireCompleteInputs && !isInputsComplete);
+
+  const gatedTranches: [AllocationOrderTranche, AllocationOrderTranche, AllocationOrderTranche] =
+    blockedIncomplete
+      ? [
+          { ...tranches[0], amountUsd: 0 },
+          { ...tranches[1], amountUsd: 0 },
+          { ...tranches[2], amountUsd: 0 },
+        ]
+      : tranches;
+
   const formulaBreakdown = `M_val = min(Pillar ${mPillar.toFixed(2)}x, Half-Kelly ${mKelly.toFixed(2)}x, GateCap ${maxGateCap.toFixed(2)}x) = ${valuationMultiplier.toFixed(2)}x | H(t) = ${(headwindIndex * 100).toFixed(1)}% -> Split ${(wMkt * 100).toFixed(0)}% / ${(wLiq * 100).toFixed(0)}% / ${(wFloor * 100).toFixed(0)}%`;
 
   return {
+    allocationStatus: blockedIncomplete ? 'PENDING_INPUTS' : 'READY',
+    activeFactorCount,
+    requiredFactorCount: REQUIRED_ALLOCATION_FACTORS,
+    isInputsComplete,
     valuationMultiplier,
     isGateLocked,
     maxGateCap,
-    totalBudgetUsd,
-    recycledReserveUsd,
-    effectiveDeploymentUsd,
+    totalBudgetUsd: blockedIncomplete ? 0 : totalBudgetUsd,
+    recycledReserveUsd: blockedIncomplete ? 0 : recycledReserveUsd,
+    effectiveDeploymentUsd: blockedIncomplete ? 0 : effectiveDeploymentUsd,
     headwindIndex,
     activeHeadwindSignals,
-    tranches,
+    tranches: gatedTranches,
     formulaBreakdown,
   };
 }

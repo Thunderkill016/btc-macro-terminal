@@ -32,6 +32,7 @@ export interface CointimeUtxoPayload {
   sthSoprDate: string | null;
   supplyInProfitPct: number | null;
   supplyInProfitDate: string | null;
+  supplyInProfitIsLkg?: boolean;
   liveliness: number | null;
   livelinessDate: string | null;
   impliedThermoCapBillions: number | null;
@@ -48,7 +49,24 @@ export interface CointimeUtxoPayload {
   methodologyEn: string;
 }
 
-const COINTIME_CACHE_KEY = 'cointime_utxo_v2';
+interface BgeometricsLkgFields {
+  trueMarketMeanUtxoUsd?: number;
+  trueMarketMeanUtxoDate?: string;
+  sthRealizedPriceUtxoUsd?: number;
+  sthRealizedPriceDate?: string;
+  lthRealizedPriceUtxoUsd?: number;
+  lthRealizedPriceDate?: string;
+  realizedPriceUtxoUsd?: number;
+  realizedPriceDate?: string;
+  sthSopr?: number;
+  sthSoprDate?: string;
+  supplyInProfitPct?: number;
+  supplyInProfitDate?: string;
+  updatedAtUtc?: string;
+}
+
+const COINTIME_CACHE_KEY = 'cointime_utxo_v3';
+const BGEOMETRICS_LKG_KEY = 'bgeometrics_lkg_fields_v1';
 const COINTIME_TTL_MS = 6 * 3600_000; // 6 hours in D1
 
 type BgSeriesPoint = [number, number | string | null];
@@ -158,6 +176,37 @@ export function computeCointimeNowcast(params: {
   };
 }
 
+async function fetchBgSupplyProfitApiFallback(
+  circulatingSupplyT1Btc?: number | null
+): Promise<{ date: string; value: number } | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await fetch('https://bitcoin-data.com/v1/supply-profit/1', {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; BTCMacroTerminal/2.1)',
+        Accept: 'application/json',
+      },
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as { d?: string; supplyProfitBtc?: number | string };
+    const profitBtc = Number(json?.supplyProfitBtc);
+    const totalSupply =
+      circulatingSupplyT1Btc && circulatingSupplyT1Btc > 18_000_000 ? circulatingSupplyT1Btc : 19_980_000;
+    if (!Number.isFinite(profitBtc) || profitBtc <= 0) return null;
+    const pct = Math.max(0, Math.min(100, (profitBtc / totalSupply) * 100));
+    return {
+      date: typeof json?.d === 'string' && json.d.length >= 10 ? json.d.slice(0, 10) : new Date().toISOString().slice(0, 10),
+      value: Number(pct.toFixed(2)),
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function getOrRefreshCointimeUtxo(params: {
   db: D1Database | undefined;
   spotPriceUsd: number;
@@ -168,9 +217,21 @@ export async function getOrRefreshCointimeUtxo(params: {
   const { db, spotPriceUsd, realizedCapT1Usd, circulatingSupplyT1Btc, bypassCache = false } = params;
   const nowIso = new Date().toISOString();
 
-  // Check D1 6-hour cache first for sub-100ms responses
-  const cached = !bypassCache ? await readD1EdgeCache<CointimeUtxoPayload>(db, COINTIME_CACHE_KEY) : null;
-  if (cached && Date.now() - cached.updatedAt < COINTIME_TTL_MS && cached.data.trueMarketMeanUtxoUsd) {
+  // Read D1 cache + independent non-volatile Last-Known-Good field store in parallel
+  const [cached, lkgRow] = await Promise.all([
+    !bypassCache
+      ? readD1EdgeCache<CointimeUtxoPayload>(db, COINTIME_CACHE_KEY).catch(() => null)
+      : Promise.resolve(null),
+    readD1EdgeCache<BgeometricsLkgFields>(db, BGEOMETRICS_LKG_KEY).catch(() => null),
+  ]);
+  const lkg = lkgRow?.data ?? null;
+
+  if (
+    cached &&
+    Date.now() - cached.updatedAt < COINTIME_TTL_MS &&
+    cached.data.trueMarketMeanUtxoUsd &&
+    cached.data.supplyInProfitPct != null
+  ) {
     const tmmRef = cached.data.trueMarketMeanUtxoUsd;
     const liveAviv =
       spotPriceUsd > 1000 && tmmRef > 1000 ? Number((spotPriceUsd / tmmRef).toFixed(2)) : cached.data.avivRatio;
@@ -181,16 +242,16 @@ export async function getOrRefreshCointimeUtxo(params: {
     };
   }
 
-  // Fetch 6 lightweight CDN static JSON files in 2 batches of 3 to stay well inside Cloudflare's 6-connection cap
+  // Fetch 6 lightweight CDN static JSON files in smaller batches with extended timeout to avoid CDN drops
   const [tmmRaw, sthRaw, lthRaw] = await Promise.all([
-    fetchBgStaticSeries('true_market_mean.json'),
-    fetchBgStaticSeries('sth_realized_price.json'),
-    fetchBgStaticSeries('lth_realized_price.json'),
+    fetchBgStaticSeries('true_market_mean.json', 6500),
+    fetchBgStaticSeries('sth_realized_price.json', 6500),
+    fetchBgStaticSeries('lth_realized_price.json', 6500),
   ]);
   const [rpRaw, sthSoprRaw, profitRaw] = await Promise.all([
-    fetchBgStaticSeries('realized_price.json'),
-    fetchBgStaticSeries('sth_sopr.json'),
-    fetchBgStaticSeries('profit_loss.json'),
+    fetchBgStaticSeries('realized_price.json', 6500),
+    fetchBgStaticSeries('sth_sopr.json', 6500),
+    fetchBgStaticSeries('profit_loss.json', 6500),
   ]);
 
   const tmmPt = extractLatestBgSeriesPoint(tmmRaw, 10000);
@@ -198,16 +259,55 @@ export async function getOrRefreshCointimeUtxo(params: {
   const lthPt = extractLatestBgSeriesPoint(lthRaw, 5000);
   const rpPt = extractLatestBgSeriesPoint(rpRaw, 5000);
   const sthSoprPt = extractLatestBgSeriesPoint(sthSoprRaw, 0.3);
-  const profitPt = extractLatestBgSeriesPoint(profitRaw, 1);
+  let profitPt = extractLatestBgSeriesPoint(profitRaw, 1);
+  if (!profitPt) {
+    profitPt = await fetchBgSupplyProfitApiFallback(circulatingSupplyT1Btc);
+  }
 
   if (!tmmPt) {
-    if (cached?.data?.trueMarketMeanUtxoUsd) {
-      const tmmRef = cached.data.trueMarketMeanUtxoUsd;
+    const fallbackTmm = cached?.data?.trueMarketMeanUtxoUsd ?? lkg?.trueMarketMeanUtxoUsd ?? null;
+    if (fallbackTmm) {
+      const mergedSupplyPct = profitPt?.value ?? cached?.data?.supplyInProfitPct ?? lkg?.supplyInProfitPct ?? null;
+      const mergedSupplyDate = profitPt?.date ?? cached?.data?.supplyInProfitDate ?? lkg?.supplyInProfitDate ?? null;
       return {
-        ...cached.data,
+        ...(cached?.data ?? {
+          source: 'd1_cached_cointime',
+          fetchedAtUtc: nowIso,
+          trueMarketMeanUtxoUsd: fallbackTmm,
+          trueMarketMeanUtxoDate: lkg?.trueMarketMeanUtxoDate ?? null,
+          trueMarketMeanNowcastUsd: fallbackTmm,
+          avivRatio: null,
+          sthRealizedPriceUtxoUsd: lkg?.sthRealizedPriceUtxoUsd ?? null,
+          sthRealizedPriceDate: lkg?.sthRealizedPriceDate ?? null,
+          lthRealizedPriceUtxoUsd: lkg?.lthRealizedPriceUtxoUsd ?? null,
+          lthRealizedPriceDate: lkg?.lthRealizedPriceDate ?? null,
+          realizedPriceUtxoUsd: lkg?.realizedPriceUtxoUsd ?? null,
+          realizedPriceDate: lkg?.realizedPriceDate ?? null,
+          sthSopr: lkg?.sthSopr ?? null,
+          sthSoprDate: lkg?.sthSoprDate ?? null,
+          liveliness: null,
+          livelinessDate: lkg?.trueMarketMeanUtxoDate ?? null,
+          impliedThermoCapBillions: null,
+          tmmAgeDays: null,
+          lthAgeDays: null,
+          sthAgeDays: null,
+          freshnessBreakdown: {
+            tmmStatus: 'DELAYED',
+            lthStatus: lkg?.lthRealizedPriceUtxoUsd ? 'T-2_LIVE' : 'UNAVAILABLE',
+            sthStatus: lkg?.sthRealizedPriceUtxoUsd ? 'T-7_FREE_TIER' : 'UNAVAILABLE',
+          },
+          isT7DelayedAnchor: false,
+          methodologyVi: `Sử dụng bản ghi BGeometrics hợp lệ gần nhất trong D1 (${lkg?.updatedAtUtc?.slice(0, 10) || 'D1 LKG'}).`,
+          methodologyEn: `Serving D1 Last-Known-Good BGeometrics snapshot (${lkg?.updatedAtUtc?.slice(0, 10) || 'D1 LKG'}).`,
+        }),
         source: 'd1_cached_cointime',
+        supplyInProfitPct: mergedSupplyPct,
+        supplyInProfitDate: mergedSupplyDate,
+        supplyInProfitIsLkg: !profitPt && mergedSupplyPct != null,
         avivRatio:
-          spotPriceUsd > 1000 && tmmRef > 1000 ? Number((spotPriceUsd / tmmRef).toFixed(2)) : cached.data.avivRatio,
+          spotPriceUsd > 1000 && fallbackTmm > 1000
+            ? Number((spotPriceUsd / fallbackTmm).toFixed(2))
+            : cached?.data?.avivRatio ?? null,
       };
     }
 
@@ -226,8 +326,9 @@ export async function getOrRefreshCointimeUtxo(params: {
       realizedPriceDate: null,
       sthSopr: null,
       sthSoprDate: null,
-      supplyInProfitPct: null,
-      supplyInProfitDate: null,
+      supplyInProfitPct: profitPt?.value ?? lkg?.supplyInProfitPct ?? null,
+      supplyInProfitDate: profitPt?.date ?? lkg?.supplyInProfitDate ?? null,
+      supplyInProfitIsLkg: !profitPt && lkg?.supplyInProfitPct != null,
       liveliness: null,
       livelinessDate: null,
       impliedThermoCapBillions: null,
@@ -246,11 +347,39 @@ export async function getOrRefreshCointimeUtxo(params: {
   }
 
   const cleanTmm = Math.round(tmmPt.value);
-  const cleanSth = sthPt ? Math.round(sthPt.value) : null;
-  const cleanLth = lthPt ? Math.round(lthPt.value) : null;
-  const cleanRp = rpPt ? Math.round(rpPt.value) : null;
-  const cleanSthSopr = sthSoprPt ? Number(sthSoprPt.value.toFixed(4)) : null;
-  const cleanProfitPct = profitPt ? Number(profitPt.value.toFixed(2)) : null;
+  const freshSth = sthPt ? Math.round(sthPt.value) : null;
+  const freshLth = lthPt ? Math.round(lthPt.value) : null;
+  const freshRp = rpPt ? Math.round(rpPt.value) : null;
+  const freshSthSopr = sthSoprPt ? Number(sthSoprPt.value.toFixed(4)) : null;
+  const freshProfitPct = profitPt ? Number(profitPt.value.toFixed(2)) : null;
+
+  // Preserve Last-Known-Good fields per metric so partial CDN hiccups NEVER wipe existing D1 values to null
+  const cleanSth = freshSth ?? lkg?.sthRealizedPriceUtxoUsd ?? cached?.data?.sthRealizedPriceUtxoUsd ?? null;
+  const cleanSthDate = freshSth != null ? sthPt!.date : (lkg?.sthRealizedPriceDate ?? cached?.data?.sthRealizedPriceDate ?? null);
+  const cleanLth = freshLth ?? lkg?.lthRealizedPriceUtxoUsd ?? cached?.data?.lthRealizedPriceUtxoUsd ?? null;
+  const cleanLthDate = freshLth != null ? lthPt!.date : (lkg?.lthRealizedPriceDate ?? cached?.data?.lthRealizedPriceDate ?? null);
+  const cleanRp = freshRp ?? lkg?.realizedPriceUtxoUsd ?? cached?.data?.realizedPriceUtxoUsd ?? null;
+  const cleanRpDate = freshRp != null ? rpPt!.date : (lkg?.realizedPriceDate ?? cached?.data?.realizedPriceDate ?? null);
+  const cleanSthSopr = freshSthSopr ?? lkg?.sthSopr ?? cached?.data?.sthSopr ?? null;
+  const cleanSthSoprDate = freshSthSopr != null ? sthSoprPt!.date : (lkg?.sthSoprDate ?? cached?.data?.sthSoprDate ?? null);
+  const cleanProfitPct = freshProfitPct ?? lkg?.supplyInProfitPct ?? cached?.data?.supplyInProfitPct ?? null;
+  const cleanProfitDate = freshProfitPct != null ? profitPt!.date : (lkg?.supplyInProfitDate ?? cached?.data?.supplyInProfitDate ?? null);
+  const supplyInProfitIsLkg = freshProfitPct == null && cleanProfitPct != null;
+
+  if (!bypassCache && db) {
+    const nextLkg: BgeometricsLkgFields = {
+      ...(lkg || {}),
+      trueMarketMeanUtxoUsd: cleanTmm,
+      trueMarketMeanUtxoDate: tmmPt.date,
+      ...(cleanSth != null ? { sthRealizedPriceUtxoUsd: cleanSth, sthRealizedPriceDate: cleanSthDate || undefined } : {}),
+      ...(cleanLth != null ? { lthRealizedPriceUtxoUsd: cleanLth, lthRealizedPriceDate: cleanLthDate || undefined } : {}),
+      ...(cleanRp != null ? { realizedPriceUtxoUsd: cleanRp, realizedPriceDate: cleanRpDate || undefined } : {}),
+      ...(cleanSthSopr != null ? { sthSopr: cleanSthSopr, sthSoprDate: cleanSthSoprDate || undefined } : {}),
+      ...(cleanProfitPct != null ? { supplyInProfitPct: cleanProfitPct, supplyInProfitDate: cleanProfitDate || undefined } : {}),
+      updatedAtUtc: nowIso,
+    };
+    await writeD1EdgeCache(db, BGEOMETRICS_LKG_KEY, nextLkg).catch(() => {});
+  }
   const liveAviv =
     spotPriceUsd > 1000 && cleanTmm > 1000 ? Number((spotPriceUsd / cleanTmm).toFixed(2)) : null;
 
@@ -271,11 +400,11 @@ export async function getOrRefreshCointimeUtxo(params: {
   // True Market Mean from charts.bgeometrics.com/files/true_market_mean.json is T-1 Live (not T-7 delayed!)
   // Distinguish T-1 Live TMM age, T-2 LTH age, and T-7 Free Tier STH age explicitly
   const ageDays = Math.max(0, Math.round((Date.now() - Date.parse(`${tmmPt.date}T00:00:00Z`)) / 86400_000));
-  const lthAgeDays = lthPt?.date
-    ? Math.max(0, Math.round((Date.now() - Date.parse(`${lthPt.date}T00:00:00Z`)) / 86400_000))
+  const lthAgeDays = cleanLthDate
+    ? Math.max(0, Math.round((Date.now() - Date.parse(`${cleanLthDate}T00:00:00Z`)) / 86400_000))
     : null;
-  const sthAgeDays = sthPt?.date
-    ? Math.max(0, Math.round((Date.now() - Date.parse(`${sthPt.date}T00:00:00Z`)) / 86400_000))
+  const sthAgeDays = cleanSthDate
+    ? Math.max(0, Math.round((Date.now() - Date.parse(`${cleanSthDate}T00:00:00Z`)) / 86400_000))
     : null;
   const isT7Delayed = ageDays > 3;
 
@@ -287,15 +416,16 @@ export async function getOrRefreshCointimeUtxo(params: {
     trueMarketMeanNowcastUsd: cleanTmm,
     avivRatio: liveAviv,
     sthRealizedPriceUtxoUsd: cleanSth,
-    sthRealizedPriceDate: sthPt?.date || null,
+    sthRealizedPriceDate: cleanSthDate,
     lthRealizedPriceUtxoUsd: cleanLth,
-    lthRealizedPriceDate: lthPt?.date || null,
+    lthRealizedPriceDate: cleanLthDate,
     realizedPriceUtxoUsd: cleanRp,
-    realizedPriceDate: rpPt?.date || null,
+    realizedPriceDate: cleanRpDate,
     sthSopr: cleanSthSopr,
-    sthSoprDate: sthSoprPt?.date || null,
+    sthSoprDate: cleanSthSoprDate,
     supplyInProfitPct: cleanProfitPct,
-    supplyInProfitDate: profitPt?.date || null,
+    supplyInProfitDate: cleanProfitDate,
+    supplyInProfitIsLkg,
     liveliness: impliedActiveRatio,
     livelinessDate: tmmPt.date,
     impliedThermoCapBillions: null,
@@ -308,8 +438,8 @@ export async function getOrRefreshCointimeUtxo(params: {
       sthStatus: cleanSth !== null ? 'T-7_FREE_TIER' : 'UNAVAILABLE',
     },
     isT7DelayedAnchor: isT7Delayed,
-    methodologyVi: `Dữ liệu UTXO thật từ BGeometrics Open CDN (0 USD/tháng, cache D1 6 giờ): True Market Mean T-1 Live = $${cleanTmm.toLocaleString()} (${tmmPt.date}), LTH = ${cleanLth ? `$${cleanLth.toLocaleString()}` : 'N/A'} (${lthPt?.date || 'T-2'}), STH = ${cleanSth ? `$${cleanSth.toLocaleString()}` : 'N/A'} (${sthPt?.date || 'T-7'}), Supply in Profit = ${cleanProfitPct != null ? `${cleanProfitPct}%` : 'N/A'}.`,
-    methodologyEn: `Verified Bitcoin UTXO cohorts via BGeometrics Open CDN ($0/mo, 6h D1 cache): T-1 Live True Market Mean $${cleanTmm.toLocaleString()} (${tmmPt.date}), LTH ${cleanLth ? `$${cleanLth.toLocaleString()}` : 'N/A'} (${lthPt?.date || 'T-2'}), STH ${cleanSth ? `$${cleanSth.toLocaleString()}` : 'N/A'} (${sthPt?.date || 'T-7'}), Supply in Profit ${cleanProfitPct != null ? `${cleanProfitPct}%` : 'N/A'}.`,
+    methodologyVi: `Dữ liệu UTXO thật từ BGeometrics Open CDN (0 USD/tháng, cache D1 6 giờ + LKG): True Market Mean T-1 Live = $${cleanTmm.toLocaleString()} (${tmmPt.date}), LTH = ${cleanLth ? `$${cleanLth.toLocaleString()}` : 'N/A'} (${cleanLthDate || 'T-2'}), STH = ${cleanSth ? `$${cleanSth.toLocaleString()}` : 'N/A'} (${cleanSthDate || 'T-7'}), Supply in Profit = ${cleanProfitPct != null ? `${cleanProfitPct}%` : 'N/A'}${cleanProfitDate ? ` (${cleanProfitDate})` : ''}.`,
+    methodologyEn: `Verified Bitcoin UTXO cohorts via BGeometrics Open CDN ($0/mo, 6h D1 cache + LKG): T-1 Live True Market Mean $${cleanTmm.toLocaleString()} (${tmmPt.date}), LTH ${cleanLth ? `$${cleanLth.toLocaleString()}` : 'N/A'} (${cleanLthDate || 'T-2'}), STH ${cleanSth ? `$${cleanSth.toLocaleString()}` : 'N/A'} (${cleanSthDate || 'T-7'}), Supply in Profit ${cleanProfitPct != null ? `${cleanProfitPct}%` : 'N/A'}${cleanProfitDate ? ` (${cleanProfitDate})` : ''}.`,
   };
 
   if (!bypassCache) {

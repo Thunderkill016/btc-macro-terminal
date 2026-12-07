@@ -6,6 +6,10 @@ import type {
 } from '../../types';
 import type { VerifiedForecastLedgerEntry } from '../../domain/quant/modernForecastModels';
 import { EDGE_WORKER_BASE } from '../../lib/edgeConfig';
+import {
+  readCachedWalkForwardAudit,
+  writeCachedWalkForwardAudit,
+} from '../../lib/swrCacheHelpers';
 
 export { EDGE_WORKER_BASE };
 
@@ -442,6 +446,9 @@ export async function fetchEdgeForecastLedger(_params?: {
     10000
   );
   if (res && Array.isArray(res.entries) && res.entries.length > 0) {
+    if (res.walkForwardAudit?.status === 'verified_causal_walk_forward') {
+      writeCachedWalkForwardAudit(res.walkForwardAudit);
+    }
     return res;
   }
   return null;
@@ -449,6 +456,7 @@ export async function fetchEdgeForecastLedger(_params?: {
 
 /**
  * Fetches the public Proof-of-Forecast SHA-256 + Merkle Root verification bundle for `/verify`.
+ * Uses an 8s timeout budget and immediately falls back to D1 `/api/forecast-ledger` or shared LKG Walk-Forward cache.
  */
 export async function fetchVerifyProofBundle(
   dateUtc?: string
@@ -456,13 +464,31 @@ export async function fetchVerifyProofBundle(
   const qs = dateUtc ? `?date=${encodeURIComponent(dateUtc.slice(0, 10))}` : '';
   const res = await fetchJsonWithTimeout<VerifyProofBundleResponse>(
     `${EDGE_WORKER_BASE}/api/v1/verify/proof${qs}`,
-    6500
+    8000
   );
   if (res && Array.isArray(res.entries)) {
-    return res;
+    if (res.walkForwardAudit?.status === 'verified_causal_walk_forward') {
+      writeCachedWalkForwardAudit(res.walkForwardAudit);
+      return res;
+    }
+    // If /verify/proof returned ledger without walkForwardAudit, hydrate Walk-Forward from D1 /api/forecast-ledger or LKG
+    const ledgerFb = await fetchEdgeForecastLedger().catch(() => null);
+    const resolvedWf = ledgerFb?.walkForwardAudit ?? readCachedWalkForwardAudit();
+    return resolvedWf ? { ...res, walkForwardAudit: resolvedWf } : res;
   }
-  // Fallback to /api/forecast-ledger if /verify/proof is temporarily cold
-  return fetchEdgeForecastLedger();
+  // 8s timeout or network error fallback: read latest D1 Walk-Forward record via /api/forecast-ledger or LKG
+  const ledgerFb = await fetchEdgeForecastLedger();
+  if (ledgerFb) return ledgerFb;
+  const cachedWf = readCachedWalkForwardAudit();
+  if (cachedWf) {
+    return {
+      entries: [],
+      chainVerified: false,
+      source: 'local_lkg_cache',
+      walkForwardAudit: cachedWf,
+    };
+  }
+  return null;
 }
 
 /**

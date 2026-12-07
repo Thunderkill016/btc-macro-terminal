@@ -30,6 +30,11 @@ export function useLiveV3Allocation() {
   const institutionalDerivatives = useTerminalStore((s) => s.institutionalDerivatives);
   const onchainFlows = useTerminalStore((s) => s.onchainFlows);
   const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
+  const isSpotHydrated = useTerminalStore((s) => s.isSpotHydrated);
+  const isOverviewSwrHydrated = useTerminalStore((s) => s.isOverviewSwrHydrated);
+  const overviewSwrSavedAt = useTerminalStore((s) => s.overviewSwrSavedAt);
+  const isLiveDataSettled = useTerminalStore((s) => s.isLiveDataSettled);
+  const isLoadingRealData = useTerminalStore((s) => s.isLoadingRealData);
 
   const quantData = useQuantTerminalData(userBaseBudget);
 
@@ -74,6 +79,8 @@ export function useLiveV3Allocation() {
       : dcaFrequency === 'weekly'
         ? Math.max(25, Math.round(userBaseBudget / 4.33))
         : Math.max(50, Math.round(userBaseBudget));
+
+  const requireCompleteLiveInputs = !isOverviewSwrHydrated && !isLiveDataSettled;
 
   const rawV3Allocation = useMemo(() => {
     const etf7dUsdM = macro?.etfNetInflow7dUsd ?? null;
@@ -138,7 +145,8 @@ export function useLiveV3Allocation() {
         funding8hPct,
         mvrvPercentile4y,
       },
-      periodBaseBudget
+      periodBaseBudget,
+      { requireCompleteInputs: requireCompleteLiveInputs }
     );
   }, [
     livePrice,
@@ -162,6 +170,7 @@ export function useLiveV3Allocation() {
     onchainFlows,
     realCyclePoints,
     periodBaseBudget,
+    requireCompleteLiveInputs,
   ]);
 
   const v61HardGate = useMemo(() => {
@@ -217,19 +226,37 @@ export function useLiveV3Allocation() {
     locale,
   ]);
 
+  const isKernelInputsComplete = rawV3Allocation.isInputsComplete;
+  // Require isSpotHydrated + either complete 7-factor inputs (from localStorage SWR or live sync)
+  // OR initial fetch settled (in case an upstream feed legitimately stays unavailable).
+  const isAllocationHydrated = Boolean(
+    isSpotHydrated &&
+      (isKernelInputsComplete || isLiveDataSettled) &&
+      (isOverviewSwrHydrated || isLiveDataSettled)
+  );
+  const isSwrRevalidating = Boolean(isOverviewSwrHydrated && !isLiveDataSettled && isLoadingRealData);
+
   // Apply 3-layer v6.1 Hard Gate cap directly to live order sizing while keeping tranche proportions
   const v3Allocation = useMemo(() => {
+    const blocked = !isAllocationHydrated;
     const appliedMult = v61HardGate.appliedMultiplier;
-    const totalBudgetUsd = Number((periodBaseBudget * appliedMult).toFixed(2));
-    const effectiveDeploymentUsd = Number(
-      (totalBudgetUsd + (rawV3Allocation.recycledReserveUsd ?? 0)).toFixed(2)
-    );
-    const mktUsd = Number((effectiveDeploymentUsd * rawV3Allocation.tranches[0].weight).toFixed(2));
-    const liqUsd = Number((effectiveDeploymentUsd * rawV3Allocation.tranches[1].weight).toFixed(2));
-    const floorUsd = Number(Math.max(0, effectiveDeploymentUsd - mktUsd - liqUsd).toFixed(2));
+    const totalBudgetUsd = blocked ? 0 : Number((periodBaseBudget * appliedMult).toFixed(2));
+    const effectiveDeploymentUsd = blocked
+      ? 0
+      : Number((totalBudgetUsd + (rawV3Allocation.recycledReserveUsd ?? 0)).toFixed(2));
+    const mktUsd = blocked
+      ? 0
+      : Number((effectiveDeploymentUsd * rawV3Allocation.tranches[0].weight).toFixed(2));
+    const liqUsd = blocked
+      ? 0
+      : Number((effectiveDeploymentUsd * rawV3Allocation.tranches[1].weight).toFixed(2));
+    const floorUsd = blocked
+      ? 0
+      : Number(Math.max(0, effectiveDeploymentUsd - mktUsd - liqUsd).toFixed(2));
 
     return {
       ...rawV3Allocation,
+      allocationStatus: blocked ? ('PENDING_INPUTS' as const) : ('READY' as const),
       valuationMultiplier: appliedMult,
       isGateLocked: v61HardGate.isHardGateLocked,
       maxGateCap: v61HardGate.maxMultiplier,
@@ -242,7 +269,7 @@ export function useLiveV3Allocation() {
       ] as typeof rawV3Allocation.tranches,
       formulaBreakdown: `${rawV3Allocation.formulaBreakdown} · v6.1 HardGate=${appliedMult.toFixed(2)}x (${v61HardGate.gateState})`,
     };
-  }, [rawV3Allocation, v61HardGate, periodBaseBudget]);
+  }, [rawV3Allocation, v61HardGate, periodBaseBudget, isAllocationHydrated]);
 
   return {
     userBaseBudget,
@@ -255,5 +282,10 @@ export function useLiveV3Allocation() {
     periodBaseBudget,
     v3Allocation,
     v61HardGate,
+    isAllocationHydrated,
+    isSwrRevalidating,
+    overviewSwrSavedAt,
+    activeFactorCount: rawV3Allocation.activeFactorCount,
+    requiredFactorCount: rawV3Allocation.requiredFactorCount,
   };
 }

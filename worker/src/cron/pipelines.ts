@@ -414,7 +414,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         ).catch(() => null),
         readD1EdgeCache<{ metrics?: Record<string, { value?: number | null }> }>(
           env.DB,
-          'onchain_hybrid_live_v5'
+          'onchain_hybrid_live_v7'
         ).catch(() => null),
       ]);
       const cbPrem = cachedOc?.data?.metrics?.coinbase_premium_pct?.value ?? null;
@@ -545,7 +545,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         try {
           const healthRes = await handleDataHealthEndpoint(env, live, DEFAULT_CORS_HEADERS);
           const hJson = await healthRes.json();
-          await writeD1EdgeCache(env.DB, 'data_health_v2', hJson);
+          await writeD1EdgeCache(env.DB, 'data_health_v3', hJson);
 
           const wfCached = await readD1EdgeCache(env.DB, 'walk_forward_brier_v3');
           if (!wfCached || Date.now() - wfCached.updatedAt > 6 * 3600_000) {
@@ -581,7 +581,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
           };
           if ((ocJson?.live_count ?? 0) >= 4 && ocJson?.cointime_utxo?.trueMarketMeanUtxoUsd != null) {
             const nowUtc = new Date().toISOString();
-            await writeD1EdgeCache(env.DB, 'onchain_hybrid_live_v5', ocJson);
+            await writeD1EdgeCache(env.DB, 'onchain_hybrid_live_v7', ocJson);
             await upsertD1PitFeatureSnapshot(env.DB, {
               featureDate: ocJson.cointime_utxo.trueMarketMeanUtxoDate || nowUtc.slice(0, 10),
               availableAtUtc: nowUtc,
@@ -601,7 +601,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
             });
           }
         } catch (e) {
-          console.error('Pre-warm onchain_hybrid_live_v5 failed:', e);
+          console.error('Pre-warm onchain_hybrid_live_v7 failed:', e);
         }
 
         try {
@@ -641,7 +641,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
             (drvJson?.liquidation_heatmap?.candle_hours ?? 0) >= 24
           ) {
             const nowUtc = new Date().toISOString();
-            await writeD1EdgeCache(env.DB, 'derivatives_inst_live_v8', drvJson);
+            await writeD1EdgeCache(env.DB, 'derivatives_inst_live_v9', drvJson);
             await upsertD1PitFeatureSnapshot(env.DB, {
               featureDate: nowUtc.slice(0, 10),
               availableAtUtc: nowUtc,
