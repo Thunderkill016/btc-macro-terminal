@@ -4,6 +4,7 @@ import {
   computeOi24hChanges,
   fetchCmeBitcoinFuturesOi,
   fetchCoinGeckoBtcDerivativesFallback,
+  fetchOi30dDivergenceComparison,
 } from './globalOiEnrichmentService';
 import { fetchLiveEstimatedLiquidationHeatmap } from './liquidationHeatmapService';
 import { upsertD1TelemetrySnapshot } from './instResearchStorageService';
@@ -946,6 +947,24 @@ export async function handleInstitutionalDerivativesEndpoint(
     ex.oi_change_24h_pct = oi24hDeltas.venueChanges24hPct[ex.exchange] ?? null;
   }
 
+  const okxCombinedLiveUsd =
+    (venueOiMap['OKX USDT-SWAP'] || 0) + (venueOiMap['OKX Coin-M SWAP'] || 0) || null;
+  const oi30dDivergence = await fetchOi30dDivergenceComparison(env.DB, {
+    spotPrice: spot,
+    liveVenues: {
+      okxUsd: okxCombinedLiveUsd,
+      gateUsd: venueOiMap['Gate.io USDT-Futures'] ?? null,
+      binanceUsd: venueOiMap['Binance Futures'] ?? null,
+      bybitUsd: venueOiMap['Bybit Futures'] ?? null,
+      deribitPerpUsd: venueOiMap['Deribit Perpetual'] ?? null,
+      deribitOptionsBtc: deribitOptions?.totalOpenInterestBtc ?? null,
+      cmeUsd: venueOiMap['CME Bitcoin Futures'] ?? null,
+      cmeBtc: cmeSnap?.openInterestBtc ?? null,
+      aggregatedGlobalOiUsd: aggregatedOiUsd,
+      venue24hDeltas: oi24hDeltas.venueChanges24hPct,
+    },
+  }).catch(() => null);
+
   const hasBinance = liveExchanges.some((e) => e.exchange === 'Binance Futures');
   const hasCme = liveExchanges.some((e) => e.exchange === 'CME Bitcoin Futures');
   const includesBinanceAndCme = hasBinance && hasCme;
@@ -1220,6 +1239,7 @@ export async function handleInstitutionalDerivativesEndpoint(
       },
       liquidation_heatmap: liquidationHeatmap,
       leverage_percentile_1y: leveragePercentile1y,
+      oi_30d_divergence: oi30dDivergence,
       exchanges,
     }),
     {

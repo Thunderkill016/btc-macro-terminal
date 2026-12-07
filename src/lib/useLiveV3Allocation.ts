@@ -50,6 +50,7 @@ export function useLiveV3Allocation() {
         macro,
         quantMaster,
         deribitOptions,
+        fredMacro,
         modernForecastSuite,
       }),
     [
@@ -62,6 +63,7 @@ export function useLiveV3Allocation() {
       macro,
       quantMaster,
       deribitOptions,
+      fredMacro,
       modernForecastSuite,
     ]
   );
@@ -173,18 +175,22 @@ export function useLiveV3Allocation() {
     requireCompleteLiveInputs,
   ]);
 
-  const instDesk = useMemo(
-    () =>
-      calculateInstitutionalCommandDesk({
-        ...unified.institutionalInput,
-        headwindIndex: rawV3Allocation.headwindIndex,
-        bmaProbUpPct: modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? null,
-      }),
+  const institutionalInputWithHeadwind = useMemo(
+    () => ({
+      ...unified.institutionalInput,
+      headwindIndex: rawV3Allocation.headwindIndex,
+      bmaProbUpPct: modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? null,
+    }),
     [
       unified.institutionalInput,
       rawV3Allocation.headwindIndex,
       modernForecastSuite?.bmaConsensus?.bmaProbUpPct,
     ]
+  );
+
+  const instDesk = useMemo(
+    () => calculateInstitutionalCommandDesk(institutionalInputWithHeadwind),
+    [institutionalInputWithHeadwind]
   );
 
   const v61HardGate = useMemo(() => {
@@ -293,6 +299,7 @@ export function useLiveV3Allocation() {
     p2pRate: unified.p2pRate,
     quantData,
     unified,
+    institutionalInputWithHeadwind,
     instDesk,
     periodBaseBudget,
     v3Allocation,

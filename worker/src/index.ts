@@ -72,7 +72,11 @@ import {
 import { fetchLiveStablecoinLiquidity } from './services/stablecoinLiquidityService';
 import { fetchDeribitStrikeWalls } from './services/deribitOptions';
 import { computeUrpdLiteDistribution } from '../../src/domain/quant/urpdLiteEngine';
-import { resolveFedNetLiquidity, type MacroMetricValue } from './services/fredMacroService';
+import {
+  classifyLynAldenCarryRegime,
+  resolveFedNetLiquidity,
+  type MacroMetricValue,
+} from './services/fredMacroService';
 import { fetchInstitutionalOnchainFlows } from './services/onchainFlowsService';
 import {
   computeLiveTrackRecord,
@@ -128,7 +132,16 @@ import {
   updateUserBudget,
   upsertAlertSubscription,
 } from './telegram/userRepo';
-import { handle15MinCron, handleDaily0005Cron } from './cron/pipelines';
+import {
+  handle15MinCron,
+  handleDaily0000IntegrityAuditCron,
+  handleDaily0005Cron,
+} from './cron/pipelines';
+import {
+  LAYER1_AUDIT_CACHE_KEY,
+  runAndPersistDataIntegrityAudit,
+  type Layer1DataIntegrityReport,
+} from './services/dataIntegrityAuditService';
 
 // Public exports preserved for test parity and external imports
 export {
@@ -916,6 +929,22 @@ export default {
             fetchLiveStablecoinLiquidity(5000),
           ]);
           const fxVnd = Number((fxJson as any)?.rates?.VND);
+          const fxJpy = Number((fxJson as any)?.rates?.JPY);
+          if (Number.isFinite(fxJpy) && fxJpy > 80 && fxJpy < 300) {
+            if (fred.usdJpyRate != null && fred.usdJpyRate > 80 && fred.usdJpy30dChangePct != null) {
+              const approxPrior = fred.usdJpyRate / (1 + fred.usdJpy30dChangePct / 100);
+              if (approxPrior > 80) {
+                fred.usdJpy30dChangePct = Number((((fxJpy - approxPrior) / approxPrior) * 100).toFixed(2));
+              }
+            }
+            fred.usdJpyRate = Number(fxJpy.toFixed(2));
+            fred.usdJpyDate = new Date().toISOString().slice(0, 10);
+            fred.lynAldenCarryRegime = classifyLynAldenCarryRegime({
+              sofrIorbSpreadBps: fred.sofrIorbSpreadBps ?? null,
+              japan10yYieldPct: fred.japan10yYieldPct ?? null,
+              usdJpy30dChangePct: fred.usdJpy30dChangePct ?? null,
+            });
+          }
           const officialUsdVnd = Number.isFinite(fxVnd) && fxVnd > 20000 ? Math.round(fxVnd) : 25450;
           const p2pUsdtVnd = p2pQuote?.rate || Math.round(officialUsdVnd * 1.007);
           const p2pSpreadPercent = Number(
@@ -1765,6 +1794,38 @@ export default {
         },
       });
     }
+    if (url.pathname === '/api/v1/audit/data-integrity' && request.method === 'GET') {
+      const simulateOutage = url.searchParams.get('simulateOutage') === '1';
+      const forceRefresh = url.searchParams.get('refresh') === '1' || bypassSwr;
+      if (simulateOutage || forceRefresh) {
+        try {
+          const fresh = await runAndPersistDataIntegrityAudit(env, { simulateOutage });
+          return new Response(JSON.stringify(fresh), {
+            headers: {
+              ...corsHeaders,
+              'Cache-Control': 'no-store',
+            },
+          });
+        } catch (err: any) {
+          return new Response(JSON.stringify({ error: err?.message || 'Layer 1 audit failed' }), {
+            status: 500,
+            headers: corsHeaders,
+          });
+        }
+      }
+      return serveJsonWithSWR({
+        db: env.DB,
+        ctx,
+        cacheKey: LAYER1_AUDIT_CACHE_KEY,
+        freshTtlMs: 15 * 60_000,
+        maxStaleMs: 24 * 3600_000,
+        bypassCache: false,
+        corsHeaders,
+        browserCacheMaxAgeSec: 60,
+        shouldCache: (d: Layer1DataIntegrityReport) => Array.isArray(d?.checks) && d.checks.length >= 4,
+        producer: () => runAndPersistDataIntegrityAudit(env, { simulateOutage: false }),
+      });
+    }
     if (url.pathname === '/api/v1/candles/history' && request.method === 'GET') {
       return handleHistoricalCandlesEndpoint(url, corsHeaders, ctx);
     }
@@ -1821,8 +1882,13 @@ export default {
   },
 
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    if (event.cron === '5 0 * * *') {
-      ctx.waitUntil(handleDaily0005Cron(env));
+    if (event.cron === '0 0 * * *' || event.cron === '5 0 * * *') {
+      ctx.waitUntil(
+        (async () => {
+          await handleDaily0000IntegrityAuditCron(env);
+          await handleDaily0005Cron(env);
+        })()
+      );
     } else {
       ctx.waitUntil(handle15MinCron(env, ctx));
     }

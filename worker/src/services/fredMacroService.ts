@@ -11,6 +11,12 @@ export type MacroStressRegime =
   | 'TIGHTENING_WATCH'
   | 'RISK_OFF_SHOCK';
 
+export type LynAldenCarryRegime =
+  | 'CALM_PLUMBING'
+  | 'REPO_STRESS_WATCH'
+  | 'YEN_CARRY_UNWIND_RISK'
+  | 'DUAL_LIQUIDITY_STRESS';
+
 export interface NetLiquidityPoint {
   date: string;
   netLiqTrillions: number;
@@ -95,6 +101,19 @@ export interface LiveFredMacroSnapshot {
   vixDate?: string | null;
   vix30dChangePct?: number | null;
   macroStressRegime?: MacroStressRegime;
+  /** v6.3 (Lyn Alden): Bank Funding & Global Carry Sensors ($0/mo free feeds) */
+  sofrPct?: number | null;
+  iorbPct?: number | null;
+  sofrIorbSpreadBps?: number | null;
+  sofrDate?: string | null;
+  sofrHistory30D?: FredObservation[];
+  japan10yYieldPct?: number | null;
+  japan10y30dChangeBps?: number | null;
+  japan10yDate?: string | null;
+  usdJpyRate?: number | null;
+  usdJpy30dChangePct?: number | null;
+  usdJpyDate?: string | null;
+  lynAldenCarryRegime?: LynAldenCarryRegime;
   vixHistory90D?: FredObservation[];
   netLiquidityHistory52W?: NetLiquidityPoint[];
   m2History24M: FredObservation[];
@@ -315,6 +334,148 @@ export function parseUsTreasuryRealYieldCsv(csvText: string): {
   };
 }
 
+/**
+ * Parses New York Fed Secured Overnight Financing Rate (SOFR) reference rates JSON
+ * (`markets.newyorkfed.org/api/rates/secured/sofr/last/...json`) in chronological order.
+ */
+export function parseNyFedSofrJson(
+  payload: { refRates?: Array<{ effectiveDate?: string; type?: string; percentRate?: number | string }> } | null
+): FredObservation[] {
+  if (!payload || !Array.isArray(payload.refRates)) return [];
+  const rows: FredObservation[] = [];
+  for (const r of payload.refRates) {
+    if (r?.type && r.type !== 'SOFR') continue;
+    const date = typeof r?.effectiveDate === 'string' ? r.effectiveDate.trim() : '';
+    const value = Number(r?.percentRate);
+    if (!date || !Number.isFinite(value) || value < 0 || value > 25) continue;
+    rows.push({ date, value });
+  }
+  return rows.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/**
+ * Parses Japan Ministry of Finance (MoF) daily JGB benchmark yield curve CSV (`jgbcme.csv`),
+ * extracting normalized `YYYY-MM-DD` dates and 10-Year JGB yields (%).
+ */
+export function parseMofJgb10yCsv(csvText: string): FredObservation[] {
+  if (!csvText) return [];
+  const lines = csvText.trim().split(/\r?\n/);
+  let dateIdx = -1;
+  let col10yIdx = -1;
+  let headerRow = -1;
+  for (let i = 0; i < Math.min(lines.length, 10); i++) {
+    const cols = lines[i].split(',').map((c) => c.replace(/^"|"$/g, '').trim());
+    if (cols.includes('Date') && cols.includes('10Y')) {
+      headerRow = i;
+      dateIdx = cols.indexOf('Date');
+      col10yIdx = cols.indexOf('10Y');
+      break;
+    }
+  }
+  if (headerRow < 0 || dateIdx < 0 || col10yIdx < 0) return [];
+
+  const rows: FredObservation[] = [];
+  for (let i = headerRow + 1; i < lines.length; i++) {
+    const cols = lines[i].split(',').map((c) => c.replace(/^"|"$/g, '').trim());
+    const rawDate = cols[dateIdx] || '';
+    const m = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(rawDate);
+    if (!m) continue;
+    const isoDate = `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+    const rawVal = cols[col10yIdx] || '';
+    if (!rawVal || rawVal === '-') continue;
+    const value = Number(rawVal);
+    if (Number.isFinite(value) && value >= -2 && value <= 15) {
+      rows.push({ date: isoDate, value });
+    }
+  }
+  return rows.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/**
+ * Parses a byte-range tail slice from `jgbcme_all.csv` (16 columns: Date,1Y..9Y,10Y,15Y..40Y)
+ * into chronological `YYYY-MM-DD` JGB 10Y observations without downloading the full 1.2MB archive.
+ */
+export function parseMofJgb10yTailCsv(csvText: string): FredObservation[] {
+  if (!csvText) return [];
+  const rows: FredObservation[] = [];
+  for (const rawLine of csvText.trim().split(/\r?\n/)) {
+    const cols = rawLine.split(',').map((c) => c.replace(/^"|"$/g, '').trim());
+    if (cols.length < 15) continue;
+    const m = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(cols[0] || '');
+    if (!m) continue;
+    const raw10y = cols[10] || '';
+    if (!raw10y || raw10y === '-') continue;
+    const value = Number(raw10y);
+    if (Number.isFinite(value) && value >= -2 && value <= 15) {
+      rows.push({
+        date: `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`,
+        value,
+      });
+    }
+  }
+  return rows.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/**
+ * Parses official Federal Reserve Board PRATES JSON (`www.federalreserve.gov/monetarypolicy/prates/PRATES.json`)
+ * returning current Interest on Reserve Balances (IORB %).
+ */
+export function parseFedPratesIorbJson(
+  payload: { Value?: string | number; ForDate?: string; LastUpdated?: string } | null
+): FredObservation | null {
+  if (!payload) return null;
+  const value = Number(payload.Value);
+  if (!Number.isFinite(value) || value < 0 || value > 25) return null;
+  const rawDate = String(payload.ForDate || payload.LastUpdated || '').trim();
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(rawDate);
+  const date = m
+    ? `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`
+    : new Date().toISOString().slice(0, 10);
+  return { date, value };
+}
+
+/**
+ * Parses ECB / Frankfurter daily USD/JPY timeseries JSON (`rates: { 'YYYY-MM-DD': { JPY: 158.25 } }`).
+ */
+export function parseFrankfurterJpyJson(
+  payload: { rates?: Record<string, { JPY?: number }> } | null
+): FredObservation[] {
+  if (!payload || !payload.rates || typeof payload.rates !== 'object') return [];
+  const rows: FredObservation[] = [];
+  for (const [date, entry] of Object.entries(payload.rates)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const value = Number(entry?.JPY);
+    if (Number.isFinite(value) && value > 70 && value < 300) {
+      rows.push({ date, value });
+    }
+  }
+  return rows.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/**
+ * Classifies US bank repo plumbing (SOFR - IORB spread) & Japan carry-trade pressure
+ * following Lyn Alden's macro liquidity framework.
+ */
+export function classifyLynAldenCarryRegime(params: {
+  sofrIorbSpreadBps: number | null;
+  japan10yYieldPct: number | null;
+  usdJpy30dChangePct: number | null;
+}): LynAldenCarryRegime {
+  const repoStress = params.sofrIorbSpreadBps != null && params.sofrIorbSpreadBps >= 8;
+  const yenStress =
+    (params.japan10yYieldPct != null &&
+      params.japan10yYieldPct >= 2.25 &&
+      (params.usdJpy30dChangePct ?? 0) <= -2.0) ||
+    (params.japan10yYieldPct != null &&
+      params.japan10yYieldPct >= 2.75 &&
+      (params.usdJpy30dChangePct ?? 0) <= -0.5);
+
+  if (repoStress && yenStress) return 'DUAL_LIQUIDITY_STRESS';
+  if (repoStress) return 'REPO_STRESS_WATCH';
+  if (yenStress) return 'YEN_CARRY_UNWIND_RISK';
+  return 'CALM_PLUMBING';
+}
+
 function findOnOrBefore(rows: FredObservation[], targetDate: string): number | null {
   for (let i = rows.length - 1; i >= 0; i--) {
     if (rows[i].date <= targetDate && Number.isFinite(rows[i].value)) {
@@ -386,6 +547,10 @@ export async function fetchLiveFredMacroSeries(
   let h41ReservesRows: FredObservation[] = [];
   let hyOasRows: FredObservation[] = [];
   let vixRows: FredObservation[] = [];
+  let sofrRows: FredObservation[] = [];
+  let iorbRows: FredObservation[] = [];
+  let jp10yRows: FredObservation[] = [];
+  let dexjpusRows: FredObservation[] = [];
   let source: 'fred_live_api' | 'fed_board_live_ddp' | 'fred_live_csv' | 'fallback_model' = 'fallback_model';
   let netLiqMethod: 'fred_live' | 'fed_h41_live' | 'unavailable' = 'unavailable';
   let apiStatus = cleanKey.length > 0 ? `key_len_${cleanKey.length}` : 'no_key';
@@ -591,6 +756,86 @@ export async function fetchLiveFredMacroSeries(
     if (m2Rows.length > 0 || walclRows.length > 0 || dgs10Rows.length > 0 || dxyRows.length > 0) {
       source = 'fred_live_csv';
     }
+  }
+
+  // Batch C (Lyn Alden Plumbing & Global Carry Sensors, <= 4 concurrent sockets, $0/mo non-WAF official endpoints):
+  // 1) NY Fed Official SOFR JSON (last 35 sessions)
+  // 2) Federal Reserve Board PRATES Official IORB JSON (with FRED fallback)
+  // 3) Japan Ministry of Finance daily JGB benchmark CSV + 8KB tail of `jgbcme_all.csv` for 30D prior delta
+  // 4) ECB Frankfurter USD/JPY daily JSON (last 65D for exact 30D currency delta)
+  try {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const cosd60 = new Date(Date.now() - 65 * 86400_000).toISOString().slice(0, 10);
+    const [nyFedSofrText, fedPratesText, mofJgbCsv, frankfurterJpyText] = await Promise.all([
+      fetchTextSafe('https://markets.newyorkfed.org/api/rates/secured/sofr/last/35.json', 4000),
+      fetchTextSafe('https://www.federalreserve.gov/monetarypolicy/prates/PRATES.json', 4000),
+      fetchTextSafe('https://www.mof.go.jp/english/policy/jgbs/reference/interest_rate/jgbcme.csv', 4000),
+      fetchTextSafe(`https://api.frankfurter.app/${cosd60}..${todayIso}?from=USD&to=JPY`, 4000),
+    ]);
+    if (nyFedSofrText) {
+      try {
+        sofrRows = parseNyFedSofrJson(JSON.parse(nyFedSofrText));
+      } catch {}
+    }
+    if (fedPratesText) {
+      try {
+        const parsedIorb = parseFedPratesIorbJson(JSON.parse(fedPratesText));
+        if (parsedIorb) iorbRows = [parsedIorb];
+      } catch {}
+    }
+    if (mofJgbCsv) jp10yRows = parseMofJgb10yCsv(mofJgbCsv);
+    if (frankfurterJpyText) {
+      try {
+        dexjpusRows = parseFrankfurterJpyJson(JSON.parse(frankfurterJpyText));
+      } catch {}
+    }
+
+    // Fetch 8KB tail of MoF historical JGB CSV when current month has < 15 observations so 30D bps change is exact
+    if (jp10yRows.length < 15) {
+      try {
+        const histRes = await fetch(
+          'https://www.mof.go.jp/english/policy/jgbs/reference/interest_rate/historical/jgbcme_all.csv',
+          {
+            headers: {
+              'User-Agent': 'Mozilla/5.0',
+              Range: 'bytes=-8192',
+            },
+            signal: AbortSignal.timeout(4000),
+          }
+        );
+        if (histRes.ok) {
+          const tailCsv = await histRes.text();
+          const tailRows = parseMofJgb10yTailCsv(tailCsv);
+          if (tailRows.length > 0) {
+            const seen = new Set(jp10yRows.map((r) => r.date));
+            jp10yRows = [...tailRows.filter((r) => !seen.has(r.date)), ...jp10yRows].sort((a, b) =>
+              a.date.localeCompare(b.date)
+            );
+          }
+        }
+      } catch {}
+    }
+
+    // Keyless CSV fallback if NY Fed SOFR, Fed PRATES IORB, or Frankfurter USD/JPY missed
+    if (sofrRows.length === 0 || iorbRows.length === 0 || dexjpusRows.length === 0) {
+      const [fredSofrCsv, fredIorbCsv, fredFxCsv] = await Promise.all([
+        sofrRows.length === 0
+          ? fetchTextSafe(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=SOFR&cosd=${cosd60}`, 3500)
+          : Promise.resolve(null),
+        iorbRows.length === 0
+          ? fetchTextSafe(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=IORB&cosd=${cosd60}`, 3500)
+          : Promise.resolve(null),
+        dexjpusRows.length === 0
+          ? fetchTextSafe(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=DEXJPUS&cosd=${cosd60}`, 3500)
+          : Promise.resolve(null),
+      ]);
+      if (sofrRows.length === 0 && fredSofrCsv) sofrRows = parseFredCsvSeries(fredSofrCsv);
+      if (iorbRows.length === 0 && fredIorbCsv) iorbRows = parseFredCsvSeries(fredIorbCsv);
+      if (dexjpusRows.length === 0 && fredFxCsv) dexjpusRows = parseFredCsvSeries(fredFxCsv);
+    }
+    apiStatus = `${apiStatus}|lynalden:sofr=${sofrRows.length},iorb=${iorbRows.length},jp10y=${jp10yRows.length},usdjpy=${dexjpusRows.length}`;
+  } catch {
+    // Non-fatal: Lyn Alden auxiliary sensors degrade cleanly to null without blocking core macro feed
   }
 
   apiStatus = `${apiStatus}|rows:m2=${m2Rows.length},walcl=${walclRows.length},tga=${wtregenRows.length},rrp=${rrpRows.length},res=${h41ReservesRows.length},y2=${dgs2Rows.length},real10y=${real10yRows.length},vix=${vixRows.length}`;
@@ -836,6 +1081,60 @@ export async function fetchLiveFredMacroSeries(
     usM2YoYPct,
   });
 
+  // Lyn Alden US Bank Funding (SOFR - IORB) & Japan Carry Trade (10Y JGB & USD/JPY)
+  let sofrPct: number | null = null;
+  let iorbPct: number | null = null;
+  let sofrIorbSpreadBps: number | null = null;
+  let sofrDate: string | null = null;
+  const sofrHistory30D = sofrRows.slice(-30);
+  if (sofrRows.length > 0) {
+    const latestSofr = sofrRows[sofrRows.length - 1];
+    sofrPct = Number(latestSofr.value.toFixed(2));
+    sofrDate = latestSofr.date;
+  }
+  if (iorbRows.length > 0) {
+    iorbPct = Number(iorbRows[iorbRows.length - 1].value.toFixed(2));
+  }
+  if (sofrPct != null && iorbPct != null) {
+    sofrIorbSpreadBps = Math.round((sofrPct - iorbPct) * 100);
+  }
+
+  let japan10yYieldPct: number | null = null;
+  let japan10y30dChangeBps: number | null = null;
+  let japan10yDate: string | null = null;
+  if (jp10yRows.length > 0) {
+    const latestJp = jp10yRows[jp10yRows.length - 1];
+    japan10yYieldPct = Number(latestJp.value.toFixed(3));
+    japan10yDate = latestJp.date;
+    // Compare latest reading against nearest point >= 20 days earlier (covers both MoF daily & FRED monthly fallback)
+    const targetCutoff = new Date(Date.parse(latestJp.date) - 20 * 86400_000).toISOString().slice(0, 10);
+    const priorVal = findOnOrBefore(jp10yRows, targetCutoff);
+    if (priorVal !== null) {
+      japan10y30dChangeBps = Math.round((latestJp.value - priorVal) * 100);
+    }
+  }
+
+  let usdJpyRate: number | null = null;
+  let usdJpy30dChangePct: number | null = null;
+  let usdJpyDate: string | null = null;
+  if (dexjpusRows.length > 0) {
+    const latestFx = dexjpusRows[dexjpusRows.length - 1];
+    usdJpyRate = Number(latestFx.value.toFixed(2));
+    usdJpyDate = latestFx.date;
+    if (dexjpusRows.length >= 22) {
+      const prevFx = dexjpusRows[dexjpusRows.length - 22].value;
+      if (prevFx > 0) {
+        usdJpy30dChangePct = Number((((latestFx.value - prevFx) / prevFx) * 100).toFixed(2));
+      }
+    }
+  }
+
+  const lynAldenCarryRegime = classifyLynAldenCarryRegime({
+    sofrIorbSpreadBps,
+    japan10yYieldPct,
+    usdJpy30dChangePct,
+  });
+
   return {
     usM2Billions,
     usM2YoYPct,
@@ -873,6 +1172,18 @@ export async function fetchLiveFredMacroSeries(
     vixDate,
     vix30dChangePct,
     macroStressRegime,
+    sofrPct,
+    iorbPct,
+    sofrIorbSpreadBps,
+    sofrDate,
+    sofrHistory30D,
+    japan10yYieldPct,
+    japan10y30dChangeBps,
+    japan10yDate,
+    usdJpyRate,
+    usdJpy30dChangePct,
+    usdJpyDate,
+    lynAldenCarryRegime,
     vixHistory90D,
     netLiquidityHistory52W,
     m2History24M,

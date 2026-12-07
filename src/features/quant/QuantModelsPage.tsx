@@ -1,9 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Cpu, Radar, ShieldAlert, ShieldCheck, Sparkles, TrendingUp } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
-import { selectUnifiedMetrics } from '../../lib/metricsSelector';
 import { useLiveV3Allocation } from '../../lib/useLiveV3Allocation';
-import { calculateInstitutionalCommandDesk } from '../../domain/quant/quantEngine';
 import {
   EdgeForecastLedgerResponse,
   fetchEdgeForecastLedger,
@@ -24,15 +22,8 @@ import {
 export const QuantModelsPage: React.FC = () => {
   const locale = useTerminalStore((s) => s.locale);
   const experienceMode = useTerminalStore((s) => s.experienceMode);
-  const ticker = useTerminalStore((s) => s.ticker);
-  const realCyclePoints = useTerminalStore((s) => s.realCyclePoints);
-  const liveCoinMetrics = useTerminalStore((s) => s.liveCoinMetrics);
-  const confluenceResult = useTerminalStore((s) => s.confluenceResult);
-  const realFutures = useTerminalStore((s) => s.realFutures);
-  const derivatives = useTerminalStore((s) => s.derivatives);
   const macro = useTerminalStore((s) => s.macro);
   const fredMacro = useTerminalStore((s) => s.fredMacro);
-  const quantMaster = useTerminalStore((s) => s.quantMaster);
   const deribitOptions = useTerminalStore((s) => s.deribitOptions);
   const institutionalDerivatives = useTerminalStore((s) => s.institutionalDerivatives);
   const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
@@ -40,7 +31,7 @@ export const QuantModelsPage: React.FC = () => {
   const resolvedTheme = useTerminalStore((s) => s.resolvedTheme);
   const openAiWithPrompt = useTerminalStore((s) => s.openAiWithPrompt);
   const openAiWithContext = useTerminalStore((s) => s.openAiWithContext);
-  const { v3Allocation } = useLiveV3Allocation();
+  const { v3Allocation, unified, institutionalInputWithHeadwind, instDesk } = useLiveV3Allocation();
   const activeCandles = useMemo(
     () => (storeCandles && storeCandles.length >= 60 ? storeCandles : HISTORICAL_DAILY_CANDLES),
     [storeCandles]
@@ -48,50 +39,6 @@ export const QuantModelsPage: React.FC = () => {
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
-
-  const unified = useMemo(
-    () =>
-      selectUnifiedMetrics({
-        ticker,
-        realCyclePoints,
-        liveCoinMetrics,
-        confluenceResult,
-        realFutures,
-        derivatives,
-        macro,
-        quantMaster,
-        deribitOptions,
-        fredMacro,
-        modernForecastSuite,
-      }),
-    [
-      ticker,
-      realCyclePoints,
-      liveCoinMetrics,
-      confluenceResult,
-      realFutures,
-      derivatives,
-      macro,
-      quantMaster,
-      deribitOptions,
-      fredMacro,
-      modernForecastSuite,
-    ]
-  );
-
-  const quantInputWithHeadwind = useMemo(
-    () => ({
-      ...unified.institutionalInput,
-      headwindIndex: v3Allocation.headwindIndex,
-      bmaProbUpPct: modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? null,
-    }),
-    [unified.institutionalInput, v3Allocation.headwindIndex, modernForecastSuite?.bmaConsensus?.bmaProbUpPct]
-  );
-
-  const instDesk = useMemo(
-    () => calculateInstitutionalCommandDesk(quantInputWithHeadwind),
-    [quantInputWithHeadwind]
-  );
 
   const livePrice = unified.livePrice;
   const cone = instDesk.cone90d;
@@ -284,7 +231,7 @@ export const QuantModelsPage: React.FC = () => {
 
         <OuFanChart
           candles={activeCandles}
-          institutionalInput={quantInputWithHeadwind}
+          institutionalInput={institutionalInputWithHeadwind}
           cone={cone}
           isVi={isVi}
           isDark={resolvedTheme === 'dark'}

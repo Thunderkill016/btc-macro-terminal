@@ -36,6 +36,7 @@ import {
   upgradePendingOtsAnchors,
 } from '../services/otsAnchorService';
 import { fetchLiveStablecoinLiquidity } from '../services/stablecoinLiquidityService';
+import { runAndPersistDataIntegrityAudit } from '../services/dataIntegrityAuditService';
 import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from '../services/marketSnapshot';
 import { evaluateCustomAlertsCron } from './alerts';
 import { recordStrategyGateTransition } from '../services/strategyGateLedgerService';
@@ -1022,6 +1023,14 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
     await pruneStaleD1MaintenanceRows(env.DB);
   } catch (err) {
     console.error('Failed daily 00:05 UTC cron', err);
+  }
+}
+
+export async function handleDaily0000IntegrityAuditCron(env: Env): Promise<void> {
+  try {
+    await runAndPersistDataIntegrityAudit(env, { simulateOutage: false });
+  } catch (err) {
+    console.error('Failed daily 00:00 UTC Layer 1 Integrity Audit cron', err);
   }
 }
 

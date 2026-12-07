@@ -20,8 +20,10 @@ import {
 } from '../../../domain/quant/institutionalResearchEngine';
 import {
   DataHealthResponse,
+  Layer1DataIntegrityReport,
   SavedResearchReport,
   fetchInstitutionalDataHealth,
+  fetchLayer1DataIntegrityAudit,
   listInstitutionalReports,
   saveInstitutionalReport,
 } from '../../../infrastructure/api/institutionalQuantClient';
@@ -42,6 +44,8 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
   );
 
   const [health, setHealth] = useState<DataHealthResponse | null>(null);
+  const [layer1Audit, setLayer1Audit] = useState<Layer1DataIntegrityReport | null>(null);
+  const [layer1Loading, setLayer1Loading] = useState(false);
   const [reports, setReports] = useState<SavedResearchReport[]>([]);
   const [title, setTitle] = useState(
     isVi ? 'Báo Cáo Định Lượng BTC/USDT — Rủi Ro & Chu Kỳ' : 'BTC/USDT Institutional Quant & Risk Snapshot'
@@ -57,17 +61,30 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    void Promise.all([fetchInstitutionalDataHealth(), listInstitutionalReports()]).then(
-      ([h, rpts]) => {
-        if (!active) return;
-        setHealth(h);
-        setReports(rpts);
-      }
-    );
+    void Promise.all([
+      fetchInstitutionalDataHealth(),
+      fetchLayer1DataIntegrityAudit(),
+      listInstitutionalReports(),
+    ]).then(([h, l1, rpts]) => {
+      if (!active) return;
+      setHealth(h);
+      setLayer1Audit(l1);
+      setReports(rpts);
+    });
     return () => {
       active = false;
     };
   }, []);
+
+  const handleRunLayer1Audit = async (simulateOutage: boolean) => {
+    setLayer1Loading(true);
+    try {
+      const fresh = await fetchLayer1DataIntegrityAudit({ refresh: !simulateOutage, simulateOutage });
+      if (fresh) setLayer1Audit(fresh);
+    } finally {
+      setLayer1Loading(false);
+    }
+  };
 
   const risk = useMemo(() => computeInstitutionalRiskSuite(candles, 180, 100000), [candles]);
   const volumeProfile = useMemo(() => computePriceVolumeProfile(candles.slice(-180), 14), [candles]);
@@ -478,6 +495,103 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
             </tbody>
           </table>
         </div>
+      </section>
+
+      {/* Layer 1 Daily 00:00 UTC Data Integrity Audit Panel */}
+      <section
+        id="settings-layer1-audit"
+        data-testid="layer1-data-integrity-panel"
+        className="scroll-mt-20 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-card p-4 sm:p-5 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-[#2563EB]" aria-hidden="true" />
+            <div>
+              <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                {isVi
+                  ? 'Lớp 1 — Kiểm Toán Toàn Vẹn Dữ Liệu (Định Kỳ 00:00 UTC)'
+                  : 'Layer 1 — Automated Data Integrity Audit (00:00 UTC Schedule)'}
+              </h3>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                {isVi
+                  ? 'Đối chiếu ngưỡng sai số tổ chức: Spot < 0.1% · On-Chain < 2% · FRED H.4.1 = 0% · Farside ETF < 1% · Diễn tập LKG.'
+                  : 'Institutional bounds: Spot < 0.1% · On-Chain < 2% · FRED = 0% · Farside ETF < 1% · Zero-Mock LKG Outage Drill.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {layer1Audit && (
+              <span
+                data-testid="layer1-overall-badge"
+                className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-mono font-bold uppercase border whitespace-nowrap ${
+                  layer1Audit.overall_status === 'pass'
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                    : layer1Audit.overall_status === 'warn'
+                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                    : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                }`}
+              >
+                {layer1Audit.passed_count}/{layer1Audit.total_checks} PASS · {layer1Audit.overall_status}
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={layer1Loading}
+              onClick={() => handleRunLayer1Audit(false)}
+              className="px-2.5 py-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] hover:border-[#2563EB]/40 text-[11px] font-semibold text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
+            >
+              {layer1Loading ? (isVi ? 'Đang kiểm toán...' : 'Auditing...') : isVi ? 'Chạy Audit Live' : 'Run Live Audit'}
+            </button>
+            <button
+              type="button"
+              data-testid="layer1-outage-drill-btn"
+              disabled={layer1Loading}
+              onClick={() => handleRunLayer1Audit(true)}
+              className="px-2.5 py-1 rounded-lg border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] font-semibold text-amber-700 dark:text-amber-300 cursor-pointer disabled:opacity-50"
+            >
+              {isVi ? 'Diễn Tập Ngắt API (LKG)' : 'Simulate Outage (LKG)'}
+            </button>
+          </div>
+        </div>
+
+        {layer1Audit ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            {layer1Audit.checks.map((chk) => (
+              <div
+                key={chk.id}
+                className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3 flex flex-col justify-between gap-1.5 text-xs"
+              >
+                <div className="flex items-start justify-between gap-1.5">
+                  <span className="font-bold text-[11px] text-[var(--text-primary)] leading-snug">
+                    {isVi ? chk.label_vi : chk.label_en}
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-mono text-[9.5px] font-bold uppercase shrink-0 ${
+                      chk.status === 'pass'
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : chk.status === 'warn'
+                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                    }`}
+                  >
+                    {chk.status}
+                  </span>
+                </div>
+                <div className="font-mono text-[11px] font-bold text-[#2563EB] dark:text-blue-400 tabular-nums">
+                  {chk.observed_value}
+                </div>
+                <div className="text-[10.5px] text-[var(--text-muted)] leading-snug">
+                  {isVi ? chk.detail_vi : chk.detail_en}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="py-4 text-center text-xs text-[var(--text-muted)]">
+            {isVi ? 'Đang tải báo cáo kiểm toán Lớp 1 từ D1 Edge...' : 'Loading Layer 1 D1 Edge integrity report...'}
+          </div>
+        )}
       </section>
     </div>
   );

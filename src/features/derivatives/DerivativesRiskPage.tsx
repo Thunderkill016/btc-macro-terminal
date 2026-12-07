@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Clock, Flame, RefreshCw, ShieldAlert, Sliders } from 'lucide-react';
+import { Clock, Flame, RefreshCw, ShieldAlert, Sliders, Sparkles } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { selectUnifiedMetrics } from '../../lib/metricsSelector';
 import { formatRelativeLatestTag } from '../../lib/formatters';
@@ -367,8 +367,9 @@ export const DerivativesRiskPage: React.FC = () => {
         />
 
         <MetricKpiCard
-          label={isVi ? 'Biến Động Kỳ Vọng Quyền Chọn (IV)' : 'Deribit Options ATM IV'}
+          label={isVi ? 'ATM IV 30D Quyền Chọn (vs DVOL)' : 'Options 30D ATM IV (vs DVOL)'}
           value={`${atmIv.toFixed(1)}%`}
+          delta={`Deribit DVOL Index: ${dvolIndex.toFixed(1)}% · 25Δ Skew ${(derivData?.options_surface?.put_call_25d_skew_pct ?? 0).toFixed(1)}%`}
           tone={termRegime === 'INVERTED_STRESS' ? 'negative' : atmIv > 70 ? 'warning' : 'info'}
           observedAtUtc={derivData?.options_surface?.fetched_at_utc ?? derivData?.ingested_at ?? null}
           badgeText={
@@ -386,13 +387,17 @@ export const DerivativesRiskPage: React.FC = () => {
           }
           plainExplanation={
             isVi
-              ? `Thị trường quyền chọn dự báo biên độ biến động 30 ngày khoảng ±${(atmIv / Math.sqrt(12)).toFixed(1)}%.`
-              : `Options market prices a ~±${(atmIv / Math.sqrt(12)).toFixed(1)}% 30-day expected move.`
+              ? `ATM IV 30D (${atmIv.toFixed(1)}%) đo quyền chọn ngang giá tại Spot (biên độ 30D ~±${(atmIv / Math.sqrt(12)).toFixed(1)}%), còn Deribit DVOL (${dvolIndex.toFixed(1)}%) phản ánh toàn bề mặt biến động 30 ngày.`
+              : `30D ATM IV (${atmIv.toFixed(1)}%) prices at-the-money strikes (~±${(atmIv / Math.sqrt(12)).toFixed(1)}% 30D range), while Deribit DVOL (${dvolIndex.toFixed(1)}%) captures the full volatility surface.`
           }
           defaultOpenTechnical={isPro}
           technicalDetails={
             <>
-              <div>Deribit DVOL: {(derivData?.options_surface?.dvol_index ?? baseDvolPct).toFixed(1)}%</div>
+              <div>
+                Deribit DVOL Index (SSOT): {dvolIndex.toFixed(1)}% (
+                {isVi ? 'Chênh ATM−DVOL' : 'ATM−DVOL spread'}: {(atmIv - dvolIndex) >= 0 ? '+' : ''}
+                {(atmIv - dvolIndex).toFixed(1)}%)
+              </div>
               <div>25Δ Skew: {(derivData?.options_surface?.put_call_25d_skew_pct ?? 0).toFixed(1)}%</div>
               {ivTermSlope != null && (
                 <div>
@@ -798,6 +803,197 @@ export const DerivativesRiskPage: React.FC = () => {
                     </div>
                   </details>
                 )}
+                {derivData.oi_30d_divergence && (() => {
+                  const div = derivData.oi_30d_divergence!;
+                  const isFlushInst = div.divergence_signal === 'RETAIL_FLUSH_INST_HOLDING';
+                  const isSyncDelev = div.divergence_signal === 'SYNCHRONIZED_DELEVERAGING';
+                  return (
+                    <div
+                      data-testid="oi-30d-divergence-card"
+                      className="mt-4 pt-4 border-t border-[var(--border-card)] space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-bold text-[var(--text-primary)]">
+                            {isVi
+                              ? 'Đối Sánh Phân Kỳ OI 30D (Sàn Nhỏ Lẻ vs Deribit & CME · CryptoQuant)'
+                              : '30D Open Interest Divergence (Retail CEX vs Deribit & CME · CryptoQuant)'}
+                          </span>
+                          <TrafficLightBadge
+                            tone={isFlushInst ? 'positive' : isSyncDelev ? 'warning' : 'info'}
+                          >
+                            {isFlushInst
+                              ? isVi
+                                ? 'Xả Sàn Nhỏ Lẻ · Tổ Chức Giữ Vị Thế'
+                                : 'Retail Flush · Inst Holding'
+                              : isSyncDelev
+                              ? isVi
+                                ? 'Xả Đòn Bẩy Đồng Pha'
+                                : 'Synchronized Deleveraging'
+                              : div.divergence_signal === 'BROAD_LEVERAGE_EXPANSION'
+                              ? isVi
+                                ? 'Đòn Bẩy Mở Rộng Mạnh'
+                                : 'Broad Leverage Build-up'
+                              : isVi
+                              ? 'Xoay Vòng Cân Bằng'
+                              : 'Balanced Rotation'}
+                          </TrafficLightBadge>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openAiWithContext(
+                              isVi ? 'Phân Kỳ OI 30D (Retail vs Deribit/CME)' : '30D OI Divergence (Retail vs Deribit/CME)',
+                              isVi
+                                ? `Giải thích tín hiệu CryptoQuant OI 30D hiện tại: Nhóm sàn perp nhỏ lẻ ${div.retail_composite_30d_usd_pct != null ? `${div.retail_composite_30d_usd_pct >= 0 ? '+' : ''}${div.retail_composite_30d_usd_pct.toFixed(1)}%` : '--'}, tỷ trọng CME ${div.institutional_cme_share_pct != null ? `${div.institutional_cme_share_pct.toFixed(1)}%` : '--'}, Deribit (Perp+Opt) ${div.deribit_total_share_pct != null ? `${div.deribit_total_share_pct.toFixed(1)}%` : '--'}. Có đang tạo đáy cấu trúc giống Quicktake không?`
+                                : `Analyze CryptoQuant 30D OI divergence: Retail perp 30D ${div.retail_composite_30d_usd_pct != null ? `${div.retail_composite_30d_usd_pct.toFixed(1)}%` : '--'}, CME share ${div.institutional_cme_share_pct != null ? `${div.institutional_cme_share_pct.toFixed(1)}%` : '--'}, Deribit share ${div.deribit_total_share_pct != null ? `${div.deribit_total_share_pct.toFixed(1)}%` : '--'}.`,
+                              isVi
+                                ? [
+                                    'Vì sao OKX/Gate/Binance giảm OI 30D mạnh thường báo hiệu làm sạch đòn bẩy?',
+                                    'Sự khác biệt giữa dòng tiền tổ chức CME và sàn perp nhỏ lẻ?',
+                                    'Cần thêm điều kiện Spot/ETF nào để xác nhận đảo chiều?',
+                                  ]
+                                : [
+                                    'Why do OKX/Gate/Binance 30D OI flushes signal healthy deleveraging?',
+                                    'Compare CME institutional positioning against offshore retail leverage',
+                                    'What ETF/Spot trigger confirms a durable bottom?',
+                                  ],
+                              {
+                                route: '/derivatives',
+                                chartTitle: isVi ? 'Phân Kỳ OI 30D (Retail vs CME/Deribit)' : '30D OI Divergence',
+                                metricName: isVi ? 'OI 30D Sàn Perp vs Tổ Chức' : 'Retail 30D OI vs CME/Deribit',
+                                metricValue: `Retail ${div.retail_composite_30d_usd_pct != null ? `${div.retail_composite_30d_usd_pct >= 0 ? '+' : ''}${div.retail_composite_30d_usd_pct.toFixed(1)}%` : '--'} · CME ${div.institutional_cme_share_pct != null ? `${div.institutional_cme_share_pct.toFixed(1)}%` : '--'}`,
+                                timeframe: '30D',
+                              }
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#2563EB]/30 bg-[#2563EB]/10 hover:bg-[#2563EB]/20 text-[11px] font-semibold text-[#2563EB] dark:text-blue-400 cursor-pointer shrink-0"
+                        >
+                          <Sparkles className="w-3 h-3" aria-hidden="true" />
+                          <span>{isVi ? 'Hỏi AI' : 'Ask AI'}</span>
+                        </button>
+                      </div>
+
+                      <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                        {isVi ? div.summary_vi : div.summary_en}
+                      </p>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] px-3 py-2">
+                          <div className="text-[10.5px] font-semibold text-[var(--text-muted)]">
+                            {isVi ? 'Tổng Hợp OI 30D (Sàn Nhỏ Lẻ)' : 'Retail CEX 30D OI Change'}
+                          </div>
+                          <div
+                            data-testid="oi-30d-retail-composite"
+                            className={`text-base font-extrabold font-mono tabular-nums mt-0.5 ${
+                              (div.retail_composite_30d_usd_pct ?? 0) <= -10
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : (div.retail_composite_30d_usd_pct ?? 0) >= 15
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {div.retail_composite_30d_usd_pct != null
+                              ? `${div.retail_composite_30d_usd_pct >= 0 ? '+' : ''}${div.retail_composite_30d_usd_pct.toFixed(1)}% USD`
+                              : '—'}
+                          </div>
+                          <div className="text-[10.5px] font-mono text-[var(--text-muted)] tabular-nums">
+                            {div.retail_composite_30d_btc_pct != null
+                              ? `${isVi ? 'Theo BTC:' : 'BTC terms:'} ${div.retail_composite_30d_btc_pct >= 0 ? '+' : ''}${div.retail_composite_30d_btc_pct.toFixed(1)}%`
+                              : 'OKX · Gate · Binance · Bybit'}
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] px-3 py-2">
+                          <div className="text-[10.5px] font-semibold text-[var(--text-muted)]">
+                            {isVi ? 'Tổ Chức CME Bitcoin Futures' : 'Institutional CME Futures'}
+                          </div>
+                          <div className="text-base font-extrabold font-mono text-[#D97706] dark:text-amber-400 tabular-nums mt-0.5">
+                            {div.institutional_cme_share_pct != null
+                              ? `${div.institutional_cme_share_pct.toFixed(1)}% Global OI`
+                              : '—'}
+                          </div>
+                          <div className="text-[10.5px] font-mono text-[var(--text-muted)] tabular-nums">
+                            {div.cme_oi_usd != null
+                              ? `$${(div.cme_oi_usd / 1e9).toFixed(2)}B (${div.cme_oi_btc?.toLocaleString('en-US') ?? '—'} BTC)`
+                              : 'CME Group Live'}
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] px-3 py-2">
+                          <div className="text-[10.5px] font-semibold text-[var(--text-muted)]">
+                            {isVi ? 'Deribit (Perp + Options OI)' : 'Deribit Combined (Perp + Options)'}
+                          </div>
+                          <div className="text-base font-extrabold font-mono text-[#2563EB] dark:text-blue-400 tabular-nums mt-0.5">
+                            {div.deribit_total_share_pct != null
+                              ? `${div.deribit_total_share_pct.toFixed(1)}% Share`
+                              : '—'}
+                          </div>
+                          <div className="text-[10.5px] font-mono text-[var(--text-muted)] tabular-nums">
+                            {div.deribit_combined_oi_usd != null
+                              ? `$${(div.deribit_combined_oi_usd / 1e9).toFixed(2)}B`
+                              : 'Deribit Perp + Options'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {div.venues.map((v) => {
+                          const isInst = v.cohort !== 'retail_cex';
+                          const chg30 = v.change_30d_usd_pct;
+                          return (
+                            <div
+                              key={v.venue}
+                              className={`rounded-lg border px-3 py-2 flex items-center justify-between gap-2 text-xs ${
+                                isInst
+                                  ? 'border-[#2563EB]/30 bg-[#2563EB]/[0.04]'
+                                  : 'border-[var(--border-card)] bg-[var(--bg-surface)]'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="font-bold text-[var(--text-primary)] truncate">
+                                  {v.venue}
+                                </div>
+                                <div className="text-[10.5px] font-mono text-[var(--text-muted)] tabular-nums">
+                                  {v.current_oi_usd != null
+                                    ? `$${(v.current_oi_usd / 1e9).toFixed(2)}B`
+                                    : '—'}{' '}
+                                  · {v.share_of_global_pct != null ? `${v.share_of_global_pct.toFixed(1)}%` : '—'}
+                                </div>
+                              </div>
+                              <div className="text-right font-mono tabular-nums shrink-0">
+                                {chg30 != null ? (
+                                  <div
+                                    className={`text-xs font-extrabold ${
+                                      chg30 >= 0
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : 'text-rose-600 dark:text-rose-400'
+                                    }`}
+                                  >
+                                    {chg30 >= 0 ? '+' : ''}
+                                    {chg30.toFixed(1)}% 30D
+                                  </div>
+                                ) : (
+                                  <div className="text-[11px] font-bold text-[#2563EB] dark:text-blue-400">
+                                    {v.change_24h_pct != null
+                                      ? `${v.change_24h_pct >= 0 ? '+' : ''}${v.change_24h_pct.toFixed(1)}% 24H`
+                                      : v.window_label}
+                                  </div>
+                                )}
+                                <div className="text-[10px] text-[var(--text-muted)]">
+                                  {v.change_30d_btc_pct != null
+                                    ? `BTC ${v.change_30d_btc_pct >= 0 ? '+' : ''}${v.change_30d_btc_pct.toFixed(1)}%`
+                                    : v.window_label}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             );
           })()}

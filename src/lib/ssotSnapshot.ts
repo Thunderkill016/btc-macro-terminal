@@ -176,6 +176,7 @@ export function buildSsotAiSnapshotFromState(
     macro: state.macro,
     quantMaster: state.quantMaster,
     deribitOptions: state.deribitOptions,
+    fredMacro: state.fredMacro,
     modernForecastSuite: state.modernForecastSuite,
   });
 

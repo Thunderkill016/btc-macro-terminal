@@ -480,3 +480,482 @@ export async function computeOi24hChanges(
 
   return { totalChange24hPct, venueChanges24hPct };
 }
+
+export interface Oi30dVenueMetric {
+  venue: string;
+  cohort: 'retail_cex' | 'institutional_cme' | 'options_deribit';
+  current_oi_usd: number | null;
+  current_oi_btc: number | null;
+  change_30d_usd_pct: number | null;
+  change_30d_btc_pct: number | null;
+  change_24h_pct: number | null;
+  share_of_global_pct: number | null;
+  history_source: 'exchange_30d_api' | 'd1_daily_history' | 'live_share_d1_accumulating';
+  window_label: string;
+}
+
+export interface Oi30dDivergenceSummary {
+  retail_composite_30d_usd_pct: number | null;
+  retail_composite_30d_btc_pct: number | null;
+  institutional_cme_share_pct: number | null;
+  deribit_total_share_pct: number | null;
+  deribit_combined_oi_usd: number | null;
+  cme_oi_usd: number | null;
+  cme_oi_btc: number | null;
+  d1_daily_snapshots_count: number;
+  divergence_signal:
+    | 'RETAIL_FLUSH_INST_HOLDING'
+    | 'SYNCHRONIZED_DELEVERAGING'
+    | 'BROAD_LEVERAGE_EXPANSION'
+    | 'MIXED_ROTATION';
+  summary_vi: string;
+  summary_en: string;
+  venues: Oi30dVenueMetric[];
+  fetched_at_utc: string;
+}
+
+const OI_30D_DIVERGENCE_CACHE_KEY = 'deriv_oi_30d_divergence_v1';
+const OI_30D_DAILY_RING_KEY = 'deriv_oi_30d_daily_ring_v1';
+const OI_30D_CACHE_TTL_MS = 15 * 60_000;
+
+interface DailyOiSnapshotPoint {
+  dateUtc: string;
+  venues: Record<string, { oiUsd: number; oiBtc: number }>;
+}
+
+/**
+ * Pure parser for 30-day OKX, Gate.io, Binance Futures, and Bybit historical Open Interest payloads,
+ * combined with Deribit (Perp + Options) and CME Bitcoin Futures structural comparison.
+ */
+export function buildOi30dDivergenceReport(params: {
+  spotPrice: number;
+  okxRows?: Array<[string, string, string]>;
+  gateRows?: Array<{ time?: number; open_interest_usd?: number; open_interest?: number; mark_price?: number }>;
+  binanceRows?: Array<{ timestamp?: number; sumOpenInterestValue?: string; sumOpenInterest?: string }>;
+  bybitRows?: Array<{ timestamp?: string; openInterest?: string }>;
+  liveVenues: {
+    okxUsd?: number | null;
+    gateUsd?: number | null;
+    binanceUsd?: number | null;
+    bybitUsd?: number | null;
+    deribitPerpUsd?: number | null;
+    deribitOptionsBtc?: number | null;
+    cmeUsd?: number | null;
+    cmeBtc?: number | null;
+    aggregatedGlobalOiUsd: number;
+    venue24hDeltas?: Record<string, number | null>;
+  };
+  d1DailyRing?: DailyOiSnapshotPoint[];
+}): Oi30dDivergenceSummary {
+  const spot = Number.isFinite(params.spotPrice) && params.spotPrice > 1000 ? params.spotPrice : 0;
+  const ring = Array.isArray(params.d1DailyRing) ? params.d1DailyRing : [];
+  const d1Oldest = ring.length >= 2 ? ring[0] : null;
+  const d1WindowDays =
+    d1Oldest && ring[ring.length - 1]
+      ? Math.max(1, Math.round((Date.parse(ring[ring.length - 1].dateUtc) - Date.parse(d1Oldest.dateUtc)) / 86400_000))
+      : 0;
+
+  // Infer 30D BTC spot price ratio when Bybit only returns BTC-denominated OI history
+  let impliedBtc30dPriceRatio: number | null = null;
+  const gRows = Array.isArray(params.gateRows) ? params.gateRows : [];
+  if (gRows.length >= 20) {
+    const firstMark = Number(gRows[0]?.mark_price);
+    const lastMark = Number(gRows[gRows.length - 1]?.mark_price);
+    if (Number.isFinite(firstMark) && firstMark > 1000 && Number.isFinite(lastMark) && lastMark > 1000) {
+      impliedBtc30dPriceRatio = lastMark / firstMark;
+    }
+  }
+  const bRows = Array.isArray(params.binanceRows) ? params.binanceRows : [];
+  if (impliedBtc30dPriceRatio === null && bRows.length >= 20) {
+    const p0Usd = Number(bRows[0]?.sumOpenInterestValue);
+    const p0Btc = Number(bRows[0]?.sumOpenInterest);
+    const p1Usd = Number(bRows[bRows.length - 1]?.sumOpenInterestValue);
+    const p1Btc = Number(bRows[bRows.length - 1]?.sumOpenInterest);
+    if (p0Usd > 0 && p0Btc > 0 && p1Usd > 0 && p1Btc > 0) {
+      impliedBtc30dPriceRatio = (p1Usd / p1Btc) / (p0Usd / p0Btc);
+    }
+  }
+
+  const pct = (cur: number, prev: number): number | null =>
+    Number.isFinite(cur) && Number.isFinite(prev) && prev > 0
+      ? Number((((cur - prev) / prev) * 100).toFixed(1))
+      : null;
+
+  const retailVenues: Oi30dVenueMetric[] = [];
+
+  // 1. OKX (descending chronologically: index 0 is newest)
+  const oRows = Array.isArray(params.okxRows) ? params.okxRows : [];
+  let okx30dUsd: number | null = null;
+  if (oRows.length >= 25) {
+    const newest = Number(oRows[0]?.[1]);
+    const oldest = Number(oRows[Math.min(29, oRows.length - 1)]?.[1]);
+    okx30dUsd = pct(newest, oldest);
+  }
+  const okxCurrentUsd = params.liveVenues.okxUsd ?? (oRows[0] ? Math.round(Number(oRows[0][1])) : null);
+  retailVenues.push({
+    venue: 'OKX Futures',
+    cohort: 'retail_cex',
+    current_oi_usd: okxCurrentUsd,
+    current_oi_btc: okxCurrentUsd && spot > 0 ? Math.round(okxCurrentUsd / spot) : null,
+    change_30d_usd_pct: okx30dUsd,
+    change_30d_btc_pct:
+      okx30dUsd != null && impliedBtc30dPriceRatio
+        ? Number((((1 + okx30dUsd / 100) / impliedBtc30dPriceRatio - 1) * 100).toFixed(1))
+        : null,
+    change_24h_pct:
+      params.liveVenues.venue24hDeltas?.['OKX USDT-SWAP'] ??
+      params.liveVenues.venue24hDeltas?.['OKX Futures'] ??
+      null,
+    share_of_global_pct:
+      okxCurrentUsd && params.liveVenues.aggregatedGlobalOiUsd > 0
+        ? Number(((okxCurrentUsd / params.liveVenues.aggregatedGlobalOiUsd) * 100).toFixed(1))
+        : null,
+    history_source: okx30dUsd != null ? 'exchange_30d_api' : 'live_share_d1_accumulating',
+    window_label: okx30dUsd != null ? '30D API' : 'Live',
+  });
+
+  // 2. Binance Futures (ascending chronologically)
+  let bin30dUsd: number | null = null;
+  let bin30dBtc: number | null = null;
+  if (bRows.length >= 25) {
+    const first = bRows[0];
+    const last = bRows[bRows.length - 1];
+    bin30dUsd = pct(Number(last?.sumOpenInterestValue), Number(first?.sumOpenInterestValue));
+    bin30dBtc = pct(Number(last?.sumOpenInterest), Number(first?.sumOpenInterest));
+  }
+  const binCurrentUsd =
+    params.liveVenues.binanceUsd ?? (bRows.length > 0 ? Math.round(Number(bRows[bRows.length - 1]?.sumOpenInterestValue)) : null);
+  retailVenues.push({
+    venue: 'Binance Futures',
+    cohort: 'retail_cex',
+    current_oi_usd: Number.isFinite(binCurrentUsd) ? binCurrentUsd : null,
+    current_oi_btc: binCurrentUsd && spot > 0 ? Math.round(binCurrentUsd / spot) : null,
+    change_30d_usd_pct: bin30dUsd,
+    change_30d_btc_pct: bin30dBtc,
+    change_24h_pct: params.liveVenues.venue24hDeltas?.['Binance Futures'] ?? null,
+    share_of_global_pct:
+      binCurrentUsd && params.liveVenues.aggregatedGlobalOiUsd > 0
+        ? Number(((binCurrentUsd / params.liveVenues.aggregatedGlobalOiUsd) * 100).toFixed(1))
+        : null,
+    history_source: bin30dUsd != null ? 'exchange_30d_api' : 'live_share_d1_accumulating',
+    window_label: bin30dUsd != null ? '30D API' : 'Live',
+  });
+
+  // 3. Gate.io Futures (ascending chronologically)
+  let gate30dUsd: number | null = null;
+  let gate30dBtc: number | null = null;
+  if (gRows.length >= 25) {
+    const first = gRows[0];
+    const last = gRows[gRows.length - 1];
+    gate30dUsd = pct(Number(last?.open_interest_usd), Number(first?.open_interest_usd));
+    gate30dBtc = pct(Number(last?.open_interest), Number(first?.open_interest));
+  }
+  const gateCurrentUsd =
+    params.liveVenues.gateUsd ?? (gRows.length > 0 ? Math.round(Number(gRows[gRows.length - 1]?.open_interest_usd)) : null);
+  retailVenues.push({
+    venue: 'Gate.io Futures',
+    cohort: 'retail_cex',
+    current_oi_usd: Number.isFinite(gateCurrentUsd) ? gateCurrentUsd : null,
+    current_oi_btc: gateCurrentUsd && spot > 0 ? Math.round(gateCurrentUsd / spot) : null,
+    change_30d_usd_pct: gate30dUsd,
+    change_30d_btc_pct: gate30dBtc,
+    change_24h_pct:
+      params.liveVenues.venue24hDeltas?.['Gate.io USDT-Futures'] ??
+      params.liveVenues.venue24hDeltas?.['Gate.io Futures'] ??
+      null,
+    share_of_global_pct:
+      gateCurrentUsd && params.liveVenues.aggregatedGlobalOiUsd > 0
+        ? Number(((gateCurrentUsd / params.liveVenues.aggregatedGlobalOiUsd) * 100).toFixed(1))
+        : null,
+    history_source: gate30dUsd != null ? 'exchange_30d_api' : 'live_share_d1_accumulating',
+    window_label: gate30dUsd != null ? '30D API' : 'Live',
+  });
+
+  // 4. Bybit Futures (descending chronologically: index 0 is newest)
+  const yRows = Array.isArray(params.bybitRows) ? params.bybitRows : [];
+  let bybit30dBtc: number | null = null;
+  let bybit30dUsd: number | null = null;
+  if (yRows.length >= 25) {
+    const newestBtc = Number(yRows[0]?.openInterest);
+    const oldestBtc = Number(yRows[Math.min(30, yRows.length - 1)]?.openInterest);
+    bybit30dBtc = pct(newestBtc, oldestBtc);
+    if (bybit30dBtc != null && impliedBtc30dPriceRatio) {
+      bybit30dUsd = Number((((1 + bybit30dBtc / 100) * impliedBtc30dPriceRatio - 1) * 100).toFixed(1));
+    }
+  }
+  const bybitCurrentUsd = params.liveVenues.bybitUsd ?? null;
+  retailVenues.push({
+    venue: 'Bybit Futures',
+    cohort: 'retail_cex',
+    current_oi_usd: bybitCurrentUsd,
+    current_oi_btc: bybitCurrentUsd && spot > 0 ? Math.round(bybitCurrentUsd / spot) : null,
+    change_30d_usd_pct: bybit30dUsd,
+    change_30d_btc_pct: bybit30dBtc,
+    change_24h_pct: params.liveVenues.venue24hDeltas?.['Bybit Futures'] ?? null,
+    share_of_global_pct:
+      bybitCurrentUsd && params.liveVenues.aggregatedGlobalOiUsd > 0
+        ? Number(((bybitCurrentUsd / params.liveVenues.aggregatedGlobalOiUsd) * 100).toFixed(1))
+        : null,
+    history_source: bybit30dUsd != null || bybit30dBtc != null ? 'exchange_30d_api' : 'live_share_d1_accumulating',
+    window_label: bybit30dUsd != null ? '30D API' : bybit30dBtc != null ? '30D BTC API' : 'Live',
+  });
+
+  // Retail OI-weighted composite 30D USD & BTC changes
+  let wUsdSum = 0;
+  let wUsdWeight = 0;
+  let wBtcSum = 0;
+  let wBtcWeight = 0;
+  for (const v of retailVenues) {
+    const w = v.current_oi_usd && v.current_oi_usd > 0 ? v.current_oi_usd : 1e9;
+    if (v.change_30d_usd_pct != null) {
+      wUsdSum += v.change_30d_usd_pct * w;
+      wUsdWeight += w;
+    }
+    if (v.change_30d_btc_pct != null) {
+      wBtcSum += v.change_30d_btc_pct * w;
+      wBtcWeight += w;
+    }
+  }
+  const retailCompositeUsdPct = wUsdWeight > 0 ? Number((wUsdSum / wUsdWeight).toFixed(1)) : null;
+  const retailCompositeBtcPct = wBtcWeight > 0 ? Number((wBtcSum / wBtcWeight).toFixed(1)) : null;
+
+  // 5. Deribit Combined (Perp Futures + Options OI)
+  const deribitOptUsd =
+    params.liveVenues.deribitOptionsBtc && spot > 0
+      ? Math.round(params.liveVenues.deribitOptionsBtc * spot)
+      : 0;
+  const deribitCombinedUsd = Math.round((params.liveVenues.deribitPerpUsd || 0) + deribitOptUsd);
+  const deribitPrevD1 = d1Oldest?.venues?.['Deribit Combined'];
+  const deribitD1DeltaUsd =
+    d1WindowDays >= 7 && deribitPrevD1?.oiUsd && deribitCombinedUsd > 0
+      ? pct(deribitCombinedUsd, deribitPrevD1.oiUsd)
+      : null;
+  const deribitD1DeltaBtc =
+    d1WindowDays >= 7 && deribitPrevD1?.oiBtc && deribitCombinedUsd > 0 && spot > 0
+      ? pct(deribitCombinedUsd / spot, deribitPrevD1.oiBtc)
+      : null;
+
+  const totalWithOptions = Math.max(1, params.liveVenues.aggregatedGlobalOiUsd + deribitOptUsd);
+  const deribitSharePct =
+    deribitCombinedUsd > 0 ? Number(((deribitCombinedUsd / totalWithOptions) * 100).toFixed(1)) : null;
+
+  const deribitRow: Oi30dVenueMetric = {
+    venue: 'Deribit (Perp + Options)',
+    cohort: 'options_deribit',
+    current_oi_usd: deribitCombinedUsd > 0 ? deribitCombinedUsd : null,
+    current_oi_btc: deribitCombinedUsd > 0 && spot > 0 ? Math.round(deribitCombinedUsd / spot) : null,
+    change_30d_usd_pct: deribitD1DeltaUsd,
+    change_30d_btc_pct: deribitD1DeltaBtc,
+    change_24h_pct: params.liveVenues.venue24hDeltas?.['Deribit Perpetual'] ?? null,
+    share_of_global_pct: deribitSharePct,
+    history_source: deribitD1DeltaUsd != null ? 'd1_daily_history' : 'live_share_d1_accumulating',
+    window_label:
+      deribitD1DeltaUsd != null
+        ? `D1 ${d1WindowDays}D`
+        : d1WindowDays >= 1
+        ? `D1 tích lũy (${d1WindowDays}D)`
+        : 'Live Share',
+  };
+
+  // 6. CME Bitcoin Futures (Institutional)
+  const cmeUsd = params.liveVenues.cmeUsd ?? null;
+  const cmeBtc = params.liveVenues.cmeBtc ?? (cmeUsd && spot > 0 ? Math.round(cmeUsd / spot) : null);
+  const cmePrevD1 = d1Oldest?.venues?.['CME Bitcoin Futures'];
+  const cmeD1DeltaUsd =
+    d1WindowDays >= 7 && cmePrevD1?.oiUsd && cmeUsd ? pct(cmeUsd, cmePrevD1.oiUsd) : null;
+  const cmeD1DeltaBtc =
+    d1WindowDays >= 7 && cmePrevD1?.oiBtc && cmeBtc ? pct(cmeBtc, cmePrevD1.oiBtc) : null;
+  const cmeSharePct =
+    cmeUsd && params.liveVenues.aggregatedGlobalOiUsd > 0
+      ? Number(((cmeUsd / params.liveVenues.aggregatedGlobalOiUsd) * 100).toFixed(1))
+      : null;
+
+  const cmeRow: Oi30dVenueMetric = {
+    venue: 'CME Bitcoin Futures',
+    cohort: 'institutional_cme',
+    current_oi_usd: cmeUsd,
+    current_oi_btc: cmeBtc,
+    change_30d_usd_pct: cmeD1DeltaUsd,
+    change_30d_btc_pct: cmeD1DeltaBtc,
+    change_24h_pct: params.liveVenues.venue24hDeltas?.['CME Bitcoin Futures'] ?? null,
+    share_of_global_pct: cmeSharePct,
+    history_source: cmeD1DeltaUsd != null ? 'd1_daily_history' : 'live_share_d1_accumulating',
+    window_label:
+      cmeD1DeltaUsd != null
+        ? `D1 ${d1WindowDays}D`
+        : d1WindowDays >= 1
+        ? `D1 tích lũy (${d1WindowDays}D)`
+        : 'Live Share',
+  };
+
+  // CryptoQuant Quicktake Regime Classification
+  const instShareCombined = (cmeSharePct ?? 0) + (deribitSharePct ?? 0);
+  const inst24hAvg =
+    deribitRow.change_24h_pct != null && cmeRow.change_24h_pct != null
+      ? (deribitRow.change_24h_pct + cmeRow.change_24h_pct) / 2
+      : deribitRow.change_24h_pct ?? cmeRow.change_24h_pct ?? 0;
+
+  let divergenceSignal: Oi30dDivergenceSummary['divergence_signal'] = 'MIXED_ROTATION';
+  if (retailCompositeUsdPct != null && retailCompositeUsdPct <= -15) {
+    if (instShareCombined >= 25 || inst24hAvg >= 0) {
+      divergenceSignal = 'RETAIL_FLUSH_INST_HOLDING';
+    } else {
+      divergenceSignal = 'SYNCHRONIZED_DELEVERAGING';
+    }
+  } else if (retailCompositeUsdPct != null && retailCompositeUsdPct >= 15) {
+    divergenceSignal = 'BROAD_LEVERAGE_EXPANSION';
+  }
+
+  const fmtPct = (v: number | null) =>
+    v == null ? 'N/A' : `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`;
+
+  const summaryVi =
+    divergenceSignal === 'RETAIL_FLUSH_INST_HOLDING'
+      ? `Phân kỳ CryptoQuant: Nhóm sàn nhỏ lẻ (OKX/Gate/Binance/Bybit) xả mạnh OI 30D (${fmtPct(retailCompositeUsdPct)}), trong khi CME (${cmeSharePct != null ? `${cmeSharePct.toFixed(1)}%` : '—'} OI) & Deribit (${deribitSharePct != null ? `${deribitSharePct.toFixed(1)}%` : '—'} tổng Perp+Opt) vẫn giữ tỷ trọng tổ chức — dấu hiệu thanh lọc đòn bẩy vùng đáy.`
+      : divergenceSignal === 'SYNCHRONIZED_DELEVERAGING'
+      ? `Xả đòn bẩy đồng pha: Nhóm sàn perp nhỏ lẻ giảm ${fmtPct(retailCompositeUsdPct)} (30D) đi cùng thu hẹp vị thế tổ chức.`
+      : divergenceSignal === 'BROAD_LEVERAGE_EXPANSION'
+      ? `Đòn bẩy mở rộng mạnh: OI 30D nhóm sàn perp tăng ${fmtPct(retailCompositeUsdPct)} — theo dõi rủi ro Crowded Long.`
+      : `Phân bổ OI 30D đang xoay vòng ổn định (${fmtPct(retailCompositeUsdPct)} tại sàn perp; CME chiếm ${cmeSharePct != null ? `${cmeSharePct.toFixed(1)}%` : '—'}).`;
+
+  const summaryEn =
+    divergenceSignal === 'RETAIL_FLUSH_INST_HOLDING'
+      ? `CryptoQuant Divergence: Retail CEX OI flushed ${fmtPct(retailCompositeUsdPct)} over 30D while CME (${cmeSharePct != null ? `${cmeSharePct.toFixed(1)}%` : '—'} share) & Deribit (${deribitSharePct != null ? `${deribitSharePct.toFixed(1)}%` : '—'} Perp+Opt share) held institutional dominance — classic deleveraging bottom setup.`
+      : divergenceSignal === 'SYNCHRONIZED_DELEVERAGING'
+      ? `Synchronized Deleveraging: Retail perpetual OI dropped ${fmtPct(retailCompositeUsdPct)} (30D) alongside institutional contraction.`
+      : divergenceSignal === 'BROAD_LEVERAGE_EXPANSION'
+      ? `Broad Leverage Build-up: Retail 30D OI expanded ${fmtPct(retailCompositeUsdPct)} — monitor funding & long crowding.`
+      : `Balanced 30D OI rotation (${fmtPct(retailCompositeUsdPct)} retail composite; CME holds ${cmeSharePct != null ? `${cmeSharePct.toFixed(1)}%` : '—'}).`;
+
+  return {
+    retail_composite_30d_usd_pct: retailCompositeUsdPct,
+    retail_composite_30d_btc_pct: retailCompositeBtcPct,
+    institutional_cme_share_pct: cmeSharePct,
+    deribit_total_share_pct: deribitSharePct,
+    deribit_combined_oi_usd: deribitCombinedUsd > 0 ? deribitCombinedUsd : null,
+    cme_oi_usd: cmeUsd,
+    cme_oi_btc: cmeBtc,
+    d1_daily_snapshots_count: ring.length,
+    divergence_signal: divergenceSignal,
+    summary_vi: summaryVi,
+    summary_en: summaryEn,
+    venues: [...retailVenues, deribitRow, cmeRow],
+    fetched_at_utc: new Date().toISOString(),
+  };
+}
+
+/**
+ * Fetches genuine 30D historical BTC Open Interest across OKX, Gate.io, Binance Futures & Bybit
+ * in <= 4 concurrent sockets, merges D1 daily ring history for Deribit & CME, and caches 15m in D1.
+ */
+export async function fetchOi30dDivergenceComparison(
+  db: D1Database | undefined,
+  params: {
+    spotPrice: number;
+    liveVenues: Parameters<typeof buildOi30dDivergenceReport>[0]['liveVenues'];
+  }
+): Promise<Oi30dDivergenceSummary> {
+  const nowMs = Date.now();
+  const todayUtc = new Date(nowMs).toISOString().slice(0, 10);
+
+  // Update daily D1 ring buffer (at most once every 4 hours / UTC date rollover) for Deribit & CME 30D tracking
+  let dailyRing: DailyOiSnapshotPoint[] = [];
+  if (db) {
+    const ringCached = await readD1EdgeCache<DailyOiSnapshotPoint[]>(db, OI_30D_DAILY_RING_KEY).catch(() => null);
+    dailyRing = Array.isArray(ringCached?.data) ? ringCached.data : [];
+
+    const deribitOptUsd =
+      params.liveVenues.deribitOptionsBtc && params.spotPrice > 1000
+        ? Math.round(params.liveVenues.deribitOptionsBtc * params.spotPrice)
+        : 0;
+    const deribitCombinedUsd = Math.round((params.liveVenues.deribitPerpUsd || 0) + deribitOptUsd);
+    const todayVenues: Record<string, { oiUsd: number; oiBtc: number }> = {};
+    if (deribitCombinedUsd > 0 && params.spotPrice > 1000) {
+      todayVenues['Deribit Combined'] = {
+        oiUsd: deribitCombinedUsd,
+        oiBtc: Math.round(deribitCombinedUsd / params.spotPrice),
+      };
+    }
+    if (params.liveVenues.cmeUsd && params.liveVenues.cmeUsd > 0 && params.spotPrice > 1000) {
+      todayVenues['CME Bitcoin Futures'] = {
+        oiUsd: Math.round(params.liveVenues.cmeUsd),
+        oiBtc: Math.round(params.liveVenues.cmeBtc ?? params.liveVenues.cmeUsd / params.spotPrice),
+      };
+    }
+
+    const lastEntry = dailyRing[dailyRing.length - 1];
+    if (Object.keys(todayVenues).length > 0 && (!lastEntry || lastEntry.dateUtc < todayUtc)) {
+      dailyRing = [...dailyRing.filter((pt) => pt.dateUtc !== todayUtc), { dateUtc: todayUtc, venues: todayVenues }].slice(-35);
+      await writeD1EdgeCache(db, OI_30D_DAILY_RING_KEY, dailyRing).catch(() => {});
+    }
+  }
+
+  const cached30d = await readD1EdgeCache<Oi30dDivergenceSummary>(db, OI_30D_DIVERGENCE_CACHE_KEY).catch(() => null);
+  if (cached30d?.data && nowMs - cached30d.updatedAt < OI_30D_CACHE_TTL_MS) {
+    const liveCmeSharePct =
+      params.liveVenues.cmeUsd && params.liveVenues.aggregatedGlobalOiUsd > 0
+        ? Number(((params.liveVenues.cmeUsd / params.liveVenues.aggregatedGlobalOiUsd) * 100).toFixed(1))
+        : cached30d.data.institutional_cme_share_pct;
+    const syncCmePctText = (txt: string) =>
+      liveCmeSharePct != null
+        ? txt.replace(/CME (?:chiếm )?\(?\d+(?:\.\d+)?%/g, (m) =>
+            m.includes('(') ? `CME (${liveCmeSharePct.toFixed(1)}%` : m.includes('chiếm') ? `CME chiếm ${liveCmeSharePct.toFixed(1)}%` : `CME ${liveCmeSharePct.toFixed(1)}%`
+          )
+        : txt;
+    return {
+      ...cached30d.data,
+      cme_oi_usd: params.liveVenues.cmeUsd ?? cached30d.data.cme_oi_usd,
+      cme_oi_btc: params.liveVenues.cmeBtc ?? cached30d.data.cme_oi_btc,
+      institutional_cme_share_pct: liveCmeSharePct,
+      summary_vi: syncCmePctText(cached30d.data.summary_vi),
+      summary_en: syncCmePctText(cached30d.data.summary_en),
+      venues: (cached30d.data.venues || []).map((v) =>
+        v.venue === 'CME Bitcoin Futures'
+          ? {
+              ...v,
+              current_oi_usd: params.liveVenues.cmeUsd ?? v.current_oi_usd,
+              current_oi_btc: params.liveVenues.cmeBtc ?? v.current_oi_btc,
+              share_of_global_pct: liveCmeSharePct,
+            }
+          : v
+      ),
+    };
+  }
+
+  // <= 4 concurrent sockets for 30D exchange historical OI
+  const [okxRes, gateRes, binanceRes, bybitRes] = await Promise.all([
+    fetchJsonWithRetry<{ data?: Array<[string, string, string]> }>(
+      'https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-volume?ccy=BTC&period=1D',
+      { timeoutMs: 3500, retries: 0 }
+    ).catch(() => ({ data: null })),
+    fetchJsonWithRetry<Array<{ time?: number; open_interest_usd?: number; open_interest?: number; mark_price?: number }>>(
+      'https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract=BTC_USDT&interval=1d&limit=31',
+      { timeoutMs: 3500, retries: 0 }
+    ).catch(() => ({ data: null })),
+    fetchJsonWithRetry<Array<{ timestamp?: number; sumOpenInterestValue?: string; sumOpenInterest?: string }>>(
+      'https://fapi.binance.com/futures/data/openInterestHist?symbol=BTCUSDT&period=1d&limit=30',
+      { timeoutMs: 3000, retries: 0 }
+    ).catch(() => ({ data: null })),
+    fetchJsonWithRetry<{ result?: { list?: Array<{ timestamp?: string; openInterest?: string }> } }>(
+      'https://api.bybit.com/v5/market/open-interest?category=linear&symbol=BTCUSDT&intervalTime=1d&limit=31',
+      { timeoutMs: 3500, retries: 0 }
+    ).catch(() => ({ data: null })),
+  ]);
+
+  const report = buildOi30dDivergenceReport({
+    spotPrice: params.spotPrice,
+    okxRows: Array.isArray(okxRes.data?.data) ? okxRes.data.data : undefined,
+    gateRows: Array.isArray(gateRes.data) ? gateRes.data : undefined,
+    binanceRows: Array.isArray(binanceRes.data) ? binanceRes.data : undefined,
+    bybitRows: Array.isArray(bybitRes.data?.result?.list) ? bybitRes.data.result.list : undefined,
+    liveVenues: params.liveVenues,
+    d1DailyRing: dailyRing,
+  });
+
+  if (report.retail_composite_30d_usd_pct != null) {
+    await writeD1EdgeCache(db, OI_30D_DIVERGENCE_CACHE_KEY, report).catch(() => {});
+    return report;
+  }
+
+  return cached30d?.data ?? report;
+}

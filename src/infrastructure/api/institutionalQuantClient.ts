@@ -304,6 +304,36 @@ export interface InstitutionalDerivativesResponse {
     regime_vi: string;
     regime_en: string;
   } | null;
+  oi_30d_divergence?: {
+    retail_composite_30d_usd_pct: number | null;
+    retail_composite_30d_btc_pct: number | null;
+    institutional_cme_share_pct: number | null;
+    deribit_total_share_pct: number | null;
+    deribit_combined_oi_usd: number | null;
+    cme_oi_usd: number | null;
+    cme_oi_btc: number | null;
+    d1_daily_snapshots_count: number;
+    divergence_signal:
+      | 'RETAIL_FLUSH_INST_HOLDING'
+      | 'SYNCHRONIZED_DELEVERAGING'
+      | 'BROAD_LEVERAGE_EXPANSION'
+      | 'MIXED_ROTATION';
+    summary_vi: string;
+    summary_en: string;
+    venues: Array<{
+      venue: string;
+      cohort: 'retail_cex' | 'institutional_cme' | 'options_deribit';
+      current_oi_usd: number | null;
+      current_oi_btc: number | null;
+      change_30d_usd_pct: number | null;
+      change_30d_btc_pct: number | null;
+      change_24h_pct: number | null;
+      share_of_global_pct: number | null;
+      history_source: 'exchange_30d_api' | 'd1_daily_history' | 'live_share_d1_accumulating';
+      window_label: string;
+    }>;
+    fetched_at_utc: string;
+  } | null;
   exchanges: Array<{
     exchange: string;
     venue_category?: 'cex' | 'onchain' | 'institutional';
@@ -906,5 +936,51 @@ export async function fetchDeribitStrikeWalls(
     undefined,
     7000,
     forceRefresh
+  );
+}
+
+export interface Layer1IntegrityAuditCheck {
+  id:
+    | 'spot_parity'
+    | 'onchain_parity'
+    | 'fred_formula_parity'
+    | 'farside_etf_parity'
+    | 'lkg_outage_resilience';
+  label_vi: string;
+  label_en: string;
+  threshold_label: string;
+  observed_value: string;
+  deviation_pct: number | null;
+  status: 'pass' | 'warn' | 'fail';
+  detail_vi: string;
+  detail_en: string;
+}
+
+export interface Layer1DataIntegrityReport {
+  layer: 'LAYER_1_DATA_INTEGRITY';
+  schedule_utc: string;
+  checked_at_utc: string;
+  overall_status: 'pass' | 'warn' | 'fail';
+  passed_count: number;
+  total_checks: number;
+  checks: Layer1IntegrityAuditCheck[];
+  outage_drill_verified: boolean;
+  is_lkg_served: boolean;
+}
+
+export async function fetchLayer1DataIntegrityAudit(options?: {
+  refresh?: boolean;
+  simulateOutage?: boolean;
+}): Promise<Layer1DataIntegrityReport | null> {
+  const params = new URLSearchParams();
+  if (options?.refresh) params.set('refresh', '1');
+  if (options?.simulateOutage) params.set('simulateOutage', '1');
+  const qs = params.toString();
+  const url = `${EDGE_WORKER_BASE}/api/v1/audit/data-integrity${qs ? `?${qs}` : ''}`;
+  return fetchJsonTimed<Layer1DataIntegrityReport>(
+    url,
+    undefined,
+    8000,
+    Boolean(options?.refresh || options?.simulateOutage)
   );
 }

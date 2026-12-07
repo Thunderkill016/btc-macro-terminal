@@ -426,6 +426,104 @@ export const FedNetLiquidityAndMacroRadar: React.FC = () => {
           />
         </div>
 
+        {/* Lyn Alden Macro Plumbing & Japan Carry Risk Row (2 Cards) */}
+        <div
+          data-testid="lyn-alden-macro-sensors"
+          className="grid grid-cols-1 md:grid-cols-2 gap-4"
+        >
+          <MetricKpiCard
+            label={isVi ? 'Chênh Lệch Repo Ngân Hàng (SOFR − IORB · Lyn Alden)' : 'US Bank Repo Stress (SOFR − IORB · Lyn Alden)'}
+            value={
+              fredMacro?.sofrIorbSpreadBps != null
+                ? `${fredMacro.sofrIorbSpreadBps >= 0 ? '+' : ''}${fredMacro.sofrIorbSpreadBps} bps`
+                : '—'
+            }
+            delta={
+              fredMacro?.sofrPct != null && fredMacro?.iorbPct != null
+                ? `SOFR ${fredMacro.sofrPct.toFixed(2)}% · IORB ${fredMacro.iorbPct.toFixed(2)}%${
+                    fredMacro.sofrDate ? ` · ${fredMacro.sofrDate.slice(5)}` : ''
+                  }`
+                : undefined
+            }
+            tone={
+              fredMacro?.sofrIorbSpreadBps != null
+                ? fredMacro.sofrIorbSpreadBps >= 12
+                  ? 'negative'
+                  : fredMacro.sofrIorbSpreadBps >= 6
+                  ? 'warning'
+                  : 'positive'
+                : 'neutral'
+            }
+            badgeText={
+              fredMacro?.sofrIorbSpreadBps != null
+                ? fredMacro.sofrIorbSpreadBps >= 8
+                  ? isVi
+                    ? 'Căng Repo Mỹ (≥ +8 bps)'
+                    : 'Repo Stress Watch'
+                  : isVi
+                  ? 'Đường Ống Repo Êm'
+                  : 'Calm Repo Plumbing'
+                : 'NY Fed / FRED'
+            }
+            observedAtUtc={fredMacro?.sofrDate}
+            plainExplanation={
+              isVi
+                ? 'Theo Lyn Alden, khi lãi suất vay qua đêm SOFR vọt cao hơn IORB (≥ +8–15 bps), dự trữ liên ngân hàng Mỹ bắt đầu khan hiếm và kích hoạt áp lực thanh khoản.'
+                : 'Per Lyn Alden, when overnight SOFR spikes well above IORB (≥ +8–15 bps), bank reserve scarcity threatens Treasury & risk-asset liquidity.'
+            }
+          />
+
+          <MetricKpiCard
+            label={isVi ? 'Rủi Ro Carry Trade Nhật (JP 10Y JGB & USD/JPY)' : 'Japan Carry Unwind Risk (10Y JGB & USD/JPY)'}
+            value={
+              fredMacro?.japan10yYieldPct != null
+                ? `${fredMacro.japan10yYieldPct.toFixed(2)}% JP10Y`
+                : fredMacro?.usdJpyRate != null
+                ? `¥${fredMacro.usdJpyRate.toFixed(2)}`
+                : '—'
+            }
+            delta={
+              fredMacro?.usdJpyRate != null
+                ? `USD/JPY ¥${fredMacro.usdJpyRate.toFixed(2)}${
+                    fredMacro.usdJpy30dChangePct != null
+                      ? ` (${fredMacro.usdJpy30dChangePct >= 0 ? '+' : ''}${fredMacro.usdJpy30dChangePct.toFixed(1)}% 30D)`
+                      : ''
+                  }${
+                    fredMacro.japan10y30dChangeBps != null
+                      ? ` · JGB ${fredMacro.japan10y30dChangeBps >= 0 ? '+' : ''}${fredMacro.japan10y30dChangeBps}bp`
+                      : ''
+                  }`
+                : undefined
+            }
+            tone={
+              fredMacro?.lynAldenCarryRegime === 'YEN_CARRY_UNWIND_RISK' ||
+              fredMacro?.lynAldenCarryRegime === 'DUAL_LIQUIDITY_STRESS'
+                ? 'negative'
+                : fredMacro?.japan10yYieldPct != null && fredMacro.japan10yYieldPct >= 2.25
+                ? 'warning'
+                : 'info'
+            }
+            badgeText={
+              fredMacro?.lynAldenCarryRegime === 'YEN_CARRY_UNWIND_RISK' ||
+              fredMacro?.lynAldenCarryRegime === 'DUAL_LIQUIDITY_STRESS'
+                ? isVi
+                  ? 'Cảnh Báo Tháo Yen Carry'
+                  : 'Yen Carry Unwind Watch'
+                : fredMacro?.japan10yYieldPct != null && fredMacro.japan10yYieldPct >= 2.25
+                ? isVi
+                  ? 'JP10Y ≥ 2.25% (Theo Dõi)'
+                  : 'JP10Y ≥ 2.25% Watch'
+                : 'MoF Japan / FRED'
+            }
+            observedAtUtc={fredMacro?.japan10yDate || fredMacro?.usdJpyDate}
+            plainExplanation={
+              isVi
+                ? 'Theo dõi ngưỡng cảnh báo Lyn Alden khi lợi suất JP10Y > 2.25% kèm đồng Yên tăng giá mạnh (USD/JPY giảm nhanh), dễ kích hoạt tháo gỡ đòn bẩy Yen Carry toàn cầu.'
+                : 'Tracks Lyn Alden’s >2.25% JGB 10Y yield risk zone paired with 30D USD/JPY moves for global Yen carry-trade unwind shocks.'
+            }
+          />
+        </div>
+
         {/* Interactive Chart Section */}
         <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)]/60 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -908,8 +1006,8 @@ export const FedNetLiquidityAndMacroRadar: React.FC = () => {
             </p>
             <p>
               {isVi
-                ? '• CBOE VIX lấy trực tiếp từ nguồn chính thức CBOE kết hợp lãi suất H.15 10Y/2Y/3M của Fed — hoàn toàn miễn phí $0/tháng.'
-                : '• CBOE VIX streams directly from official CBOE feeds alongside Federal Reserve H.15 Constant-Maturity Treasury yields at $0/month.'}
+                ? '• CBOE VIX lấy trực tiếp từ nguồn chính thức CBOE kết hợp lãi suất H.15 10Y/2Y/3M, NY Fed SOFR / FRED IORB & lợi suất trái phiếu 10Y Nhật Bản (MoF) + USD/JPY (FRED DEXJPUS) — hoàn toàn miễn phí $0/tháng.'
+                : '• CBOE VIX, Fed H.15 Treasury yields, NY Fed SOFR − FRED IORB spread, and Japan MoF 10Y JGB + FRED USD/JPY run strictly from official public feeds at $0/month.'}
             </p>
           </div>
         </FormulaDisclosure>

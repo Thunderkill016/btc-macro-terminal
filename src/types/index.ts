@@ -737,6 +737,18 @@ export interface LiveFredMacroSnapshot {
   vixDate?: string | null;
   vix30dChangePct?: number | null;
   macroStressRegime?: 'LIQUIDITY_TAILWIND' | 'NEUTRAL_BALANCED' | 'TIGHTENING_WATCH' | 'RISK_OFF_SHOCK';
+  sofrPct?: number | null;
+  iorbPct?: number | null;
+  sofrIorbSpreadBps?: number | null;
+  sofrDate?: string | null;
+  sofrHistory30D?: Array<{ date: string; value: number }>;
+  japan10yYieldPct?: number | null;
+  japan10y30dChangeBps?: number | null;
+  japan10yDate?: string | null;
+  usdJpyRate?: number | null;
+  usdJpy30dChangePct?: number | null;
+  usdJpyDate?: string | null;
+  lynAldenCarryRegime?: 'CALM_PLUMBING' | 'REPO_STRESS_WATCH' | 'YEN_CARRY_UNWIND_RISK' | 'DUAL_LIQUIDITY_STRESS';
   vixHistory90D?: Array<{ date: string; value: number }>;
   netLiquidityHistory52W?: Array<{
     date: string;
