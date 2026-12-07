@@ -79,7 +79,7 @@ export const TERMINAL_ROUTES: readonly RouteDefinition[] = [
     shortLabelEn: 'Models',
     titleVi: 'Mô Hình Định Lượng & Dự Báo 90 Ngày | BTC Quant Analytics',
     titleEn: 'Quantitative Models & 90D Forecast | BTC Quant Analytics',
-    descriptionVi: 'Các mô hình toán học đánh giá xu hướng và vùng giá ước lượng 30–90 ngày tới ra sao?',
+    descriptionVi: 'Mô hình đánh giá xu hướng & khung giá 30–90 ngày tới ra sao?',
     descriptionEn: 'Composite Quant Score Q(t), 4-State Markov, 90D probabilistic cone, and 5 model families.',
   },
   {

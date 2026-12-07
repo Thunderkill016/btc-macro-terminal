@@ -21,6 +21,63 @@ const DEFAULT_WEIGHTS = {
   volatility: 0.15,
 };
 
+const FEATURE_IMPORTANCE_META: Record<
+  string,
+  { labelVi: string; labelEn: string; descVi: string; descEn: string }
+> = {
+  ema_spread: {
+    labelVi: 'Độ giãn EMA',
+    labelEn: 'EMA Spread',
+    descVi: 'Chênh lệch chuẩn hóa giữa các đường EMA ngắn hạn và trung hạn.',
+    descEn: 'Normalized spread between short-term and medium-term EMAs.',
+  },
+  log_return: {
+    labelVi: 'Lợi suất Log',
+    labelEn: 'Log Return',
+    descVi: 'Tốc độ biến thiên giá hàng ngày theo logarit tự nhiên.',
+    descEn: 'Daily natural-log price return.',
+  },
+  volume_zscore: {
+    labelVi: 'Đột biến Volume',
+    labelEn: 'Volume Z-Score',
+    descVi: 'Độ lệch chuẩn khối lượng giao dịch so với trung bình trượt.',
+    descEn: 'Rolling Z-score of spot volume expansion or contraction.',
+  },
+  hv_30: {
+    labelVi: 'Biến động 30D',
+    labelEn: '30D Volatility',
+    descVi: 'Độ biến động lịch sử chuẩn hóa năm trong 30 ngày gần nhất.',
+    descEn: 'Annualized 30-day historical volatility.',
+  },
+  rsi_14: {
+    labelVi: 'RSI 14',
+    labelEn: 'RSI (14D)',
+    descVi: 'Chỉ số sức mạnh tương đối 14 ngày đo vùng quá mua / quá bán.',
+    descEn: '14-day Relative Strength Index momentum oscillator.',
+  },
+  atr_pct: {
+    labelVi: 'Biên độ ATR%',
+    labelEn: 'ATR % Range',
+    descVi: 'Biên độ dao động thực trung bình (ATR) theo phần trăm giá.',
+    descEn: 'Average True Range normalized as percentage of close price.',
+  },
+};
+
+export function resolveFeatureImportanceLabel(
+  featureKey: string,
+  isVi: boolean
+): { label: string; description: string; code: string } {
+  const entry = FEATURE_IMPORTANCE_META[featureKey];
+  if (!entry) {
+    return { label: featureKey, description: featureKey, code: featureKey };
+  }
+  return {
+    label: isVi ? entry.labelVi : entry.labelEn,
+    description: isVi ? entry.descVi : entry.descEn,
+    code: featureKey,
+  };
+}
+
 type QuantModelFamilyResult = ReturnType<typeof evaluateQuantModelRegistry>[number];
 
 export const QuantModelsCalibrationPanel: React.FC = () => {
@@ -287,7 +344,7 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
               </h3>
             </div>
             <span className="text-[11px] font-mono text-[var(--text-muted)]">
-              LogLoss {primaryClassifier?.logLoss?.toFixed(3) ?? '—'} • N={primaryClassifier?.oosSamples ?? 0}
+              LogLoss {primaryClassifier?.logLoss?.toFixed(3) ?? '—'} • N={(primaryClassifier?.oosSamples ?? 0).toLocaleString('en-US')}
             </span>
           </div>
 
@@ -312,7 +369,7 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
                   />
                 </div>
                 <span className="col-span-3 text-right font-mono text-[11px] tabular-nums text-[var(--text-secondary)] whitespace-nowrap">
-                  Obs {bin.observedFreq}% (n={bin.count})
+                  Obs {bin.observedFreq}% (n={bin.count.toLocaleString('en-US')})
                 </span>
               </div>
             ))}
@@ -372,25 +429,32 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
             </h3>
           </div>
           <div className="space-y-2.5">
-            {(primaryClassifier?.featureImportance || []).map((fi) => (
-              <div
-                key={fi.feature}
-                onMouseEnter={() => setHoveredFeature(fi)}
-                onMouseLeave={() => setHoveredFeature(null)}
-                className="space-y-1 rounded-md px-1.5 py-1 hover:bg-[var(--bg-elevated)]/70 transition-colors"
-              >
-                <div className="flex items-center justify-between text-xs font-mono">
-                  <span className="text-[var(--text-primary)] font-semibold">{fi.feature}</span>
-                  <span className="text-[var(--text-muted)] tabular-nums">{fi.importancePct.toFixed(1)}%</span>
+            {(primaryClassifier?.featureImportance || []).map((fi) => {
+              const meta = resolveFeatureImportanceLabel(fi.feature, isVi);
+              return (
+                <div
+                  key={fi.feature}
+                  data-testid={`fi-row-${fi.feature}`}
+                  title={`${meta.label} (${meta.code}): ${meta.description}`}
+                  onMouseEnter={() => setHoveredFeature(fi)}
+                  onMouseLeave={() => setHoveredFeature(null)}
+                  className="space-y-1 rounded-md px-1.5 py-1 hover:bg-[var(--bg-elevated)]/70 transition-colors cursor-help"
+                >
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[var(--text-primary)] font-semibold">{meta.label}</span>
+                    <span className="font-mono text-[var(--text-muted)] tabular-nums">
+                      {fi.importancePct.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="h-2 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-emerald-500"
+                      style={{ width: `${Math.min(100, fi.importancePct * 2.2)}%` }}
+                    />
+                  </div>
                 </div>
-                <div className="h-2 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-emerald-500"
-                    style={{ width: `${Math.min(100, fi.importancePct * 2.2)}%` }}
-                  />
-                </div>
-              </div>
-            ))}
+              );
+            })}
             <div className="pt-1 border-t border-[var(--border-card)] space-y-1">
               <div className="flex justify-between text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
                 <span>0%</span>
@@ -398,12 +462,20 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
                 <span>30%</span>
                 <span>45%+</span>
               </div>
-              {hoveredFeature && (
-                <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 tabular-nums">
-                  {hoveredFeature.feature}: {hoveredFeature.importancePct.toFixed(2)}%{' '}
-                  {isVi ? 'đóng góp chuẩn hóa trong L2 Logistic' : 'normalized L2 Logistic weight'}
-                </div>
-              )}
+              {hoveredFeature && (() => {
+                const hoverMeta = resolveFeatureImportanceLabel(hoveredFeature.feature, isVi);
+                return (
+                  <div
+                    data-testid="feature-importance-tooltip"
+                    className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-800 dark:text-emerald-200 tabular-nums"
+                  >
+                    <span className="font-bold">{hoverMeta.label}</span>{' '}
+                    <span className="font-mono opacity-80">({hoverMeta.code})</span>:{' '}
+                    <strong className="font-mono">{hoveredFeature.importancePct.toFixed(2)}%</strong> —{' '}
+                    <span>{hoverMeta.description}</span>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </section>
@@ -452,27 +524,30 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3" data-testid="quant-qt-pillars-grid">
           {composite.pillars.map((p) => (
             <div
               key={p.key}
-              className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-3 space-y-2"
+              className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-3.5 space-y-2"
             >
-              <div className="flex items-center justify-between gap-1">
+              <div className="flex items-center justify-between gap-2">
                 <label
                   htmlFor={`${idBase}-w-${p.key}`}
-                  className="text-[11px] font-bold text-[var(--text-primary)] truncate"
+                  className="text-xs font-bold text-[var(--text-primary)] leading-snug"
                 >
                   {isVi ? pillarLabels[p.key].vi : pillarLabels[p.key].en}
                 </label>
                 <span
-                  className={`text-[9.5px] font-mono font-bold px-1.5 py-0.5 rounded uppercase ${
-                    p.available
-                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                      : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                  }`}
+                  title={p.available ? 'LIVE' : 'UNAVAILABLE'}
+                  aria-label={p.available ? 'LIVE' : 'UNAVAILABLE'}
+                  className="inline-flex items-center gap-1 shrink-0"
                 >
-                  {p.available ? 'LIVE' : 'UNAVAILABLE'}
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      p.available ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                  />
+                  <span className="sr-only">{p.available ? 'LIVE' : 'UNAVAILABLE'}</span>
                 </span>
               </div>
               <input

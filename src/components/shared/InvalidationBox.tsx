@@ -69,17 +69,17 @@ export function evaluateInvalidationAndLeverageRisk(
     {
       id: 'realized_floor',
       titleVi: belowRealized
-        ? `Thủng dưới Realized Price ($${Math.round(rp).toLocaleString()})`
-        : `Đóng nến tuần thủng Realized Price ($${Math.round(rp).toLocaleString()}) & 200W MA ($${Math.round(sma200w).toLocaleString()})`,
+        ? `Thủng dưới Realized Price ($${Math.round(rp).toLocaleString('en-US')})`
+        : `Đóng nến tuần thủng Realized Price ($${Math.round(rp).toLocaleString('en-US')}) & 200W MA ($${Math.round(sma200w).toLocaleString('en-US')})`,
       titleEn: belowRealized
-        ? `Trading below Realized Price ($${Math.round(rp).toLocaleString()})`
-        : `Weekly close below Realized Price ($${Math.round(rp).toLocaleString()}) & 200W MA ($${Math.round(sma200w).toLocaleString()})`,
+        ? `Trading below Realized Price ($${Math.round(rp).toLocaleString('en-US')})`
+        : `Weekly close below Realized Price ($${Math.round(rp).toLocaleString('en-US')}) & 200W MA ($${Math.round(sma200w).toLocaleString('en-US')})`,
       detailVi: belowRealized || below200w
-        ? `Spot đang dưới mốc giá vốn cấu trúc ($${Math.round(rp).toLocaleString()}). Nếu mất thêm vùng phòng thủ sâu ~$${deepBreakFloor.toLocaleString()}, luận điểm hồi quy chữ V bị vô hiệu — ưu tiên giãn nhịp Limit thay vì bắt đáy một lần.`
-        : `Giữ vững trên $${Math.round(rp).toLocaleString()} duy trì cấu trúc tích lũy lành mạnh; mất mốc này sẽ mở rủi ro kiểm định vùng ~$${deepBreakFloor.toLocaleString()}.`,
+        ? `Spot đang dưới mốc giá vốn cấu trúc ($${Math.round(rp).toLocaleString('en-US')}). Nếu mất thêm vùng phòng thủ sâu ~$${deepBreakFloor.toLocaleString('en-US')}, luận điểm hồi quy chữ V bị vô hiệu — ưu tiên giãn nhịp Limit thay vì bắt đáy một lần.`
+        : `Giữ vững trên $${Math.round(rp).toLocaleString('en-US')} duy trì cấu trúc tích lũy lành mạnh; mất mốc này sẽ mở rủi ro kiểm định vùng ~$${deepBreakFloor.toLocaleString('en-US')}.`,
       detailEn: belowRealized || below200w
-        ? `Spot sits beneath structural cost basis ($${Math.round(rp).toLocaleString()}). Losing ~$${deepBreakFloor.toLocaleString()} invalidates quick V-recovery expectations; stagger Limit tranches instead of lump-sum buying.`
-        : `Holding above $${Math.round(rp).toLocaleString()} preserves structural support; losing it shifts risk toward ~$${deepBreakFloor.toLocaleString()}.`,
+        ? `Spot sits beneath structural cost basis ($${Math.round(rp).toLocaleString('en-US')}). Losing ~$${deepBreakFloor.toLocaleString('en-US')} invalidates quick V-recovery expectations; stagger Limit tranches instead of lump-sum buying.`
+        : `Holding above $${Math.round(rp).toLocaleString('en-US')} preserves structural support; losing it shifts risk toward ~$${deepBreakFloor.toLocaleString('en-US')}.`,
       status: belowRealized && below200w ? 'TRIGGERED' : belowRealized || below200w ? 'WATCHING' : 'SAFE',
     },
     {
@@ -100,11 +100,11 @@ export function evaluateInvalidationAndLeverageRisk(
       titleEn: 'Sustained US Spot ETF Net Outflows (7D Flow ≤ -$750M)',
       detailVi:
         etf7d !== null
-          ? `Dòng tiền 7D hiện ở mức ${etf7d >= 0 ? '+' : '-'}$${Math.abs(etf7d).toFixed(0)}M. Tổ chức Mỹ bán ròng liên tục làm chậm quá trình tạo đáy ngay cả khi MVRV rẻ.`
+          ? `Dòng tiền 7D hiện ở mức ${etf7d >= 0 ? '+' : '-'}$${Math.round(Math.abs(etf7d)).toLocaleString('en-US')}M. Tổ chức Mỹ bán ròng liên tục làm chậm quá trình tạo đáy ngay cả khi MVRV rẻ.`
           : 'Đang theo dõi xung dòng tiền ETF hàng tuần để xác nhận lực hấp thụ cung dài hạn.',
       detailEn:
         etf7d !== null
-          ? `Trailing 7D ETF flow sits at ${etf7d >= 0 ? '+' : '-'}$${Math.abs(etf7d).toFixed(0)}M. Persistent institutional outflows prolong bottom consolidation regardless of MVRV.`
+          ? `Trailing 7D ETF flow sits at ${etf7d >= 0 ? '+' : '-'}$${Math.round(Math.abs(etf7d)).toLocaleString('en-US')}M. Persistent institutional outflows prolong bottom consolidation regardless of MVRV.`
           : 'Monitoring weekly ETF net flows to confirm institutional spot absorption.',
       status: etfOutflowTriggered ? 'TRIGGERED' : etfOutflowWatching ? 'WATCHING' : 'SAFE',
     },

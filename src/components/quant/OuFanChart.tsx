@@ -56,7 +56,10 @@ export const OuFanChart: React.FC<OuFanChartProps> = ({
     Number.isFinite(institutionalInput.spotPrice) && institutionalInput.spotPrice > 1000
       ? Math.round(institutionalInput.spotPrice)
       : 0;
-  const liveSpotBucket = liveSpot > 0 ? Math.round(liveSpot / 100) * 100 : 0;
+  const exactSpot =
+    Number.isFinite(institutionalInput.spotPrice) && institutionalInput.spotPrice > 1000
+      ? institutionalInput.spotPrice
+      : 0;
 
   const seriesPayload = useMemo(() => {
     const valid = [...(candles || [])]
@@ -85,17 +88,29 @@ export const OuFanChart: React.FC<OuFanChartProps> = ({
     const stableInput: InstitutionalMarketInput = {
       ...institutionalInput,
       spotPrice:
-        liveSpot > 0
-          ? liveSpot
+        exactSpot > 0
+          ? exactSpot
           : actualData.length > 0
             ? actualData[actualData.length - 1].value
             : 65000,
     };
 
-    const fanPts = generateOrnsteinUhlenbeckConeSeries(
+    const rawFanPts = generateOrnsteinUhlenbeckConeSeries(
       stableInput,
       anchorIso,
       [0, 7, 15, 30, 45, 60, 75, 90]
+    );
+    const fanPts = rawFanPts.map((fp, idx) =>
+      idx === rawFanPts.length - 1 && fp.dayOffset === 90
+        ? {
+            ...fp,
+            p10: cone.p10,
+            p25: cone.p25,
+            p50: cone.p50,
+            p75: cone.p75,
+            p90: cone.p90,
+          }
+        : fp
     );
 
     const lookup: Record<string, FanHoverReadout> = {};
@@ -116,9 +131,11 @@ export const OuFanChart: React.FC<OuFanChartProps> = ({
     return { actualData, fanPts, lookup };
   }, [
     candles,
-    liveSpotBucket,
+    liveSpot,
     cone.p10,
+    cone.p25,
     cone.p50,
+    cone.p75,
     cone.p90,
     institutionalInput.realizedPrice,
     institutionalInput.powerLawFairValue,
@@ -170,6 +187,10 @@ export const OuFanChart: React.FC<OuFanChartProps> = ({
         borderColor,
         scaleMargins: { top: 0.1, bottom: 0.1 },
       },
+      localization: {
+        locale: 'en-US',
+        priceFormatter: (p: number) => `$${Math.round(p).toLocaleString('en-US')}`,
+      },
       crosshair: {
         vertLine: {
           color: 'rgba(37, 99, 235, 0.45)',
@@ -188,11 +209,18 @@ export const OuFanChart: React.FC<OuFanChartProps> = ({
 
     chartRef.current = chart;
 
+    const usdPriceFormat = {
+      type: 'custom' as const,
+      minMove: 1,
+      formatter: (p: number) => `$${Math.round(p).toLocaleString('en-US')}`,
+    };
+
     seriesRefs.current.actual = chart.addLineSeries({
       color: isDark ? '#f8fafc' : '#0f172a',
       lineWidth: 2,
       priceLineVisible: false,
       lastValueVisible: false,
+      priceFormat: usdPriceFormat,
     });
     seriesRefs.current.p90 = chart.addLineSeries({
       color: '#10b981',
@@ -200,6 +228,7 @@ export const OuFanChart: React.FC<OuFanChartProps> = ({
       lineStyle: LineStyle.Dashed,
       priceLineVisible: false,
       lastValueVisible: true,
+      priceFormat: usdPriceFormat,
     });
     seriesRefs.current.p75 = chart.addLineSeries({
       color: 'rgba(16, 185, 129, 0.45)',
@@ -207,12 +236,14 @@ export const OuFanChart: React.FC<OuFanChartProps> = ({
       lineStyle: LineStyle.Dotted,
       priceLineVisible: false,
       lastValueVisible: false,
+      priceFormat: usdPriceFormat,
     });
     seriesRefs.current.p50 = chart.addLineSeries({
       color: '#2563EB',
       lineWidth: 2,
       priceLineVisible: false,
       lastValueVisible: true,
+      priceFormat: usdPriceFormat,
     });
     seriesRefs.current.p25 = chart.addLineSeries({
       color: 'rgba(245, 158, 11, 0.5)',
@@ -220,6 +251,7 @@ export const OuFanChart: React.FC<OuFanChartProps> = ({
       lineStyle: LineStyle.Dotted,
       priceLineVisible: false,
       lastValueVisible: false,
+      priceFormat: usdPriceFormat,
     });
     seriesRefs.current.p10 = chart.addLineSeries({
       color: '#f43f5e',
@@ -227,6 +259,7 @@ export const OuFanChart: React.FC<OuFanChartProps> = ({
       lineStyle: LineStyle.Dashed,
       priceLineVisible: false,
       lastValueVisible: true,
+      priceFormat: usdPriceFormat,
     });
 
     chart.subscribeCrosshairMove((param) => {

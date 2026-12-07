@@ -500,8 +500,8 @@ export function computeCausalWalkForwardBrierAudit(
     coverageGapPct: covGap,
     dataSource,
     computedAtUtc: nowIso,
-    methodologyVi: `Kiểm định Walk-Forward 30 ngày nhân quả hoàn toàn (HAR-RS + Conformal PID + Trọng số suy giảm 365D, không nhìn trước tương lai) trên ${nEval.toLocaleString()} cửa sổ giá đóng cửa BTC thật qua nhiều pha tăng/giảm (${dateStart} → ${dateEnd}, nguồn ${dataSource}).`,
-    methodologyEn: `Strictly causal zero-lookahead 30D walk-forward audit (HAR-RS + Conformal PID + 365D Recency L2) across ${nEval.toLocaleString()} realized BTC windows spanning bull & bear regimes (${dateStart} → ${dateEnd}, ${dataSource}).`,
+    methodologyVi: `Kiểm định Walk-Forward 30 ngày nhân quả hoàn toàn (HAR-RS + Conformal PID + Trọng số suy giảm 365D, không nhìn trước tương lai) trên ${nEval.toLocaleString('en-US')} cửa sổ giá đóng cửa BTC thật qua nhiều pha tăng/giảm (${dateStart} → ${dateEnd}, nguồn ${dataSource}).`,
+    methodologyEn: `Strictly causal zero-lookahead 30D walk-forward audit (HAR-RS + Conformal PID + 365D Recency L2) across ${nEval.toLocaleString('en-US')} realized BTC windows spanning bull & bear regimes (${dateStart} → ${dateEnd}, ${dataSource}).`,
   };
 }
 

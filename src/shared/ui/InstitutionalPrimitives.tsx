@@ -43,7 +43,15 @@ export const TrafficLightBadge: React.FC<{
     } ${TONE_BADGE_CLASSES[tone]} ${className}`}
   >
     {showDot && <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${TONE_DOT_CLASSES[tone]}`} aria-hidden="true" />}
-    <span className={wrap ? 'min-w-0 break-words' : undefined}>{children}</span>
+    <span
+      className={
+        wrap
+          ? 'min-w-0 break-words inline-flex flex-wrap items-center gap-1.5'
+          : 'inline-flex items-center gap-1.5 whitespace-nowrap'
+      }
+    >
+      {children}
+    </span>
   </span>
 );
 

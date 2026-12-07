@@ -3,6 +3,7 @@ import { generateOrnsteinUhlenbeckCone } from '../domain/quant/institutionalQuan
 import { computeCausalMarkovHistory } from '../components/quant/MarkovRegimeChart';
 import { computeCausalMarketPulseSeries } from '../components/quant/MarketPulseChart';
 import { evaluateInvalidationAndLeverageRisk } from '../components/shared/InvalidationBox';
+import { resolveFeatureImportanceLabel } from '../components/research/institutional/QuantModelsCalibrationPanel';
 import { buildQuantPillarInspection } from '../domain/quant/engines/pillarInspection';
 import { buildDualHorizonSynthesis } from '../domain/quant/dualHorizonSynthesis';
 import { HISTORICAL_DAILY_CANDLES } from '../data/historicalMultiCycleCandles';
@@ -190,5 +191,29 @@ describe('Phase 26 Sprint 2 + 3 Upgrades', () => {
     expect(simpleSynth.momentumTier.horizonLabel).toBe('Xu hướng 30 ngày: Nghiêng giảm (32% cơ hội tăng)');
     expect(simpleSynth.executionDirective).toContain('Bộ phanh tự động (giảm tốc độ mua)');
     expect(simpleSynth.executionDirective).toContain('đặt lệnh chờ ở vùng giá thấp hơn');
+  });
+
+  it('translates raw L2 feature keys to readable labels and formats InvalidationBox ETF/USD with en-US commas', () => {
+    expect(resolveFeatureImportanceLabel('ema_spread', true).label).toBe('Độ giãn EMA');
+    expect(resolveFeatureImportanceLabel('log_return', true).label).toBe('Lợi suất Log');
+    expect(resolveFeatureImportanceLabel('volume_zscore', true).label).toBe('Đột biến Volume');
+    expect(resolveFeatureImportanceLabel('hv_30', true).label).toBe('Biến động 30D');
+    expect(resolveFeatureImportanceLabel('rsi_14', true).label).toBe('RSI 14');
+    expect(resolveFeatureImportanceLabel('atr_pct', true).label).toBe('Biên độ ATR%');
+
+    const evalOut = evaluateInvalidationAndLeverageRisk({
+      spotPrice: 47700,
+      realizedPrice: 51820,
+      sma200w: 68600,
+      dvolPct: 78.8,
+      us10yYieldPct: 4.19,
+      etfFlow7dUsdM: -1119,
+      headwindIndex: 0.65,
+    });
+    const etfCond = evalOut.conditions.find((c) => c.id === 'etf_outflow');
+    const floorCond = evalOut.conditions.find((c) => c.id === 'realized_floor');
+    expect(etfCond?.detailVi).toContain('-$1,119M');
+    expect(floorCond?.titleVi).toContain('$51,820');
+    expect(floorCond?.detailVi).toContain('$44,047');
   });
 });

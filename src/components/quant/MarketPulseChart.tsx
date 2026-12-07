@@ -169,80 +169,148 @@ export const MarketPulseChart: React.FC<MarketPulseChartProps> = ({
         </div>
       )}
 
-      {geometry && (
-        <svg
-          viewBox={`0 0 ${W} ${H}`}
-          className="w-full h-auto max-h-[235px] select-none overflow-visible"
-          onMouseMove={(e) => {
-            const rect = e.currentTarget.getBoundingClientRect();
-            const relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * W;
-            const clamped = Math.max(PAD_L, Math.min(PAD_L + chartW, relX));
-            setHoverIdx(Math.round(((clamped - PAD_L) / chartW) * (points.length - 1)));
-          }}
-          onMouseLeave={() => setHoverIdx(null)}
-          role="img"
-          aria-label={isVi ? 'Biểu đồ Market Pulse BMA' : 'Market Pulse BMA Consensus Chart'}
-        >
-          {geometry.yTicks.map((t, i) => (
-            <g key={i}>
-              <line
-                x1={PAD_L}
-                y1={t.y}
-                x2={PAD_L + chartW}
-                y2={t.y}
+      {geometry && (() => {
+        const hoverPt = hoverIdx !== null && points[hoverIdx] ? points[hoverIdx] : null;
+        const pctX = hoverPt && hoverIdx !== null ? (geometry.toX(hoverIdx) / W) * 100 : 50;
+        const translateX = pctX > 72 ? '-92%' : pctX < 28 ? '-8%' : '-50%';
+        const pulseLabel = hoverPt
+          ? hoverPt.pulseScore >= 62
+            ? isVi
+              ? 'Đồng thuận tăng'
+              : 'Bullish'
+            : hoverPt.pulseScore >= 48
+            ? isVi
+              ? 'Tích cực nhẹ'
+              : 'Constructive'
+            : hoverPt.pulseScore >= 35
+            ? isVi
+              ? 'Thận trọng'
+              : 'Caution'
+            : isVi
+            ? 'Yếu'
+            : 'Bearish'
+          : '';
+        return (
+          <div className="relative" onMouseLeave={() => setHoverIdx(null)}>
+            {hoverPt && (
+              <div
+                data-testid="market-pulse-floating-tooltip"
+                role="status"
+                style={{ left: `${pctX.toFixed(1)}%`, transform: `translateX(${translateX})` }}
+                className="pointer-events-none absolute top-2 z-20 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)]/95 backdrop-blur-sm shadow-lg px-2.5 py-1.5 text-[10.5px] font-mono whitespace-nowrap space-y-0.5"
+              >
+                <div className="font-bold text-[var(--text-primary)]">{hoverPt.date}</div>
+                <div className="text-[var(--text-secondary)] tabular-nums">
+                  Spot: <strong className="text-[var(--text-primary)]">${hoverPt.close.toLocaleString('en-US')}</strong>
+                </div>
+                <div
+                  className="inline-flex items-center gap-1.5 font-bold tabular-nums"
+                  style={{ color: pulseScoreToColor(hoverPt.pulseScore) }}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: pulseScoreToColor(hoverPt.pulseScore) }}
+                  />
+                  <span>
+                    BMA P(Up): {hoverPt.pulseScore.toFixed(1)}% ({pulseLabel})
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <svg
+              viewBox={`0 0 ${W} ${H}`}
+              className="w-full h-auto max-h-[235px] select-none overflow-visible cursor-crosshair"
+              onMouseMove={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * W;
+                const clamped = Math.max(PAD_L, Math.min(PAD_L + chartW, relX));
+                setHoverIdx(Math.round(((clamped - PAD_L) / chartW) * (points.length - 1)));
+              }}
+              onTouchMove={(e) => {
+                if (!e.touches[0]) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const relX = ((e.touches[0].clientX - rect.left) / Math.max(1, rect.width)) * W;
+                const clamped = Math.max(PAD_L, Math.min(PAD_L + chartW, relX));
+                setHoverIdx(Math.round(((clamped - PAD_L) / chartW) * (points.length - 1)));
+              }}
+              onMouseLeave={() => setHoverIdx(null)}
+              role="img"
+              aria-label={isVi ? 'Biểu đồ Market Pulse BMA' : 'Market Pulse BMA Consensus Chart'}
+            >
+              {geometry.yTicks.map((t, i) => (
+                <g key={i}>
+                  <line
+                    x1={PAD_L}
+                    y1={t.y}
+                    x2={PAD_L + chartW}
+                    y2={t.y}
+                    stroke="var(--border-card)"
+                    strokeDasharray="3 3"
+                    strokeWidth="1"
+                  />
+                  <text
+                    x={PAD_L - 8}
+                    y={t.y + 3.5}
+                    textAnchor="end"
+                    fontSize="10"
+                    fontFamily="ui-monospace, monospace"
+                    fill="var(--text-muted)"
+                  >
+                    ${Math.round(t.v / 1000)}k
+                  </text>
+                </g>
+              ))}
+              <path
+                d={geometry.baseLine}
+                fill="none"
                 stroke="var(--border-card)"
-                strokeDasharray="3 3"
-                strokeWidth="1"
+                strokeWidth="1.8"
+                strokeLinejoin="round"
               />
-              <text
-                x={PAD_L - 8}
-                y={t.y + 3.5}
-                textAnchor="end"
-                fontSize="10"
-                fontFamily="ui-monospace, monospace"
-                fill="var(--text-muted)"
-              >
-                ${Math.round(t.v / 1000)}k
-              </text>
-            </g>
-          ))}
-          <path
-            d={geometry.baseLine}
-            fill="none"
-            stroke="var(--border-card)"
-            strokeWidth="1.8"
-            strokeLinejoin="round"
-          />
-          {points.map((pt, idx) => (
-            <circle
-              key={pt.date}
-              cx={geometry.toX(idx)}
-              cy={geometry.toY(pt.close)}
-              r={idx === activeIdx ? 4.8 : 2.3}
-              fill={pulseScoreToColor(pt.pulseScore)}
-              stroke={idx === activeIdx ? '#FFFFFF' : 'none'}
-              strokeWidth={idx === activeIdx ? 1.5 : 0}
-            />
-          ))}
-          {geometry.xTicks.map((idx, i) => {
-            const pt = points[idx];
-            if (!pt) return null;
-            return (
-              <text
-                key={idx}
-                x={geometry.toX(idx)}
-                y={H - 6}
-                textAnchor={i === 0 ? 'start' : i === geometry.xTicks.length - 1 ? 'end' : 'middle'}
-                fontSize="10"
-                fontFamily="ui-monospace, monospace"
-                fill="var(--text-muted)"
-              >
-                {pt.date}
-              </text>
-            );
-          })}
-        </svg>
-      )}
+              {activePt && (
+                <line
+                  x1={geometry.toX(activeIdx)}
+                  y1={PAD_T}
+                  x2={geometry.toX(activeIdx)}
+                  y2={PAD_T + chartH}
+                  stroke={pulseScoreToColor(activePt.pulseScore)}
+                  strokeDasharray="2 2"
+                  strokeWidth="1.2"
+                />
+              )}
+              {points.map((pt, idx) => (
+                <circle
+                  key={pt.date}
+                  cx={geometry.toX(idx)}
+                  cy={geometry.toY(pt.close)}
+                  r={idx === activeIdx ? 4.8 : 2.3}
+                  fill={pulseScoreToColor(pt.pulseScore)}
+                  stroke={idx === activeIdx ? '#FFFFFF' : 'none'}
+                  strokeWidth={idx === activeIdx ? 1.5 : 0}
+                />
+              ))}
+              {geometry.xTicks.map((idx, i) => {
+                const pt = points[idx];
+                if (!pt) return null;
+                return (
+                  <text
+                    key={idx}
+                    x={geometry.toX(idx)}
+                    y={H - 6}
+                    textAnchor={i === 0 ? 'start' : i === geometry.xTicks.length - 1 ? 'end' : 'middle'}
+                    fontSize="10"
+                    fontFamily="ui-monospace, monospace"
+                    fill="var(--text-muted)"
+                  >
+                    {pt.date}
+                  </text>
+                );
+              })}
+            </svg>
+          </div>
+        );
+      })()}
     </div>
   );
 };

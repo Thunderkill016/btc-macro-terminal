@@ -172,23 +172,25 @@ export const QuantModelsPage: React.FC = () => {
         }
         subtitle={
           isVi
-            ? `Mô hình hồi quy trung bình Ornstein-Uhlenbeck (biến động hiệu dụng ~${cone.effectiveVolPct.toFixed(0)}%/năm): do giá hiện tại chiết khấu dưới giá cân bằng μ* ($${Math.round(cone.equilibriumPrice).toLocaleString()}), trung vị P50 có lực hút hồi quy +${p50Pct.toFixed(1)}% trong 90 ngày.`
-            : `Mean-reverting Ornstein-Uhlenbeck dynamics (effective vol ~${cone.effectiveVolPct.toFixed(0)}%/yr): because spot sits below equilibrium μ* ($${Math.round(cone.equilibriumPrice).toLocaleString()}), median P50 drifts +${p50Pct.toFixed(1)}% over 90D.`
+            ? `Mô hình hồi quy trung bình Ornstein-Uhlenbeck (biến động hiệu dụng ~${cone.effectiveVolPct.toFixed(0)}%/năm): do giá hiện tại chiết khấu dưới giá cân bằng μ* ($${Math.round(cone.equilibriumPrice).toLocaleString('en-US')}), trung vị P50 có lực hút hồi quy +${p50Pct.toFixed(1)}% trong 90 ngày.`
+            : `Mean-reverting Ornstein-Uhlenbeck dynamics (effective vol ~${cone.effectiveVolPct.toFixed(0)}%/yr): because spot sits below equilibrium μ* ($${Math.round(cone.equilibriumPrice).toLocaleString('en-US')}), median P50 drifts +${p50Pct.toFixed(1)}% over 90D.`
         }
         action={
           <TrafficLightBadge tone="info" showDot={false}>
-            <TrendingUp className="w-3 h-3" />{' '}
-            {isVi
-              ? `Giá cân bằng μ*: $${Math.round(cone.equilibriumPrice).toLocaleString()}`
-              : `Equilibrium μ*: $${Math.round(cone.equilibriumPrice).toLocaleString()}`}
+            <TrendingUp className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span>
+              {isVi
+                ? `Giá cân bằng μ*: $${Math.round(cone.equilibriumPrice).toLocaleString('en-US')}`
+                : `Equilibrium μ*: $${Math.round(cone.equilibriumPrice).toLocaleString('en-US')}`}
+            </span>
           </TrafficLightBadge>
         }
         onAskAi={() =>
           openAiWithContext(
             isVi ? 'Nón Xác Suất OU 90D' : '90D Ornstein-Uhlenbeck Cone',
             isVi
-              ? `Phân tích khung P10 ($${Math.round(cone.p10).toLocaleString()}) – P50 ($${Math.round(cone.p50).toLocaleString()}) – P90 ($${Math.round(cone.p90).toLocaleString()}) và lực kéo hồi quy hiện tại.`
-              : `Analyze 90D OU Cone P10 ($${Math.round(cone.p10).toLocaleString()}) – P50 ($${Math.round(cone.p50).toLocaleString()}) – P90 ($${Math.round(cone.p90).toLocaleString()}).`,
+              ? `Phân tích khung P10 ($${Math.round(cone.p10).toLocaleString('en-US')}) – P50 ($${Math.round(cone.p50).toLocaleString('en-US')}) – P90 ($${Math.round(cone.p90).toLocaleString('en-US')}) và lực kéo hồi quy hiện tại.`
+              : `Analyze 90D OU Cone P10 ($${Math.round(cone.p10).toLocaleString('en-US')}) – P50 ($${Math.round(cone.p50).toLocaleString('en-US')}) – P90 ($${Math.round(cone.p90).toLocaleString('en-US')}).`,
             isVi
               ? [
                   'Vì sao biên trên P90 bị co lại khi gió ngược tăng cao?',
@@ -218,7 +220,7 @@ export const QuantModelsPage: React.FC = () => {
             }
             defaultOpenTechnical={isPro}
             technicalDetails={
-              <div>25th Percentile (P25): ${Math.round(cone.p25).toLocaleString()}</div>
+              <div>25th Percentile (P25): ${Math.round(cone.p25).toLocaleString('en-US')}</div>
             }
           />
 
@@ -268,7 +270,7 @@ export const QuantModelsPage: React.FC = () => {
             }
             defaultOpenTechnical={isPro}
             technicalDetails={
-              <div>75th Percentile (P75): ${Math.round(cone.p75).toLocaleString()}</div>
+              <div>75th Percentile (P75): ${Math.round(cone.p75).toLocaleString('en-US')}</div>
             }
           />
         </div>
@@ -377,8 +379,8 @@ export const QuantModelsPage: React.FC = () => {
             </div>
             <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
               {isVi
-                ? `${!unified.sthCostBasisIsEstimate ? 'TMM (UTXO)' : 'Cung HĐ'}: $${Math.round(unified.institutionalInput.trueMarketMeanPrice).toLocaleString()} · STH: $${Math.round(unified.sthCostBasis).toLocaleString()}`
-                : `${!unified.sthCostBasisIsEstimate ? 'TMM (UTXO)' : 'Active Cost'}: $${Math.round(unified.institutionalInput.trueMarketMeanPrice).toLocaleString()} · STH: $${Math.round(unified.sthCostBasis).toLocaleString()}`}
+                ? `${!unified.sthCostBasisIsEstimate ? 'TMM (UTXO)' : 'Cung HĐ'}: $${Math.round(unified.institutionalInput.trueMarketMeanPrice).toLocaleString('en-US')} · STH: $${Math.round(unified.sthCostBasis).toLocaleString('en-US')}`
+                : `${!unified.sthCostBasisIsEstimate ? 'TMM (UTXO)' : 'Active Cost'}: $${Math.round(unified.institutionalInput.trueMarketMeanPrice).toLocaleString('en-US')} · STH: $${Math.round(unified.sthCostBasis).toLocaleString('en-US')}`}
             </div>
           </div>
         </div>
@@ -738,7 +740,7 @@ export const QuantModelsPage: React.FC = () => {
                   >
                     <CheckCircle2 className="w-3 h-3" />{' '}
                     {wf?.evaluatedWindows
-                      ? `${wf.evaluatedWindows} ${isVi ? 'cửa sổ 30D' : '30D windows'}`
+                      ? `${wf.evaluatedWindows.toLocaleString('en-US')} ${isVi ? 'cửa sổ 30D' : '30D windows'}`
                       : 'Loading'}
                   </TrafficLightBadge>
                 </div>
@@ -798,7 +800,14 @@ export const QuantModelsPage: React.FC = () => {
                     </div>
 
                     <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
-                      {isVi ? wf.methodologyVi : wf.methodologyEn}
+                      {(() => {
+                        const rawMethod = isVi ? wf.methodologyVi : wf.methodologyEn;
+                        if (!rawMethod || wf.evaluatedWindows == null) return rawMethod;
+                        return rawMethod.replace(
+                          new RegExp(`\\b${wf.evaluatedWindows}\\b`),
+                          wf.evaluatedWindows.toLocaleString('en-US')
+                        );
+                      })()}
                     </p>
                   </>
                 ) : (
@@ -868,7 +877,10 @@ export const QuantModelsPage: React.FC = () => {
         }
         action={
           <TrafficLightBadge tone="info" showDot={false}>
-            <Cpu className="w-3 h-3" /> 5 Model Families
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <Cpu className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>5 Model Families</span>
+            </span>
           </TrafficLightBadge>
         }
         bodyClassName="p-3 sm:p-5"
