@@ -767,13 +767,31 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
               ? 'THẬN TRỌNG'
               : 'TIGHTENING WATCH'}
           </div>
-          <span className="text-[11px] text-[var(--text-muted)] font-mono font-medium whitespace-nowrap truncate">
-            {fredMacro
-              ? `USD ${fredMacro.dxyBroadIndex.toFixed(1)} · 10Y ${fredMacro.us10yYieldPct.toFixed(2)}%${
-                  fredMacro.vixIndex != null ? ` · VIX ${fredMacro.vixIndex.toFixed(1)}` : ''
-                }`
-              : `DXY ~${CURRENT_GLOBAL_M2_STATS.macroConstraints.dxyIndex} · 10Y ${CURRENT_GLOBAL_M2_STATS.macroConstraints.us10yRealYield}%`}
-          </span>
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-[var(--text-muted)] font-mono font-medium">
+            {fredMacro ? (
+              <>
+                <span className="whitespace-nowrap">USD {fredMacro.dxyBroadIndex.toFixed(1)}</span>
+                <span aria-hidden="true">·</span>
+                <span className="whitespace-nowrap">10Y {fredMacro.us10yYieldPct.toFixed(2)}%</span>
+                {fredMacro.vixIndex != null && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="whitespace-nowrap">VIX {fredMacro.vixIndex.toFixed(1)}</span>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <span className="whitespace-nowrap">
+                  DXY ~{CURRENT_GLOBAL_M2_STATS.macroConstraints.dxyIndex}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="whitespace-nowrap">
+                  10Y {CURRENT_GLOBAL_M2_STATS.macroConstraints.us10yRealYield}%
+                </span>
+              </>
+            )}
+          </div>
         </div>
       </div>
 

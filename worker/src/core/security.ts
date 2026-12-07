@@ -21,7 +21,7 @@ export function getCorsHeaders(request?: Request): Record<string, string> {
   return {
     'Access-Control-Allow-Origin': resolveAllowedOrigin(origin),
     Vary: 'Origin',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
       'Content-Type, Authorization, X-Admin-Secret, X-Telegram-Bot-Api-Secret-Token, X-Binance-API-Key, X-Binance-API-Secret, x-binance-api-key, x-binance-api-secret, X-AI-Provider, X-AI-Key, X-AI-Model',
     'Content-Type': 'application/json',

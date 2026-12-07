@@ -73,6 +73,7 @@ export async function fetchCrossExchangeConsistency(
     if (
       cached15s?.data?.cross_exchange_consistency &&
       cached15s.data.cross_exchange_consistency.valid_venues_count >= 2 &&
+      cached15s.data.cross_exchange_consistency.deribit_index_usd != null &&
       Date.now() - cached15s.updatedAt < CROSS_EX_EDGE_TTL_MS
     ) {
       return {
@@ -104,8 +105,29 @@ export async function fetchCrossExchangeConsistency(
 
   const coinbaseTicker = cbSettled.status === 'fulfilled' ? cbSettled.value : null;
   const okxTicker = okxSettled.status === 'fulfilled' ? okxSettled.value : null;
-  const deribitProbe = derSettled.status === 'fulfilled' ? derSettled.value : null;
+  let deribitProbe = derSettled.status === 'fulfilled' ? derSettled.value : null;
   const krakenTicker = krkSettled.status === 'fulfilled' ? krkSettled.value : null;
+
+  // Fallback probe to Deribit BTC-PERPETUAL ticker index_price if get_index_price returned null/timed out
+  if (
+    !(
+      typeof deribitProbe?.result?.index_price === 'number' &&
+      Number.isFinite(deribitProbe.result.index_price) &&
+      deribitProbe.result.index_price > 1000
+    )
+  ) {
+    const derFallback = await fetchJsonAbortTimeout<{ result?: { index_price?: number } }>(
+      'https://www.deribit.com/api/v2/public/ticker?instrument_name=BTC-PERPETUAL',
+      2500
+    );
+    if (
+      typeof derFallback?.result?.index_price === 'number' &&
+      Number.isFinite(derFallback.result.index_price) &&
+      derFallback.result.index_price > 1000
+    ) {
+      deribitProbe = derFallback;
+    }
+  }
 
   const coinbasePrice = Number(coinbaseTicker?.price);
   const okxPrice = Number(okxTicker?.data?.[0]?.last);

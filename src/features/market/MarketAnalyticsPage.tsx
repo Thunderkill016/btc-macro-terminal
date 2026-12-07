@@ -3,7 +3,8 @@ import { Layers, RefreshCw } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { calculateWilderAtr14 } from '../../domain/quant/sharedCoreMath';
 import {
-  fetchMarketCrossExchange,
+  fetchExchangeSpread,
+  readCachedExchangeSpread,
   type MarketCrossExchangeResponse,
 } from '../../infrastructure/api/institutionalQuantClient';
 import { evaluateCrossExchangeStatus } from './crossExchangeStatus';
@@ -28,18 +29,20 @@ export const MarketAnalyticsPage: React.FC = () => {
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
 
-  const [crossEx, setCrossEx] = useState<MarketCrossExchangeResponse | null>(null);
+  const [crossEx, setCrossEx] = useState<MarketCrossExchangeResponse | null>(() =>
+    readCachedExchangeSpread()
+  );
   const [loadingHealth, setLoadingHealth] = useState(false);
 
   const refreshCrossExchange = async (force = false) => {
     setLoadingHealth(true);
-    const data = await fetchMarketCrossExchange(force);
+    const data = await fetchExchangeSpread(force);
     if (data) setCrossEx(data);
     setLoadingHealth(false);
   };
 
   useEffect(() => {
-    void refreshCrossExchange();
+    void refreshCrossExchange(false);
   }, []);
 
   const livePrice = ticker.price > 0 ? ticker.price : 68500;

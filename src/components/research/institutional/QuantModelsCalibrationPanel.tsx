@@ -58,6 +58,7 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
 
   const [models, setModels] = useState<QuantModelFamilyResult[]>([]);
   const [modelsComputing, setModelsComputing] = useState<boolean>(true);
+  const [expandedModelKey, setExpandedModelKey] = useState<string | null>(null);
   const [hoveredBin, setHoveredBin] = useState<{
     binRange: string;
     observedFreq: number;
@@ -168,75 +169,108 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
           tabIndex={0}
           role="region"
           aria-labelledby={`${idBase}-models-heading`}
-          className="quant-table-wrapper overflow-x-auto max-w-full"
+          className="quant-table-wrapper max-w-full overflow-x-auto"
         >
-          <table className="w-full min-w-[680px] text-xs">
+          <table className="w-full text-xs" data-testid="quant-5model-table">
             <thead>
               <tr className="border-b border-[var(--border-card)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                <th scope="col" className="px-3 py-2.5 text-left font-bold">{isVi ? 'Mô Hình' : 'Model'}</th>
-                <th scope="col" className="px-3 py-2.5 text-left font-bold">{isVi ? 'Họ / Phiên bản' : 'Family'}</th>
-                <th scope="col" className="px-3 py-2.5 text-right font-bold">P(Up) / Vol</th>
-                <th scope="col" className="px-3 py-2.5 text-right font-bold">{isVi ? 'Dự Báo / Trạng Thái' : 'Forecast / State'}</th>
-                <th scope="col" className="px-3 py-2.5 text-right font-bold">OOS Acc</th>
-                <th scope="col" className="px-3 py-2.5 text-right font-bold">ROC-AUC</th>
-                <th scope="col" className="px-3 py-2.5 text-right font-bold">Brier</th>
-                <th scope="col" className="px-3 py-2.5 text-left font-bold">{isVi ? 'Giao Thức Kiểm Định' : 'Validation'}</th>
+                <th scope="col" className="px-2.5 sm:px-3 py-2.5 text-left font-bold">{isVi ? 'Mô Hình' : 'Model'}</th>
+                <th scope="col" className="px-2 sm:px-3 py-2.5 text-right font-bold">P(Up) / Vol</th>
+                <th scope="col" className="px-2 sm:px-3 py-2.5 text-right font-bold">{isVi ? 'Dự Báo' : 'Forecast'}</th>
+                <th scope="col" className="px-2 sm:px-3 py-2.5 text-right font-bold">OOS Acc</th>
+                <th scope="col" className="px-2 sm:px-3 py-2.5 text-right font-bold">ROC-AUC</th>
+                <th scope="col" className="px-2 sm:px-3 py-2.5 text-right font-bold">{isVi ? 'Chi Tiết' : 'Meta'}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-card)]">
-              {models.map((m) => (
-                <tr key={m.key} className="hover:bg-[var(--bg-elevated)]/60">
-                  <th scope="row" className="px-3 py-2.5 text-left font-bold text-[var(--text-primary)] whitespace-nowrap">
-                    {isVi ? m.nameVi : m.nameEn}
-                  </th>
-                  <td className="px-3 py-2.5 text-[var(--text-secondary)] whitespace-nowrap">
-                    {m.family} <span className="font-mono text-[10px] text-[var(--text-muted)]">{m.version}</span>
-                  </td>
-                  <td className="px-3 py-2.5 text-right font-mono font-bold tabular-nums text-[var(--text-primary)]">
-                    {m.predictedVolAnnPct !== null
-                      ? `${m.predictedVolAnnPct.toFixed(1)}% σ`
-                      : m.probabilityUp !== null
-                      ? `${(m.probabilityUp * 100).toFixed(1)}%`
-                      : '—'}
-                  </td>
-                  <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
-                    {m.regimeLabel ? (
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                          m.regimeLabel === 'bullish'
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                            : m.regimeLabel === 'bearish'
-                            ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                        }`}
-                      >
-                        {m.regimeLabel}
-                      </span>
-                    ) : m.expectedReturnPct !== null ? (
-                      <span className={m.expectedReturnPct >= 0 ? 'text-emerald-600 dark:text-emerald-400 font-bold' : 'text-rose-600 dark:text-rose-400 font-bold'}>
-                        {m.expectedReturnPct >= 0 ? '+' : ''}
-                        {m.expectedReturnPct.toFixed(2)}%
-                      </span>
-                    ) : m.extra?.horizon_7d_vol_pct !== undefined ? (
-                      <span className="text-[var(--text-secondary)]">7D: {m.extra.horizon_7d_vol_pct}%</span>
-                    ) : (
-                      '—'
+              {models.map((m) => {
+                const isExpanded = expandedModelKey === m.key;
+                const tooltipText = `${m.family} ${m.version} · Brier ${
+                  m.brierScore !== null ? m.brierScore.toFixed(4) : '—'
+                } · ${m.validationProtocol}`;
+                return (
+                  <React.Fragment key={m.key}>
+                    <tr
+                      title={tooltipText}
+                      className="hover:bg-[var(--bg-elevated)]/60"
+                    >
+                      <th scope="row" className="px-2.5 sm:px-3 py-2.5 text-left font-bold text-[var(--text-primary)]">
+                        <div className="leading-snug">{isVi ? m.nameVi : m.nameEn}</div>
+                        <div className="text-[10px] font-normal text-[var(--text-muted)]">
+                          {m.family} <span className="font-mono">{m.version}</span>
+                        </div>
+                      </th>
+                      <td className="px-2 sm:px-3 py-2.5 text-right font-mono font-bold tabular-nums text-[var(--text-primary)] whitespace-nowrap">
+                        {m.predictedVolAnnPct !== null
+                          ? `${m.predictedVolAnnPct.toFixed(1)}% σ`
+                          : m.probabilityUp !== null
+                          ? `${(m.probabilityUp * 100).toFixed(1)}%`
+                          : '—'}
+                      </td>
+                      <td className="px-2 sm:px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                        {m.regimeLabel ? (
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                              m.regimeLabel === 'bullish'
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : m.regimeLabel === 'bearish'
+                                ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            {m.regimeLabel}
+                          </span>
+                        ) : m.expectedReturnPct !== null ? (
+                          <span className={m.expectedReturnPct >= 0 ? 'text-emerald-600 dark:text-emerald-400 font-bold' : 'text-rose-600 dark:text-rose-400 font-bold'}>
+                            {m.expectedReturnPct >= 0 ? '+' : ''}
+                            {m.expectedReturnPct.toFixed(2)}%
+                          </span>
+                        ) : m.extra?.horizon_7d_vol_pct !== undefined ? (
+                          <span className="text-[var(--text-secondary)]">7D: {m.extra.horizon_7d_vol_pct}%</span>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td className="px-2 sm:px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                        {m.accuracyPct !== null ? `${m.accuracyPct.toFixed(1)}%` : '—'}
+                      </td>
+                      <td className="px-2 sm:px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                        {m.rocAuc !== null ? m.rocAuc.toFixed(3) : '—'}
+                      </td>
+                      <td className="px-2 sm:px-3 py-2.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          onClick={() => setExpandedModelKey(isExpanded ? null : m.key)}
+                          className="px-2 py-0.5 rounded-md border border-[var(--border-card)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] text-[10px] font-mono font-bold text-[var(--text-secondary)] cursor-pointer"
+                        >
+                          {isExpanded ? (isVi ? 'Thu gọn' : 'Hide') : 'Brier / Info'}
+                        </button>
+                      </td>
+                    </tr>
+                    {isExpanded && (
+                      <tr className="bg-[var(--bg-elevated)]/60">
+                        <td colSpan={6} className="px-3 py-2 text-[11px] font-mono text-[var(--text-secondary)]">
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                            <span>
+                              <strong>Brier:</strong>{' '}
+                              {m.brierScore !== null ? m.brierScore.toFixed(4) : '—'}
+                            </span>
+                            {m.logLoss != null && (
+                              <span>
+                                <strong>LogLoss:</strong> {m.logLoss.toFixed(4)}
+                              </span>
+                            )}
+                            <span>
+                              <strong>{isVi ? 'Kiểm định:' : 'Protocol:'}</strong> {m.validationProtocol}
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
                     )}
-                  </td>
-                  <td className="px-3 py-2.5 text-right font-mono tabular-nums">
-                    {m.accuracyPct !== null ? `${m.accuracyPct.toFixed(1)}%` : '—'}
-                  </td>
-                  <td className="px-3 py-2.5 text-right font-mono tabular-nums">
-                    {m.rocAuc !== null ? m.rocAuc.toFixed(3) : '—'}
-                  </td>
-                  <td className="px-3 py-2.5 text-right font-mono tabular-nums">
-                    {m.brierScore !== null ? m.brierScore.toFixed(4) : '—'}
-                  </td>
-                  <td className="px-3 py-2.5 text-[11px] text-[var(--text-muted)] whitespace-nowrap">
-                    {m.validationProtocol}
-                  </td>
-                </tr>
-              ))}
+                  </React.Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -282,7 +316,7 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
                 </span>
               </div>
             ))}
-            <div className="grid grid-cols-12 items-center gap-2 pt-1 border-t border-[var(--border-card)] text-[10px] font-mono text-[var(--text-muted)]">
+            <div className="grid grid-cols-12 items-center gap-2 pt-1 pr-4 border-t border-[var(--border-card)] text-[10px] font-mono text-[var(--text-muted)]">
               <span className="col-span-3">{hoveredBin ? hoveredBin.binRange : isVi ? 'Thang xác suất' : 'Calib Scale'}</span>
               <div className="col-span-6 flex justify-between tabular-nums">
                 <span>0%</span>
@@ -291,7 +325,7 @@ export const QuantModelsCalibrationPanel: React.FC = () => {
                 <span>75%</span>
                 <span>100%</span>
               </div>
-              <span className="col-span-3 text-right tabular-nums truncate">
+              <span className="col-span-3 text-right tabular-nums break-words pr-1">
                 {hoveredBin
                   ? `Pred ${hoveredBin.meanPredicted}% · Gap ${(hoveredBin.observedFreq - hoveredBin.meanPredicted >= 0 ? '+' : '')}${(hoveredBin.observedFreq - hoveredBin.meanPredicted).toFixed(1)}%`
                   : isVi

@@ -417,12 +417,58 @@ export async function fetchInstitutionalDataHealth(
 export async function fetchMarketCrossExchange(
   forceRefresh = false
 ): Promise<MarketCrossExchangeResponse | null> {
-  const res = await fetchJsonTimed<MarketCrossExchangeResponse>(
-    `${EDGE_WORKER_BASE}/api/v1/market/cross-exchange`,
-    undefined,
-    5000,
-    forceRefresh
-  );
+  const deribitDirectSignal =
+    typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function'
+      ? AbortSignal.timeout(3000)
+      : undefined;
+
+  const [edgeSettled, deribitSettled] = await Promise.allSettled([
+    fetchJsonTimed<MarketCrossExchangeResponse>(
+      `${EDGE_WORKER_BASE}/api/v1/market/cross-exchange`,
+      undefined,
+      5000,
+      forceRefresh
+    ),
+    typeof fetch === 'function'
+      ? fetch('https://www.deribit.com/api/v2/public/get_index_price?index_name=btc_usd', {
+          signal: deribitDirectSignal,
+        })
+          .then((r) => (r.ok ? (r.json() as Promise<{ result?: { index_price?: number } }>) : null))
+          .catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  let res = edgeSettled.status === 'fulfilled' ? edgeSettled.value : null;
+  const deribitDirectJson = deribitSettled.status === 'fulfilled' ? deribitSettled.value : null;
+  const directDeribitPrice = Number(deribitDirectJson?.result?.index_price);
+
+  if (
+    res?.cross_exchange_consistency &&
+    Number.isFinite(directDeribitPrice) &&
+    directDeribitPrice > 1000 &&
+    !(
+      typeof res.cross_exchange_consistency.deribit_index_usd === 'number' &&
+      res.cross_exchange_consistency.deribit_index_usd > 1000
+    )
+  ) {
+    const prevCx = res.cross_exchange_consistency;
+    const roundedDeribit = Number(directDeribitPrice.toFixed(2));
+    const uniqueValid = [
+      prevCx.coinbase_spot_usd,
+      prevCx.okx_spot_usd,
+      roundedDeribit,
+      prevCx.kraken_spot_usd,
+    ].filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 1000).length;
+    res = {
+      ...res,
+      cross_exchange_consistency: {
+        ...prevCx,
+        deribit_index_usd: roundedDeribit,
+        valid_venues_count: Math.max(prevCx.valid_venues_count ?? 0, uniqueValid),
+      },
+    };
+  }
+
   const validVenues = [
     res?.cross_exchange_consistency?.coinbase_spot_usd,
     res?.cross_exchange_consistency?.okx_spot_usd,
@@ -447,6 +493,29 @@ export async function fetchMarketCrossExchange(
     };
   }
   return res;
+}
+
+export function readCachedExchangeSpread(): MarketCrossExchangeResponse | null {
+  const lkg = readLkgCrossExchange();
+  if (!lkg) return null;
+  return {
+    asset: 'BTC/USDT',
+    checked_at: lkg.data.checked_at,
+    probe_latency_ms: lkg.data.probe_latency_ms,
+    is_lkg: Date.now() - lkg.savedAt > 60_000,
+    cross_exchange_consistency: lkg.data.cross_exchange_consistency,
+  };
+}
+
+export const fetchExchangeSpread = fetchMarketCrossExchange;
+
+export async function fetchUrpdLite(forceRefresh = false): Promise<import('../../domain/quant/urpdLiteEngine').UrpdLiteResult | null> {
+  return fetchJsonTimed<import('../../domain/quant/urpdLiteEngine').UrpdLiteResult>(
+    `${EDGE_WORKER_BASE}/api/v1/onchain/urpd-lite`,
+    undefined,
+    8000,
+    forceRefresh
+  );
 }
 
 export async function fetchHybridOnchain(

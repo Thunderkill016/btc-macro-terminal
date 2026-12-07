@@ -17,6 +17,7 @@ import {
 } from '../domain/quant/quantEngine';
 import { computeCycleSeriesForCandles } from '../domain/quant/cycleModelMath';
 import { runBacktest } from '../domain/quant/backtester';
+import { runAlphaLabBacktest, type AlphaLabConfig } from '../domain/quant/alphaLabEngine';
 import {
   computeMarkovRegimeAnalysis,
   runStudentTJumpDiffusionMC,
@@ -97,6 +98,14 @@ export type QuantWorkerRequest =
       payload: {
         candles: CandlestickData[];
         config: StatisticalExperimentConfig;
+      };
+    }
+  | {
+      id: string;
+      type: 'RUN_ALPHA_LAB_BACKTEST';
+      payload: {
+        config: AlphaLabConfig;
+        candles?: CandlestickData[];
       };
     };
 
@@ -219,6 +228,9 @@ export function executeQuantWorkerTaskSync(req: QuantWorkerRequest): any {
     }
     case 'RUN_STATISTICAL_EXPERIMENT': {
       return runStatisticalLabExperiment(req.payload.candles, req.payload.config);
+    }
+    case 'RUN_ALPHA_LAB_BACKTEST': {
+      return runAlphaLabBacktest(req.payload.config, req.payload.candles);
     }
     default:
       throw new Error('Unknown QuantWorkerRequest type');

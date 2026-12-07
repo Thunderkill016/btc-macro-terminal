@@ -637,7 +637,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
       {/* ================================================================ */}
       <div className="min-w-0 flex flex-col">
         <header className="terminal-persistent-header sticky top-0 z-30 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200 dark:border-white/10">
-          <div className="h-14 sm:h-16 max-w-[1440px] mx-auto px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="min-h-14 sm:min-h-16 max-w-[1440px] mx-auto px-3 sm:px-6 pt-2 pb-3 flex items-center justify-between gap-2 sm:gap-3">
             {/* Left: Mobile Menu Button + Page Heading */}
             <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
               <button

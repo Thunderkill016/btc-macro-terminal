@@ -23,6 +23,18 @@ import {
 } from './forecastQuantEdge';
 import { handleAiChatRequest, WORKERS_AI_MODEL_TIERS } from './aiQuantAgent';
 import {
+  buildCustomAlertTelegramHtml,
+  createCustomAlert,
+  deleteCustomAlert,
+  isValidCustomMetricKey,
+  isValidCustomOperator,
+  listCustomAlerts,
+  resolveMetricValueFromSsot,
+  toggleCustomAlert,
+  type CustomAlertRule,
+  type CustomAlertSsotSnapshot,
+} from './cron/alerts';
+import {
   fetchCrossExchangeConsistency,
   handleDataHealthEndpoint,
   handleExperimentsEndpoint,
@@ -58,6 +70,7 @@ import {
   type OtsAnchorRecord,
 } from './services/otsAnchorService';
 import { fetchLiveStablecoinLiquidity } from './services/stablecoinLiquidityService';
+import { computeUrpdLiteDistribution } from '../../src/domain/quant/urpdLiteEngine';
 import { resolveFedNetLiquidity, type MacroMetricValue } from './services/fredMacroService';
 import { fetchInstitutionalOnchainFlows } from './services/onchainFlowsService';
 import {
@@ -589,6 +602,206 @@ export default {
       }
     }
 
+    if (url.pathname === '/api/alerts/custom' && request.method === 'GET') {
+      const chatId = String(url.searchParams.get('chatId') || '').trim();
+      if (!isValidTelegramSubscriberChatId(chatId)) {
+        return new Response(
+          JSON.stringify({ error: 'Numeric Telegram Chat ID is required.' }),
+          { status: 400, headers: corsHeaders }
+        );
+      }
+      const rules = await listCustomAlerts(env.DB, chatId);
+      return new Response(JSON.stringify({ chatId, rules }), { headers: corsHeaders });
+    }
+
+    if (url.pathname === '/api/alerts/custom' && request.method === 'POST') {
+      const ip = getClientIp(request);
+      const rl = await checkEdgeRateLimit(env.DB, env, `custom_alert_create:${ip}`, 15, 10 * 60_000);
+      if (!rl.allowed) {
+        return new Response(
+          JSON.stringify({ error: 'Too many custom alert requests. Please wait a moment.' }),
+          { status: 429, headers: corsHeaders }
+        );
+      }
+      try {
+        const body = (await request.json().catch(() => null)) as {
+          chatId?: string;
+          metricKey?: unknown;
+          operator?: unknown;
+          threshold?: unknown;
+          cooldownHours?: unknown;
+        } | null;
+        const chatId = String(body?.chatId || '').trim();
+        const threshold = Number(body?.threshold);
+        if (!isValidTelegramSubscriberChatId(chatId)) {
+          return new Response(
+            JSON.stringify({
+              error: 'Telegram Chat ID phải là dãy số hợp lệ (5–20 chữ số).',
+            }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+        if (!isValidCustomMetricKey(body?.metricKey) || !isValidCustomOperator(body?.operator)) {
+          return new Response(
+            JSON.stringify({ error: 'Invalid metricKey or operator.' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+        if (!Number.isFinite(threshold)) {
+          return new Response(
+            JSON.stringify({ error: 'Threshold must be a finite number.' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+        const created = await createCustomAlert(env.DB, {
+          chatId,
+          metricKey: body.metricKey,
+          operator: body.operator,
+          threshold,
+          cooldownHours: Number(body?.cooldownHours) || 12,
+        });
+        if (!created.ok) {
+          return new Response(JSON.stringify({ error: created.error }), {
+            status: created.status,
+            headers: corsHeaders,
+          });
+        }
+        return new Response(JSON.stringify({ success: true, rule: created.rule }), {
+          headers: corsHeaders,
+        });
+      } catch (err: any) {
+        return new Response(JSON.stringify({ error: err.message }), {
+          status: 500,
+          headers: corsHeaders,
+        });
+      }
+    }
+
+    if (url.pathname === '/api/alerts/custom' && request.method === 'PATCH') {
+      try {
+        const body = (await request.json().catch(() => null)) as {
+          id?: string;
+          chatId?: string;
+          enabled?: boolean;
+        } | null;
+        const id = String(body?.id || '').trim();
+        const chatId = String(body?.chatId || '').trim();
+        if (!id || !isValidTelegramSubscriberChatId(chatId) || typeof body?.enabled !== 'boolean') {
+          return new Response(
+            JSON.stringify({ error: 'Invalid id, chatId, or enabled flag.' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+        const updated = await toggleCustomAlert(env.DB, id, chatId, body.enabled);
+        return new Response(JSON.stringify({ success: updated }), {
+          status: updated ? 200 : 404,
+          headers: corsHeaders,
+        });
+      } catch (err: any) {
+        return new Response(JSON.stringify({ error: err.message }), {
+          status: 500,
+          headers: corsHeaders,
+        });
+      }
+    }
+
+    if (url.pathname === '/api/alerts/custom' && request.method === 'DELETE') {
+      try {
+        const body = (await request.json().catch(() => null)) as {
+          id?: string;
+          chatId?: string;
+        } | null;
+        const id = String(body?.id || url.searchParams.get('id') || '').trim();
+        const chatId = String(body?.chatId || url.searchParams.get('chatId') || '').trim();
+        if (!id || !isValidTelegramSubscriberChatId(chatId)) {
+          return new Response(
+            JSON.stringify({ error: 'Invalid id or chatId.' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+        const deleted = await deleteCustomAlert(env.DB, id, chatId);
+        return new Response(JSON.stringify({ success: deleted }), {
+          status: deleted ? 200 : 404,
+          headers: corsHeaders,
+        });
+      } catch (err: any) {
+        return new Response(JSON.stringify({ error: err.message }), {
+          status: 500,
+          headers: corsHeaders,
+        });
+      }
+    }
+
+    if (url.pathname === '/api/alerts/custom/test' && request.method === 'POST') {
+      const ip = getClientIp(request);
+      const rl = await checkEdgeRateLimit(env.DB, env, `custom_alert_test:${ip}`, 5, 5 * 60_000);
+      if (!rl.allowed) {
+        return new Response(
+          JSON.stringify({ error: 'Rate limit exceeded for Telegram test sends.' }),
+          { status: 429, headers: corsHeaders }
+        );
+      }
+      try {
+        const body = (await request.json().catch(() => null)) as {
+          chatId?: string;
+          ruleId?: string;
+          lang?: string;
+        } | null;
+        const chatId = String(body?.chatId || '').trim();
+        if (!isValidTelegramSubscriberChatId(chatId)) {
+          return new Response(
+            JSON.stringify({ error: 'Numeric Telegram Chat ID is required.' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+        const rules = await listCustomAlerts(env.DB, chatId);
+        const targetRule: CustomAlertRule =
+          (body?.ruleId ? rules.find((r) => r.id === body.ruleId) : rules[0]) ?? {
+            id: 'test_preview',
+            chat_id: chatId,
+            metric_key: 'confluence_score',
+            operator: 'gte',
+            threshold: 75,
+            cooldown_hours: 12,
+            last_triggered_at: null,
+            enabled: 1,
+            created_at: new Date().toISOString(),
+          };
+        const [cachedState, cachedOnchain, cachedEtf, cachedDeriv] = await Promise.all([
+          readD1EdgeCache<any>(env.DB, 'terminal_state_v4').catch(() => null),
+          readD1EdgeCache<any>(env.DB, 'onchain_hybrid_live_v7').catch(() => null),
+          readD1EdgeCache<any>(env.DB, 'etf_flows_live_v4').catch(() => null),
+          readD1EdgeCache<any>(env.DB, 'derivatives_inst_live_v9').catch(() => null),
+        ]);
+        const ssotSnap: CustomAlertSsotSnapshot = {
+          confluenceScore: Number(cachedState?.data?.quant?.confluenceScoreExact ?? cachedState?.data?.quant?.confluenceScore ?? 75),
+          mvrvZScore: cachedOnchain?.data?.metrics?.mvrv_zscore?.value ?? null,
+          funding8hPct: cachedDeriv?.data?.summary?.avg_funding_8h_pct ?? null,
+          etfNetFlowM: cachedEtf?.data?.dayNetInflowMillionsUSD ?? cachedEtf?.data?.flow7dMillionsUSD ?? null,
+          mempoolFeeSat: Number(cachedState?.data?.live?.mempool?.halfHourFee ?? 2),
+          btcPriceUsd: Number(cachedState?.data?.live?.price ?? 68000),
+        };
+        const currentValue = resolveMetricValueFromSsot(targetRule.metric_key, ssotSnap);
+        const lang: Locale = body?.lang === 'en' ? 'en' : 'vi';
+        const { html, targetUrl } = buildCustomAlertTelegramHtml(targetRule, currentValue, lang, true);
+        let delivered = false;
+        if (env.TELEGRAM_BOT_TOKEN) {
+          delivered = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, html, {
+            inline_keyboard: [[{ text: lang === 'en' ? '📊 Open BTC Quant' : '📊 Mở BTC Quant', url: targetUrl }]],
+          });
+        }
+        return new Response(
+          JSON.stringify({ success: true, delivered, targetUrl, currentValue }),
+          { headers: corsHeaders }
+        );
+      } catch (err: any) {
+        return new Response(JSON.stringify({ error: err.message }), {
+          status: 500,
+          headers: corsHeaders,
+        });
+      }
+    }
+
     if (url.pathname === '/api/trigger-cron') {
       if (!isAuthorizedAdminRequest(request, url, env)) {
         return new Response(JSON.stringify({ error: 'Unauthorized: X-Admin-Secret required' }), {
@@ -893,6 +1106,58 @@ export default {
         producer: async () => {
           const res = await handleDataHealthEndpoint(env, await getLiveMarketSnapshot(), corsHeaders);
           return await res.json();
+        },
+      });
+    }
+    if (url.pathname === '/api/v1/onchain/urpd-lite' && request.method === 'GET') {
+      return serveJsonWithSWR({
+        db: env.DB,
+        ctx,
+        cacheKey: 'onchain_urpd_lite_v1',
+        freshTtlMs: 5 * 60_000,
+        maxStaleMs: 60 * 60_000,
+        bypassCache: bypassSwr,
+        corsHeaders,
+        browserCacheMaxAgeSec: 120,
+        producer: async () => {
+          const [cachedState, cachedOnchain] = await Promise.all([
+            readD1EdgeCache<{ live?: { price?: number } }>(env.DB, 'terminal_state_v4').catch(() => null),
+            readD1EdgeCache<{
+              metrics?: Record<string, { value?: number | null }>;
+              history?: Array<{
+                date: string;
+                price_usd?: number | null;
+                realized_price_usd?: number | null;
+              }>;
+            }>(env.DB, 'onchain_hybrid_live_v7').catch(() => null),
+          ]);
+          const live = await getLiveMarketSnapshot();
+          const spotUsd =
+            Number(cachedState?.data?.live?.price) > 1000
+              ? Number(cachedState!.data.live!.price)
+              : live.price;
+          const histPoints = (cachedOnchain?.data?.history || [])
+            .filter((h) => typeof h.price_usd === 'number' && h.price_usd > 500)
+            .map((h) => ({
+              date: h.date,
+              priceUsd: h.price_usd as number,
+              realizedCapUsd:
+                typeof h.realized_price_usd === 'number' ? h.realized_price_usd * 19_800_000 : null,
+            }));
+          const dailyFallback =
+            histPoints.length >= 90
+              ? histPoints
+              : live.dailyCloses.map((px, i) => ({
+                  date: `d_${i}`,
+                  priceUsd: px,
+                  volumeQuoteUsd: null,
+                }));
+          const urpd = computeUrpdLiteDistribution(spotUsd, dailyFallback);
+          return {
+            ...urpd,
+            generatedAtUtc: new Date().toISOString(),
+            source: histPoints.length >= 90 ? 'd1_onchain_history' : 'edge_daily_closes',
+          };
         },
       });
     }

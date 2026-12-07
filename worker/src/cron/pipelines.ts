@@ -37,6 +37,7 @@ import {
 } from '../services/otsAnchorService';
 import { fetchLiveStablecoinLiquidity } from '../services/stablecoinLiquidityService';
 import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from '../services/marketSnapshot';
+import { evaluateCustomAlertsCron } from './alerts';
 import { recordStrategyGateTransition } from '../services/strategyGateLedgerService';
 import { getUserProfile } from '../telegram/userRepo';
 import {
@@ -436,6 +437,44 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     }
   } catch (e) {
     console.error('Strategy gate SHA-256 audit log failed:', e);
+  }
+
+  // Evaluate @AtorynBot v9.0 user-defined custom threshold alerts (reuses D1 caches, 0 extra sockets)
+  if (env.TELEGRAM_BOT_TOKEN && live.price > 1000) {
+    try {
+      const [cachedOc, cachedEtfAlert, cachedDeriv] = await Promise.all([
+        readD1EdgeCache<{ metrics?: Record<string, { value?: number | null }> }>(
+          env.DB,
+          'onchain_hybrid_live_v7'
+        ).catch(() => null),
+        readD1EdgeCache<{ dayNetInflowMillionsUSD?: number | null; flow7dMillionsUSD?: number | null }>(
+          env.DB,
+          'etf_flows_live_v4'
+        ).catch(() => null),
+        readD1EdgeCache<{ summary?: { avg_funding_8h_pct?: number | null } }>(
+          env.DB,
+          'derivatives_inst_live_v9'
+        ).catch(() => null),
+      ]);
+      const mvrvZ = cachedOc?.data?.metrics?.mvrv_zscore?.value ?? null;
+      const funding8h =
+        cachedDeriv?.data?.summary?.avg_funding_8h_pct ??
+        (Number.isFinite(live.fundingRate) ? live.fundingRate * 100 : null);
+      const etfFlowM =
+        cachedEtfAlert?.data?.dayNetInflowMillionsUSD ??
+        cachedEtfAlert?.data?.flow7dMillionsUSD ??
+        null;
+      await evaluateCustomAlertsCron(env, ctx, {
+        confluenceScore: conf.scoreExact,
+        mvrvZScore: typeof mvrvZ === 'number' && Number.isFinite(mvrvZ) ? mvrvZ : null,
+        funding8hPct: typeof funding8h === 'number' && Number.isFinite(funding8h) ? funding8h : null,
+        etfNetFlowM: typeof etfFlowM === 'number' && Number.isFinite(etfFlowM) ? etfFlowM : null,
+        mempoolFeeSat: live.mempool?.halfHourFee ?? 2,
+        btcPriceUsd: live.price,
+      });
+    } catch (e) {
+      console.error('Custom alerts cron evaluation failed:', e);
+    }
   }
 
   // Stagger heavy institutional pre-warms across 2 alternating 10-minute slots

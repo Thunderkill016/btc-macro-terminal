@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   createChart,
   IChartApi,
@@ -8,6 +8,13 @@ import {
 } from 'lightweight-charts';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { useUnifiedMetrics } from '../../lib/metricsSelector';
+import {
+  DEFAULT_ALPHA_LAB_CONFIG,
+  type AlphaLabConfig,
+  type AlphaLabResult,
+} from '../../domain/quant/alphaLabEngine';
+import { runLatestQuantWorkerTask } from '../../lib/quantWorkerClient';
+import { AlphaLabLiteBar } from '../../components/research/AlphaLabLiteBar';
 import {
   resolveSsotVndRate,
   convertUsdToVndSsot,
@@ -36,6 +43,7 @@ export const RealReturnBacktester: React.FC = () => {
   const result = useTerminalStore((s) => s.backtestResult);
   const setParams = useTerminalStore((s) => s.setBacktestParams);
   const setShareCardModalOpen = useTerminalStore((s) => s.setShareCardModalOpen);
+  const candles = useTerminalStore((s) => s.candles);
   const locale = useTerminalStore((s) => s.locale);
   const resolvedTheme = useTerminalStore((s) => s.resolvedTheme);
   const isDarkChart = resolvedTheme === 'dark';
@@ -57,15 +65,51 @@ export const RealReturnBacktester: React.FC = () => {
 
   const [isLedgerOpen, setIsLedgerOpen] = useState(false);
 
+  const horizonYears: 1 | 3 | 5 =
+    params.startDate === '1Y' || params.startDate === '2025-01-01'
+      ? 1
+      : params.startDate === '5Y' || params.startDate === '2021-01-01'
+      ? 5
+      : 3;
+
+  const [alphaConfig, setAlphaConfig] = useState<AlphaLabConfig>(DEFAULT_ALPHA_LAB_CONFIG);
+  const [alphaResult, setAlphaResult] = useState<AlphaLabResult | null>(null);
+
+  const effectiveAlphaConfig = useMemo<AlphaLabConfig>(
+    () => ({
+      ...alphaConfig,
+      monthlyBudgetUsd: params.monthlyBudgetUsd,
+      horizonYears,
+    }),
+    [alphaConfig, params.monthlyBudgetUsd, horizonYears]
+  );
+
+  useEffect(() => {
+    let active = true;
+    void runLatestQuantWorkerTask<AlphaLabResult>('alpha_lab', {
+      type: 'RUN_ALPHA_LAB_BACKTEST',
+      payload: { config: effectiveAlphaConfig, candles },
+    }).then(({ superseded, result: res }) => {
+      if (active && !superseded && res) {
+        setAlphaResult(res);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [effectiveAlphaConfig, candles]);
+
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesMapRef = useRef<{
+    alphaLab: ISeriesApi<'Line'> | null;
     btc: ISeriesApi<'Area'> | null;
     fixedBtc: ISeriesApi<'Line'> | null;
     gold: ISeriesApi<'Line'> | null;
     bank: ISeriesApi<'Line'> | null;
     base: ISeriesApi<'Line'> | null;
   }>({
+    alphaLab: null,
     btc: null,
     fixedBtc: null,
     gold: null,
@@ -74,12 +118,14 @@ export const RealReturnBacktester: React.FC = () => {
   });
 
   const [visibleSeries, setVisibleSeries] = useState<{
+    alphaLab: boolean;
     btc: boolean;
     fixedBtc: boolean;
     gold: boolean;
     bank: boolean;
     base: boolean;
   }>({
+    alphaLab: true,
     btc: true,
     fixedBtc: true,
     gold: true,
@@ -89,6 +135,7 @@ export const RealReturnBacktester: React.FC = () => {
 
   const [hoverData, setHoverData] = useState<{
     date?: string;
+    alphaVal?: number;
     btcVal?: number;
     fixedBtcVal?: number;
     goldVal?: number;
@@ -97,7 +144,7 @@ export const RealReturnBacktester: React.FC = () => {
   } | null>(null);
 
   const toggleSeriesVisibility = (
-    key: 'btc' | 'fixedBtc' | 'gold' | 'bank' | 'base'
+    key: 'alphaLab' | 'btc' | 'fixedBtc' | 'gold' | 'bank' | 'base'
   ) => {
     setVisibleSeries((prev) => {
       const nextVal = !prev[key];
@@ -206,7 +253,16 @@ export const RealReturnBacktester: React.FC = () => {
       visible: visibleSeries.btc,
     });
 
+    const alphaLabSeries: ISeriesApi<'Line'> = chart.addLineSeries({
+      color: '#06b6d4',
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      visible: visibleSeries.alphaLab,
+    });
+
     seriesMapRef.current = {
+      alphaLab: alphaLabSeries,
       btc: btcSeries,
       fixedBtc: fixedBtcSeries,
       gold: goldSeries,
@@ -222,6 +278,11 @@ export const RealReturnBacktester: React.FC = () => {
         timeline.map((pt) => ({ time: pt.date, value: pt.fixedBtcValue ?? pt.btcValue }))
       );
       btcSeries.setData(timeline.map((pt) => ({ time: pt.date, value: pt.btcValue })));
+      if (alphaResult && alphaResult.timeline.length > 0) {
+        alphaLabSeries.setData(
+          alphaResult.timeline.map((pt) => ({ time: pt.date, value: pt.alphaValue }))
+        );
+      }
       chart.timeScale().fitContent();
     }
 
@@ -230,6 +291,7 @@ export const RealReturnBacktester: React.FC = () => {
         setHoverData(null);
         return;
       }
+      const alphaVal = param.seriesData.get(alphaLabSeries) as { value?: number } | undefined;
       const btcVal = param.seriesData.get(btcSeries) as { value?: number } | undefined;
       const fixedBtcVal = param.seriesData.get(fixedBtcSeries) as { value?: number } | undefined;
       const goldVal = param.seriesData.get(goldSeries) as { value?: number } | undefined;
@@ -238,6 +300,7 @@ export const RealReturnBacktester: React.FC = () => {
 
       setHoverData({
         date: String(param.time),
+        alphaVal: alphaVal?.value,
         btcVal: btcVal?.value,
         fixedBtcVal: fixedBtcVal?.value,
         goldVal: goldVal?.value,
@@ -265,7 +328,7 @@ export const RealReturnBacktester: React.FC = () => {
         chartRef.current = null;
       }
     };
-  }, [timeline, isVi, isDarkChart]);
+  }, [timeline, alphaResult, isVi, isDarkChart]);
 
   return (
     <section
@@ -678,6 +741,14 @@ export const RealReturnBacktester: React.FC = () => {
         </div>
       </div>
 
+      {/* Alpha Lab Lite Interactive Query Bar */}
+      <AlphaLabLiteBar
+        config={alphaConfig}
+        onChange={setAlphaConfig}
+        result={alphaResult}
+        isVi={isVi}
+      />
+
       {/* Multi-Asset Equity Curve Chart */}
       <div className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -703,6 +774,13 @@ export const RealReturnBacktester: React.FC = () => {
         >
           {(
             [
+              {
+                key: 'alphaLab',
+                label: isVi ? 'Chiến lược Alpha Lab' : 'Alpha Lab Strategy',
+                dotColor: '#06b6d4',
+                textClass: 'text-cyan-700 dark:text-cyan-300',
+                val: hoverData?.alphaVal ?? alphaResult?.currentValueUsd ?? btc.currentValueUsd,
+              },
               {
                 key: 'btc',
                 label: isVi ? 'BTC Spot Smart DCA' : 'BTC Smart DCA',

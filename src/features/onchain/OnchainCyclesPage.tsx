@@ -4,15 +4,19 @@ import { useTerminalStore } from '../../store/useTerminalStore';
 import { selectUnifiedMetrics } from '../../lib/metricsSelector';
 import { describeCycleStagePlain } from '../../lib/plainQuantCopy';
 import { computeUsSpotEtfCostBasis } from '../../domain/quant/etfAndTreasuryMetrics';
+import { computeUrpdLiteDistribution, type UrpdLiteResult } from '../../domain/quant/urpdLiteEngine';
+import { HISTORICAL_DAILY_CANDLES } from '../../data/historicalMultiCycleCandles';
 import {
   fetchHybridOnchain,
   fetchInstitutionalOnchainFlows,
+  fetchUrpdLite,
   HybridOnchainResponse,
   InstitutionalOnchainFlowsResponse,
 } from '../../infrastructure/api/institutionalQuantClient';
 import { OnchainHistoryChartStudio } from './OnchainHistoryChartStudio';
 import { InstitutionalOnchainFlowsPanel } from './InstitutionalOnchainFlowsPanel';
 import { OnchainSignalMatrix } from './OnchainSignalMatrix';
+import { UrpdLiteChart } from '../../components/onchain/UrpdLiteChart';
 import {
   MetricKpiCard,
   PlainGuideBanner,
@@ -46,6 +50,7 @@ export const OnchainCyclesPage: React.FC = () => {
   const [showInfo, setShowInfo] = useState(false);
   const [onchainData, setOnchainData] = useState<HybridOnchainResponse | null>(null);
   const [flowsData, setFlowsData] = useState<InstitutionalOnchainFlowsResponse | null>(null);
+  const [urpdRemote, setUrpdRemote] = useState<UrpdLiteResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingFlows, setLoadingFlows] = useState(false);
 
@@ -73,6 +78,11 @@ export const OnchainCyclesPage: React.FC = () => {
 
   useEffect(() => {
     void loadFlows(false);
+    void fetchUrpdLite(false).then((res) => {
+      if (res && Array.isArray(res.bins) && res.bins.length === 65) {
+        setUrpdRemote(res);
+      }
+    });
   }, []);
 
   const unified = useMemo(
@@ -102,6 +112,37 @@ export const OnchainCyclesPage: React.FC = () => {
       modernForecastSuite,
     ]
   );
+
+  const urpdData = useMemo<UrpdLiteResult>(() => {
+    const byDate = new Map<
+      string,
+      { date: string; priceUsd: number; volumeQuoteUsd?: number | null; realizedCapUsd?: number | null }
+    >();
+    for (const c of HISTORICAL_DAILY_CANDLES) {
+      byDate.set(c.time, {
+        date: c.time,
+        priceUsd: c.close,
+        volumeQuoteUsd: (c.volume ?? 0) * c.close,
+      });
+    }
+    for (const h of onchainData?.history || []) {
+      if (typeof h.price_usd === 'number' && h.price_usd > 500) {
+        const existing = byDate.get(h.date);
+        byDate.set(h.date, {
+          date: h.date,
+          priceUsd: h.price_usd,
+          volumeQuoteUsd: existing?.volumeQuoteUsd ?? null,
+          realizedCapUsd:
+            typeof h.realized_price_usd === 'number' ? h.realized_price_usd * 19_800_000 : null,
+        });
+      }
+    }
+    const mergedPoints = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+    if (mergedPoints.length >= 90) {
+      return computeUrpdLiteDistribution(unified.livePrice, mergedPoints);
+    }
+    return urpdRemote ?? computeUrpdLiteDistribution(unified.livePrice, mergedPoints);
+  }, [onchainData?.history, unified.livePrice, urpdRemote]);
 
   const etfCostBasis = useMemo(
     () =>
@@ -881,6 +922,29 @@ export const OnchainCyclesPage: React.FC = () => {
                   'Which of the 8 on-chain metrics are deepest in Value Zone?',
                   'How does Coinbase Premium affect near-term spot support?',
                   'What consensus confirms an upgrade in DCA multiplier?',
+                ]
+          )
+        }
+      />
+
+      {/* Block 2.6: URPD Lite Cost-Basis Supply Distribution (65 bins x $2,000) */}
+      <UrpdLiteChart
+        isVi={isVi}
+        urpd={urpdData}
+        onAskAi={(promptText) =>
+          openAiWithContext(
+            isVi ? 'Phân Bố Cung Theo Giá Vốn (URPD Lite)' : 'URPD Lite Supply Distribution',
+            promptText,
+            isVi
+              ? [
+                  'Vì sao vùng tường hỗ trợ dưới Spot lại quan trọng cho nhịp DCA?',
+                  'Làm thế nào phân biệt kháng cự kẹt hàng thật và nhiễu ngắn hạn?',
+                  'Tỷ lệ cung đang có lãi hiện tại nói gì về giai đoạn chu kỳ?',
+                ]
+              : [
+                  'Why does the dense support wall below Spot matter for Limit tranches?',
+                  'How should we weigh overhead resistance supply vs ETF inflows?',
+                  'What does current modeled supply in profit indicate for cycle stage?',
                 ]
           )
         }
