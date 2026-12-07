@@ -110,6 +110,13 @@ describe('Phase 26 Sprint 2 + 3 Upgrades', () => {
     updated.clearAiContextMetric();
     updated.setCommandPaletteOpen(false);
     expect(useTerminalStore.getState().aiContextMetric).toBeNull();
+    expect(useTerminalStore.getState().commandPaletteMode).toBe('commands');
+
+    updated.setCommandPaletteOpen(true, 'ai');
+    expect(useTerminalStore.getState().commandPaletteMode).toBe('ai');
+    updated.setCommandPaletteOpen(true);
+    expect(useTerminalStore.getState().commandPaletteMode).toBe('commands');
+    updated.setCommandPaletteOpen(false);
   });
 
   it('formats negative MVRV PnL without +- typo and applies plain Vietnamese copy when isPro is false', () => {

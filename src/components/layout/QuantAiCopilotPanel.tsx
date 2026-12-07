@@ -409,7 +409,7 @@ export const QuantAiCopilotPanel: React.FC<QuantAiCopilotPanelProps> = ({
         'Stress-Test danh mục nếu BTC sập -30% & DVOL tăng +20 điểm: Sàn giá vốn nào đỡ giá và Kelly khuyến nghị mua bao nhiêu?',
         'Phân tích Chuyển đổi 4 Trạng thái Markov, Nón Ornstein-Uhlenbeck 90D (P10-P90) và Tỷ lệ Kelly hiện tại',
         'Kiểm tra xác suất BTC chạm $85,000 trong 90 ngày tới',
-        'Mở biểu đồ /chart tuần 1W kèm MVRV & Conformal Cone 90D',
+        'Mở biểu đồ /market tuần 1W kèm MVRV & Conformal Cone 90D',
       ];
       if (activeTab === 'research') {
         return [
@@ -925,8 +925,8 @@ export const QuantAiCopilotPanel: React.FC<QuantAiCopilotPanelProps> = ({
             </div>
             <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
               {isVi
-                ? 'Hỏi bất kỳ câu hỏi vĩ mô/on-chain nào hoặc ra lệnh cho AI chạy backtest lịch sử, tính xác suất chạm giá Student-t, chuyển biểu đồ (/chart 1W MVRV), mô phỏng Bear Trap hoặc chuẩn bị lệnh Spot DCA 1 chạm.'
-                : 'Ask macro/on-chain questions or command the AI to run historical backtests, compute Student-t price target odds, switch chart modes (/chart 1W MVRV), simulate scenarios, or stage 1-click Spot DCA orders.'}
+                ? 'Hỏi bất kỳ câu hỏi vĩ mô/on-chain nào hoặc ra lệnh cho AI chạy backtest lịch sử, tính xác suất chạm giá Student-t, chuyển biểu đồ (/market 1W MVRV), mô phỏng Bear Trap hoặc chuẩn bị lệnh Spot DCA 1 chạm.'
+                : 'Ask macro/on-chain questions or command the AI to run historical backtests, compute Student-t price target odds, switch chart modes (/market 1W MVRV), simulate scenarios, or stage 1-click Spot DCA orders.'}
             </p>
           </div>
 

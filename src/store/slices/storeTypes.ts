@@ -159,6 +159,7 @@ export interface QuantTerminalState {
   institutionalModalOpen: boolean;
   forecastLedgerModalOpen: boolean;
   commandPaletteOpen: boolean;
+  commandPaletteMode: 'commands' | 'ai';
   aiPendingPrompt: string | null;
   aiContextMetric: AiContextMetric | null;
   chartControlsRequest: {
@@ -175,7 +176,7 @@ export interface QuantTerminalState {
   selectedPillarKey: 'onChain' | 'technical' | 'derivatives' | 'macro' | 'sentiment';
 
   // Actions
-  setCommandPaletteOpen: (open: boolean) => void;
+  setCommandPaletteOpen: (open: boolean, mode?: 'commands' | 'ai') => void;
   openAiWithPrompt: (prompt: string) => void;
   openAiWithContext: (metricName: string, prompt: string, suggestions?: string[]) => void;
   clearAiContextMetric: () => void;

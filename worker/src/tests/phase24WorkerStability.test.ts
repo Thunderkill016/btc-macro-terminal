@@ -149,6 +149,27 @@ describe('Phase 24 5-Step Worker Stability Suites (Steps 3 & 4)', () => {
     expect(payload.cross_exchange_consistency.okx_spot_usd).toBe(68496);
     expect(payload.cross_exchange_consistency.deribit_index_usd).toBe(68504);
     expect(payload.cross_exchange_consistency.spread_pct).toBe(-0.0233);
+
+    // Partial failure: Deribit updates while OKX times out -> must keep OKX from per-venue LKG
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = typeof input === 'string' ? input : input.toString();
+        if (u.includes('coinbase.com')) {
+          return new Response(JSON.stringify({ price: '68520.00' }), { status: 200 });
+        }
+        if (u.includes('deribit.com')) {
+          return new Response(JSON.stringify({ result: { index_price: 68515.5 } }), { status: 200 });
+        }
+        throw new Error('OKX / Kraken timeout');
+      })
+    );
+    const partialPayload = await fetchCrossExchangeConsistency(db, 68515, true);
+    expect(partialPayload.cross_exchange_consistency.coinbase_spot_usd).toBe(68520);
+    expect(partialPayload.cross_exchange_consistency.deribit_index_usd).toBe(68515.5);
+    expect(partialPayload.cross_exchange_consistency.okx_spot_usd).toBe(68496);
+    expect(partialPayload.cross_exchange_consistency.kraken_spot_usd).toBe(68508);
+    expect(partialPayload.cross_exchange_consistency.valid_venues_count).toBe(4);
   });
 
   it('Step 4 (/derivatives isolation): isolates HTTP 451 geo-blocked & rejecting venues cleanly from averages and exposes degraded_venues', async () => {

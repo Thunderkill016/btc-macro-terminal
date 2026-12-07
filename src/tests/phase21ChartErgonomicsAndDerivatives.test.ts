@@ -8,7 +8,12 @@ import {
   computeCorporateTreasuryMnav,
   computeUsSpotEtfCostBasis,
 } from '../domain/quant/etfAndTreasuryMetrics';
-import { buildMainChartOptions } from '../features/market/chart/cycleChartSeriesFactory';
+import {
+  buildMainChartOptions,
+  createMainChartSeries,
+} from '../features/market/chart/cycleChartSeriesFactory';
+import { buildMainCycleChartDatasets } from '../features/market/chart/cycleChartDataBuilder';
+import { buildDefaultInstitutionalInput } from '../domain/quant/institutionalQuantEngine';
 
 describe('Phase 21: Master Spec v6.1 Week 3-4 Chart Ergonomics, ETF Cost Basis, MSTR mNAV & CoinGlass Derivatives', () => {
   it('computes US Spot ETF aggregate Cost Basis accurately across underwater and profitable spot prices', () => {
@@ -62,5 +67,53 @@ describe('Phase 21: Master Spec v6.1 Week 3-4 Chart Ergonomics, ETF Cost Basis, 
     expect(resolveVenueCategory('dYdX v4 Perp')).toBe('onchain');
     expect(resolveVenueCategory('OKX USDT-SWAP')).toBe('cex');
     expect(resolveVenueCategory('CME Bitcoin Futures')).toBe('institutional');
+  });
+
+  it('places Pi Cross markers belowBar cleanly opposite aboveBar cycle tops and keeps rightOffset padding', () => {
+    const opts = buildMainChartOptions({
+      width: 1000,
+      height: 500,
+      isDarkChart: false,
+      isLogScale: true,
+      showTimeScale: true,
+    });
+    expect((opts.timeScale as { rightOffset?: number } | undefined)?.rightOffset).toBeGreaterThanOrEqual(20);
+
+    const ds = buildMainCycleChartDatasets({
+      resolution: '1W',
+      livePrice: 47800,
+      latestCyclePoint: null,
+      latestFloor200w: 68600,
+      latestRealizedPrice: 51800,
+      latestSthCostBasis: 71500,
+      trueMarketMeanPrice: 74200,
+      institutionalInput: buildDefaultInstitutionalInput({ spotPrice: 47800 }),
+      showCone90D: true,
+      showHalvingMarkers: true,
+      isVi: true,
+      binancePortfolio: null,
+      transactions: [],
+    });
+
+    const pi2021 = ds.uniqueMarkers.find((m) => String(m.text).includes('Pi Cross 2021'));
+    const top2021 = ds.uniqueMarkers.find((m) => String(m.text).includes('Đỉnh 2021'));
+    expect(pi2021?.position).toBe('belowBar');
+    expect(top2021?.position).toBe('aboveBar');
+
+    // Verify secondary overlays omit right-axis pill titles cleanly
+    const mockSeriesCalls: Array<Record<string, unknown>> = [];
+    const fakeChart: any = {
+      addCandlestickSeries: (o: any) => ({ ...o }),
+      addAreaSeries: (o: any) => ({ ...o }),
+      addHistogramSeries: (o: any) => ({ ...o }),
+      addLineSeries: (o: any) => {
+        mockSeriesCalls.push(o);
+        return o;
+      },
+      priceScale: () => ({ applyOptions: () => {} }),
+    };
+    createMainChartSeries(fakeChart, { isDarkChart: false, chartType: 'area' });
+    const titledCount = mockSeriesCalls.filter((o) => Boolean(o.title) && String(o.title).trim().length > 0).length;
+    expect(titledCount).toBeLessThanOrEqual(2);
   });
 });

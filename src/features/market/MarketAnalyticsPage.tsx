@@ -25,9 +25,15 @@ export const MarketAnalyticsPage: React.FC = () => {
   const orderbookDepth = useTerminalStore((s) => s.orderbookDepth);
   const confluenceResult = useTerminalStore((s) => s.confluenceResult);
   const quantMaster = useTerminalStore((s) => s.quantMaster);
+  const openAiWithContext = useTerminalStore((s) => s.openAiWithContext);
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
+
+  const fmtVenueUsd = (px: number | null | undefined) =>
+    typeof px === 'number' && Number.isFinite(px) && px > 1000
+      ? `$${px.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      : '--';
 
   const [crossEx, setCrossEx] = useState<MarketCrossExchangeResponse | null>(() =>
     readCachedExchangeSpread()
@@ -76,8 +82,8 @@ export const MarketAnalyticsPage: React.FC = () => {
         title={isVi ? 'Cách đọc trang Thị Trường & Biểu Đồ' : 'How to read Market & Chart'}
         description={
           isVi
-            ? 'Trang này cho thấy diễn biến giá thực theo thời gian, đối chiếu chênh lệch giá giữa các sàn lớn (Binance, OKX, Coinbase) và xem bên mua hay bên bán đang đặt tường lệnh dày hơn quanh giá hiện tại.'
-            : 'Inspect interactive multi-cycle price action, cross-exchange spot consistency (Binance, OKX, Coinbase), and real 3% orderbook liquidity walls.'
+            ? 'Trang này cho thấy diễn biến giá thực theo thời gian, đối chiếu chênh lệch giá giữa các sàn lớn (Coinbase / OKX / Kraken / Deribit) và xem bên mua hay bên bán đang đặt tường lệnh dày hơn quanh giá hiện tại.'
+            : 'Inspect interactive multi-cycle price action, cross-exchange spot consistency (Coinbase / OKX / Kraken / Deribit), and real 3% orderbook liquidity walls.'
         }
       />
 
@@ -92,14 +98,14 @@ export const MarketAnalyticsPage: React.FC = () => {
           badgeText={change24h >= 0 ? (isVi ? 'Tăng 24h' : '24H Up') : isVi ? 'Giảm 24h' : '24H Down'}
           plainExplanation={
             isVi
-              ? `Biên độ 24 giờ qua dao động từ $${Math.round(ticker.low24h || livePrice * 0.97).toLocaleString()} đến $${Math.round(ticker.high24h || livePrice * 1.03).toLocaleString()}.`
-              : `24H range traded between $${Math.round(ticker.low24h || livePrice * 0.97).toLocaleString()} and $${Math.round(ticker.high24h || livePrice * 1.03).toLocaleString()}.`
+              ? `Biên độ 24 giờ qua dao động từ $${Math.round(ticker.low24h || livePrice * 0.97).toLocaleString('en-US')} đến $${Math.round(ticker.high24h || livePrice * 1.03).toLocaleString('en-US')}.`
+              : `24H range traded between $${Math.round(ticker.low24h || livePrice * 0.97).toLocaleString('en-US')} and $${Math.round(ticker.high24h || livePrice * 1.03).toLocaleString('en-US')}.`
           }
           defaultOpenTechnical={isPro}
           technicalDetails={
             <>
-              <div>24H Vol: {Math.round(ticker.volume24h || 0).toLocaleString()} BTC</div>
-              <div>High / Low: ${Math.round(ticker.high24h || 0).toLocaleString()} / ${Math.round(ticker.low24h || 0).toLocaleString()}</div>
+              <div>24H Vol: {Math.round(ticker.volume24h || 0).toLocaleString('en-US')} BTC</div>
+              <div>High / Low: ${Math.round(ticker.high24h || 0).toLocaleString('en-US')} / ${Math.round(ticker.low24h || 0).toLocaleString('en-US')}</div>
             </>
           }
         />
@@ -107,8 +113,8 @@ export const MarketAnalyticsPage: React.FC = () => {
         <MetricKpiCard
           label={
             isVi
-              ? 'Chênh Lệch Liên Sàn (Coinbase / OKX / Deribit)'
-              : 'Cross-Exchange Spread (Coinbase / OKX / Deribit)'
+              ? 'Chênh Lệch Liên Sàn (Coinbase / OKX / Kraken / Deribit)'
+              : 'Cross-Exchange Spread (Coinbase / OKX / Kraken / Deribit)'
           }
           value={crossExchangeEval.valueText}
           delta={
@@ -127,18 +133,16 @@ export const MarketAnalyticsPage: React.FC = () => {
                 ? `Hiển thị bản ghi đối chiếu hợp lệ gần nhất lúc ${crossExCheckedTime} (Last-Known-Good) trong lúc API nguồn đang gián đoạn.`
                 : `Serving Last-Known-Good multi-exchange snapshot (${crossExCheckedTime}) while upstream feed recovers.`
               : isVi
-              ? 'Kiểm tra độ khớp giá giữa sàn Mỹ (Coinbase) và sàn quốc tế. Chênh lệch nhỏ chứng tỏ thanh khoản thị trường bình thường.'
-              : 'Compares US spot (Coinbase) against global spot venues to confirm clean price discovery.'
+              ? 'Kiểm tra độ khớp giá giữa sàn Mỹ (Coinbase) và các sàn quốc tế (OKX / Kraken / Deribit). Chênh lệch nhỏ chứng tỏ thanh khoản bình thường.'
+              : 'Compares US spot (Coinbase) against global spot/index venues (OKX / Kraken / Deribit) to confirm clean price discovery.'
           }
           defaultOpenTechnical={isPro}
           technicalDetails={
             <>
-              <div>Coinbase: {crossEx?.cross_exchange_consistency?.coinbase_spot_usd ? `$${crossEx.cross_exchange_consistency.coinbase_spot_usd.toLocaleString()}` : '--'}</div>
-              <div>OKX: {crossEx?.cross_exchange_consistency?.okx_spot_usd ? `$${crossEx.cross_exchange_consistency.okx_spot_usd.toLocaleString()}` : '--'}</div>
-              <div>Deribit Index: {crossEx?.cross_exchange_consistency?.deribit_index_usd ? `$${crossEx.cross_exchange_consistency.deribit_index_usd.toLocaleString()}` : '--'}</div>
-              {crossEx?.cross_exchange_consistency?.kraken_spot_usd && (
-                <div>Kraken: ${crossEx.cross_exchange_consistency.kraken_spot_usd.toLocaleString()}</div>
-              )}
+              <div>Coinbase: {fmtVenueUsd(crossEx?.cross_exchange_consistency?.coinbase_spot_usd)}</div>
+              <div>OKX: {fmtVenueUsd(crossEx?.cross_exchange_consistency?.okx_spot_usd)}</div>
+              <div>Kraken: {fmtVenueUsd(crossEx?.cross_exchange_consistency?.kraken_spot_usd)}</div>
+              <div>Deribit Index: {fmtVenueUsd(crossEx?.cross_exchange_consistency?.deribit_index_usd)}</div>
               {crossExCheckedTime && (
                 <div>
                   {isVi ? 'Cập nhật:' : 'Checked:'} {crossExCheckedTime}
@@ -185,7 +189,7 @@ export const MarketAnalyticsPage: React.FC = () => {
             <>
               <div>Bid 3% Vol: {(orderbookDepth?.bidVolume3PctBtc ?? 0).toFixed(1)} BTC</div>
               <div>Ask 3% Vol: {(orderbookDepth?.askVolume3PctBtc ?? 0).toFixed(1)} BTC</div>
-              <div>Largest Bid Wall: ${Math.round(orderbookDepth?.largestBidWallPrice ?? livePrice * 0.96).toLocaleString()}</div>
+              <div>Largest Bid Wall: ${Math.round(orderbookDepth?.largestBidWallPrice ?? livePrice * 0.96).toLocaleString('en-US')}</div>
             </>
           }
         />
@@ -198,16 +202,16 @@ export const MarketAnalyticsPage: React.FC = () => {
           badgeText={atrPct <= 3.5 ? (isVi ? 'Êm ả' : 'Calm') : isVi ? 'Biến động mạnh' : 'Volatile'}
           plainExplanation={
             isVi
-              ? `Wilder ATR(14) thực từ 14 nến ngày là ±${atrPct.toFixed(1)}% (~$${wilderAtr.atrUsd.toLocaleString()}/ngày) — chuẩn đo độ rung lắc bình thường của BTC.`
-              : `True 14-day Wilder ATR is ±${atrPct.toFixed(1)}% (~$${wilderAtr.atrUsd.toLocaleString()}/day), capturing BTC's normal daily swing.`
+              ? `Wilder ATR(14) thực từ 14 nến ngày là ±${atrPct.toFixed(1)}% (~$${wilderAtr.atrUsd.toLocaleString('en-US')}/ngày) — chuẩn đo độ rung lắc bình thường của BTC.`
+              : `True 14-day Wilder ATR is ±${atrPct.toFixed(1)}% (~$${wilderAtr.atrUsd.toLocaleString('en-US')}/day), capturing BTC's normal daily swing.`
           }
           defaultOpenTechnical={isPro}
           technicalDetails={
             <>
-              <div>Wilder ATR(14): ${wilderAtr.atrUsd.toLocaleString()} ({wilderAtr.isWilder ? `Wilder 14D · N=${wilderAtr.samplesUsed}` : '24H Est.'})</div>
-              <div>24H High−Low Range: ${Math.round(highLowRangeUsd).toLocaleString()}</div>
+              <div>Wilder ATR(14): ${wilderAtr.atrUsd.toLocaleString('en-US')} ({wilderAtr.isWilder ? `Wilder 14D · N=${wilderAtr.samplesUsed}` : '24H Est.'})</div>
+              <div>24H High−Low Range: ${Math.round(highLowRangeUsd).toLocaleString('en-US')}</div>
               <div>Confluence Score: {Math.round(quantMaster?.masterScore ?? confluenceResult?.totalScore ?? 70)}/100</div>
-              <div>200W MA ({isVi ? 'Tham chiếu dài hạn' : 'Long-term Ref'}): ${Math.round(quantMaster?.axes?.ma200w?.sma200w ?? 68033).toLocaleString()}</div>
+              <div>200W MA ({isVi ? 'Tham chiếu dài hạn' : 'Long-term Ref'}): ${Math.round(quantMaster?.axes?.ma200w?.sma200w ?? 68033).toLocaleString('en-US')}</div>
             </>
           }
         />
@@ -221,6 +225,26 @@ export const MarketAnalyticsPage: React.FC = () => {
             ? 'Phóng to/thu nhỏ, chuyển khung Ngày (1D) hoặc Tuần (1W), và bật tắt các mốc giá dài hạn.'
             : 'Zoom/pan across multi-year history, switch 1D/1W timeframes, and toggle on-chain valuation bands.'
         }
+        onAskAi={() =>
+          openAiWithContext(
+            isVi ? 'Biểu Đồ Chu Kỳ & Định Giá BTC (/market)' : 'Market & Cycle Chart Studio (/market)',
+            isVi
+              ? `Phân tích vị thế BTC Spot ($${Math.round(livePrice).toLocaleString('en-US')}) so với 200W MA, Realized Price, STH Cost Basis và độ lệch liên sàn (${crossExchangeEval.valueText}) trên trang /market.`
+              : `Analyze BTC Spot ($${Math.round(livePrice).toLocaleString('en-US')}) relative to 200W MA, Realized Price, STH Cost Basis, and cross-exchange spread (${crossExchangeEval.valueText}).`,
+            isVi
+              ? [
+                  'Giá hiện tại so với 200W MA & Realized Price đang nói gì?',
+                  'Độ lệch Coinbase / OKX / Kraken / Deribit có dấu hiệu áp lực bán Mỹ không?',
+                  'Mở biểu đồ /market tuần 1W kèm MVRV & Conformal Cone 90D',
+                ]
+              : [
+                  'How is BTC positioned vs 200W MA and Realized Price?',
+                  'What does current cross-exchange spread indicate about US demand?',
+                  'Analyze 90D OU Probability Cone vs nearest bid walls',
+                ]
+          )
+        }
+        askAiLabel={isVi ? 'Hỏi AI' : 'Ask AI'}
         action={
           <button
             type="button"

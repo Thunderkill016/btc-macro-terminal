@@ -373,12 +373,12 @@ export function buildMainCycleChartDatasets(
     }
   });
 
-  // Historic Pi Cycle Top Cross Markers (2013, 2017, 2021)
+  // Historic Pi Cycle Top Cross Markers (placed strictly belowBar so they never collide with aboveBar cycle peaks)
   const piCrossMarkers = [
-    { time: '2013-04-09', position: 'aboveBar' as const, color: '#EF4444', shape: 'circle' as const, text: 'Pi Cross 2013' },
-    { time: '2013-12-04', position: 'aboveBar' as const, color: '#EF4444', shape: 'circle' as const, text: 'Pi Cross 2013' },
-    { time: '2017-12-16', position: 'aboveBar' as const, color: '#EF4444', shape: 'circle' as const, text: 'Pi Cross 2017' },
-    { time: '2021-04-14', position: 'aboveBar' as const, color: '#EF4444', shape: 'circle' as const, text: 'Pi Cross 2021' },
+    { time: '2013-04-09', position: 'belowBar' as const, color: '#F59E0B', shape: 'arrowUp' as const, text: 'Pi Cross 2013' },
+    { time: '2013-12-04', position: 'belowBar' as const, color: '#F59E0B', shape: 'arrowUp' as const, text: 'Pi Cross 2013' },
+    { time: '2017-12-16', position: 'belowBar' as const, color: '#F59E0B', shape: 'arrowUp' as const, text: 'Pi Cross 2017' },
+    { time: '2021-04-14', position: 'belowBar' as const, color: '#F59E0B', shape: 'arrowUp' as const, text: 'Pi Cross 2021' },
   ];
   piCrossMarkers.forEach((m) => {
     const { closest, minDiff } = findClosestCandleTime(m.time);

@@ -55,6 +55,7 @@ export function buildMainChartOptions(params: {
       borderColor: palette.borderColor,
       timeVisible: true,
       visible: params.showTimeScale,
+      rightOffset: 24,
     },
     localization: {
       priceFormatter: (p: number) => '$' + Math.round(p).toLocaleString('en-US'),
@@ -144,11 +145,11 @@ export function createMainChartSeries(
     visible: false,
   });
 
-  // 4. Power Law Fair Value (axis label moved to horizontal legend to prevent Y-axis pill overlap)
+  // 4. Power Law Fair Value (axis label moved to Interactive Legend Bar to prevent Y-axis pill overlap)
   const powerLawFair = chart.addLineSeries({
     color: '#7C3AED',
     lineWidth: 2,
-    title: 'Power Law',
+    title: '',
     lastValueVisible: false,
     priceLineVisible: false,
   });
@@ -173,7 +174,7 @@ export function createMainChartSeries(
     autoscaleInfoProvider: () => null,
   });
 
-  // 5. 200-Week MA Historical Support Band
+  // 5. 200-Week MA Historical Support Band (Core Anchor #1 on Y-axis alongside Spot)
   const ma200w = chart.addLineSeries({
     color: '#F59E0B',
     lineWidth: 2,
@@ -182,12 +183,12 @@ export function createMainChartSeries(
     priceLineVisible: false,
   });
 
-  // 6. Pi Cycle Top Indicator (Orange 111 DMA & Green 1.555x 350 DMA)
+  // 6. Pi Cycle Top Indicator (values shown in Interactive Legend Bar)
   const piCycle111 = chart.addLineSeries({
     color: '#F59E0B',
     lineWidth: 2,
     lineStyle: 0,
-    title: '111 DMA',
+    title: '',
     lastValueVisible: false,
     priceLineVisible: false,
   });
@@ -196,12 +197,12 @@ export function createMainChartSeries(
     color: '#10B981',
     lineWidth: 2,
     lineStyle: 0,
-    title: '1.555×350DMA',
+    title: '',
     lastValueVisible: false,
     priceLineVisible: false,
   });
 
-  // 7. On-Chain Realized Price Floor
+  // 7. On-Chain Realized Price Floor (Core Anchor #2 on Y-axis alongside Spot)
   const realizedPrice = chart.addLineSeries({
     color: '#3B82F6',
     lineWidth: 2,
@@ -211,22 +212,22 @@ export function createMainChartSeries(
     priceLineVisible: false,
   });
 
-  // 8. 155D STH Cost Basis VWAP
+  // 8. 155D STH Cost Basis VWAP (value shown in Interactive Legend Bar)
   const sth = chart.addLineSeries({
     color: '#06B6D4',
     lineWidth: 2,
     lineStyle: 2,
-    title: 'STH 155D',
+    title: '',
     lastValueVisible: false,
     priceLineVisible: false,
   });
 
-  // 9. 90-Day Ornstein-Uhlenbeck Mean-Reverting Probability Cone (P90, P75, P50, P25, P10)
+  // 9. 90-Day Ornstein-Uhlenbeck Mean-Reverting Probability Cone (shown in Legend Bar)
   const coneP90 = chart.addLineSeries({
     color: '#10B981',
     lineWidth: 1,
     lineStyle: 2,
-    title: 'OU P90',
+    title: '',
     lastValueVisible: false,
     priceLineVisible: false,
   });
@@ -244,7 +245,7 @@ export function createMainChartSeries(
     color: '#A855F7',
     lineWidth: 2,
     lineStyle: 2,
-    title: 'OU P50',
+    title: '',
     lastValueVisible: false,
     priceLineVisible: false,
   });
@@ -262,7 +263,7 @@ export function createMainChartSeries(
     color: '#F43F5E',
     lineWidth: 1,
     lineStyle: 2,
-    title: 'OU P10',
+    title: '',
     lastValueVisible: false,
     priceLineVisible: false,
   });

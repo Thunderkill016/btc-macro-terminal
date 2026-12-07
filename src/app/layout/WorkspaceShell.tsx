@@ -762,7 +762,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
               {/* Primary Ask AI Button */}
               <button
                 type="button"
-                onClick={() => setCommandPaletteOpen(true)}
+                onClick={() => setCommandPaletteOpen(true, 'ai')}
                 data-testid="open-ai-copilot-btn"
                 className="h-8 px-2.5 sm:px-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >

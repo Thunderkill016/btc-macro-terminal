@@ -466,6 +466,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     institutionalModalOpen: false,
     forecastLedgerModalOpen: false,
     commandPaletteOpen: false,
+    commandPaletteMode: 'commands',
     aiPendingPrompt: null,
     aiContextMetric: null,
     chartControlsRequest: null,
@@ -494,13 +495,18 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     quant180DWinrate: null,
     isQuantPipelineInitialized: false,
 
-    setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
+    setCommandPaletteOpen: (open, mode) =>
+      set({
+        commandPaletteOpen: open,
+        commandPaletteMode: open ? mode ?? 'commands' : 'commands',
+      }),
     openAiWithPrompt: (prompt) =>
       set((prev) => {
         const shouldCollapseSidebar =
           typeof window !== 'undefined' && window.innerWidth < 1280 ? true : prev.sidebarCollapsed;
         return {
           aiPendingPrompt: prompt,
+          commandPaletteMode: 'ai',
           commandPaletteOpen: true,
           sidebarCollapsed: shouldCollapseSidebar,
         };
@@ -520,6 +526,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
         return {
           aiContextMetric: { metricName, suggestions: resolvedSuggestions },
           aiPendingPrompt: prompt,
+          commandPaletteMode: 'ai',
           commandPaletteOpen: true,
           sidebarCollapsed: shouldCollapseSidebar,
         };

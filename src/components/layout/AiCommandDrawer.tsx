@@ -51,6 +51,7 @@ interface PaletteCommand {
 
 export const AiCommandDrawer: React.FC = () => {
   const isOpen = useTerminalStore((s) => s.commandPaletteOpen);
+  const storeDrawerMode = useTerminalStore((s) => s.commandPaletteMode);
   const setIsOpen = useTerminalStore((s) => s.setCommandPaletteOpen);
   const aiPendingPrompt = useTerminalStore((s) => s.aiPendingPrompt);
   const clearAiPendingPrompt = useTerminalStore((s) => s.clearAiPendingPrompt);
@@ -436,6 +437,7 @@ export const AiCommandDrawer: React.FC = () => {
     if (!dialog) return;
 
     if (isOpen) {
+      setMode(aiPendingPrompt ? 'ai' : storeDrawerMode);
       if (!dialog.open) {
         dialog.showModal();
       }
@@ -445,7 +447,7 @@ export const AiCommandDrawer: React.FC = () => {
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [isOpen]);
+  }, [isOpen, storeDrawerMode, aiPendingPrompt]);
 
   // Safari fallback for <dialog closedby="any">
   useEffect(() => {
@@ -489,11 +491,12 @@ export const AiCommandDrawer: React.FC = () => {
         const dialog = dialogRef.current;
         const isCurrentlyOpen = Boolean(dialog?.open);
         if (!isCurrentlyOpen) {
+          setMode('commands');
           if (dialog && !dialog.open) {
             dialog.showModal();
             requestAnimationFrame(() => inputRef.current?.focus());
           }
-          setIsOpen(true);
+          setIsOpen(true, 'commands');
         } else {
           setIsOpen(false);
         }

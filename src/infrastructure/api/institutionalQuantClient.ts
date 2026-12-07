@@ -442,55 +442,75 @@ export async function fetchMarketCrossExchange(
   const deribitDirectJson = deribitSettled.status === 'fulfilled' ? deribitSettled.value : null;
   const directDeribitPrice = Number(deribitDirectJson?.result?.index_price);
 
-  if (
-    res?.cross_exchange_consistency &&
-    Number.isFinite(directDeribitPrice) &&
-    directDeribitPrice > 1000 &&
-    !(
-      typeof res.cross_exchange_consistency.deribit_index_usd === 'number' &&
-      res.cross_exchange_consistency.deribit_index_usd > 1000
-    )
-  ) {
-    const prevCx = res.cross_exchange_consistency;
-    const roundedDeribit = Number(directDeribitPrice.toFixed(2));
-    const uniqueValid = [
-      prevCx.coinbase_spot_usd,
-      prevCx.okx_spot_usd,
-      roundedDeribit,
-      prevCx.kraken_spot_usd,
-    ].filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 1000).length;
+  const validPx = (v: unknown): number | null =>
+    typeof v === 'number' && Number.isFinite(v) && v > 1000 ? Number(v.toFixed(2)) : null;
+
+  const lkg = readLkgCrossExchange();
+  const prevLkgCx = lkg?.data?.cross_exchange_consistency;
+
+  if (res?.cross_exchange_consistency || prevLkgCx) {
+    const freshCx = res?.cross_exchange_consistency;
+    const mergedCoinbase = validPx(freshCx?.coinbase_spot_usd) ?? validPx(prevLkgCx?.coinbase_spot_usd);
+    const mergedOkx = validPx(freshCx?.okx_spot_usd) ?? validPx(prevLkgCx?.okx_spot_usd);
+    const mergedDeribit =
+      validPx(freshCx?.deribit_index_usd) ??
+      validPx(directDeribitPrice) ??
+      validPx(prevLkgCx?.deribit_index_usd);
+    const mergedKraken = validPx(freshCx?.kraken_spot_usd) ?? validPx(prevLkgCx?.kraken_spot_usd);
+
+    const uniqueValid = [mergedCoinbase, mergedOkx, mergedDeribit, mergedKraken].filter(
+      (v): v is number => v !== null
+    );
+    const usedPerVenueFallback =
+      (mergedCoinbase !== null && validPx(freshCx?.coinbase_spot_usd) === null) ||
+      (mergedOkx !== null && validPx(freshCx?.okx_spot_usd) === null) ||
+      (mergedDeribit !== null &&
+        validPx(freshCx?.deribit_index_usd) === null &&
+        validPx(directDeribitPrice) === null) ||
+      (mergedKraken !== null && validPx(freshCx?.kraken_spot_usd) === null);
+
+    const counterMean =
+      mergedOkx ??
+      mergedKraken ??
+      mergedDeribit ??
+      validPx(freshCx?.primary_spot_usd) ??
+      validPx(prevLkgCx?.primary_spot_usd);
+    const baseUs = mergedCoinbase ?? mergedKraken;
+    const recomputedSpread =
+      !res && typeof prevLkgCx?.spread_pct === 'number'
+        ? prevLkgCx.spread_pct
+        : uniqueValid.length >= 2 && counterMean !== null && baseUs !== null && baseUs > 1000
+        ? Number((((counterMean - baseUs) / baseUs) * 100).toFixed(4))
+        : freshCx?.spread_pct ?? prevLkgCx?.spread_pct ?? null;
+
     res = {
-      ...res,
+      asset: 'BTC/USDT',
+      checked_at: res?.checked_at || lkg?.data?.checked_at || new Date().toISOString(),
+      probe_latency_ms: res?.probe_latency_ms ?? lkg?.data?.probe_latency_ms,
+      is_lkg: Boolean(res?.is_lkg || usedPerVenueFallback || !res),
       cross_exchange_consistency: {
-        ...prevCx,
-        deribit_index_usd: roundedDeribit,
-        valid_venues_count: Math.max(prevCx.valid_venues_count ?? 0, uniqueValid),
+        primary_spot_usd: counterMean !== null ? Number(counterMean.toFixed(2)) : null,
+        coinbase_spot_usd: mergedCoinbase,
+        okx_spot_usd: mergedOkx,
+        deribit_index_usd: mergedDeribit,
+        kraken_spot_usd: mergedKraken,
+        valid_venues_count: uniqueValid.length,
+        spread_pct: recomputedSpread,
+        status:
+          recomputedSpread === null
+            ? 'warn'
+            : Math.abs(recomputedSpread) <= 0.5
+            ? 'pass'
+            : Math.abs(recomputedSpread) <= 1.25
+            ? 'warn'
+            : 'fail',
       },
     };
   }
 
-  const validVenues = [
-    res?.cross_exchange_consistency?.coinbase_spot_usd,
-    res?.cross_exchange_consistency?.okx_spot_usd,
-    res?.cross_exchange_consistency?.deribit_index_usd,
-    res?.cross_exchange_consistency?.kraken_spot_usd,
-  ].filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 1000).length;
-
+  const validVenues = res?.cross_exchange_consistency?.valid_venues_count ?? 0;
   if (res && validVenues >= 2) {
     writeLkgCrossExchange(res);
-    return res;
-  }
-
-  // Fallback to browser Last-Known-Good snapshot when network is blocked or upstream fails
-  const lkg = readLkgCrossExchange();
-  if (lkg) {
-    return {
-      asset: 'BTC/USDT',
-      checked_at: lkg.data.checked_at,
-      probe_latency_ms: lkg.data.probe_latency_ms,
-      is_lkg: true,
-      cross_exchange_consistency: lkg.data.cross_exchange_consistency,
-    };
   }
   return res;
 }

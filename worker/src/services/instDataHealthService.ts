@@ -134,55 +134,69 @@ export async function fetchCrossExchangeConsistency(
   const deribitIndex = Number(deribitProbe?.result?.index_price);
   const krakenPrice = Number(krakenTicker?.result?.XXBTZUSD?.c?.[0]);
 
-  const validVenues: number[] = [];
-  if (Number.isFinite(coinbasePrice) && coinbasePrice > 1000) validVenues.push(coinbasePrice);
-  if (Number.isFinite(okxPrice) && okxPrice > 1000) validVenues.push(okxPrice);
-  if (Number.isFinite(deribitIndex) && deribitIndex > 1000) validVenues.push(deribitIndex);
-  if (Number.isFinite(krakenPrice) && krakenPrice > 1000) validVenues.push(krakenPrice);
-  const validVenuesCount = validVenues.length;
+  const validPx = (v: unknown): number | null =>
+    typeof v === 'number' && Number.isFinite(v) && v > 1000 ? Number(v.toFixed(2)) : null;
 
-  const primarySpot =
-    Number.isFinite(primarySpotFallback) && primarySpotFallback > 1000 ? primarySpotFallback : okxPrice;
-  const counterSpot =
-    Number.isFinite(okxPrice) && okxPrice > 1000
-      ? okxPrice
-      : Number.isFinite(krakenPrice) && krakenPrice > 1000
-      ? krakenPrice
-      : Number.isFinite(deribitIndex) && deribitIndex > 1000
-      ? deribitIndex
-      : NaN;
-  const referenceSpot =
-    Number.isFinite(coinbasePrice) &&
-    coinbasePrice > 1000 &&
-    Math.abs(primarySpot - coinbasePrice) < 0.01 &&
-    Number.isFinite(counterSpot)
-      ? counterSpot
-      : primarySpot;
-  const baseVenue =
-    Number.isFinite(coinbasePrice) && coinbasePrice > 1000
-      ? coinbasePrice
-      : Number.isFinite(krakenPrice) && krakenPrice > 1000
-      ? krakenPrice
-      : NaN;
+  const liveCb = validPx(coinbasePrice);
+  const liveOkx = validPx(okxPrice);
+  const liveDer = validPx(deribitIndex);
+  const liveKrk = validPx(krakenPrice);
+
+  const prevD1Lkg = db
+    ? await readD1EdgeCache<CrossExchangeEndpointPayload>(db, CROSS_EX_LKG_CACHE_KEY).catch(() => null)
+    : null;
+  const prevCx = prevD1Lkg?.data?.cross_exchange_consistency;
+
+  // Per-exchange LKG merge so temporary single-venue timeouts never blank a working quote to null
+  const mergedCoinbase = liveCb ?? validPx(prevCx?.coinbase_spot_usd);
+  const mergedOkx = liveOkx ?? validPx(prevCx?.okx_spot_usd);
+  const mergedDeribit = liveDer ?? validPx(prevCx?.deribit_index_usd);
+  const mergedKraken = liveKrk ?? validPx(prevCx?.kraken_spot_usd);
+
+  const mergedQuotes = [mergedCoinbase, mergedOkx, mergedDeribit, mergedKraken].filter(
+    (v): v is number => v !== null
+  );
+  const liveQuotes = [liveCb, liveOkx, liveDer, liveKrk].filter((v): v is number => v !== null);
+  const validVenuesCount = mergedQuotes.length;
+  const usedAnyPerVenueLkg =
+    (mergedCoinbase !== null && liveCb === null) ||
+    (mergedOkx !== null && liveOkx === null) ||
+    (mergedDeribit !== null && liveDer === null) ||
+    (mergedKraken !== null && liveKrk === null);
+
+  // Measure cross-exchange spread directly between global/counter venues (OKX/Kraken/Deribit) and Coinbase US spot
+  const counterQuotes = [mergedOkx, mergedKraken, mergedDeribit].filter(
+    (v): v is number => v !== null
+  );
+  const globalCounterSpot =
+    mergedOkx ?? mergedKraken ?? mergedDeribit ?? validPx(primarySpotFallback);
+  const usBaseSpot = mergedCoinbase ?? mergedKraken;
+
   const crossExchangeSpreadPct =
-    validVenuesCount >= 2 && Number.isFinite(referenceSpot) && Number.isFinite(baseVenue) && baseVenue > 1000
-      ? Number((((referenceSpot - baseVenue) / baseVenue) * 100).toFixed(4))
+    liveQuotes.length === 0 && typeof prevCx?.spread_pct === 'number'
+      ? prevCx.spread_pct
+      : validVenuesCount >= 2 &&
+        counterQuotes.length > 0 &&
+        globalCounterSpot !== null &&
+        usBaseSpot !== null &&
+        usBaseSpot > 1000
+      ? Number((((globalCounterSpot - usBaseSpot) / usBaseSpot) * 100).toFixed(4))
       : null;
 
   const latencyMs = Date.now() - t0;
 
   if (validVenuesCount >= 2 && crossExchangeSpreadPct !== null) {
-    const livePayload: CrossExchangeEndpointPayload = {
+    const mergedPayload: CrossExchangeEndpointPayload = {
       asset: 'BTC/USDT',
       checked_at: nowIso,
       probe_latency_ms: latencyMs,
-      is_lkg: false,
+      is_lkg: usedAnyPerVenueLkg || liveQuotes.length < 2,
       cross_exchange_consistency: {
-        primary_spot_usd: Number.isFinite(referenceSpot) ? Number(referenceSpot.toFixed(2)) : null,
-        coinbase_spot_usd: Number.isFinite(coinbasePrice) ? Number(coinbasePrice.toFixed(2)) : null,
-        okx_spot_usd: Number.isFinite(okxPrice) ? Number(okxPrice.toFixed(2)) : null,
-        deribit_index_usd: Number.isFinite(deribitIndex) ? Number(deribitIndex.toFixed(2)) : null,
-        kraken_spot_usd: Number.isFinite(krakenPrice) ? Number(krakenPrice.toFixed(2)) : null,
+        primary_spot_usd: globalCounterSpot !== null ? Number(globalCounterSpot.toFixed(2)) : null,
+        coinbase_spot_usd: mergedCoinbase,
+        okx_spot_usd: mergedOkx,
+        deribit_index_usd: mergedDeribit,
+        kraken_spot_usd: mergedKraken,
         valid_venues_count: validVenuesCount,
         spread_pct: crossExchangeSpreadPct,
         status:
@@ -195,31 +209,15 @@ export async function fetchCrossExchangeConsistency(
     };
     if (db) {
       await Promise.all([
-        writeD1EdgeCache(db, CROSS_EX_EDGE_CACHE_KEY, livePayload).catch(() => {}),
-        writeD1EdgeCache(db, CROSS_EX_LKG_CACHE_KEY, livePayload).catch(() => {}),
+        writeD1EdgeCache(db, CROSS_EX_EDGE_CACHE_KEY, mergedPayload).catch(() => {}),
+        writeD1EdgeCache(db, CROSS_EX_LKG_CACHE_KEY, mergedPayload).catch(() => {}),
       ]);
     }
     return {
-      ...livePayload,
+      ...mergedPayload,
       hlOiBtc: NaN,
       coinbaseObservedAt: coinbaseTicker?.time || nowIso,
     };
-  }
-
-  // Fallback to D1 Last-Known-Good cross-exchange quote snapshot
-  if (db) {
-    const lkg = await readD1EdgeCache<CrossExchangeEndpointPayload>(db, CROSS_EX_LKG_CACHE_KEY).catch(
-      () => null
-    );
-    if (lkg?.data?.cross_exchange_consistency && lkg.data.cross_exchange_consistency.valid_venues_count >= 2) {
-      return {
-        ...lkg.data,
-        is_lkg: true,
-        probe_latency_ms: latencyMs,
-        hlOiBtc: NaN,
-        coinbaseObservedAt: lkg.data.checked_at,
-      };
-    }
   }
 
   return {
@@ -228,11 +226,11 @@ export async function fetchCrossExchangeConsistency(
     probe_latency_ms: latencyMs,
     is_lkg: false,
     cross_exchange_consistency: {
-      primary_spot_usd: Number.isFinite(referenceSpot) ? Number(referenceSpot.toFixed(2)) : null,
-      coinbase_spot_usd: Number.isFinite(coinbasePrice) ? Number(coinbasePrice.toFixed(2)) : null,
-      okx_spot_usd: Number.isFinite(okxPrice) ? Number(okxPrice.toFixed(2)) : null,
-      deribit_index_usd: Number.isFinite(deribitIndex) ? Number(deribitIndex.toFixed(2)) : null,
-      kraken_spot_usd: Number.isFinite(krakenPrice) ? Number(krakenPrice.toFixed(2)) : null,
+      primary_spot_usd: validPx(primarySpotFallback),
+      coinbase_spot_usd: mergedCoinbase,
+      okx_spot_usd: mergedOkx,
+      deribit_index_usd: mergedDeribit,
+      kraken_spot_usd: mergedKraken,
       valid_venues_count: validVenuesCount,
       spread_pct: null,
       status: 'warn',

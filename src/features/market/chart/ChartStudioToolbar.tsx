@@ -48,6 +48,7 @@ export interface ChartStudioToolbarProps {
     realizedPrice?: number;
     sthCostBasis?: number;
     piCycleTop?: number;
+    coneRange?: { p10: number; p90: number };
   };
   showInfo: boolean;
   setShowInfo: React.Dispatch<React.SetStateAction<boolean>>;
@@ -569,7 +570,14 @@ export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
                 className="rounded accent-[#8B5CF6]"
               />
               <span className="w-2.5 h-0.5 bg-[#8B5CF6] inline-block" />
-              <span>90D Cone</span>
+              <span>
+                90D Cone
+                {visibleModels.has('cone90d') && overlayReadout?.coneRange ? (
+                  <span className="ml-1 font-mono text-[10px] text-[#7C3AED] dark:text-[#C4B5FD]">
+                    {formatUSD(overlayReadout.coneRange.p10, 0)}–{formatUSD(overlayReadout.coneRange.p90, 0)}
+                  </span>
+                ) : null}
+              </span>
             </label>
 
             <button

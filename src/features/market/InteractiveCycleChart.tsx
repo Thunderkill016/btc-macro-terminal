@@ -63,7 +63,13 @@ export const AppleCycleChart: React.FC = () => {
   const chartTypeRef = useRef<ChartType>(chartType);
   chartTypeRef.current = chartType;
 
-  const [resolution, setResolution] = useState<ChartResolution>('1D');
+  const [resolution, setResolution] = useState<ChartResolution>(() => {
+    try {
+      const tf = new URLSearchParams(window.location.search).get('tf')?.toUpperCase();
+      if (tf === '1W' || tf === '1D') return tf;
+    } catch {}
+    return '1D';
+  });
   const [activeRange, setActiveRange] = useState<ChartRange>(() => {
     try {
       const r = new URLSearchParams(window.location.search).get('range')?.toUpperCase();
@@ -80,7 +86,14 @@ export const AppleCycleChart: React.FC = () => {
     } catch {}
     return null;
   });
-  const [isLogScale, setIsLogScale] = useState<boolean>(true);
+  const [isLogScale, setIsLogScale] = useState<boolean>(() => {
+    try {
+      const sc = new URLSearchParams(window.location.search).get('scale')?.toLowerCase();
+      if (sc === 'lin' || sc === 'linear') return false;
+      if (sc === 'log') return true;
+    } catch {}
+    return true;
+  });
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [activeOscillator, setActiveOscillator] = useState<ChartOscillator>(() => {
     try {
@@ -386,7 +399,10 @@ export const AppleCycleChart: React.FC = () => {
         });
       } else if (activeRange === 'ALL') {
         timeScale.fitContent();
-        timeScale.setVisibleLogicalRange({ from: 0, to: built.sourceDataset.length + 30 });
+        timeScale.setVisibleLogicalRange({
+          from: 0,
+          to: built.sourceDataset.length + (resolution === '1W' ? 56 : 110),
+        });
       } else {
         const total = built.sourceDataset.length;
         let count = 208;
@@ -425,13 +441,15 @@ export const AppleCycleChart: React.FC = () => {
     try {
       if (typeof window === 'undefined') return;
       const url = new URL(window.location.href);
+      url.searchParams.set('tf', resolution);
+      url.searchParams.set('scale', isLogScale ? 'log' : 'lin');
       url.searchParams.set('range', activeCyclePreset ?? activeRange);
       url.searchParams.set('osc', activeOscillator);
       window.history.replaceState(null, '', url.toString());
     } catch {
       // Ignore in non-DOM tests
     }
-  }, [activeRange, activeCyclePreset, activeOscillator]);
+  }, [resolution, isLogScale, activeRange, activeCyclePreset, activeOscillator]);
 
   // 3. Switch between Candle and Area smoothly
   useEffect(() => {
@@ -617,11 +635,14 @@ export const AppleCycleChart: React.FC = () => {
           toggleAllModels={toggleAllModels}
           setExperienceMode={setExperienceMode}
           overlayReadout={{
-            ma200w: latestFloor200w,
-            powerLaw: latestFairValue,
-            realizedPrice: latestRealizedPrice,
-            sthCostBasis: latestSthCostBasis,
-            piCycleTop: latestCyclePoint?.sma350d ? Math.round(latestCyclePoint.sma350d * 1.555) : undefined,
+            ma200w: hoverData?.floor200w ?? latestFloor200w,
+            powerLaw: hoverData?.fairValue ?? latestFairValue,
+            realizedPrice: hoverData?.realizedPrice ?? latestRealizedPrice,
+            sthCostBasis: hoverData?.sthValue ?? latestSthCostBasis,
+            piCycleTop:
+              hoverData?.piTarget ??
+              (latestCyclePoint?.sma350d ? Math.round(latestCyclePoint.sma350d * 1.555) : undefined),
+            coneRange: { p10: metrics.ouCone90d.p10, p90: metrics.ouCone90d.p90 },
           }}
           showInfo={showInfo}
           setShowInfo={setShowInfo}
@@ -655,8 +676,8 @@ export const AppleCycleChart: React.FC = () => {
           </div>
           <div className="font-mono text-[10px] text-[var(--text-muted)]">
             {isVi
-              ? `SSOT Đồng Bộ 1:1 (200W $${Math.round(latestFloor200w).toLocaleString()} • Realized $${Math.round(latestRealizedPrice).toLocaleString()} • STH $${Math.round(latestSthCostBasis).toLocaleString()}) • Khung 1D: 2017–2026 | 1W: 2011–2026`
-              : `1:1 SSOT (200W $${Math.round(latestFloor200w).toLocaleString()} • Realized $${Math.round(latestRealizedPrice).toLocaleString()} • STH $${Math.round(latestSthCostBasis).toLocaleString()}) • 1D: 2017–2026 | 1W: 2011–2026`}
+              ? `SSOT Đồng Bộ 1:1 (200W $${Math.round(latestFloor200w).toLocaleString('en-US')} • Realized $${Math.round(latestRealizedPrice).toLocaleString('en-US')} • STH $${Math.round(latestSthCostBasis).toLocaleString('en-US')}) • Khung 1D: 2022–2026 | 1W: 2011–2026`
+              : `1:1 SSOT (200W $${Math.round(latestFloor200w).toLocaleString('en-US')} • Realized $${Math.round(latestRealizedPrice).toLocaleString('en-US')} • STH $${Math.round(latestSthCostBasis).toLocaleString('en-US')}) • 1D: 2022–2026 | 1W: 2011–2026`}
           </div>
         </div>
       </div>
