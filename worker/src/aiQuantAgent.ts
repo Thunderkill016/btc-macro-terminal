@@ -10,6 +10,13 @@
  * - True SSE token streaming + OpenAI ChatCompletions tool-call loop support.
  */
 
+import { extractWorkerSsotFromTelemetry } from './shared/ssotSnapshot';
+import {
+  buildDeterministicSsotReply,
+  runResilientAiChat,
+  withTimeout,
+} from './ai/resilientChat';
+
 export type AiModelTier = 'auto' | 'reasoning' | 'fast';
 export type ByokProvider = 'gemini' | 'openai' | 'openrouter';
 
@@ -972,11 +979,17 @@ export async function handleAiChatRequest(
   const tools = body.enableTools !== false ? DEFAULT_QUANT_TOOLS : undefined;
 
   const modelErrors: string[] = [];
+  const TIER1_TOTAL_BUDGET_MS = 10_000;
 
   for (const model of candidateModels) {
+    const remainingBudgetMs = TIER1_TOTAL_BUDGET_MS - (Date.now() - startedAt);
+    if (remainingBudgetMs <= 1200) {
+      modelErrors.push('TIER1_10S_BUDGET_EXHAUSTED');
+      break;
+    }
     try {
       const inputs = buildWorkersAiInputPayload(model, fullMessages, tools, wantStream, tier);
-      const rawOut = await (aiBinding as any).run(model, inputs);
+      const rawOut = await withTimeout((aiBinding as any).run(model, inputs), remainingBudgetMs, model);
 
       if (wantStream && rawOut instanceof ReadableStream) {
         const sseStream = transformWorkersAiSseStream(rawOut, model);
@@ -996,62 +1009,54 @@ export async function handleAiChatRequest(
         continue;
       }
 
-      if (wantStream) {
-        // Model returned JSON instead of stream (or tool calls); wrap as single SSE turn cleanly
-        const encoder = new TextEncoder();
-        const stream = new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(
-              encoder.encode(
-                `data: ${JSON.stringify({
-                  type: 'meta',
-                  model,
-                  provider: 'cloudflare_workers_ai',
-                })}\n\n`
-              )
-            );
-            if (normalized.reasoningSummary) {
-              controller.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({ type: 'delta', text: '', reasoning: normalized.reasoningSummary })}\n\n`
-                )
-              );
-            }
-            if (normalized.content) {
-              controller.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({ type: 'delta', text: normalized.content })}\n\n`
-                )
-              );
-            }
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'done' })}\n\n`));
-            controller.close();
-          },
-        });
-        return new Response(stream, {
-          headers: {
-            ...corsHeaders,
-            'Content-Type': 'text/event-stream; charset=utf-8',
-            'Cache-Control': 'no-cache, no-transform',
-          },
-        });
-      }
-
-      return new Response(
-        JSON.stringify({
-          reply: normalized.content,
-          reasoningSummary: normalized.reasoningSummary,
-          toolCalls: normalized.toolCalls,
-          modelUsed: model,
-          provider: 'cloudflare_workers_ai',
-          usage: normalized.usage,
-          latencyMs: Date.now() - startedAt,
-        }),
-        { headers: corsHeaders }
-      );
+      return buildSingleTurnChatResponse({
+        content: normalized.content,
+        reasoningSummary: normalized.reasoningSummary,
+        toolCalls: normalized.toolCalls,
+        modelUsed: model,
+        provider: 'cloudflare_workers_ai',
+        wantStream,
+        latencyMs: Date.now() - startedAt,
+        usage: normalized.usage,
+        corsHeaders,
+      });
     } catch (err: any) {
       modelErrors.push(`${model}: ${err?.message || String(err)}`);
     }
+  }
+
+  // Tier 2 (8s zero-tool fast model reading SSOT directly) -> Tier 3 (0ms deterministic SSOT)
+  const workerSsot = extractWorkerSsotFromTelemetry(telemetry);
+  const resolvedMode: 'simple' | 'pro' =
+    experienceMode === 'simple' || telemetry?.experienceMode === 'simple' ? 'simple' : 'pro';
+  const lastUserMsg =
+    [...messages].reverse().find((m) => m.role === 'user')?.content || 'Tóm tắt thị trường BTC hiện tại';
+
+  if (workerSsot) {
+    const resilient = await runResilientAiChat(
+      { AI: aiBinding },
+      lastUserMsg,
+      workerSsot,
+      resolvedMode,
+      async () => {
+        throw new Error(modelErrors.join(' | ') || 'PRIMARY_TIER_EXHAUSTED');
+      },
+      locale
+    );
+    return buildSingleTurnChatResponse({
+      content: resilient.reply,
+      reasoningSummary: null,
+      toolCalls: [],
+      modelUsed: resilient.modelUsed,
+      provider:
+        resilient.engine === 'deterministic_ssot'
+          ? 'deterministic_ssot_0ms'
+          : 'cloudflare_workers_ai_fast',
+      wantStream,
+      latencyMs: Date.now() - startedAt,
+      corsHeaders,
+      extraJson: { engine: resilient.engine },
+    });
   }
 
   return new Response(
@@ -1061,6 +1066,86 @@ export async function handleAiChatRequest(
       code: 'WORKERS_AI_FAILED',
     }),
     { status: 502, headers: corsHeaders }
+  );
+}
+
+function buildSingleTurnChatResponse(params: {
+  content: string;
+  reasoningSummary: string | null;
+  toolCalls: AiNormalizedToolCall[];
+  modelUsed: string;
+  provider: string;
+  wantStream: boolean;
+  latencyMs: number;
+  usage?: unknown;
+  corsHeaders: Record<string, string>;
+  extraJson?: Record<string, unknown>;
+}): Response {
+  const {
+    content,
+    reasoningSummary,
+    toolCalls,
+    modelUsed,
+    provider,
+    wantStream,
+    latencyMs,
+    usage,
+    corsHeaders,
+    extraJson,
+  } = params;
+
+  if (wantStream) {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({
+              type: 'meta',
+              model: modelUsed,
+              provider,
+            })}\n\n`
+          )
+        );
+        if (reasoningSummary) {
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ type: 'delta', text: '', reasoning: reasoningSummary })}\n\n`
+            )
+          );
+        }
+        if (content) {
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ type: 'delta', text: content })}\n\n`
+            )
+          );
+        }
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'done' })}\n\n`));
+        controller.close();
+      },
+    });
+    return new Response(stream, {
+      headers: {
+        ...corsHeaders,
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+      },
+    });
+  }
+
+  return new Response(
+    JSON.stringify({
+      reply: content,
+      reasoningSummary,
+      toolCalls,
+      modelUsed,
+      provider,
+      usage,
+      latencyMs,
+      ...(extraJson ?? {}),
+    }),
+    { headers: corsHeaders }
   );
 }
 
@@ -1173,7 +1258,10 @@ export async function runTelegramQuantAiQuestion(
         ? `Bạn là trợ lý định lượng Bitcoin chuẩn tổ chức (@AtorynBot) ở chế độ Chuyên sâu. Chỉ dùng số liệu thực trong TELEMETRY (4-State Markov Regime, Nón OU 90D μ*/P10/P50/P90, Sàn Giá Vốn 3 Lớp 200W MA/TMM/Realized Price, Volatility-Targeted Kelly). Trả lời súc tích (< 1100 ký tự), đúng 3 gạch đầu dòng Markdown gọn với con số chính xác.\nTELEMETRY=${JSON.stringify(telemetry)}`
         : `You are the Institutional Telegram Bitcoin Quant Copilot (@AtorynBot) in Pro Mode. Cite only exact metrics from TELEMETRY (4-State Markov Regime, 90D OU Cone μ*/P10/P50/P90, 3-Layer Floors 200W MA/TMM/Realized Price, Volatility-Targeted Kelly). Crisp (< 1100 chars), 3 clean Markdown bullets with exact figures.\nTELEMETRY=${JSON.stringify(telemetry)}`;
 
+  const tgTier1Start = Date.now();
   for (const model of WORKERS_AI_MODEL_TIERS.fast) {
+    const remainingMs = 10_000 - (Date.now() - tgTier1Start);
+    if (remainingMs <= 1200) break;
     try {
       const inputs = buildWorkersAiInputPayload(
         model,
@@ -1185,7 +1273,7 @@ export async function runTelegramQuantAiQuestion(
         false,
         'fast'
       );
-      const out = await (aiBinding as any).run(model, inputs);
+      const out = await withTimeout((aiBinding as any).run(model, inputs), remainingMs, `tg:${model}`);
       const normalized = normalizeWorkersAiResponse(out);
       if (normalized.content) {
         return { text: normalized.content, model };
@@ -1193,6 +1281,25 @@ export async function runTelegramQuantAiQuestion(
     } catch {
       // try next fast model
     }
+  }
+
+  // Tier 2 (8s fast zero-tool) -> Tier 3 (0ms deterministic SSOT) for Telegram
+  const workerSsot = extractWorkerSsotFromTelemetry(telemetry);
+  if (workerSsot) {
+    const resilient = await runResilientAiChat(
+      { AI: aiBinding },
+      question,
+      workerSsot,
+      mode,
+      async () => {
+        throw new Error('TELEGRAM_PRIMARY_EXHAUSTED');
+      },
+      locale
+    );
+    return {
+      text: resilient.reply,
+      model: resilient.modelUsed,
+    };
   }
 
   return {

@@ -141,11 +141,31 @@ export async function waitForInitialHydrationIfLoading(
   });
 }
 
+function createScopedAbortSignal(
+  userSignal: AbortSignal | undefined,
+  timeoutMs: number
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const onUserAbort = () => controller.abort();
+  if (userSignal) {
+    if (userSignal.aborted) controller.abort();
+    else userSignal.addEventListener('abort', onUserAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(new Error(`CLIENT_TIMEOUT_${timeoutMs}ms`)), timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      userSignal?.removeEventListener('abort', onUserAbort);
+    },
+  };
+}
+
 /**
  * Multi-turn client ReAct agent:
  * - Hydrates live SSOT telemetry
- * - Runs up to 3 tool-execution rounds against local store & quant math engines
- * - Streams final synthesis live over Edge SSE
+ * - Limits tool execution to at most 1 round to prevent stalls/infinite loops
+ * - Hard-bounds network calls with Abort timeout so UI never hangs
  */
 export async function runQuantAiAgentTurn(
   opts: RunQuantAiTurnOptions
@@ -183,21 +203,28 @@ export async function runQuantAiAgentTurn(
   let reasoning: string | null = null;
 
   try {
-    for (let round = 0; round < 3; round++) {
-      const res = await fetch(`${EDGE_WORKER_BASE}/api/ai/chat`, {
-        method: 'POST',
-        headers,
-        signal: opts.abortSignal,
-        body: JSON.stringify({
-          locale: opts.locale,
-          experienceMode: useTerminalStore.getState().experienceMode,
-          modelTier: opts.modelTier,
-          stream: false,
-          enableTools: true,
-          telemetry: collectTerminalTelemetrySnapshot(),
-          messages: wireMessages,
-        }),
-      });
+    // Hard cap: max 1 tool-calling round to prevent infinite tool loops & UI hangs
+    for (let round = 0; round < 1; round++) {
+      const scoped = createScopedAbortSignal(opts.abortSignal, 16_000);
+      let res: Response;
+      try {
+        res = await fetch(`${EDGE_WORKER_BASE}/api/ai/chat`, {
+          method: 'POST',
+          headers,
+          signal: scoped.signal,
+          body: JSON.stringify({
+            locale: opts.locale,
+            experienceMode: useTerminalStore.getState().experienceMode,
+            modelTier: opts.modelTier,
+            stream: false,
+            enableTools: true,
+            telemetry: collectTerminalTelemetrySnapshot(),
+            messages: wireMessages,
+          }),
+        });
+      } finally {
+        scoped.cleanup();
+      }
 
       if (!res.ok) {
         const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
@@ -303,39 +330,46 @@ export async function runQuantAiAgentTurn(
       }
     }
 
-    // Final Streaming SSE Synthesis Round after tools finish (real token streaming!)
-    const streamRes = await fetch(`${EDGE_WORKER_BASE}/api/ai/chat`, {
-      method: 'POST',
-      headers,
-      signal: opts.abortSignal,
-      body: JSON.stringify({
-        locale: opts.locale,
-        experienceMode: useTerminalStore.getState().experienceMode,
-        modelTier: opts.modelTier,
-        stream: true,
-        enableTools: false,
-        telemetry: collectTerminalTelemetrySnapshot(),
-        messages: wireMessages,
-      }),
-    });
+    // Final Streaming SSE Synthesis Round after tools finish (real token streaming + 20s timeout guard!)
+    const scopedStream = createScopedAbortSignal(opts.abortSignal, 20_000);
+    let streamRes: Response;
+    let streamed: { content: string; reasoning: string | null; modelUsed: string; provider: string };
+    try {
+      streamRes = await fetch(`${EDGE_WORKER_BASE}/api/ai/chat`, {
+        method: 'POST',
+        headers,
+        signal: scopedStream.signal,
+        body: JSON.stringify({
+          locale: opts.locale,
+          experienceMode: useTerminalStore.getState().experienceMode,
+          modelTier: opts.modelTier,
+          stream: true,
+          enableTools: false,
+          telemetry: collectTerminalTelemetrySnapshot(),
+          messages: wireMessages,
+        }),
+      });
 
-    if (!streamRes.ok) {
-      throw new Error(`SSE synthesis HTTP ${streamRes.status}`);
+      if (!streamRes.ok) {
+        throw new Error(`SSE synthesis HTTP ${streamRes.status}`);
+      }
+
+      let separatedForStream = false;
+      streamed = await consumeSseResponse(streamRes, {
+        onDelta: (chunk) => {
+          if (!separatedForStream && emittedTextChunks.length > 0 && chunk) {
+            separatedForStream = true;
+            opts.onDelta(`\n\n${chunk}`);
+          } else {
+            opts.onDelta(chunk);
+          }
+        },
+        onReasoning: opts.onReasoning,
+        onMeta: opts.onMeta,
+      });
+    } finally {
+      scopedStream.cleanup();
     }
-
-    let separatedForStream = false;
-    const streamed = await consumeSseResponse(streamRes, {
-      onDelta: (chunk) => {
-        if (!separatedForStream && emittedTextChunks.length > 0 && chunk) {
-          separatedForStream = true;
-          opts.onDelta(`\n\n${chunk}`);
-        } else {
-          opts.onDelta(chunk);
-        }
-      },
-      onReasoning: opts.onReasoning,
-      onMeta: opts.onMeta,
-    });
 
     const combinedContent = [...emittedTextChunks, streamed.content].filter(Boolean).join('\n\n');
 
@@ -350,7 +384,8 @@ export async function runQuantAiAgentTurn(
       stagedOrder: latestStagedOrder,
     };
   } catch (err: any) {
-    if (err?.name === 'AbortError') {
+    // Only abort silently when the user explicitly clicked Stop; client timeouts always degrade into offline SSOT reply
+    if (opts.abortSignal?.aborted) {
       throw err;
     }
     const offlineText = buildOfflineQuantFallbackReply(opts.userPrompt, opts.locale, telemetry);

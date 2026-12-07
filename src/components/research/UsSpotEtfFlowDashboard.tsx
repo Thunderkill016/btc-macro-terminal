@@ -297,7 +297,13 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
             isLiveEtf ? 'text-emerald-800 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'
           }`}>
             {isLiveEtf && liveEtf
-              ? `[Auto-Live ETF Pipeline • ${liveEtf.source === 'bitbo_etf_live' ? 'Bitbo / Farside' : 'BGeometrics'} · ${liveEtf.latestDateLabel}]: `
+              ? `[Auto-Live ETF Pipeline • ${
+                  liveEtf.source === 'farside_etf_live'
+                    ? 'Farside Investors'
+                    : liveEtf.source === 'bitbo_etf_live'
+                      ? 'Bitbo / Farside'
+                      : 'BGeometrics'
+                } · ${liveEtf.latestDateLabel}]: `
               : `[Snapshot Benchmark • ${ETF_PROVENANCE_TAG.lastUpdated}]: `}
           </span>
           <span>

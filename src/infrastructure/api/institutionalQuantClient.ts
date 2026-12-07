@@ -680,7 +680,7 @@ export async function fetchInstitutionalDerivatives(
 }
 
 export interface LiveEtfFlowsResponse {
-  source: 'bitbo_etf_live' | 'bgeometrics_btc_live' | 'unavailable';
+  source: 'farside_etf_live' | 'bitbo_etf_live' | 'bgeometrics_btc_live' | 'unavailable';
   sourceLabel: string;
   fetchedAtUtc: string;
   latestDateIso: string | null;
