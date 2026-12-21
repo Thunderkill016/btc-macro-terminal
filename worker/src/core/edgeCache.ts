@@ -294,6 +294,7 @@ export interface SwrServeOptions<T> {
   corsHeaders: Record<string, string>;
   browserCacheMaxAgeSec?: number;
   shouldCache?: (data: T) => boolean;
+  isValidCached?: (data: T) => boolean;
   producer: () => Promise<T>;
 }
 
@@ -311,6 +312,7 @@ export async function serveJsonWithSWR<T>(options: SwrServeOptions<T>): Promise<
     corsHeaders,
     browserCacheMaxAgeSec = 45,
     shouldCache,
+    isValidCached,
     producer,
   } = options;
 
@@ -331,15 +333,27 @@ export async function serveJsonWithSWR<T>(options: SwrServeOptions<T>): Promise<
     if (l1Cache) {
       const l1Hit = await l1Cache.match(l1Request);
       if (l1Hit) {
-        return new Response(await l1Hit.text(), {
-          headers: baseHeaders('L1-HIT'),
-        });
+        const l1Text = await l1Hit.text();
+        let l1Ok = true;
+        if (isValidCached) {
+          try {
+            l1Ok = isValidCached(JSON.parse(l1Text) as T);
+          } catch {
+            l1Ok = false;
+          }
+        }
+        if (l1Ok) {
+          return new Response(l1Text, {
+            headers: baseHeaders('L1-HIT'),
+          });
+        }
+        if (ctx) ctx.waitUntil(l1Cache.delete(l1Request).catch(() => {}));
       }
     }
 
     // 2. L2 Global D1 Cache (fast: ~60-150ms across all Cloudflare PoPs)
     const d1Hit = await readD1EdgeCache<T>(db, cacheKey);
-    if (d1Hit) {
+    if (d1Hit && (!isValidCached || isValidCached(d1Hit.data))) {
       const ageMs = Date.now() - d1Hit.updatedAt;
       const serialized = JSON.stringify(d1Hit.data);
 

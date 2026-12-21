@@ -1459,7 +1459,12 @@ export default {
         browserCacheMaxAgeSec: 300,
         shouldCache: (data) =>
           data?.source !== 'unavailable' &&
-          (Math.abs(data?.dayNetInflowMillionsUSD ?? 0) > 0.001 || (data?.recent20Sessions?.length ?? 0) >= 5),
+          (Math.abs(data?.dayNetInflowMillionsUSD ?? 0) > 0.001 ||
+            Object.values(data?.perFundLatestMillionsUSD || {}).some((v) => Math.abs(Number(v) || 0) > 0.001)),
+        isValidCached: (data) =>
+          data?.source !== 'unavailable' &&
+          (Math.abs(data?.dayNetInflowMillionsUSD ?? 0) > 0.001 ||
+            Object.values(data?.perFundLatestMillionsUSD || {}).some((v) => Math.abs(Number(v) || 0) > 0.001)),
         producer: async () => {
           const live = await getLiveMarketSnapshot();
           return fetchLiveUsSpotEtfFlows(live.price);
