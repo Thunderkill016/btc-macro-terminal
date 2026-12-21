@@ -284,5 +284,13 @@ describe('Phase 29: 3-Tier AI Timeout Resilience & Farside US Spot ETF Parser', 
         'Chiến lược (MSTR) mua thêm 5.000 BTC'
       )
     ).toBe('Strategy (MSTR) mua thêm 5.000 BTC');
+    expect(
+      sanitizeTranslatedHeadlineVi(
+        'Strategy triples Bitcoin buying to 1,500 BTC as stock sales raise $630M',
+        'Chiến lược tăng gấp ba lần mua Bitcoin lên 1.500 BTC khi doanh số chứng khoán tăng 630 triệu USD'
+      )
+    ).toBe(
+      'Strategy tăng gấp ba lần mua Bitcoin lên 1.500 BTC khi doanh số chứng khoán tăng 630 triệu USD'
+    );
   });
 });

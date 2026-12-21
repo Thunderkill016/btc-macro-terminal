@@ -638,9 +638,12 @@ export function sanitizeTranslatedHeadlineVi(origEn: string, translatedVi: strin
     fixed = fixed
       .replace(/Chiến lược\s*\(\s*MSTR\s*\)/gi, 'Strategy (MSTR)')
       .replace(
-        /Chiến lược(?=\s+(?:mua|tích lũy|bán|của|nắm giữ|huy động|phát hành|đầu tư|chi|chi tiêu|nâng|mở rộng|công bố|cho biết|tiếp tục)\b)/gi,
+        /Chiến lược(?=\s+(?:mua|tích lũy|bán|của|nắm giữ|huy động|phát hành|đầu tư|chi|chi tiêu|nâng|mở rộng|công bố|cho biết|tiếp tục|tăng|giảm|đẩy|rót|bổ sung|gọi vốn|đạt|chốt|triển khai|dự kiến|báo cáo)\b)/gi,
         'Strategy'
       );
+    if (/^Strategy\b/.test(orig) && /^Chiến lược\b/.test(fixed)) {
+      fixed = fixed.replace(/^Chiến lược\b/, 'Strategy');
+    }
   }
   if (/\brall(?:y|ies|ied|ying)\b/i.test(orig) || /cuộc biểu tình/i.test(fixed)) {
     fixed = fixed.replace(/cuộc biểu tình/gi, 'nhịp tăng');
