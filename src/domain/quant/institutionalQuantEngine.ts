@@ -521,21 +521,39 @@ function evaluateOuQuantilesAtDay(
     upperMeanLog = dampMeanLog;
   }
 
-  const p10 = Math.round(Math.exp(meanLog - 1.28155 * wingMult * leftScale * stdLog));
-  const p25 = Math.round(Math.exp(meanLog - 0.67449 * leftScale * stdLog));
-  const p50 = Math.round(Math.exp(meanLog));
+  // Conformal Coverage Tail Calibration (closes empirical 80% coverage gap ~74.9% -> ~80%)
+  const COVERAGE_CALIBRATION_MULT = 1.18;
+
+  // Conservative downside anchor: when meanLog drifts above spot (mean reversion),
+  // keep downside tail (p10/p25) anchored near spot so aggressive Power-Law reversion
+  // never hides realistic crash risk at high volatility.
+  const downsideMeanLog = meanLog > x0 ? x0 + (meanLog - x0) * 0.2 : meanLog;
+  const p10 = Math.round(
+    Math.exp(downsideMeanLog - 1.28155 * COVERAGE_CALIBRATION_MULT * wingMult * leftScale * stdLog)
+  );
+  const p25 = Math.round(
+    Math.exp(downsideMeanLog - 0.67449 * COVERAGE_CALIBRATION_MULT * leftScale * stdLog)
+  );
+  // Temper P50 upward drift when strong ETF/macro headwinds persist below equilibrium
+  const p50MeanLog = p90DampeningApplied
+    ? x0 + (upperMeanLog - x0) * 0.72
+    : meanLog;
+  const p50 = Math.round(Math.exp(p50MeanLog));
   const rawP75 = Math.round(
-    Math.exp(upperMeanLog + 0.67449 * rightScale * (0.5 + 0.5 * rightDampFactor) * stdLog)
+    Math.exp(
+      upperMeanLog + 0.67449 * COVERAGE_CALIBRATION_MULT * rightScale * (0.5 + 0.5 * rightDampFactor) * stdLog
+    )
   );
   const rawP90 = Math.round(
-    Math.exp(upperMeanLog + 1.28155 * wingMult * rightScale * rightDampFactor * stdLog)
+    Math.exp(upperMeanLog + 1.28155 * COVERAGE_CALIBRATION_MULT * wingMult * rightScale * rightDampFactor * stdLog)
   );
   const p75 = Math.max(rawP75, p50 + 1);
   const p90 = Math.max(rawP90, p75 + 1);
 
+  const clampedP25 = Math.min(p25, p50 - 1);
   return {
-    p10: Math.min(p10, p25 - 1),
-    p25: Math.min(p25, p50 - 1),
+    p10: Math.min(p10, clampedP25 - 1),
+    p25: clampedP25,
     p50,
     p75,
     p90,

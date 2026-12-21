@@ -5,7 +5,7 @@ import {
   useQuantTerminalData,
 } from '../domain/quant/quantEngine';
 import { computeSharedAllocation } from '../domain/quant/v3/sharedAllocationKernel';
-import { evaluateV61HardGate } from '../domain/quant/v61HardGateEngine';
+import { buildEffectiveGate } from '../domain/quant/effectiveGateBuilder';
 import { selectUnifiedMetrics } from './metricsSelector';
 
 /**
@@ -202,7 +202,7 @@ export function useLiveV3Allocation() {
           ? Number((baseInstDesk.regimeResult.probabilityPct / 100).toFixed(3))
           : 0.25;
 
-    return evaluateV61HardGate({
+    const gate = buildEffectiveGate({
       spotPrice: livePrice,
       mvrv: unified.mvrv,
       realizedPrice: unified.realizedPrice,
@@ -221,8 +221,10 @@ export function useLiveV3Allocation() {
       hmmBearishProb,
       rawKellyMultiplier: instDesk.kellyMultiplier,
       rawPillarMultiplier: quantData.dcaMultiplier,
+      rawCapitulationUnlocked: quantData.capitulationUnlocked,
       isVi: locale === 'vi',
     });
+    return gate.v61Decision;
   }, [
     livePrice,
     unified.mvrv,

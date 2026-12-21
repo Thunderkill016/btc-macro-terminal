@@ -111,7 +111,14 @@ import {
   getLiveMarketSnapshot,
   getMonotonic200WMA,
 } from './services/marketSnapshot';
-import { handleNewsFeedRequest } from './services/newsFeed';
+import { buildEffectiveGate } from '../../src/domain/quant/effectiveGateBuilder';
+import { readStrategyGateEvents } from './services/strategyGateLedgerService';
+import {
+  handleNewsFeedRequest,
+  NEWS_CACHE_KEY,
+  THUNDERFEED_BRIDGE_CACHE_KEY,
+  type InstitutionalNewsItem,
+} from './services/newsFeed';
 import {
   collectOgCardSnapshot,
   renderOgCardSvg,
@@ -202,6 +209,43 @@ export default {
       const { handlePublicSnapshotEndpoint } = await import('./services/mcpServerService');
       return handlePublicSnapshotEndpoint(env, corsHeaders);
     }
+    if (url.pathname === '/api/v1/brief' && request.method === 'GET') {
+      const { handleBtcBriefEndpoint } = await import('./services/mcpServerService');
+      return handleBtcBriefEndpoint(request, env, corsHeaders);
+    }
+    if (url.pathname === '/api/v1/macro-bridge' && request.method === 'GET') {
+      const bridge = await readD1EdgeCache<any>(env.DB, THUNDERFEED_BRIDGE_CACHE_KEY).catch(() => null);
+      return new Response(
+        JSON.stringify(
+          bridge?.data ?? {
+            status: 'warming',
+            source: 'https://thunderfeed.thunderkill016.workers.dev',
+          }
+        ),
+        { headers: { ...corsHeaders, 'Cache-Control': 'public, max-age=120' } }
+      );
+    }
+    if (url.pathname === '/llms.txt' && request.method === 'GET') {
+      const { renderBtcLlmsTxt } = await import('./services/mcpServerService');
+      return new Response(renderBtcLlmsTxt(), {
+        headers: {
+          ...corsHeaders,
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600',
+        },
+      });
+    }
+    if (url.pathname === '/rss.xml' && request.method === 'GET') {
+      const { renderBtcRssXml } = await import('./services/mcpServerService');
+      const cachedNews = await readD1EdgeCache<InstitutionalNewsItem[]>(env.DB, NEWS_CACHE_KEY).catch(() => null);
+      return new Response(renderBtcRssXml(Array.isArray(cachedNews?.data) ? cachedNews.data : []), {
+        headers: {
+          ...corsHeaders,
+          'Content-Type': 'application/rss+xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=180',
+        },
+      });
+    }
     if (url.pathname === '/api/terminal-state' && request.method === 'GET') {
       try {
         const coreRes = await serveJsonWithSWR({
@@ -220,7 +264,16 @@ export default {
               env.ENVIRONMENT !== 'test'
                 ? getOrRefreshCointimeUtxo({ db: env.DB, spotPriceUsd: live.price }).catch(() => null)
                 : Promise.resolve(null),
-              readD1EdgeCache<{ fred?: { usM2YoYPct?: number; dxy30dChangePct?: number } }>(
+              readD1EdgeCache<{
+                fred?: {
+                  usM2YoYPct?: number;
+                  dxy30dChangePct?: number;
+                  usdtP2pVnd?: number | null;
+                  fedNetLiquidity4wRocPct?: number | null;
+                  vixIndex?: number | null;
+                  yieldCurve10y2yBps?: number | null;
+                };
+              }>(
                 env.DB,
                 'macro_live_v9'
               ).catch(() => null),
@@ -229,6 +282,14 @@ export default {
                 'etf_flows_live_v4'
               ).catch(() => null),
             ]);
+            const ssotUsdtP2p = cachedMacro?.data?.fred?.usdtP2pVnd;
+            const unifiedP2pUsdtVnd =
+              typeof ssotUsdtP2p === 'number' && Number.isFinite(ssotUsdtP2p) && ssotUsdtP2p > 20000
+                ? Math.round(ssotUsdtP2p)
+                : live.p2pUsdtVnd;
+            const unifiedP2pPremiumPct = Number(
+              (((unifiedP2pUsdtVnd - live.officialUsdVnd) / Math.max(1, live.officialUsdVnd)) * 100).toFixed(2)
+            );
             const snap = buildEdgeQuantSnapshot(live, false, {
               trueMarketMeanUsd: cointime?.trueMarketMeanUtxoUsd,
               sthRealizedPriceUsd: cointime?.sthRealizedPriceUtxoUsd,
@@ -240,15 +301,47 @@ export default {
                 cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
                 null,
             });
+            const latestGateRows = await readStrategyGateEvents(env.DB, 1).catch(() => []);
+            const latestGateRow = latestGateRows[0] ?? null;
+            const effectiveGate = buildEffectiveGate({
+              spotPrice: live.price,
+              mvrv: snap.mvrv,
+              realizedPrice: snap.realizedPrice,
+              trueMarketMean: snap.trueMarketMean,
+              sthCostBasis: snap.sth155dVwap,
+              sma200w: snap.sma200w,
+              powerLawFairValue: snap.fairValue,
+              etfNetFlow7dUsdM:
+                cachedEtf?.data?.flow7dMillionsUSD ??
+                cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
+                null,
+              fedNetLiquidity4wRocPct: cachedMacro?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
+              vixIndex: cachedMacro?.data?.fred?.vixIndex ?? null,
+              yieldCurve10y2y: cachedMacro?.data?.fred?.yieldCurve10y2yBps ?? null,
+              rawPillarMultiplier: snap.conf.multiplier,
+              rawKellyMultiplier: snap.institutional?.kellyMultiplier ?? snap.conf.multiplier,
+              rawCapitulationUnlocked: Boolean(snap.conf.capitulationUnlocked),
+              rawZoneVi: snap.conf.zoneVi,
+              rawZoneEn: snap.conf.zoneEn,
+              persistedGate: latestGateRow
+                ? {
+                    gateState: latestGateRow.new_gate_state,
+                    appliedMultiplier: latestGateRow.applied_multiplier,
+                    labelVi: latestGateRow.gate_label_vi,
+                    decisionDateUtc: latestGateRow.timestamp_utc ?? null,
+                    isHardGateLocked: latestGateRow.new_gate_state !== 'CONFIRMED_INFLOW_ACCUMULATION',
+                  }
+                : null,
+            });
             return {
               updatedAt: Date.now(),
               hasRealDailyKlines: live.dailyCloses.filter((c) => Number.isFinite(c) && c > 0).length >= 30,
               live: {
                 price: live.price,
-                priceVnd: Math.round(live.price * live.p2pUsdtVnd),
-                p2pUsdtVnd: live.p2pUsdtVnd,
+                priceVnd: Math.round(live.price * unifiedP2pUsdtVnd),
+                p2pUsdtVnd: unifiedP2pUsdtVnd,
                 officialUsdVnd: live.officialUsdVnd,
-                p2pPremiumPercent: live.p2pPremiumPercent,
+                p2pPremiumPercent: unifiedP2pPremiumPct,
                 priceChange24h: live.priceChange24h,
                 pctChange1h: live.pctChange1h,
                 high24h: live.high24h,
@@ -274,10 +367,26 @@ export default {
                 mayerMultiple: snap.mayer,
                 confluenceScore: snap.conf.score,
                 confluenceScoreExact: snap.conf.scoreExact,
-                capitulationUnlocked: snap.conf.capitulationUnlocked,
-                zone: snap.conf.zoneEn,
-                zoneVi: snap.conf.zoneVi,
-                recommendedMultiplier: snap.conf.multiplier,
+                applied_multiplier: effectiveGate.appliedMultiplier,
+                recommendedMultiplier: effectiveGate.appliedMultiplier,
+                dcaMultiplier: effectiveGate.appliedMultiplier,
+                capitulationUnlocked: effectiveGate.effectiveCapitulationUnlocked,
+                hardGateLocked: effectiveGate.isHardGateLocked,
+                raw_recommended_multiplier: Number(snap.conf.multiplier.toFixed(2)),
+                raw_kelly_multiplier: Number((snap.institutional?.kellyMultiplier ?? snap.conf.multiplier).toFixed(2)),
+                raw_capitulation_unlocked: Boolean(snap.conf.capitulationUnlocked),
+                zone: effectiveGate.zoneEn,
+                zoneVi: effectiveGate.zoneVi,
+                effectiveGate: {
+                  schemaVersion: effectiveGate.schemaVersion,
+                  gateState: effectiveGate.gateState,
+                  appliedMultiplier: effectiveGate.appliedMultiplier,
+                  isHardGateLocked: effectiveGate.isHardGateLocked,
+                  labelVi: effectiveGate.labelVi,
+                  labelEn: effectiveGate.labelEn,
+                  decisionDateUtc: effectiveGate.decisionDateUtc,
+                  source: effectiveGate.source,
+                },
                 isBearTrapActive: false,
                 realizedPrice: snap.realizedPrice,
                 trueMarketMean: snap.trueMarketMean,
@@ -339,9 +448,9 @@ export default {
       );
     }
 
-    // 3. Curated Bitcoin & Macro RSS Feed (D1 cached, <= 4 sockets/batch)
+    // 3. Curated Institutional Bitcoin, ETF, Fed/SEC & ThunderFeed Catalyst Wire
     if (url.pathname === '/api/news' && request.method === 'GET') {
-      return handleNewsFeedRequest(corsHeaders, env.DB);
+      return handleNewsFeedRequest(corsHeaders, env.DB, env.AI, url, env.THUNDERFEED);
     }
 
     // 4. Zero-Knowledge Binance Read-Only Portfolio Sync & Pre-Signed CORS Proxy
@@ -878,10 +987,11 @@ export default {
         shouldCache: (data) =>
           data?.fred?.source !== 'fallback_model' &&
           data?.fred?.fedNetLiquidityTrillions != null &&
+          data?.fred?.fedRrpBillions != null &&
           data?.fred?.vixIndex != null,
         producer: async () => {
           // Fetch Fed data first (<= 4 sockets/batch), then Deribit + P2P + FX + Stablecoins (4 sockets)
-          const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY);
+          const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY, env.THUNDERFEED);
 
           // Shared Fed Net Liquidity LKG persistence & fallback in D1
           const fedNetLiqLkgKey = 'fed_net_liq_lkg_v1';
@@ -946,7 +1056,10 @@ export default {
             });
           }
           const officialUsdVnd = Number.isFinite(fxVnd) && fxVnd > 20000 ? Math.round(fxVnd) : 25450;
-          const p2pUsdtVnd = p2pQuote?.rate || Math.round(officialUsdVnd * 1.007);
+          const p2pUsdtVnd =
+            typeof fred.usdtP2pVnd === 'number' && Number.isFinite(fred.usdtP2pVnd) && fred.usdtP2pVnd > 20000
+              ? Math.round(fred.usdtP2pVnd)
+              : p2pQuote?.rate || Math.round(officialUsdVnd * 1.007);
           const p2pSpreadPercent = Number(
             (((p2pUsdtVnd - officialUsdVnd) / Math.max(1, officialUsdVnd)) * 100).toFixed(2)
           );
@@ -1750,7 +1863,10 @@ export default {
         corsHeaders,
         browserCacheMaxAgeSec: 30,
         shouldCache: (data) => data?.source === 'mempool_edge_live' && data?.hasDifficultyLive !== false,
-        producer: () => fetchLiveMempoolNetworkSnapshot(),
+        producer: async () => {
+          const prev = await readD1EdgeCache<any>(env.DB, 'network_mempool_v2').catch(() => null);
+          return fetchLiveMempoolNetworkSnapshot(prev?.data ?? null);
+        },
       });
     }
     if (url.pathname === '/api/v1/derivatives/microstructure' && request.method === 'GET') {

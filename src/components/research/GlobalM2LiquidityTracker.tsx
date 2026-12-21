@@ -526,40 +526,46 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
             </div>
           )}
 
-          {fredMacro?.hyCreditSpreadPct != null && (
+          {fredMacro?.nfci != null && (
             <div
               title={
                 isVi
-                  ? 'Chênh lệch trái phiếu doanh nghiệp rủi ro cao Mỹ (FRED BAMLH0A0HYM2) — thước đo căng thẳng tín dụng hệ thống'
-                  : 'ICE BofA US High-Yield OAS Credit Spread (FRED BAMLH0A0HYM2) — systemic credit stress gauge'
+                  ? 'Chỉ số điều kiện tài chính quốc gia Chicago Fed (FRED NFCI) — công khai, thay thế ICE BofA HY OAS (giới hạn nội bộ)'
+                  : 'Chicago Fed National Financial Conditions Index (FRED NFCI) — public-license replacement for internal-only ICE BofA HY OAS'
               }
               className="min-w-0 p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5"
             >
               <span
-                title="US HY OAS (Credit)"
+                title="Chicago Fed NFCI (Credit)"
                 className="text-[11px] font-sans font-medium text-[var(--text-muted)] truncate"
               >
-                US HY OAS (Credit)
+                Chicago Fed NFCI
               </span>
               <strong
                 className={`text-lg font-semibold leading-tight tabular-nums whitespace-nowrap ${
-                  fredMacro.hyCreditSpreadPct >= 4.5
+                  fredMacro.nfci >= 0
                     ? 'text-[#DC5757] dark:text-rose-400'
-                    : 'text-[var(--text-primary)]'
+                    : fredMacro.nfci >= -0.2
+                    ? 'text-amber-700 dark:text-amber-300'
+                    : 'text-[#16865C] dark:text-emerald-400'
                 }`}
               >
-                {fredMacro.hyCreditSpreadPct.toFixed(2)}%
+                {fredMacro.nfci >= 0 ? '+' : ''}
+                {fredMacro.nfci.toFixed(2)}
               </strong>
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                {fredMacro.hyCreditSpread30dDeltaBps != null && (
-                  <span className="px-1.5 py-0.5 rounded font-medium bg-[var(--bg-card)] text-[var(--text-secondary)] whitespace-nowrap">
-                    {fredMacro.hyCreditSpread30dDeltaBps >= 0 ? '+' : ''}
-                    {fredMacro.hyCreditSpread30dDeltaBps}bp 30D
-                  </span>
-                )}
-                {formatShortDateDdMm(fredMacro.hyCreditSpreadDate) && (
+                <span className="px-1.5 py-0.5 rounded font-medium bg-[var(--bg-card)] text-[var(--text-secondary)] whitespace-nowrap">
+                  {fredMacro.nfci >= 0
+                    ? isVi
+                      ? 'Thắt chặt (>0)'
+                      : 'Tight (>0)'
+                    : isVi
+                    ? 'Nới lỏng (<0)'
+                    : 'Loose (<0)'}
+                </span>
+                {formatShortDateDdMm(fredMacro.nfciDate) && (
                   <span className="text-[var(--text-muted)] whitespace-nowrap">
-                    {isVi ? 'Cập nhật' : 'Updated'} {formatShortDateDdMm(fredMacro.hyCreditSpreadDate)}
+                    {isVi ? 'Cập nhật' : 'Updated'} {formatShortDateDdMm(fredMacro.nfciDate)}
                   </span>
                 )}
               </div>
@@ -612,7 +618,7 @@ export const GlobalM2LiquidityTracker: React.FC = () => {
             const fredCardCount =
               1 +
               (fredMacro ? 3 : 0) +
-              (fredMacro?.hyCreditSpreadPct != null ? 1 : 0) +
+              (fredMacro?.nfci != null ? 1 : 0) +
               (fredMacro?.vixIndex != null ? 1 : 0);
             const smSpan = fredCardCount % 2 === 0 ? 'sm:col-span-2' : 'sm:col-span-1';
             const lgSpan =

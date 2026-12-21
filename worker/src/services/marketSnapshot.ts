@@ -378,9 +378,15 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
           priceChange24h = Number((((okxPx - okxOpen) / okxOpen) * 100).toFixed(2));
           hasTicker24hChange = true;
         }
-        high24h = parseFloat(okxTickerVal.high24h) || high24h;
-        low24h = parseFloat(okxTickerVal.low24h) || low24h;
         volume24h = parseFloat(okxTickerVal.vol24h) || volume24h;
+      }
+      if (high24h <= 0 || low24h <= 0 || high24h === low24h) {
+        const oh = parseFloat(okxTickerVal.high24h);
+        const ol = parseFloat(okxTickerVal.low24h);
+        if (Number.isFinite(oh) && Number.isFinite(ol) && oh > ol) {
+          high24h = oh;
+          low24h = ol;
+        }
       }
     }
 
@@ -395,6 +401,14 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         }
         volume24h = parseFloat(cbTickerVal.volume) || volume24h;
       }
+      if (high24h <= 0 || low24h <= 0 || high24h === low24h) {
+        const ch = parseFloat(cbTickerVal.high_24h ?? cbTickerVal.high);
+        const cl = parseFloat(cbTickerVal.low_24h ?? cbTickerVal.low);
+        if (Number.isFinite(ch) && Number.isFinite(cl) && ch > cl) {
+          high24h = ch;
+          low24h = cl;
+        }
+      }
     }
 
     const krakenPx = Array.isArray(krakenVal?.c) ? parseFloat(krakenVal.c[0]) : NaN;
@@ -407,12 +421,28 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
           hasTicker24hChange = true;
         }
       }
+      if (high24h <= 0 || low24h <= 0 || high24h === low24h) {
+        const kh = Array.isArray(krakenVal?.h) ? parseFloat(krakenVal.h[1] ?? krakenVal.h[0]) : NaN;
+        const kl = Array.isArray(krakenVal?.l) ? parseFloat(krakenVal.l[1] ?? krakenVal.l[0]) : NaN;
+        if (Number.isFinite(kh) && Number.isFinite(kl) && kh > kl) {
+          high24h = kh;
+          low24h = kl;
+        }
+      }
     }
 
     if (spotQuotes.length < 3) {
       const derPx = Number(deribitVal?.result?.index_price ?? deribitVal?.result?.last_price);
       if (Number.isFinite(derPx) && derPx > 1000) {
         spotQuotes.push({ venue: 'DeribitIndex', price: derPx });
+      }
+    }
+    if (high24h <= 0 || low24h <= 0 || high24h === low24h) {
+      const dh = Number(deribitVal?.result?.stats?.high);
+      const dl = Number(deribitVal?.result?.stats?.low);
+      if (Number.isFinite(dh) && Number.isFinite(dl) && dh > dl) {
+        high24h = dh;
+        low24h = dl;
       }
     }
 

@@ -359,7 +359,13 @@ export async function runAndPersistDataIntegrityAudit(
         readD1EdgeCache<Layer1AuditInputs['etf']>(env.DB, 'etf_flows_live_v4').catch(() => null),
         readD1EdgeCache<unknown>(env.DB, 'derivatives_inst_live_v9').catch(() => null),
         readD1EdgeCache<{
-          cross_exchange_consistency?: { spread_pct?: number | null; valid_venues_count?: number };
+          cross_exchange_consistency?: {
+            spread_pct?: number | null;
+            valid_venues_count?: number;
+            coinbase_spot_usd?: number | null;
+            kraken_spot_usd?: number | null;
+            deribit_index_usd?: number | null;
+          };
         }>(env.DB, 'cross_exchange_lkg_v1').catch(() => null),
       ])
     : [null, null, null, null, null];

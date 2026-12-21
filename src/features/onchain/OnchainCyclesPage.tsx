@@ -48,6 +48,7 @@ export const OnchainCyclesPage: React.FC = () => {
   const quantMaster = useTerminalStore((s) => s.quantMaster);
   const deribitOptions = useTerminalStore((s) => s.deribitOptions);
   const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
+  const mempool = useTerminalStore((s) => s.mempool);
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
@@ -657,6 +658,102 @@ export const OnchainCyclesPage: React.FC = () => {
           ))}
         </div>
       </SectionCard>
+
+      {/* Block 2.15 (V3 Sprint 3.2): Bottom Exhaustion (STH-SOPR + Sell-Side Risk) & Mempool Difficulty */}
+      {(() => {
+        const be = (onchainData as any)?.bottom_exhaustion;
+        const sthSoprValue =
+          be?.sth_sopr?.value != null
+            ? Number(be.sth_sopr.value)
+            : onchainData?.cointime_utxo?.sthSopr != null
+            ? Number(onchainData.cointime_utxo.sthSopr)
+            : null;
+        const sthSoprStatus =
+          be?.sth_sopr?.status_vi ||
+          (sthSoprValue != null
+            ? sthSoprValue < 1
+              ? 'Đang cắt lỗ / Rũ bỏ tay yếu (< 1.0)'
+              : 'Có lãi ngắn hạn (≥ 1.0)'
+            : isVi
+            ? 'Đang chờ đồng bộ BGeometrics'
+            : 'Awaiting BGeometrics');
+        const daysToRetarget = mempool?.estimatedRetargetDate
+          ? Math.max(0, Math.round((mempool.estimatedRetargetDate - Date.now()) / 86400_000))
+          : null;
+        const hashrateDisplay =
+          typeof mempool?.hashrateEh === 'number' && mempool.hashrateEh > 0
+            ? `${mempool.hashrateEh.toFixed(0)} EH/s`
+            : null;
+        return (
+          <SectionCard
+            title={
+              isVi
+                ? 'Xác Nhận Cạn Lực Bán Đáy & Áp Lực Thợ Đào (V3)'
+                : 'Bottom-Exhaustion Signals & Miner Difficulty (V3)'
+            }
+            subtitle={
+              isVi
+                ? 'STH-SOPR, Sell-Side Risk Ratio (BGeometrics công khai) và dự báo điều chỉnh độ khó + Hashrate từ Mempool.space.'
+                : 'STH-SOPR, Sell-Side Risk Ratio, and live Mempool.space difficulty retarget & Hashrate.'
+            }
+          >
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5">
+                <span className="block text-[11px] text-[var(--text-muted)]">STH-SOPR</span>
+                <span
+                  className={`font-mono text-lg font-bold tabular-nums ${
+                    sthSoprValue != null
+                      ? sthSoprValue < 1
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-[var(--text-primary)]'
+                      : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  {sthSoprValue != null ? sthSoprValue.toFixed(4) : '—'}
+                </span>
+                <span className="block text-[11px] text-[var(--text-secondary)] mt-0.5">
+                  {sthSoprStatus}
+                </span>
+              </div>
+
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5">
+                <span className="block text-[11px] text-[var(--text-muted)]">Sell-Side Risk Ratio</span>
+                <span className="font-mono text-lg font-bold tabular-nums text-[var(--text-primary)]">
+                  {be?.sell_side_risk_ratio?.value != null
+                    ? be.sell_side_risk_ratio.value.toFixed(5)
+                    : '—'}
+                </span>
+                <span className="block text-[11px] text-[var(--text-secondary)] mt-0.5">
+                  {be?.sell_side_risk_ratio?.status_vi || (isVi ? 'Đang chờ đồng bộ BGeometrics' : 'Awaiting BGeometrics')}
+                </span>
+              </div>
+
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5">
+                <span className="block text-[11px] text-[var(--text-muted)]">
+                  {isVi ? 'Điều chỉnh độ khó & Hashrate (Mempool)' : 'Difficulty & Hashrate (Mempool)'}
+                </span>
+                <span
+                  className={`font-mono text-lg font-bold tabular-nums ${
+                    typeof mempool?.difficultyChange === 'number'
+                      ? mempool.difficultyChange < 0
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  {typeof mempool?.difficultyChange === 'number'
+                    ? `${mempool.difficultyChange >= 0 ? '+' : ''}${mempool.difficultyChange.toFixed(2)}%`
+                    : '—'}
+                </span>
+                <span className="block text-[11px] text-[var(--text-secondary)] mt-0.5 font-mono tabular-nums">
+                  {daysToRetarget != null ? `Còn ~${daysToRetarget} ngày` : '—'}
+                  {hashrateDisplay ? ` · Hashrate ${hashrateDisplay}` : ''}
+                </span>
+              </div>
+            </div>
+          </SectionCard>
+        );
+      })()}
 
       {/* Block 2.2: Interactive 365D On-Chain Historical Chart Studio (v5.2) */}
       <OnchainHistoryChartStudio

@@ -1082,6 +1082,107 @@ export const DerivativesRiskPage: React.FC = () => {
         );
       })()}
 
+      {/* Row 1.3 (V3 Sprint 1.3 & 3.1): Coinbase Premium, Taker Buy % (1H/4H/24H) & Key Liquidation Levels 3+3 */}
+      {(() => {
+        const dAny = derivData as any;
+        const cb = dAny?.coinbase_premium;
+        const tb = dAny?.taker_buy_ratios;
+        const kl = dAny?.key_liquidation_levels;
+        if (!cb && !tb && !kl) return null;
+        return (
+          <SectionCard
+            title={
+              isVi
+                ? 'Vi Cấu Trúc Dòng Lệnh & Vùng Thanh Lý Trọng Yếu (V3)'
+                : 'Orderflow Microstructure & Key Liquidation Levels (V3)'
+            }
+            subtitle={
+              isVi
+                ? 'Coinbase Premium Index (tổ chức Mỹ), Taker Buy % đa khung giờ và 3 cụm thanh lý lớn nhất mỗi phía quanh Spot.'
+                : 'Live Coinbase Premium Index, multi-timeframe Taker Buy %, and top 3 liquidation clusters per side.'
+            }
+          >
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5">
+                <span className="text-[11px] text-[var(--text-muted)] block mb-1">
+                  Coinbase Premium Index
+                </span>
+                <span
+                  className={`font-mono text-lg font-bold tabular-nums ${
+                    cb?.coinbasePremiumPct != null
+                      ? cb.coinbasePremiumPct >= 0.05
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : cb.coinbasePremiumPct <= -0.05
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-[var(--text-primary)]'
+                      : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  {cb?.coinbasePremiumPct != null
+                    ? `${cb.coinbasePremiumPct >= 0 ? '+' : ''}${cb.coinbasePremiumPct.toFixed(4)}%`
+                    : '—'}
+                </span>
+                <span className="block text-[11px] text-[var(--text-secondary)] mt-1">
+                  {cb?.labelVi || (isVi ? 'Chờ đồng bộ Coinbase/Binance' : 'Pending')}
+                </span>
+              </div>
+
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5">
+                <span className="text-[11px] text-[var(--text-muted)] block mb-1.5">
+                  Taker Buy % (Binance 1H Klines)
+                </span>
+                <div className="grid grid-cols-3 gap-2 font-mono tabular-nums text-center">
+                  {([
+                    ['1H', tb?.pct1h],
+                    ['4H', tb?.pct4h],
+                    ['24H', tb?.pct24h],
+                  ] as const).map(([lbl, val]) => (
+                    <div key={lbl} className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-card)] py-1.5">
+                      <span className="block text-[10px] text-[var(--text-muted)]">{lbl}</span>
+                      <span
+                        className={`font-bold ${
+                          val != null
+                            ? val >= 52
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : val <= 48
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-[var(--text-primary)]'
+                            : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {val != null ? `${val.toFixed(1)}%` : '—'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5">
+                <span className="text-[11px] text-[var(--text-muted)] block mb-1.5">
+                  {isVi ? 'Cụm Thanh Lý (3 Short ↑ / 3 Long ↓)' : 'Key Liq Clusters (3S / 3L)'}
+                </span>
+                <div className="space-y-1 font-mono text-[11px] tabular-nums">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(kl?.shortsAbove || []).map((b: any) => (
+                      <span key={`s-${b.midPrice}`} className="px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-700 dark:text-rose-300">
+                        S ${(b.midPrice / 1000).toFixed(1)}k ({b.distancePct >= 0 ? '+' : ''}{b.distancePct}%)
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(kl?.longsBelow || []).map((b: any) => (
+                      <span key={`l-${b.midPrice}`} className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+                        L ${(b.midPrice / 1000).toFixed(1)}k ({b.distancePct}%)
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </SectionCard>
+        );
+      })()}
+
       {/* Row 1.5: CoinGlass-Style Sweep-Decayed Liquidation Intensity Map & Key Levels */}
       {derivData?.liquidation_heatmap && derivData.liquidation_heatmap.bins.length > 0 && (() => {
         const hm = derivData.liquidation_heatmap!;

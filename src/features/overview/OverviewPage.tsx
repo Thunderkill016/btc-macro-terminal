@@ -22,6 +22,7 @@ import {
   describeValuationVsFair,
 } from '../../lib/plainQuantCopy';
 import { navigateToTab } from '../../lib/router';
+import { openCatalystDossier } from '../../lib/catalystEvents';
 import { buildDualHorizonSynthesis } from '../../domain/quant/dualHorizonSynthesis';
 import { InvalidationBox } from '../../components/shared/InvalidationBox';
 import { MacroCatalystStrip } from '../../components/shared/MacroCatalystStrip';
@@ -48,6 +49,7 @@ export const OverviewPage: React.FC = () => {
   const derivatives = useTerminalStore((s) => s.derivatives);
   const macro = useTerminalStore((s) => s.macro);
   const fredMacro = useTerminalStore((s) => s.fredMacro);
+  const realNews = useTerminalStore((s) => s.realNews);
   const quantMaster = useTerminalStore((s) => s.quantMaster);
   const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
   const isSpotHydrated = useTerminalStore((s) => s.isSpotHydrated);
@@ -230,11 +232,21 @@ export const OverviewPage: React.FC = () => {
     },
     {
       num: '05',
-      qVi: 'Kiểm chứng lịch sử & thành tích SHA-256?',
-      qEn: 'Is live SHA-256 Proof-of-Alpha verified?',
-      aVi: isVi ? 'Xem Proof-of-Alpha & D1' : 'View Live Proof-of-Alpha',
-      aEn: 'View Live Proof-of-Alpha',
-      detailVi: `Toàn bộ dự báo hằng ngày và lịch sử chuyển trạng thái Hard Gate được niêm phong bằng chuỗi SHA-256 + Merkle Root và neo lên Bitcoin Mainnet (OpenTimestamps).`,
+      qVi: isPro
+        ? 'Kiểm chứng lịch sử & thành tích SHA-256?'
+        : 'Lịch sử dự báo của hệ thống có minh bạch không?',
+      qEn: isPro ? 'Is live SHA-256 Proof-of-Alpha verified?' : 'Is the live forecast history tamper-proof?',
+      aVi: isVi
+        ? isPro
+          ? 'Xem Proof-of-Alpha & D1'
+          : 'Đã khóa mã chống sửa đổi'
+        : isPro
+        ? 'View Live Proof-of-Alpha'
+        : 'Tamper-proof ledger active',
+      aEn: isPro ? 'View Live Proof-of-Alpha' : 'Tamper-proof ledger active',
+      detailVi: isPro
+        ? `Toàn bộ dự báo hằng ngày và lịch sử chuyển trạng thái Hard Gate được niêm phong bằng chuỗi SHA-256 + Merkle Root và neo lên Bitcoin Mainnet (OpenTimestamps).`
+        : `Mọi dự báo và gợi ý mua tích lũy hằng ngày đều được khóa dấu thời gian tự động để không thể chỉnh sửa lại kết quả quá khứ.`,
       detailEn: `Daily out-of-sample forecasts and Hard Gate transitions are sealed via SHA-256 + Merkle Root and anchored via OpenTimestamps.`,
       tone: 'positive' as SignalTone,
       targetTab: 'verify' as const,
@@ -278,6 +290,52 @@ export const OverviewPage: React.FC = () => {
               {p2pPremiumPct.toFixed(2)}%)
             </span>
           </span>
+          {fredMacro?.fedTargetRangeLabel && (
+            <span className="px-2 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-secondary)] tabular-nums">
+              Fed: <strong className="text-[var(--text-primary)]">{fredMacro.fedTargetRangeLabel}</strong>
+            </span>
+          )}
+          {fredMacro?.fedNetLiquidityTrillions != null && (
+            <span className="px-2 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-secondary)] tabular-nums">
+              Net Liq:{' '}
+              <strong className="text-[var(--text-primary)]">
+                ${fredMacro.fedNetLiquidityTrillions.toFixed(2)}T
+              </strong>
+              {fredMacro.fedRrpBillions != null && (
+                <span className="text-[var(--text-muted)]"> · RRP ${fredMacro.fedRrpBillions.toFixed(2)}B</span>
+              )}
+            </span>
+          )}
+          {fredMacro?.vixIndex != null && (
+            <span className="px-2 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-secondary)] tabular-nums">
+              VIX: <strong className="text-[var(--text-primary)]">{fredMacro.vixIndex.toFixed(2)}</strong>
+            </span>
+          )}
+          {fredMacro?.us10yYieldPct != null && (
+            <span className="px-2 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-secondary)] tabular-nums">
+              US10Y: <strong className="text-[var(--text-primary)]">{fredMacro.us10yYieldPct.toFixed(2)}%</strong>
+            </span>
+          )}
+          {fredMacro?.iceDxyIndex != null && (
+            <span className="px-2 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-secondary)] tabular-nums">
+              ICE DXY: <strong className="text-[var(--text-primary)]">{fredMacro.iceDxyIndex.toFixed(2)}</strong>
+            </span>
+          )}
+          {fredMacro?.brentUsd != null && (
+            <span className="px-2 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-secondary)] tabular-nums">
+              Brent: <strong className="text-[var(--text-primary)]">${fredMacro.brentUsd.toFixed(2)}</strong>
+            </span>
+          )}
+          {fredMacro?.xauUsd != null && (
+            <span className="px-2 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-secondary)] tabular-nums">
+              XAU: <strong className="text-[var(--text-primary)]">${Math.round(fredMacro.xauUsd).toLocaleString('en-US')}</strong>
+            </span>
+          )}
+          {fredMacro?.vnIndex != null && (
+            <span className="px-2 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-secondary)] tabular-nums">
+              VN-Index: <strong className="text-[var(--text-primary)]">{fredMacro.vnIndex.toFixed(1)}</strong>
+            </span>
+          )}
         </div>
 
         {(isSwrRevalidating || (isLoadingRealData && !isQuantPipelineInitialized)) && (
@@ -1253,6 +1311,88 @@ export const OverviewPage: React.FC = () => {
         </div>
       </FormulaDisclosure>
         </>
+      )}
+
+      {/* Live Catalyst Wire: Top 4 BTC & ThunderFeed Macro Headlines */}
+      {realNews.length > 0 && (
+        <SectionCard
+          title={
+            isVi
+              ? 'Tin Nóng BTC & Vĩ Mô (Live Catalyst Wire)'
+              : 'Live BTC & Macro Catalyst Wire'
+          }
+          subtitle={
+            isVi
+              ? 'Tổng hợp đa nguồn từ CoinDesk, The Block, Cointelegraph, Fed/SEC và ThunderFeed'
+              : 'Multi-source wire from CoinDesk, The Block, Cointelegraph, Fed/SEC & ThunderFeed'
+          }
+          action={
+            <div className="flex items-center gap-2 text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => navigateToTab('research')}
+                className="text-[#2563EB] hover:underline cursor-pointer"
+              >
+                {isVi ? 'Xem toàn bộ →' : 'View all →'}
+              </button>
+              <a
+                href="https://thunderfeed.thunderkill016.workers.dev"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline"
+              >
+                ThunderFeed ↗
+              </a>
+            </div>
+          }
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+            {realNews.slice(0, 4).map((item, idx) => (
+              <div
+                key={item.id || idx}
+                role="button"
+                tabIndex={0}
+                onClick={() => openCatalystDossier(item)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    openCatalystDossier(item);
+                  }
+                }}
+                className="block rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] hover:border-[#2563EB]/40 p-3 transition-colors cursor-pointer"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] font-mono text-[var(--text-muted)] mb-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-bold text-[var(--text-primary)]">
+                      {item.source || 'Wire'}
+                    </span>
+                    {item.impactLevel === 'HIGH' && (
+                      <span className="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 font-bold">
+                        HIGH
+                      </span>
+                    )}
+                    {item.sentiment === 'BULLISH' && (
+                      <span className="text-[#16865C] dark:text-emerald-400 font-bold">
+                        {isVi ? 'TÍCH CỰC' : 'BULL'}
+                      </span>
+                    )}
+                    {item.sentiment === 'BEARISH' && (
+                      <span className="text-[#DC5757] dark:text-rose-400 font-bold">
+                        {isVi ? 'RỦI RO' : 'BEAR'}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[10px] font-semibold text-[#2563EB]">
+                    {isVi ? 'Phân tích →' : 'Analyze →'}
+                  </span>
+                </div>
+                <div className="font-semibold text-[var(--text-primary)] leading-snug line-clamp-2">
+                  {isVi && item.titleVi ? item.titleVi : item.title}
+                </div>
+              </div>
+            ))}
+          </div>
+        </SectionCard>
       )}
 
       {/* Clean Footer Audit Bar: SHA-256 Proof Anchor Link */}

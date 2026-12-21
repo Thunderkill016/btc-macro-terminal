@@ -253,6 +253,30 @@ export const US_SPOT_BITCOIN_ETFS: SpotEtfFundDetail[] = [
     custodian: 'Coinbase Prime',
     sharePct: 0.2,
   },
+  {
+    ticker: 'TBIT',
+    name: 'ARK Spot Bitcoin ETF',
+    issuer: 'ARK Invest',
+    btcHoldings: Number.NaN,
+    aumMillionsUSD: Number.NaN,
+    flow24hMillionsUSD: Number.NaN,
+    flow7dMillionsUSD: Number.NaN,
+    expenseRatio: 0.21,
+    custodian: 'Farside / Cumulative $832M',
+    sharePct: Number.NaN,
+  },
+  {
+    ticker: 'MSBT',
+    name: 'Morgan Stanley Bitcoin Trust',
+    issuer: 'Morgan Stanley',
+    btcHoldings: Number.NaN,
+    aumMillionsUSD: Number.NaN,
+    flow24hMillionsUSD: Number.NaN,
+    flow7dMillionsUSD: Number.NaN,
+    expenseRatio: 0.14,
+    custodian: 'Farside / Cumulative $887M',
+    sharePct: Number.NaN,
+  },
 ];
 
 // Recent 20 trading sessions net flow timeline (Farside Investors November 2026 Benchmark: ~-$2.51B 30D Net Outflow, 18/11: -$157.8M)
@@ -283,7 +307,10 @@ export const ETF_AGGREGATE_SUMMARY = {
   totalBtcHeld: 1491840,     // Total BTC held across US Spot ETFs (~1.49M BTC)
   pctOfCirculating: 7.53,    // ~7.53% of circulating BTC supply
   totalAumBillionsUSD: 94.7, // Real market value at ~$63.5k
-  cumulativeInflowsBillionsUSD: 35.12,
+  cumulativeInflowsBillionsUSD: 49.14, // Farside inception-to-date Total Cumulative anchor
+  avgDailyFlowMillionsUSD: 66.6,
+  maxInflowMillionsUSD: 1373.8,
+  maxOutflowMillionsUSD: -1113.7,
   flow30dBillionsUSD: -2.51, // Farside November 2026 30-day cumulative net outflow (-$2.51B through Nov 18)
   flow7dMillionsUSD: -1180.4,// Trailing 7D net outflow led by IBIT (-$908.4M) & FBTC (-$182.6M)
   dayNetInflowMillionsUSD: -157.8, // Strictly equals sum of flow24hMillionsUSD across all 11 funds (Farside Nov 18, 2026)

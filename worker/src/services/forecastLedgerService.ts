@@ -146,11 +146,15 @@ export interface WalkForwardBrierAudit {
   isCausalZeroLookahead: true;
   horizonDays: 30;
   evaluatedWindows: number;
+  effectiveIndependentSamples?: number;
   dateRangeStart: string | null;
   dateRangeEnd: string | null;
   modelBrierScore: number | null;
   climatologyBrierScore: number | null;
   brierSkillScore: number | null;
+  bssCi95Low?: number | null;
+  bssCi95High?: number | null;
+  isBssStatisticallySignificant?: boolean;
   realizedDrawdown15RatePct: number | null;
   avgPredictedDrawdown15Pct: number | null;
   empiricalCoverage80Pct: number | null;
@@ -478,6 +482,49 @@ export function computeCausalWalkForwardBrierAudit(
     causalClimBrier >= 0.005
       ? Number(Math.max(-1, Math.min(1, 1 - modelBrier / causalClimBrier)).toFixed(3))
       : null;
+
+  // Deterministic circular block-bootstrap (block size = horizon = 30d, 200 resamples)
+  // accounts for autocorrelation of overlapping 30D windows.
+  const effectiveIndependentSamples = Math.max(1, Math.floor(nEval / horizon));
+  let bssCi95Low: number | null = null;
+  let bssCi95High: number | null = null;
+  let isBssStatisticallySignificant = false;
+  if (causalClimBrier >= 0.005 && nEval >= horizon * 2) {
+    const B = 200;
+    const blockSize = horizon;
+    const numBlocks = Math.ceil(nEval / blockSize);
+    let seed = 0x5f3759df;
+    const nextRand = () => {
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+    const bootBss: number[] = [];
+    for (let b = 0; b < B; b++) {
+      let mSum = 0;
+      let cSum = 0;
+      let cnt = 0;
+      for (let k = 0; k < numBlocks; k++) {
+        const start = Math.floor(nextRand() * nEval);
+        for (let j = 0; j < blockSize && cnt < nEval; j++) {
+          const idx = (start + j) % nEval;
+          mSum += sqErrors[idx];
+          cSum += causalClimSqErrors[idx];
+          cnt++;
+        }
+      }
+      const cMean = cSum / Math.max(1, cnt);
+      if (cMean >= 0.005) {
+        bootBss.push(Math.max(-1, Math.min(1, 1 - (mSum / Math.max(1, cnt)) / cMean)));
+      }
+    }
+    if (bootBss.length >= 20) {
+      bootBss.sort((a, b) => a - b);
+      bssCi95Low = Number(bootBss[Math.floor(bootBss.length * 0.025)].toFixed(3));
+      bssCi95High = Number(bootBss[Math.floor(bootBss.length * 0.975)].toFixed(3));
+      isBssStatisticallySignificant = bssCi95Low > 0;
+    }
+  }
+
   const cov80 = Number(((in80Count / nEval) * 100).toFixed(1));
   const covGap = Number((cov80 - 80).toFixed(1));
   const dateStart = valid[startIdx].date.slice(0, 10);
@@ -488,11 +535,15 @@ export function computeCausalWalkForwardBrierAudit(
     isCausalZeroLookahead: true,
     horizonDays: 30,
     evaluatedWindows: nEval,
+    effectiveIndependentSamples,
     dateRangeStart: dateStart,
     dateRangeEnd: dateEnd,
     modelBrierScore: Number(modelBrier.toFixed(4)),
     climatologyBrierScore: Number(causalClimBrier.toFixed(4)),
     brierSkillScore: bss,
+    bssCi95Low,
+    bssCi95High,
+    isBssStatisticallySignificant,
     realizedDrawdown15RatePct: Number((baseRate * 100).toFixed(1)),
     avgPredictedDrawdown15Pct: Number((avgPred * 100).toFixed(1)),
     empiricalCoverage80Pct: cov80,
@@ -500,8 +551,8 @@ export function computeCausalWalkForwardBrierAudit(
     coverageGapPct: covGap,
     dataSource,
     computedAtUtc: nowIso,
-    methodologyVi: `Kiểm định Walk-Forward 30 ngày nhân quả hoàn toàn (HAR-RS + Conformal PID + Trọng số suy giảm 365D, không nhìn trước tương lai) trên ${nEval.toLocaleString('en-US')} cửa sổ giá đóng cửa BTC thật qua nhiều pha tăng/giảm (${dateStart} → ${dateEnd}, nguồn ${dataSource}).`,
-    methodologyEn: `Strictly causal zero-lookahead 30D walk-forward audit (HAR-RS + Conformal PID + 365D Recency L2) across ${nEval.toLocaleString('en-US')} realized BTC windows spanning bull & bear regimes (${dateStart} → ${dateEnd}, ${dataSource}).`,
+    methodologyVi: `Kiểm định Walk-Forward 30 ngày nhân quả hoàn toàn trên ${nEval.toLocaleString('en-US')} cửa sổ chồng lấn (~${effectiveIndependentSamples} mẫu độc lập không chồng lấn, ${dateStart} → ${dateEnd}, nguồn ${dataSource}). Block-bootstrap 95% CI cho BSS: [${bssCi95Low ?? '—'}, ${bssCi95High ?? '—'}] (${isBssStatisticallySignificant ? 'có ý nghĩa thống kê' : 'chưa có ý nghĩa thống kê ở mức 95%'}).`,
+    methodologyEn: `Strictly causal zero-lookahead 30D walk-forward audit across ${nEval.toLocaleString('en-US')} overlapping windows (~${effectiveIndependentSamples} non-overlapping samples, ${dateStart} → ${dateEnd}, ${dataSource}). 30D circular block-bootstrap 95% CI for BSS: [${bssCi95Low ?? '—'}, ${bssCi95High ?? '—'}] (${isBssStatisticallySignificant ? 'statistically significant' : 'not statistically significant at 95%'}).`,
   };
 }
 

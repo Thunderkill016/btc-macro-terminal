@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useState } from 'react';
 import { useTerminalStore } from '../../store/useTerminalStore';
+import { useLiveV3Allocation } from '../../lib/useLiveV3Allocation';
 import { formatUSD, formatVND, formatSats } from '../../lib/formatters';
 import { VIETNAM_FINANCIAL_BENCHMARKS } from '../../data/historicalSeed';
 import { Zap, X, ArrowRight, CheckCircle2, Cpu } from 'lucide-react';
@@ -22,9 +23,10 @@ export const DynamicDcaModal: React.FC<DynamicDcaModalProps> = ({ isOpen, onClos
   const p2pRate = ticker.p2pUsdtVndRate || VIETNAM_FINANCIAL_BENCHMARKS.p2pUsdtVndRate;
 
   const isVi = locale === 'vi';
+  const { v3Allocation } = useLiveV3Allocation();
   const currentPrice = ticker.price || 75925;
-  const multiplier = quantMaster?.dcaMultiplier ?? 1.5;
-  const multiplierLabel = quantMaster?.multiplierLabel ?? '1.5x';
+  const multiplier = v3Allocation.valuationMultiplier;
+  const multiplierLabel = `${multiplier.toFixed(2)}x`;
   const masterScore = quantMaster?.masterScore ?? 74.5;
 
   const [customBudget, setCustomBudget] = useState<number>(userBaseBudget);

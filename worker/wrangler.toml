@@ -19,3 +19,7 @@ mode = "smart"
 
 [ai]
 binding = "AI"
+
+[[services]]
+binding = "THUNDERFEED"
+service = "thunderfeed"

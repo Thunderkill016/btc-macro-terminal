@@ -1,3 +1,6 @@
+import { buildEffectiveGate } from '../src/domain/quant/effectiveGateBuilder';
+import { normalizePublicFomcOdds } from '../src/domain/quant/dataContractGuards';
+
 interface FrontendWorkerEnv {
   ASSETS: Fetcher;
   DB?: D1Database;
@@ -114,41 +117,492 @@ function buildSnapshotFromTerminalPayload(
   };
 }
 
-async function readEdgeSsrSnapshot(env: FrontendWorkerEnv): Promise<EdgeSsrBootstrapSnapshot | null> {
+export interface EdgeSsrExtendedContext {
+  deriv?: any;
+  onchain?: any;
+  bottomExhaustion?: any;
+  mempool?: any;
+  walkForward?: any;
+  bridge?: any;
+  macro?: any;
+  cointime?: any;
+  etf?: any;
+  term?: any;
+  ledger?: {
+    totalEntries: number;
+    firstDate: string | null;
+    lastDate: string | null;
+    otsAnchors: number;
+    matured30d?: number;
+    weeklyMatured?: number;
+    avgRet30dPct?: number | null;
+    hit80Pct?: number | null;
+    bullishWinPct?: number | null;
+    dcaVerdictVi?: string | null;
+    latestGateLabel?: string | null;
+    latestGateMult?: number | null;
+    latestGateUtc?: string | null;
+  };
+}
+
+function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function fmtUsdInt(v: unknown): string {
+  if (v === null || v === undefined || v === '') return '—';
+  const n = Number(v);
+  return Number.isFinite(n) ? `$${Math.round(n).toLocaleString('en-US')}` : '—';
+}
+
+function fmtUsdBillions(v: unknown, digits = 2): string {
+  if (v === null || v === undefined || v === '') return '—';
+  const n = Number(v);
+  return Number.isFinite(n) ? `$${(n / 1e9).toFixed(digits)}B` : '—';
+}
+
+function fmtNum(v: unknown, digits = 2, suffix = ''): string {
+  if (v === null || v === undefined || v === '') return '—';
+  const n = Number(v);
+  return Number.isFinite(n) ? `${n.toFixed(digits)}${suffix}` : '—';
+}
+
+export function buildBtcInvalidationRules(params: {
+  spotPrice?: number | null;
+  sma200w: number | null;
+  realizedPrice: number | null;
+  sthCostBasis: number | null;
+  hyOasPct?: number | null;
+  nfci?: number | null;
+  fedNetLiquidityT: number | null;
+}): Array<{ axis: string; ruleVi: string }> {
+  const rules: Array<{ axis: string; ruleVi: string }> = [];
+  const spot = params.spotPrice != null && Number.isFinite(params.spotPrice) ? params.spotPrice : null;
+  if (params.sma200w != null) {
+    const below200w = spot != null && spot < params.sma200w;
+    rules.push({
+      axis: 'Cấu trúc giá (Weekly Close)',
+      ruleVi: below200w
+        ? `Hiện giá (${fmtUsdInt(spot)}) đang nằm DƯỚI MA 200 tuần (${fmtUsdInt(params.sma200w)}) — tín hiệu đáy đang ở pha rũ bỏ sâu; cần đóng cửa tuần trở lại trên ${fmtUsdInt(params.sma200w)} để xác nhận kết thúc xu hướng giảm.`
+        : `Vô hiệu hóa tín hiệu đáy nếu nến tuần đóng cửa bền vững dưới MA 200 tuần (${fmtUsdInt(params.sma200w)}) kèm khối lượng bán tăng mạnh 2 tuần liên tiếp.`,
+    });
+  }
+  if (params.realizedPrice != null) {
+    const belowRealized = spot != null && spot < params.realizedPrice;
+    rules.push({
+      axis: 'Giá vốn On-Chain',
+      ruleVi: belowRealized
+        ? `Giá (${fmtUsdInt(spot)}) đang dưới Realized Price (${fmtUsdInt(params.realizedPrice)}) — vùng đầu hàng lịch sử; mất cân bằng tiếp diễn nếu không giành lại ${fmtUsdInt(params.realizedPrice)} trong 4 tuần.`
+        : `Nếu giá phá vỡ Realized Price (${fmtUsdInt(params.realizedPrice)}) và không giành lại được trong 4 tuần, thị trường chuyển từ tích lũy vùng rẻ sang đầu hàng sâu.`,
+    });
+  }
+  if (params.sthCostBasis != null) {
+    rules.push({
+      axis: 'Xác nhận thoát đáy',
+      ruleVi: `Mốc cần vượt để xác nhận lực cầu mới: giá vốn nhà đầu tư ngắn hạn STH Cost Basis (${fmtUsdInt(params.sthCostBasis)}).`,
+    });
+  }
+  rules.push({
+    axis: 'Thanh khoản & Điều kiện tài chính vĩ mô',
+    ruleVi: `Cảnh báo rủi ro hệ thống nếu Chicago Fed NFCI vượt +0.50 (hiện ${params.nfci != null ? params.nfci.toFixed(2) : '—'}) hoặc Fed Net Liquidity (${params.fedNetLiquidityT != null ? `$${params.fedNetLiquidityT.toFixed(2)}T` : '—'}) suy giảm > 5% trong 4 tuần.`,
+  });
+  rules.push({
+    axis: 'Kỷ luật thực thi',
+    ruleVi: 'Không có chỉ báo nào dự báo đúng ngày đáy tuyệt đối; chia nhỏ lệnh theo vùng giá (tranche DCA) và tránh dùng đòn bẩy cao. Thông tin phục vụ nghiên cứu, không phải tư vấn đầu tư.',
+  });
+  return rules;
+}
+
+export function renderCrawlerDigestHtml(
+  snap: EdgeSsrBootstrapSnapshot,
+  ext: EdgeSsrExtendedContext
+): string {
+  const termQuant = ext.term?.quant ?? {};
+  const termLive = ext.term?.live ?? {};
+  const fred = ext.macro?.fred ?? {};
+  const stable = ext.macro?.stablecoinLiquidity ?? {};
+  const derivSum = ext.deriv?.summary ?? {};
+  const liqClusters = ext.deriv?.key_liquidation_levels ?? ext.deriv?.liquidation_clusters ?? null;
+  const levPct = ext.deriv?.leverage_percentile_1y?.current_pct ?? null;
+  const cbPrem = ext.deriv?.coinbase_premium?.coinbasePremiumPct ?? null;
+  const taker = ext.deriv?.taker_buy_ratios ?? ext.deriv?.taker_buy_ratio ?? ext.deriv?.flow_ratios ?? null;
+  const bridge = ext.bridge ?? {};
+  const wf = ext.walkForward ?? null;
+  const be = ext.bottomExhaustion ?? {};
+  const mp = ext.mempool ?? termLive?.mempool ?? {};
+  const onchainMetrics: any[] = Array.isArray(ext.onchain?.metrics) ? ext.onchain.metrics : [];
+  const nuplMetric = onchainMetrics.find((m) => m?.key === 'nupl');
+  const nuplVal = nuplMetric?.value ?? null;
+
+  const sthSopr = be?.sth_sopr?.value ?? ext.onchain?.bottom_exhaustion?.sth_sopr?.value ?? null;
+  const ssrr = be?.sell_side_risk_ratio?.value ?? ext.onchain?.bottom_exhaustion?.sell_side_risk_ratio?.value ?? null;
+
+  const totalOiUsd = derivSum?.aggregated_oi_usd ?? derivSum?.total_oi_usd ?? null;
+  const fundingPct = derivSum?.avg_funding_8h_pct ?? derivSum?.weighted_funding_rate_pct ?? (typeof termLive?.fundingRate === 'number' ? termLive.fundingRate * 100 : null);
+  const trackedVenues = derivSum?.tracked_venues_count ?? null;
+  const totalVenues = derivSum?.total_venues_count ?? null;
+
+  const etfDay = ext.etf?.dayNetInflowMillionsUSD ?? ext.etf?.latestNetFlowMillionsUSD ?? null;
+  const etf7d = snap.etf7dUsdM ?? ext.etf?.flow7dMillionsUSD ?? null;
+  const etf30d = ext.etf?.flow30dMillionsUSD ?? null;
+
+  const fomcRaw = fred?.fomcOdds ?? bridge?.fomc_odds ?? {};
+  const fomc = normalizePublicFomcOdds({
+    nextMeeting: fomcRaw?.nextMeeting ?? fomcRaw?.next_meeting ?? null,
+    hike25bpPct: fomcRaw?.hike25bpPct ?? fomcRaw?.hike_25bp_pct ?? null,
+    holdPct: fomcRaw?.holdPct ?? fomcRaw?.hold_pct ?? null,
+    cut25bpPct: fomcRaw?.cut25bpPct ?? fomcRaw?.cut_25bp_pct ?? null,
+    terminalRatePct: fomcRaw?.terminalRatePct ?? fomcRaw?.terminal_rate ?? null,
+    effectiveRatePct: fomcRaw?.effectiveRatePct ?? fomcRaw?.effective_rate_pct ?? fomcRaw?.effective_rate ?? null,
+    targetLowPct: fomcRaw?.targetLowPct ?? fred?.fedTargetLowerPct ?? fomcRaw?.target_low_pct ?? null,
+    targetHighPct: fomcRaw?.targetHighPct ?? fred?.fedTargetUpperPct ?? fomcRaw?.target_high_pct ?? null,
+    contractsCount: fomcRaw?.contractsCount ?? fomcRaw?.contracts_used ?? fomcRaw?.contracts_count ?? null,
+    contractsExpected: fomcRaw?.contractsExpected ?? fomcRaw?.contracts_expected ?? 6,
+    asOf: fomcRaw?.asOf ?? fomcRaw?.as_of ?? fred?.fetchedAtUtc ?? null,
+    source: fomcRaw?.source ?? 'yahoo_zq_unofficial',
+  });
+  const nfciVal = fred?.nfci ?? bridge?.credit_stress?.nfci ?? null;
+  const hyOas = fred?.hyCreditSpreadPct ?? bridge?.credit_stress?.hy_oas_pct ?? null;
+  const real10y = fred?.us10yRealYieldPct ?? bridge?.credit_stress?.real_yield_10y ?? null;
+  const iceDxy = fred?.iceDxyIndex ?? fred?.iceDxy ?? null;
+  const broadDxy = fred?.dxyBroadIndex ?? null;
+  const vixVal = fred?.vixIndex ?? fred?.vix ?? null;
+  const brentVal = fred?.brentUsd ?? fred?.brentOilUsd ?? null;
+  const fedFunds = fred?.fedTargetRangeLabel ?? fred?.fedFundsTargetLabel ?? (fred?.fedFundsRatePct != null ? `${Number(fred.fedFundsRatePct).toFixed(2)}%` : '—');
+  const fedNetLiqT = Number.isFinite(Number(fred?.fedNetLiquidityTrillions))
+    ? Number(fred.fedNetLiquidityTrillions)
+    : null;
+
+  const scoreMeaning =
+    snap.score == null
+      ? 'Chờ đồng bộ điểm chu kỳ.'
+      : snap.score >= 80
+      ? '80–100: Vùng định giá rẻ lịch sử / tích sản dài hạn (tín hiệu vùng, không phải ngày đáy tuyệt đối).'
+      : snap.score >= 60
+      ? '60–79: Vùng hấp dẫn tích lũy từng phần.'
+      : snap.score >= 40
+      ? '40–59: Vùng trung tính.'
+      : '0–39: Vùng nóng / thận trọng bảo toàn vốn.';
+
+  const invalidationRules = buildBtcInvalidationRules({
+    spotPrice: snap.price,
+    sma200w: snap.sma200w,
+    realizedPrice: snap.realizedPrice,
+    sthCostBasis: snap.sthCostBasis,
+    hyOasPct: hyOas != null && Number.isFinite(Number(hyOas)) ? Number(hyOas) : null,
+    nfci: nfciVal != null && Number.isFinite(Number(nfciVal)) ? Number(nfciVal) : null,
+    fedNetLiquidityT: fedNetLiqT,
+  });
+
+  const ledgerInfo = ext.ledger ?? { totalEntries: 0, firstDate: null, lastDate: null, otsAnchors: 0 };
+  const cone90 = termQuant?.institutional?.cone90d ?? null;
+  const unifiedGate = buildEffectiveGate({
+    spotPrice: snap.price,
+    mvrv: snap.mvrv,
+    realizedPrice: snap.realizedPrice,
+    trueMarketMean: snap.trueMarketMean,
+    sthCostBasis: snap.sthCostBasis,
+    sma200w: snap.sma200w,
+    etfNetFlow7dUsdM: snap.etf7dUsdM,
+    coinbasePremiumPct: ext.deriv?.coinbase_premium?.coinbasePremiumPct ?? null,
+    fedNetLiquidity4wRocPct: ext.macro?.fred?.fedNetLiquidity4wRocPct ?? null,
+    vixIndex: ext.macro?.fred?.vixIndex ?? ext.macro?.fred?.vix ?? null,
+    rawPillarMultiplier: termQuant?.raw_recommended_multiplier ?? termQuant?.recommendedMultiplier ?? null,
+    rawKellyMultiplier: termQuant?.raw_kelly_multiplier ?? termQuant?.institutional?.kellyMultiplier ?? null,
+    rawCapitulationUnlocked: termQuant?.raw_capitulation_unlocked ?? termQuant?.capitulationUnlocked ?? false,
+    rawZoneVi: snap.zoneVi,
+    rawZoneEn: snap.zoneEn,
+    persistedGate:
+      ledgerInfo.latestGateMult != null
+        ? {
+            appliedMultiplier: Number(ledgerInfo.latestGateMult),
+            labelVi: ledgerInfo.latestGateLabel ?? undefined,
+            decisionDateUtc: ledgerInfo.latestGateUtc ?? null,
+          }
+        : termQuant?.effectiveGate ?? null,
+  });
+  const hardGateText = `${unifiedGate.labelVi} (${unifiedGate.appliedMultiplier.toFixed(2)}×)`;
+
+  const liqSummary = (() => {
+    const shorts: any[] = Array.isArray(liqClusters?.shortsAbove)
+      ? liqClusters.shortsAbove
+      : Array.isArray(liqClusters?.short_clusters)
+      ? liqClusters.short_clusters
+      : Array.isArray(liqClusters?.shorts)
+      ? liqClusters.shorts
+      : [];
+    const longs: any[] = Array.isArray(liqClusters?.longsBelow)
+      ? liqClusters.longsBelow
+      : Array.isArray(liqClusters?.long_clusters)
+      ? liqClusters.long_clusters
+      : Array.isArray(liqClusters?.longs)
+      ? liqClusters.longs
+      : [];
+    if (shorts.length === 0 && longs.length === 0) return 'Chưa có cụm thanh lý nổi bật trong cache.';
+    const fmtCluster = (c: any) => {
+      const p = c?.midPrice ?? c?.price_usd ?? c?.price ?? c?.level;
+      const usdM = Number.isFinite(Number(c?.estLiqUsd)) ? ` ~$${(Number(c.estLiqUsd) / 1e6).toFixed(0)}M` : '';
+      const dist = Number.isFinite(Number(c?.distancePct)) ? ` (${Number(c.distancePct) > 0 ? '+' : ''}${Number(c.distancePct).toFixed(1)}%)` : '';
+      return `${fmtUsdInt(p)}${usdM}${dist}`.trim();
+    };
+    return `Short above: ${shorts.slice(0, 3).map(fmtCluster).join(', ') || '—'} | Long below: ${longs.slice(0, 3).map(fmtCluster).join(', ') || '—'}`;
+  })();
+
+  const takerSummary = taker
+    ? `1H: ${fmtNum(taker?.pct1h ?? taker?.ratio_1h_pct ?? taker?.h1Pct, 1, '%')} · 4H: ${fmtNum(taker?.pct4h ?? taker?.ratio_4h_pct ?? taker?.h4Pct, 1, '%')} · 24H: ${fmtNum(taker?.pct24h ?? taker?.ratio_24h_pct ?? taker?.h24Pct, 1, '%')}`
+    : '—';
+
+  const updatedUtc = new Date(snap.lastUpdated || Date.now()).toISOString();
+
+  return [
+    '<noscript id="btc-ssr-digest">',
+    '<main style="max-width:960px;margin:0 auto;padding:24px;font-family:Inter,system-ui,sans-serif;line-height:1.55;">',
+    `<h1>BTC Quant Analytics — Tóm tắt dữ liệu thời gian thực (${escapeHtml(updatedUtc)})</h1>`,
+    '<p>Bản kết xuất HTML không cần JavaScript từ Cloudflare D1 (<code>btc-macro-db</code>) đồng bộ với hệ sinh thái ThunderFeed SSOT.</p>',
+    '<section><h2>1. Giá Spot &amp; Định giá Chu kỳ (Valuation)</h2><ul>',
+    `<li><strong>BTC Spot:</strong> ${escapeHtml(fmtUsdInt(snap.price))} (24h: ${escapeHtml(fmtNum(snap.change24h, 2, '%'))}) · Quy đổi VND (USDT P2P ${escapeHtml(Math.round(snap.p2pUsdtVndRate).toLocaleString('vi-VN'))} ₫): ${escapeHtml(Math.round(snap.price * snap.p2pUsdtVndRate).toLocaleString('vi-VN'))} ₫</li>`,
+    `<li><strong>MVRV:</strong> ${escapeHtml(fmtNum(snap.mvrv, 2, '×'))} · <strong>Realized Price:</strong> ${escapeHtml(fmtUsdInt(snap.realizedPrice))} · <strong>True Market Mean:</strong> ${escapeHtml(fmtUsdInt(snap.trueMarketMean))}</li>`,
+    `<li><strong>STH Cost Basis (155D):</strong> ${escapeHtml(fmtUsdInt(snap.sthCostBasis))} · <strong>200W MA:</strong> ${escapeHtml(fmtUsdInt(snap.sma200w))} · <strong>Mayer Multiple:</strong> ${escapeHtml(fmtNum(termQuant?.mayerMultiple, 2, '×'))} · <strong>Ahr999:</strong> ${escapeHtml(fmtNum(termQuant?.ahr999, 2))}</li>`,
+    `<li><strong>Fear &amp; Greed:</strong> ${escapeHtml(snap.fngValue ?? '—')}/100 (${escapeHtml(snap.fngLabel ?? '—')})</li>`,
+    '</ul></section>',
+    '<section><h2>2. Điểm Tích sản, Kiểm định Out-of-Sample &amp; Sổ SHA-256</h2><ul>',
+    `<li><strong>Điểm hội tụ 6 trụ cột:</strong> ${escapeHtml(snap.score ?? '—')}/100 (${escapeHtml(snap.zoneVi || snap.zoneEn || '—')}) — ${escapeHtml(scoreMeaning)}</li>`,
+    `<li><strong>Hard Gate v6.1 hiệu lực:</strong> ${escapeHtml(hardGateText)} · Hệ số thô (raw_pillar_multiplier, chỉ tham chiếu): ${escapeHtml(fmtNum(unifiedGate.rawPillarMultiplier, 2, '×'))}</li>`,
+    cone90
+      ? `<li><strong>Nón xác suất OU 90D (đã hiệu chuẩn biên):</strong> P10 ${escapeHtml(fmtUsdInt(cone90.p10))} (${escapeHtml(fmtNum(cone90.downsideP10Pct, 1, '%'))}) · P50 ${escapeHtml(fmtUsdInt(cone90.p50))} · P90 ${escapeHtml(fmtUsdInt(cone90.p90))} · Asymmetry ${escapeHtml(fmtNum(cone90.asymmetryRatio, 2))}× (Raw Kelly chỉ để tham chiếu, không dùng định cỡ lệnh trực tiếp).</li>`
+      : '',
+    wf
+      ? `<li><strong>Kiểm định Walk-Forward (Zero-Lookahead 30D):</strong> ${escapeHtml(wf.evaluatedWindows)} cửa sổ chồng lấn (~${escapeHtml(wf.effectiveIndependentSamples ?? Math.max(1, Math.floor((wf.evaluatedWindows || 0) / 30)))} mẫu độc lập, ${escapeHtml(wf.dateRangeStart)} → ${escapeHtml(wf.dateRangeEnd)}) · Brier Mô hình ${escapeHtml(fmtNum(wf.modelBrierScore, 4))} vs Climatology ${escapeHtml(fmtNum(wf.climatologyBrierScore, 4))} (BSS ${escapeHtml(fmtNum(wf.brierSkillScore, 3))}${wf.bssCi95Low != null ? `, 95% Block-Bootstrap CI [${escapeHtml(fmtNum(wf.bssCi95Low, 3))}, ${escapeHtml(fmtNum(wf.bssCi95High, 3))}]` : ''}) · Độ phủ 80%: ${escapeHtml(fmtNum(wf.empiricalCoverage80Pct, 1, '%'))}.</li>`
+      : '<li><strong>Kiểm định Walk-Forward:</strong> Đang đồng bộ từ D1.</li>',
+    `<li><strong>Sổ dự báo bất biến SHA-256 &amp; OpenTimestamps:</strong> ${escapeHtml(ledgerInfo.totalEntries)} bản ghi đã băm chuỗi (${escapeHtml(ledgerInfo.firstDate || '—')} → ${escapeHtml(ledgerInfo.lastDate || '—')}) · ${escapeHtml(ledgerInfo.otsAnchors)} mốc neo Bitcoin Mainnet${ledgerInfo.matured30d ? ` · Đã chấm ${escapeHtml(ledgerInfo.matured30d)} ca ngày (~${escapeHtml(ledgerInfo.weeklyMatured ?? 1)} tuần độc lập, lợi suất TB ${escapeHtml(fmtNum(ledgerInfo.avgRet30dPct, 2, '%'))}${ledgerInfo.bullishWinPct != null ? `, win-rate chiều mua ${escapeHtml(fmtNum(ledgerInfo.bullishWinPct, 1, '%'))}` : ''}${ledgerInfo.hit80Pct != null ? `, hit biên 80% ${escapeHtml(fmtNum(ledgerInfo.hit80Pct, 1, '%'))}` : ''})` : ''}. Xác minh độc lập tại <a href="https://btc.thunderkill016.workers.dev/verify">/verify</a>.</li>`,
+    ledgerInfo.dcaVerdictVi ? `<li><strong>So sánh Equal-DCA vs Score-DCA:</strong> ${escapeHtml(ledgerInfo.dcaVerdictVi)}</li>` : '',
+    '</ul></section>',
+    '<section><h2>3. Điều kiện vô hiệu hóa tín hiệu đáy (Invalidation Rules)</h2><ul>',
+    ...invalidationRules.map((r) => `<li><strong>${escapeHtml(r.axis)}:</strong> ${escapeHtml(r.ruleVi)}</li>`),
+    '</ul></section>',
+    '<section><h2>4. Phái sinh Đa sàn (Derivatives)</h2><ul>',
+    `<li><strong>Tổng Open Interest:</strong> ${escapeHtml(fmtUsdBillions(totalOiUsd, 2))}${trackedVenues && totalVenues ? ` (${escapeHtml(trackedVenues)}/${escapeHtml(totalVenues)} sàn Live)` : ''} · <strong>OI 1Y Percentile:</strong> ${escapeHtml(levPct != null ? `P${Math.round(Number(levPct))}/100` : '—')}</li>`,
+    `<li><strong>Funding 8H trung bình:</strong> ${escapeHtml(fmtNum(fundingPct, 4, '%'))} · <strong>Coinbase Premium:</strong> ${escapeHtml(fmtNum(cbPrem, 4, '%'))}</li>`,
+    `<li><strong>Taker Buy %:</strong> ${escapeHtml(takerSummary)}</li>`,
+    `<li><strong>Cụm thanh lý trọng yếu:</strong> ${escapeHtml(liqSummary)}</li>`,
+    '</ul></section>',
+    '<section><h2>5. On-Chain, Khai thác &amp; Dòng tiền Tổ chức</h2><ul>',
+    `<li><strong>STH-SOPR:</strong> ${escapeHtml(fmtNum(sthSopr, 4))} · <strong>NUPL:</strong> ${escapeHtml(fmtNum(nuplVal, 4))} · <strong>Sell-Side Risk Ratio:</strong> ${escapeHtml(ssrr != null ? Number(ssrr).toFixed(6) : '—')}</li>`,
+    `<li><strong>Hashrate:</strong> ${escapeHtml(mp?.hashrateEh != null ? `${Math.round(Number(mp.hashrateEh))} EH/s` : '—')} · <strong>Difficulty Change:</strong> ${escapeHtml(fmtNum(mp?.difficultyChange, 2, '%'))} · <strong>Hash Ribbons:</strong> ${escapeHtml(mp?.hashRibbonsStatusVi || mp?.hashRibbonsStatus || '—')}</li>`,
+    `<li><strong>US Spot BTC ETF:</strong> 1D ${escapeHtml(fmtNum(etfDay, 1, 'M USD'))} · 7D ${escapeHtml(fmtNum(etf7d, 1, 'M USD'))} · 30D ${escapeHtml(fmtNum(etf30d, 1, 'M USD'))}</li>`,
+    `<li><strong>Stablecoins:</strong> ${escapeHtml(stable?.totalSupplyBillionsUsd != null ? `$${Number(stable.totalSupplyBillionsUsd).toFixed(1)}B` : '—')} (7D: ${escapeHtml(fmtNum(stable?.change7dPct, 2, '%'))})</li>`,
+    '</ul></section>',
+    '<section><h2>6. Bối cảnh Vĩ mô Đồng bộ (ThunderFeed SSOT)</h2><ul>',
+    `<li><strong>Fed Net Liquidity:</strong> ${escapeHtml(fedNetLiqT != null ? `$${fedNetLiqT.toFixed(2)}T` : '—')} (WALCL ${escapeHtml(fmtNum(fred?.fedWalclTrillions, 2, 'T'))} · TGA ${escapeHtml(fmtNum(fred?.fedTgaBillions, 1, 'B'))} · ON RRP ${escapeHtml(fmtNum(fred?.fedRrpBillions, 2, 'B'))})</li>`,
+    `<li><strong>Lãi suất Fed:</strong> ${escapeHtml(fedFunds)} · <strong>FOMC kế tiếp (${escapeHtml(fomc.next_meeting ?? '—')}):</strong> +25bp ${escapeHtml(fmtNum(fomc.hike_25bp_pct, 1, '%'))} · Giữ nguyên ${escapeHtml(fmtNum(fomc.hold_pct, 1, '%'))} · Cắt 25bp ${escapeHtml(fmtNum(fomc.cut_25bp_pct, 1, '%'))} · Đỉnh ${escapeHtml(fomc.terminal_rate != null ? `${fomc.terminal_rate.toFixed(2)}%` : `ẩn (thiếu hợp đồng ${fomc.contracts_used ?? '?'}/${fomc.contracts_expected})`)} [${escapeHtml(fomc.source)}]</li>`,
+    `<li><strong>TPCP Mỹ 10Y:</strong> ${escapeHtml(fmtNum(snap.us10y, 2, '%'))} · <strong>Real Yield 10Y:</strong> ${escapeHtml(fmtNum(real10y, 2, '%'))} · <strong>Chicago Fed NFCI:</strong> ${escapeHtml(fmtNum(nfciVal, 2))}</li>`,
+    `<li><strong>ICE DXY (Spot 6 cặp):</strong> ${escapeHtml(fmtNum(iceDxy, 2))} · <strong>FRED Broad USD (DTWEXBGS):</strong> ${escapeHtml(fmtNum(broadDxy, 2))} · <strong>VIX:</strong> ${escapeHtml(fmtNum(vixVal, 2))} · <strong>Brent:</strong> ${escapeHtml(brentVal != null ? `$${Number(brentVal).toFixed(2)}` : '—')}</li>`,
+    `<li><strong>As-of từng chỉ báo:</strong> Spot ${escapeHtml(updatedUtc)} · VIX ${escapeHtml(fred?.vixDate ?? '—')} · Hash Ribbons ${escapeHtml(mp?.fetchedAtUtc ?? '—')} · NUPL ${escapeHtml(nuplMetric?.observed_at ?? '—')} · Gate ${escapeHtml(ledgerInfo.latestGateUtc ?? '—')}</li>`,
+    '</ul></section>',
+    '<section><h2>7. Nguồn dữ liệu máy đọc (AI / API / MCP)</h2><ul>',
+    '<li><a href="https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/brief?format=markdown">BTC Quant Brief (Markdown)</a></li>',
+    '<li><a href="https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/public/snapshot">BTC Quant Public Snapshot (JSON)</a></li>',
+    '<li><a href="https://btc.thunderkill016.workers.dev/llms.txt">/llms.txt</a> · <a href="https://btc.thunderkill016.workers.dev/rss.xml">/rss.xml</a> · <a href="https://btc.thunderkill016.workers.dev/verify">/verify</a></li>',
+    '<li>Companion: <a href="https://thunderfeed.thunderkill016.workers.dev/api/v1/brief?format=markdown">ThunderFeed Macro Brief (Markdown)</a></li>',
+    '</ul></section>',
+    '</main></noscript>',
+  ].join('\n');
+}
+
+async function readEdgeSsrBundle(
+  env: FrontendWorkerEnv
+): Promise<{ snapshot: EdgeSsrBootstrapSnapshot | null; ext: EdgeSsrExtendedContext }> {
   const now = Date.now();
   let term: any = null;
   let termUpdatedAt = 0;
   let macro: any = null;
   let cointime: any = null;
   let etf: any = null;
+  let deriv: any = null;
+  let onchain: any = null;
+  let bottomExhaustion: any = null;
+  let mempool: any = null;
+  let walkForward: any = null;
+  let bridge: any = null;
+  let ledger = {
+    totalEntries: 0,
+    firstDate: null as string | null,
+    lastDate: null as string | null,
+    otsAnchors: 0,
+    matured30d: 0,
+    weeklyMatured: 0,
+    avgRet30dPct: null as number | null,
+    hit80Pct: null as number | null,
+    bullishWinPct: null as number | null,
+    dcaVerdictVi: null as string | null,
+    latestGateLabel: null as string | null,
+    latestGateMult: null as number | null,
+    latestGateUtc: null as string | null,
+  };
 
   if (env.DB) {
     try {
-      const res = await env.DB.prepare(
-        `SELECT cache_key, payload_json, updated_at FROM edge_json_cache WHERE cache_key IN ('terminal_state_v4', 'macro_live_v9', 'cointime_utxo_v3', 'etf_flows_live_v4')`
-      ).all<{ cache_key: string; payload_json: string; updated_at: number }>();
+      const [cacheRes, ledgerRowsRes, otsRes, gateRes] = await Promise.all([
+        env.DB.prepare(
+          `SELECT cache_key, payload_json, updated_at FROM edge_json_cache WHERE cache_key IN ('terminal_state_v4', 'macro_live_v9', 'cointime_utxo_v3', 'etf_flows_live_v4', 'derivatives_inst_live_v9', 'onchain_hybrid_live_v7', 'bottom_exhaustion_lkg_v1', 'network_mempool_v2', 'walk_forward_brier_v3', 'thunderfeed_macro_bridge_v1')`
+        ).all<{ cache_key: string; payload_json: string; updated_at: number }>(),
+        env.DB.prepare(
+          `SELECT date_utc, spot_price, confluence_score, quantiles_30d_json FROM forecast_ledger ORDER BY date_utc ASC`
+        )
+          .all<{ date_utc: string; spot_price: number; confluence_score: number; quantiles_30d_json: string | null }>()
+          .catch(() => ({ results: [] })),
+        env.DB.prepare(`SELECT COUNT(*) AS ots_cnt FROM ots_anchors`)
+          .first<{ ots_cnt: number }>()
+          .catch(() => null),
+        env.DB.prepare(`SELECT gate_label_vi, applied_multiplier, timestamp_utc FROM strategy_gate_events ORDER BY id DESC LIMIT 1`)
+          .first<{ gate_label_vi: string; applied_multiplier: number; timestamp_utc: string }>()
+          .catch(() => null),
+      ]);
 
-      for (const row of res.results || []) {
+      for (const row of cacheRes.results || []) {
         try {
           const parsed = JSON.parse(row.payload_json);
-          if (row.cache_key === 'terminal_state_v4') {
-            term = parsed;
-            termUpdatedAt = Number(row.updated_at) || 0;
-          } else if (row.cache_key === 'macro_live_v9') {
-            macro = parsed;
-          } else if (row.cache_key === 'cointime_utxo_v3') {
-            cointime = parsed;
-          } else if (row.cache_key === 'etf_flows_live_v4') {
-            etf = parsed;
+          switch (row.cache_key) {
+            case 'terminal_state_v4':
+              term = parsed;
+              termUpdatedAt = Number(row.updated_at) || 0;
+              break;
+            case 'macro_live_v9':
+              macro = parsed;
+              break;
+            case 'cointime_utxo_v3':
+              cointime = parsed;
+              break;
+            case 'etf_flows_live_v4':
+              etf = parsed;
+              break;
+            case 'derivatives_inst_live_v9':
+              deriv = parsed;
+              break;
+            case 'onchain_hybrid_live_v7':
+              onchain = parsed;
+              break;
+            case 'bottom_exhaustion_lkg_v1':
+              bottomExhaustion = parsed;
+              break;
+            case 'network_mempool_v2':
+              mempool = parsed;
+              break;
+            case 'walk_forward_brier_v3':
+              walkForward = parsed;
+              break;
+            case 'thunderfeed_macro_bridge_v1':
+              bridge = parsed;
+              break;
           }
         } catch {
           // Skip malformed cache JSON cleanly
         }
       }
+      const lRows = ledgerRowsRes?.results || [];
+      let matured30d = 0;
+      const maturedWeeks = new Set<string>();
+      let sumRet = 0;
+      let bullCalls = 0;
+      let bullWins = 0;
+      let bandTotal = 0;
+      let bandHits = 0;
+      let eqInv = 0;
+      let eqBtc = 0;
+      let scInv = 0;
+      let scBtc = 0;
+      const tsList = lRows.map((r) => Date.parse(`${r.date_utc}T00:00:00Z`));
+      for (let i = 0; i < lRows.length; i++) {
+        const s0 = Number(lRows[i].spot_price);
+        const sc0 = Number(lRows[i].confluence_score);
+        if (s0 > 0) {
+          eqInv += 100;
+          eqBtc += 100 / s0;
+          const m = sc0 >= 80 ? 1.85 : sc0 >= 65 ? 1.25 : sc0 >= 45 ? 1.0 : sc0 >= 25 ? 0.5 : 0;
+          if (m > 0) {
+            scInv += 100 * m;
+            scBtc += (100 * m) / s0;
+          }
+        }
+        const target = tsList[i] + 30 * 86_400_000;
+        let bestIdx = -1;
+        let bestDiff = Infinity;
+        for (let j = i + 1; j < lRows.length; j++) {
+          const d = Math.abs(tsList[j] - target);
+          if (d <= 2 * 86_400_000 && d < bestDiff) {
+            bestDiff = d;
+            bestIdx = j;
+          }
+        }
+        if (bestIdx < 0) continue;
+        const s30 = Number(lRows[bestIdx].spot_price);
+        if (!(s0 > 0 && s30 > 0)) continue;
+        matured30d++;
+        maturedWeeks.add(lRows[i].date_utc.slice(0, 7) + '-w' + Math.ceil(Number(lRows[i].date_utc.slice(8, 10)) / 7));
+        sumRet += ((s30 - s0) / s0) * 100;
+        if (sc0 >= 65) {
+          bullCalls++;
+          if (s30 > s0) bullWins++;
+        }
+        if (lRows[i].quantiles_30d_json) {
+          try {
+            const q = JSON.parse(String(lRows[i].quantiles_30d_json));
+            const p10 = Number(q?.p10 ?? q?.P10);
+            const p90 = Number(q?.p90 ?? q?.P90);
+            if (Number.isFinite(p10) && Number.isFinite(p90) && p90 > p10) {
+              bandTotal++;
+              if (s30 >= p10 && s30 <= p90) bandHits++;
+            }
+          } catch {}
+        }
+      }
+      const spotForDca = Number(term?.live?.price) > 1000 ? Number(term.live.price) : lRows.length > 0 ? Number(lRows[lRows.length - 1].spot_price) : 0;
+      let dcaVerdictVi: string | null = null;
+      if (spotForDca > 0 && eqBtc > 0 && scBtc > 0) {
+        const eqAvg = eqInv / eqBtc;
+        const scAvg = scInv / scBtc;
+        const eqPnl = ((spotForDca - eqAvg) / eqAvg) * 100;
+        const scPnl = ((spotForDca - scAvg) / scAvg) * 100;
+        const alpha = scPnl - eqPnl;
+        dcaVerdictVi = `Equal-DCA giá TB ${fmtUsdInt(eqAvg)} (${eqPnl.toFixed(2)}%) vs Score-DCA giá TB ${fmtUsdInt(scAvg)} (${scPnl.toFixed(2)}%) · Alpha ${alpha >= 0 ? '+' : ''}${alpha.toFixed(2)}%`;
+      }
+      ledger = {
+        totalEntries: lRows.length,
+        firstDate: lRows.length > 0 ? lRows[0].date_utc : null,
+        lastDate: lRows.length > 0 ? lRows[lRows.length - 1].date_utc : null,
+        otsAnchors: Number(otsRes?.ots_cnt || 0),
+        matured30d,
+        weeklyMatured: maturedWeeks.size,
+        avgRet30dPct: matured30d > 0 ? Number((sumRet / matured30d).toFixed(2)) : null,
+        hit80Pct: bandTotal > 0 ? Number(((bandHits / bandTotal) * 100).toFixed(1)) : null,
+        bullishWinPct: bullCalls > 0 ? Number(((bullWins / bullCalls) * 100).toFixed(1)) : null,
+        dcaVerdictVi,
+        latestGateLabel: gateRes?.gate_label_vi ?? null,
+        latestGateMult: gateRes?.applied_multiplier != null ? Number(gateRes.applied_multiplier) : null,
+        latestGateUtc: gateRes?.timestamp_utc ?? null,
+      };
     } catch {
       // D1 unavailable; fall through to API fallback
     }
   }
+
+  const ext: EdgeSsrExtendedContext = {
+    term,
+    macro,
+    cointime,
+    etf,
+    deriv,
+    onchain,
+    bottomExhaustion,
+    mempool,
+    walkForward,
+    bridge,
+    ledger,
+  };
 
   const isTermFresh = Boolean(term?.live?.price > 1000 && now - termUpdatedAt <= 10 * 60_000);
   if (isTermFresh) {
@@ -160,7 +614,7 @@ async function readEdgeSsrSnapshot(env: FrontendWorkerEnv): Promise<EdgeSsrBoots
       termUpdatedAt || now,
       'edge_ssr_d1'
     );
-    if (snap) return snap;
+    if (snap) return { snapshot: snap, ext };
   }
 
   // Fallback fast fetch (<= 2.5s) if D1 terminal_state_v4 missing or stale > 10 minutes
@@ -182,7 +636,7 @@ async function readEdgeSsrSnapshot(env: FrontendWorkerEnv): Promise<EdgeSsrBoots
           now,
           'edge_ssr_api'
         );
-        if (snap) return snap;
+        if (snap) return { snapshot: snap, ext: { ...ext, term: apiJson } };
       }
     } finally {
       clearTimeout(timer);
@@ -191,14 +645,17 @@ async function readEdgeSsrSnapshot(env: FrontendWorkerEnv): Promise<EdgeSsrBoots
     // Serve stale D1 snapshot if present rather than dropping to empty client fallback
   }
 
-  return buildSnapshotFromTerminalPayload(
-    term,
-    macro,
-    cointime,
-    etf,
-    termUpdatedAt || now,
-    'edge_ssr_d1'
-  );
+  return {
+    snapshot: buildSnapshotFromTerminalPayload(
+      term,
+      macro,
+      cointime,
+      etf,
+      termUpdatedAt || now,
+      'edge_ssr_d1'
+    ),
+    ext,
+  };
 }
 
 const ROUTE_OG_MAP: Record<string, { title: string; desc: string }> = {
@@ -228,16 +685,120 @@ const ROUTE_OG_MAP: Record<string, { title: string; desc: string }> = {
   },
 };
 
+function escapeRssXml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+const FULL_BTC_LLMS_TXT = [
+  '# BTC Macro Terminal + ThunderFeed — Unified Intelligence Ecosystem',
+  '',
+  '> Zero-lookahead Bitcoin quantitative terminal paired with ThunderFeed multi-source macro/geopolitical intelligence.',
+  '',
+  '## BTC Macro Terminal',
+  '- Web UI: https://btc.thunderkill016.workers.dev/',
+  '- Briefing API (JSON): https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/brief',
+  '- Briefing API (Markdown): https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/brief?format=markdown',
+  '- Public Snapshot (JSON): https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/public/snapshot',
+  '- Multi-Source Catalyst Wire (JSON): https://btc-macro-edge-worker.thunderkill016.workers.dev/api/news',
+  '- ThunderFeed Macro Bridge Cache (JSON): https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/macro-bridge',
+  '- MCP Server (JSON-RPC 2.0, read-only): https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/mcp',
+  '- RSS 2.0 Feed: https://btc.thunderkill016.workers.dev/rss.xml',
+  '- SHA-256 Proof Verification: https://btc.thunderkill016.workers.dev/verify',
+  '',
+  '## Companion: ThunderFeed',
+  '- Web UI: https://thunderfeed.thunderkill016.workers.dev/',
+  '- Briefing API (JSON/Markdown): https://thunderfeed.thunderkill016.workers.dev/api/v1/brief',
+  '- MCP Server (JSON-RPC 2.0, read-only): https://thunderfeed.thunderkill016.workers.dev/api/v1/mcp',
+  '- RSS 2.0 Feed: https://thunderfeed.thunderkill016.workers.dev/rss.xml',
+  '',
+  '## Data & News Sources',
+  '- BTC Markets & Derivatives: Binance Vision, OKX, Coinbase, Deribit, Hyperliquid, dYdX, Mempool.space.',
+  '- On-Chain & Flows: BGeometrics Open CDN UTXO (Coin Metrics Community: internal reconciliation only), Bitbo/Farside US Spot Bitcoin ETFs, DefiLlama Stablecoins.',
+  '- Macro & Official: FRED (WALCL, WTREGEN, RRPONTSYD, M2SL, Chicago Fed NFCI, VIX; ICE BofA HY OAS internal-only), Federal Reserve, U.S. SEC.',
+  '- Catalyst News Wire: CoinDesk, The Block, Cointelegraph, Bitcoin Magazine, Decrypt, plus ThunderFeed global macro/geopolitics bridge.',
+  '',
+].join('\n');
+
 export default {
   async fetch(request: Request, env: FrontendWorkerEnv): Promise<Response> {
+    const reqUrl = new URL(request.url);
+    if (request.method === 'GET' && reqUrl.pathname === '/llms.txt') {
+      return new Response(FULL_BTC_LLMS_TXT, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600',
+          'Access-Control-Allow-Origin': '*',
+        },
+      });
+    }
+    if (request.method === 'GET' && reqUrl.pathname === '/rss.xml') {
+      let items: any[] = [];
+      if (env.DB) {
+        try {
+          const row = await env.DB.prepare(
+            `SELECT payload_json FROM edge_json_cache WHERE cache_key = 'news_feed_v3' LIMIT 1`
+          ).first<{ payload_json: string }>();
+          if (row?.payload_json) {
+            const parsed = JSON.parse(row.payload_json);
+            if (Array.isArray(parsed)) items = parsed;
+          }
+        } catch {
+          items = [];
+        }
+      }
+      const rowsXml = items.slice(0, 30).map((n) => {
+        const ts = Number(n?.timeMs);
+        const pubDate = Number.isFinite(ts) && ts > 0 ? new Date(ts).toUTCString() : new Date().toUTCString();
+        const title = n?.titleVi || n?.title || '';
+        const srcs = Array.isArray(n?.sources) ? n.sources.join(', ') : String(n?.source || '');
+        const desc = `${n?.descriptionVi || n?.description || title} [${n?.category || ''} · ${n?.sentiment || ''} · ${srcs}]`;
+        return [
+          '    <item>',
+          `      <title>${escapeRssXml(title)}</title>`,
+          `      <link>${escapeRssXml(n?.link || 'https://btc.thunderkill016.workers.dev/')}</link>`,
+          `      <guid isPermaLink="false">${escapeRssXml(n?.id || title)}</guid>`,
+          `      <pubDate>${escapeRssXml(pubDate)}</pubDate>`,
+          `      <category>${escapeRssXml(n?.category || 'BITCOIN_MARKET')}</category>`,
+          `      <description>${escapeRssXml(desc)}</description>`,
+          '    </item>',
+        ].join('\n');
+      });
+      const xml = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<rss version="2.0">',
+        '  <channel>',
+        '    <title>BTC Macro Terminal — Bitcoin &amp; Macro Catalyst Wire</title>',
+        '    <link>https://btc.thunderkill016.workers.dev/</link>',
+        '    <description>Multi-source Bitcoin, US Spot ETF, Fed/SEC &amp; ThunderFeed global macro catalyst stream.</description>',
+        '    <language>vi</language>',
+        `    <lastBuildDate>${escapeRssXml(new Date().toUTCString())}</lastBuildDate>`,
+        ...rowsXml,
+        '  </channel>',
+        '</rss>',
+      ].join('\n');
+      return new Response(xml, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/rss+xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=180',
+          'Access-Control-Allow-Origin': '*',
+        },
+      });
+    }
+
     const assetResponse = await env.ASSETS.fetch(request);
     const contentType = assetResponse.headers.get('Content-Type') || '';
     if (!contentType.includes('text/html') || request.method !== 'GET') {
       return assetResponse;
     }
 
-    const reqUrl = new URL(request.url);
-    const ssrSnapshot = await readEdgeSsrSnapshot(env);
+    const { snapshot: ssrSnapshot, ext: ssrExt } = await readEdgeSsrBundle(env);
     if (!ssrSnapshot) {
       const headers = new Headers(assetResponse.headers);
       headers.set('Cache-Control', 'no-store, max-age=0');
@@ -251,16 +812,76 @@ export default {
     const routeMeta = ROUTE_OG_MAP[reqUrl.pathname] ?? ROUTE_OG_MAP['/'];
     const liveSpotText = `$${Math.round(ssrSnapshot.price).toLocaleString('en-US')}`;
     const mvrvText = ssrSnapshot.mvrv != null ? ` · MVRV ${ssrSnapshot.mvrv.toFixed(2)}×` : '';
-    const scoreText = ssrSnapshot.score != null ? ` · Điểm ${ssrSnapshot.score}/100` : '';
+    const ogGate = buildEffectiveGate({
+      spotPrice: ssrSnapshot.price,
+      mvrv: ssrSnapshot.mvrv,
+      realizedPrice: ssrSnapshot.realizedPrice,
+      trueMarketMean: ssrSnapshot.trueMarketMean,
+      sthCostBasis: ssrSnapshot.sthCostBasis,
+      sma200w: ssrSnapshot.sma200w,
+      etfNetFlow7dUsdM: ssrSnapshot.etf7dUsdM,
+      rawPillarMultiplier:
+        ssrExt.term?.quant?.raw_recommended_multiplier ?? ssrExt.term?.quant?.recommendedMultiplier ?? null,
+      rawCapitulationUnlocked:
+        ssrExt.term?.quant?.raw_capitulation_unlocked ?? ssrExt.term?.quant?.capitulationUnlocked ?? false,
+      persistedGate:
+        ssrExt.ledger?.latestGateMult != null
+          ? {
+              appliedMultiplier: Number(ssrExt.ledger.latestGateMult),
+              labelVi: ssrExt.ledger.latestGateLabel ?? undefined,
+            }
+          : null,
+    });
+    const gateQual = ` (Gate ${ogGate.appliedMultiplier.toFixed(2)}× · ${ogGate.isHardGateLocked ? 'Chưa xác nhận' : 'Đã xác nhận'})`;
+    const scoreText = ssrSnapshot.score != null ? ` · Điểm ${ssrSnapshot.score}/100${gateQual}` : '';
     const dynamicOgTitle = `BTC ${liveSpotText}${scoreText} | ${routeMeta.title}`;
-    const dynamicOgDesc = `${routeMeta.desc} Spot ${liveSpotText}${mvrvText} (${ssrSnapshot.spotSources?.join(', ') || 'Composite'}).`;
+    const dynamicOgDesc = `${routeMeta.desc} Spot ${liveSpotText}${mvrvText}${gateQual} (${ssrSnapshot.spotSources?.join(', ') || 'Composite'}).`;
     const canonicalUrl = `${reqUrl.origin}${reqUrl.pathname}`;
 
-    const scriptTag = `<script type="application/json" id="btc-ssr-snapshot">${safeJsonForHtmlScript(ssrSnapshot)}</script>`;
+    const jsonLd = {
+      '@context': 'https://schema.org',
+      '@type': 'Dataset',
+      name: 'BTC Quant Analytics — Live Bitcoin Cycle, On-Chain & Macro Snapshot',
+      description: dynamicOgDesc,
+      url: canonicalUrl,
+      temporalCoverage: new Date(ssrSnapshot.lastUpdated || Date.now()).toISOString(),
+      distribution: [
+        {
+          '@type': 'DataDownload',
+          encodingFormat: 'text/markdown',
+          contentUrl: 'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/brief?format=markdown',
+        },
+        {
+          '@type': 'DataDownload',
+          encodingFormat: 'application/json',
+          contentUrl: 'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/public/snapshot',
+        },
+      ],
+      variableMeasured: [
+        { '@type': 'PropertyValue', name: 'BTC Spot USD', value: Math.round(ssrSnapshot.price) },
+        ...(ssrSnapshot.mvrv != null ? [{ '@type': 'PropertyValue', name: 'MVRV', value: Number(ssrSnapshot.mvrv.toFixed(2)) }] : []),
+        ...(ssrSnapshot.score != null ? [{ '@type': 'PropertyValue', name: 'Cycle Confluence Score', value: ssrSnapshot.score, maxValue: 100 }] : []),
+      ],
+    };
+
+    const headInjection = [
+      `<script type="application/json" id="btc-ssr-snapshot">${safeJsonForHtmlScript(ssrSnapshot)}</script>`,
+      `<link rel="alternate" type="text/markdown" title="BTC Quant Live AI Brief" href="https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/brief?format=markdown" />`,
+      `<link rel="alternate" type="application/json" title="BTC Quant Public Snapshot API" href="https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/public/snapshot" />`,
+      `<script type="application/ld+json">${safeJsonForHtmlScript(jsonLd)}</script>`,
+    ].join('\n');
+    const noscriptDigestHtml = renderCrawlerDigestHtml(ssrSnapshot, ssrExt);
+
     const transformed = new HTMLRewriter()
       .on('head', {
         element(el) {
-          el.prepend(scriptTag, { html: true });
+          el.prepend(headInjection, { html: true });
+        },
+      })
+      .on('body', {
+        element(el) {
+          // Append AFTER <div id="root"></div> so React SPA hydration is never disturbed
+          el.append(noscriptDigestHtml, { html: true });
         },
       })
       .on('meta[property="og:title"]', {

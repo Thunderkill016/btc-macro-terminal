@@ -12,6 +12,7 @@
 
 import { readD1EdgeCache } from '../core/edgeCache';
 import type { Env, Locale } from '../core/types';
+import { buildEffectiveGate } from '../../../src/domain/quant/effectiveGateBuilder';
 import { getOrRefreshCointimeUtxo } from './cointimeUtxoService';
 import { readOtsAnchor } from './otsAnchorService';
 import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from './marketSnapshot';
@@ -65,6 +66,16 @@ export async function collectOgCardSnapshot(env: Env): Promise<OgCardSnapshot> {
       confluenceScoreExact?: number;
       confluenceScore?: number;
       recommendedMultiplier?: number;
+      raw_recommended_multiplier?: number | null;
+      applied_multiplier?: number | null;
+      effectiveGate?: {
+        gateState?: string | null;
+        appliedMultiplier?: number | null;
+        isHardGateLocked?: boolean | null;
+        labelVi?: string | null;
+        labelEn?: string | null;
+        decisionDateUtc?: string | null;
+      } | null;
       zone?: string;
       zoneVi?: string;
       mvrv?: number;
@@ -81,12 +92,27 @@ export async function collectOgCardSnapshot(env: Env): Promise<OgCardSnapshot> {
   let spotUsd = cachedState?.data?.live?.price ?? 0;
   let change24hPct = cachedState?.data?.live?.priceChange24h ?? 0;
   let score = cachedState?.data?.quant?.confluenceScoreExact ?? cachedState?.data?.quant?.confluenceScore ?? 0;
-  let dcaMultiplier = cachedState?.data?.quant?.recommendedMultiplier ?? 1.0;
-  let zoneVi = cachedState?.data?.quant?.zoneVi || 'Tích Sản Định Kỳ';
-  let zoneEn = cachedState?.data?.quant?.zone || 'Regular DCA';
   let mvrv = cachedState?.data?.quant?.mvrv ?? 1.2;
   let sma200wUsd = cachedState?.data?.quant?.sma200w ?? 57500;
   let realizedPriceUsd = cachedState?.data?.quant?.realizedPrice ?? 53950;
+  const cachedEffective = buildEffectiveGate({
+    spotPrice: spotUsd,
+    mvrv,
+    realizedPrice: realizedPriceUsd,
+    sma200w: sma200wUsd,
+    rawPillarMultiplier:
+      cachedState?.data?.quant?.raw_recommended_multiplier ??
+      cachedState?.data?.quant?.recommendedMultiplier ??
+      1.0,
+    persistedGate: cachedState?.data?.quant?.effectiveGate ?? (
+      typeof cachedState?.data?.quant?.applied_multiplier === 'number'
+        ? { appliedMultiplier: cachedState.data.quant.applied_multiplier }
+        : null
+    ),
+  });
+  let dcaMultiplier = cachedEffective.appliedMultiplier;
+  let zoneVi = cachedEffective.zoneVi || cachedState?.data?.quant?.zoneVi || 'Tích Sản Định Kỳ';
+  let zoneEn = cachedEffective.zoneEn || cachedState?.data?.quant?.zone || 'Regular DCA';
   let trueMarketMeanUsd = cachedState?.data?.quant?.trueMarketMean ?? 72000;
   let markovLabelVi = cachedState?.data?.quant?.institutional?.regimeResult?.labelVi || 'Tích Lũy Chu Kỳ';
   let markovLabelEn = cachedState?.data?.quant?.institutional?.regimeResult?.labelEn || 'Cycle Accumulation';
@@ -127,12 +153,26 @@ export async function collectOgCardSnapshot(env: Env): Promise<OgCardSnapshot> {
     spotUsd = live.price;
     change24hPct = live.priceChange24h;
     score = snap.conf.scoreExact;
-    dcaMultiplier = snap.conf.multiplier;
-    zoneVi = snap.conf.zoneVi;
-    zoneEn = snap.conf.zoneEn;
     mvrv = snap.mvrv;
     sma200wUsd = snap.sma200w;
     realizedPriceUsd = snap.realizedPrice;
+    const liveEffective = buildEffectiveGate({
+      spotPrice: live.price,
+      mvrv: snap.mvrv,
+      realizedPrice: snap.realizedPrice,
+      trueMarketMean: snap.trueMarketMean,
+      sthCostBasis: snap.sth155dVwap,
+      sma200w: snap.sma200w,
+      powerLawFairValue: snap.fairValue,
+      rawPillarMultiplier: snap.conf.multiplier,
+      rawKellyMultiplier: snap.institutional?.kellyMultiplier ?? snap.conf.multiplier,
+      rawCapitulationUnlocked: snap.conf.capitulationUnlocked,
+      rawZoneVi: snap.conf.zoneVi,
+      rawZoneEn: snap.conf.zoneEn,
+    });
+    dcaMultiplier = liveEffective.appliedMultiplier;
+    zoneVi = liveEffective.zoneVi;
+    zoneEn = liveEffective.zoneEn;
     trueMarketMeanUsd = snap.trueMarketMean;
     markovLabelVi = snap.institutional.regimeResult.labelVi;
     markovLabelEn = snap.institutional.regimeResult.labelEn;

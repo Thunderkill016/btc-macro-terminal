@@ -17,7 +17,9 @@
       "/portfolio",
       "/research",
       "/verify",
-      "/settings"
+      "/settings",
+      "/llms.txt",
+      "/rss.xml"
     ]
   },
   "d1_databases": [

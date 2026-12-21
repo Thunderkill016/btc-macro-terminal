@@ -1,6 +1,26 @@
 import { readD1EdgeCache } from '../core/edgeCache';
 import type { Env } from '../core/types';
+import {
+  buildEffectiveGate,
+  PUBLIC_SNAPSHOT_SCHEMA_VERSION,
+  type EffectiveGateSnapshot,
+} from '../../../src/domain/quant/effectiveGateBuilder';
+import {
+  DEFAULT_MAX_AGE_MS,
+  evaluateFreshnessRecord,
+  normalizePublicFomcOdds,
+} from '../../../src/domain/quant/dataContractGuards';
+import {
+  filterNewsItems,
+  NEWS_CACHE_KEY,
+  THUNDERFEED_BRIDGE_CACHE_KEY,
+  type InstitutionalNewsItem,
+} from './newsFeed';
 import { readStrategyGateEvents } from './strategyGateLedgerService';
+
+export const COMPANION_THUNDERFEED_URL = 'https://thunderfeed.thunderkill016.workers.dev';
+export const BTC_FRONTEND_URL = 'https://btc.thunderkill016.workers.dev';
+export const BTC_WORKER_URL = 'https://btc-macro-edge-worker.thunderkill016.workers.dev';
 
 export interface McpToolDefinition {
   name: string;
@@ -32,26 +52,733 @@ export const MCP_READONLY_TOOLS: readonly McpToolDefinition[] = [
     description: 'Read SHA-256 Forecast Ledger chain summary & Hard Gate v6.1 Strategy Transition events.',
     inputSchema: { type: 'object', properties: {} },
   },
+  {
+    name: 'get_btc_news_catalysts',
+    description: 'Read multi-source Bitcoin, ETF, Fed/SEC & ThunderFeed macro catalyst wire (filtered optionally by category or limit).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        category: {
+          type: 'string',
+          description: 'Optional category: FED_MACRO, ETF_INSTITUTIONAL, ONCHAIN_MINING, REGULATION_SEC, BITCOIN_MARKET.',
+        },
+        limit: { type: 'number', description: 'Optional max items (1-40).' },
+      },
+    },
+  },
+  {
+    name: 'get_macro_news_bridge',
+    description: 'Read cached ThunderFeed global macro, geopolitics, economic calendar, and Vietnam asset intelligence bridge.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'get_full_ecosystem_brief',
+    description:
+      'Read the unified BTC Macro Terminal snapshot in one call: plain-Vietnamese summary, Spot/Valuation/MVRV/Hard Gate, ETF flows, derivatives OI/Funding, FRED macro, up to 25 4-axis news catalysts, and ThunderFeed macro bridge.',
+    inputSchema: { type: 'object', properties: {} },
+  },
 ];
 
+function buildPlainSummaryVi(params: {
+  spotPrice: number | null;
+  confluenceScore: number | null;
+  mvrv: number | null;
+  etf7dMillions: number | null;
+  weightedFundingPct: number | null;
+}): {
+  valuationVerdictVi: string;
+  flowAndLeverageVi: string;
+  actionGuidanceVi: string;
+} {
+  const { spotPrice, confluenceScore, mvrv, etf7dMillions, weightedFundingPct } = params;
+  const priceTxt = spotPrice != null ? `$${Math.round(spotPrice).toLocaleString('en-US')}` : '—';
+  let valuationVerdictVi = `Giá BTC hiện ở ${priceTxt}. Chờ đồng bộ đầy đủ điểm định giá.`;
+  if (confluenceScore != null) {
+    if (confluenceScore >= 70) {
+      valuationVerdictVi = `Giá BTC ở ${priceTxt}, điểm cơ hội mua ${confluenceScore}/100 (vùng định giá dài hạn hấp dẫn${mvrv != null ? `, MVRV ${mvrv.toFixed(2)}×` : ''}).`;
+    } else if (confluenceScore >= 45) {
+      valuationVerdictVi = `Giá BTC ở ${priceTxt}, điểm cơ hội mua ${confluenceScore}/100 (vùng trung tính${mvrv != null ? `, MVRV ${mvrv.toFixed(2)}×` : ''}).`;
+    } else {
+      valuationVerdictVi = `Giá BTC ở ${priceTxt}, điểm cơ hội mua ${confluenceScore}/100 (vùng định giá nóng/thận trọng${mvrv != null ? `, MVRV ${mvrv.toFixed(2)}×` : ''}).`;
+    }
+  }
+
+  const flowParts: string[] = [];
+  if (etf7dMillions != null) {
+    const etfStr = etf7dMillions >= 0 ? `hút ròng $${etf7dMillions.toFixed(1)}M` : `rút ròng $${Math.abs(etf7dMillions).toFixed(1)}M`;
+    flowParts.push(`Quỹ ETF Mỹ 7 ngày gần nhất ${etfStr}`);
+  }
+  if (weightedFundingPct != null) {
+    flowParts.push(
+      weightedFundingPct > 0.03
+        ? `phí giữ lệnh phái sinh cao (+${weightedFundingPct.toFixed(4)}%, cảnh giác quét đòn bẩy)`
+        : `đòn bẩy phái sinh lành mạnh (${weightedFundingPct >= 0 ? '+' : ''}${weightedFundingPct.toFixed(4)}%)`,
+    );
+  }
+  const flowAndLeverageVi = flowParts.length > 0 ? `${flowParts.join('; ')}.` : 'Chờ đồng bộ dòng tiền ETF và phái sinh.';
+
+  let actionGuidanceVi = 'Chia nhỏ vốn tích lũy định kỳ theo bộ phanh an toàn, tránh dùng đòn bẩy cao.';
+  if (confluenceScore != null && confluenceScore >= 70 && etf7dMillions != null && etf7dMillions < 0) {
+    actionGuidanceVi = 'Rẻ về dài hạn nhưng dòng tiền ETF ngắn hạn còn yếu — nên tích lũy chậm từng phần thay vì mua dồn.';
+  } else if (confluenceScore != null && confluenceScore < 40) {
+    actionGuidanceVi = 'Định giá đã lên vùng cao — ưu tiên bảo toàn vốn và giảm nhịp mua mới.';
+  }
+
+  return { valuationVerdictVi, flowAndLeverageVi, actionGuidanceVi };
+}
+
+export interface CanonicalValuation {
+  spotPriceUsd: number | null;
+  mvrv: number | null;
+  sthCostBasisUsd: number | null;
+  sma200wUsd: number | null;
+  cycleScore: number | null;
+  applied_multiplier: number;
+  dcaMultiplier: number;
+  hardGateLocked: boolean;
+  raw_dca_multiplier: number | null;
+  raw_kelly_multiplier: number | null;
+  raw_capitulation_unlocked: boolean;
+  zoneLabelVi: string | null;
+  updatedAtUtc: string;
+}
+
+export function buildCanonicalValuation(params: {
+  spot?: any;
+  quant?: any;
+  cointime?: any;
+  effectiveGate?: EffectiveGateSnapshot | null;
+}): CanonicalValuation {
+  const spotPriceUsd =
+    typeof params.spot?.price === 'number' && Number.isFinite(params.spot.price)
+      ? params.spot.price
+      : null;
+  const mvrv =
+    typeof params.quant?.mvrv === 'number' && Number.isFinite(params.quant.mvrv)
+      ? params.quant.mvrv
+      : null;
+  const sthCostBasisUsd =
+    typeof params.cointime?.sthRealizedPriceUtxoUsd === 'number' && Number.isFinite(params.cointime.sthRealizedPriceUtxoUsd)
+      ? params.cointime.sthRealizedPriceUtxoUsd
+      : typeof params.quant?.sthRealizedPrice === 'number' && Number.isFinite(params.quant.sthRealizedPrice)
+      ? params.quant.sthRealizedPrice
+      : null;
+  const sma200wUsd =
+    typeof params.quant?.sma200w === 'number' && Number.isFinite(params.quant.sma200w)
+      ? params.quant.sma200w
+      : null;
+  const cycleScore =
+    typeof params.quant?.confluenceScore === 'number' && Number.isFinite(params.quant.confluenceScore)
+      ? Math.round(params.quant.confluenceScore)
+      : null;
+  const rawDcaMultiplier =
+    typeof params.quant?.raw_recommended_multiplier === 'number' &&
+    Number.isFinite(params.quant.raw_recommended_multiplier)
+      ? Number(params.quant.raw_recommended_multiplier.toFixed(2))
+      : typeof params.quant?.recommendedMultiplier === 'number' &&
+          Number.isFinite(params.quant.recommendedMultiplier)
+        ? Number(params.quant.recommendedMultiplier.toFixed(2))
+        : null;
+  const rawKellyMultiplier =
+    typeof params.quant?.raw_kelly_multiplier === 'number' &&
+    Number.isFinite(params.quant.raw_kelly_multiplier)
+      ? Number(params.quant.raw_kelly_multiplier.toFixed(2))
+      : typeof params.quant?.institutional?.kellyMultiplier === 'number' &&
+          Number.isFinite(params.quant.institutional.kellyMultiplier)
+        ? Number(params.quant.institutional.kellyMultiplier.toFixed(2))
+        : null;
+  const rawCapitulationUnlocked = Boolean(
+    params.quant?.raw_capitulation_unlocked ?? params.quant?.capitulationUnlocked ?? false
+  );
+
+  const gate =
+    params.effectiveGate ??
+    buildEffectiveGate({
+      spotPrice: spotPriceUsd,
+      mvrv,
+      realizedPrice: params.cointime?.realizedPriceUtxoUsd ?? params.quant?.realizedPrice ?? null,
+      trueMarketMean: params.cointime?.trueMarketMeanUtxoUsd ?? params.quant?.trueMarketMean ?? null,
+      sthCostBasis: sthCostBasisUsd,
+      sma200w: sma200wUsd,
+      powerLawFairValue: params.quant?.powerLawFairValue ?? null,
+      rawPillarMultiplier: rawDcaMultiplier,
+      rawKellyMultiplier,
+      rawCapitulationUnlocked,
+      rawZoneVi: params.quant?.zoneVi ?? null,
+      rawZoneEn: params.quant?.zone ?? null,
+      persistedGate:
+        typeof params.quant?.applied_multiplier === 'number'
+          ? {
+              appliedMultiplier: params.quant.applied_multiplier,
+              isHardGateLocked: params.quant.hardGateLocked,
+              gateState: params.quant.effectiveGate?.gateState,
+            }
+          : params.quant?.hardGateLocked === true && rawDcaMultiplier != null
+            ? {
+                appliedMultiplier: rawDcaMultiplier,
+                isHardGateLocked: true,
+              }
+            : null,
+    });
+
+  return {
+    spotPriceUsd,
+    mvrv,
+    sthCostBasisUsd,
+    sma200wUsd,
+    cycleScore,
+    applied_multiplier: gate.appliedMultiplier,
+    dcaMultiplier: gate.appliedMultiplier,
+    hardGateLocked: gate.isHardGateLocked,
+    raw_dca_multiplier: rawDcaMultiplier,
+    raw_kelly_multiplier: rawKellyMultiplier,
+    raw_capitulation_unlocked: rawCapitulationUnlocked,
+    zoneLabelVi: gate.zoneVi ?? params.quant?.zoneVi ?? params.quant?.zone ?? null,
+    updatedAtUtc: new Date().toISOString(),
+  };
+}
+
+export interface DcaBenchmarkResult {
+  sample_days: number;
+  current_spot_usd: number;
+  equal_dca_total_invested_usd: number;
+  equal_dca_avg_entry_usd: number;
+  equal_dca_pnl_pct: number;
+  score_dca_total_invested_usd: number;
+  score_dca_avg_entry_usd: number;
+  score_dca_pnl_pct: number;
+  alpha_vs_equal_dca_pct: number;
+  verdict_vi: string;
+}
+
+export interface RealizedLedger30dOutcomes {
+  matured_30d_count: number;
+  weekly_matured_count: number;
+  hit_80_band_count: number;
+  hit_80_band_pct: number | null;
+  bullish_calls_count: number;
+  bullish_positive_30d_pct: number | null;
+  avg_return_30d_pct: number | null;
+  oldest_matured_date: string | null;
+  newest_matured_date: string | null;
+  dca_benchmark: DcaBenchmarkResult | null;
+}
+
+function isoWeekKey(dateIso: string): string {
+  const dt = new Date(`${dateIso.slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(dt.getTime())) return dateIso.slice(0, 7);
+  const day = (dt.getUTCDay() + 6) % 7;
+  dt.setUTCDate(dt.getUTCDate() - day + 3);
+  const firstThu = new Date(Date.UTC(dt.getUTCFullYear(), 0, 4));
+  const week =
+    1 +
+    Math.round(
+      ((dt.getTime() - firstThu.getTime()) / 86_400_000 -
+        3 +
+        ((firstThu.getUTCDay() + 6) % 7)) /
+        7
+    );
+  return `${dt.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+}
+
+export function scoreMaturedForecastLedger30d(
+  rows: ReadonlyArray<{
+    date_utc: string;
+    spot_price: number;
+    confluence_score: number;
+    quantiles_30d_json?: string | null;
+  }>,
+  currentSpotUsd?: number | null
+): RealizedLedger30dOutcomes {
+  if (!rows || rows.length < 2) {
+    return {
+      matured_30d_count: 0,
+      weekly_matured_count: 0,
+      hit_80_band_count: 0,
+      hit_80_band_pct: null,
+      bullish_calls_count: 0,
+      bullish_positive_30d_pct: null,
+      avg_return_30d_pct: null,
+      oldest_matured_date: null,
+      newest_matured_date: null,
+      dca_benchmark: null,
+    };
+  }
+  const sorted = [...rows]
+    .filter((r) => typeof r.date_utc === 'string' && Number.isFinite(Number(r.spot_price)) && Number(r.spot_price) > 0)
+    .sort((a, b) => a.date_utc.localeCompare(b.date_utc));
+
+  const parsedTs = sorted.map((r) => Date.parse(`${r.date_utc}T00:00:00Z`));
+  let matured = 0;
+  const maturedWeeks = new Set<string>();
+  let hit80 = 0;
+  let withBand = 0;
+  let bullishCalls = 0;
+  let bullishWins = 0;
+  let sumRet = 0;
+  let oldest: string | null = null;
+  let newest: string | null = null;
+
+  // Equal-DCA ($100/day) vs Score-DCA ($100 * score-tiered multiplier) benchmark
+  const refSpot =
+    currentSpotUsd != null && Number.isFinite(currentSpotUsd) && currentSpotUsd > 1000
+      ? currentSpotUsd
+      : Number(sorted[sorted.length - 1].spot_price);
+  let eqInvested = 0;
+  let eqBtc = 0;
+  let scInvested = 0;
+  let scBtc = 0;
+
+  for (let i = 0; i < sorted.length; i++) {
+    const spot0 = Number(sorted[i].spot_price);
+    const score0 = Number(sorted[i].confluence_score);
+    const mult0 =
+      score0 >= 80 ? 1.85 : score0 >= 65 ? 1.25 : score0 >= 45 ? 1.0 : score0 >= 25 ? 0.5 : 0.0;
+    eqInvested += 100;
+    eqBtc += 100 / spot0;
+    if (mult0 > 0) {
+      const alloc = 100 * mult0;
+      scInvested += alloc;
+      scBtc += alloc / spot0;
+    }
+
+    const t0 = parsedTs[i];
+    if (!Number.isFinite(t0)) continue;
+    const targetMs = t0 + 30 * 86_400_000;
+    let bestIdx = -1;
+    let bestDiff = Infinity;
+    for (let j = i + 1; j < sorted.length; j++) {
+      const diff = Math.abs(parsedTs[j] - targetMs);
+      if (diff <= 2 * 86_400_000 && diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = j;
+      }
+    }
+    if (bestIdx < 0) continue;
+
+    const spot30 = Number(sorted[bestIdx].spot_price);
+    const retPct = ((spot30 - spot0) / spot0) * 100;
+    matured++;
+    maturedWeeks.add(isoWeekKey(sorted[i].date_utc));
+    sumRet += retPct;
+    if (!oldest) oldest = sorted[i].date_utc;
+    newest = sorted[i].date_utc;
+
+    if (score0 >= 65) {
+      bullishCalls++;
+      if (spot30 > spot0) bullishWins++;
+    }
+
+    if (sorted[i].quantiles_30d_json) {
+      try {
+        const q = JSON.parse(String(sorted[i].quantiles_30d_json));
+        const p10 = Number(q?.p10 ?? q?.P10);
+        const p90 = Number(q?.p90 ?? q?.P90);
+        if (Number.isFinite(p10) && Number.isFinite(p90) && p90 > p10) {
+          withBand++;
+          if (spot30 >= p10 && spot30 <= p90) hit80++;
+        }
+      } catch {
+        // Ignore malformed quantiles JSON
+      }
+    }
+  }
+
+  let dcaBenchmark: DcaBenchmarkResult | null = null;
+  if (eqInvested > 0 && eqBtc > 0 && scInvested > 0 && scBtc > 0) {
+    const eqAvg = eqInvested / eqBtc;
+    const eqPnl = ((refSpot - eqAvg) / eqAvg) * 100;
+    const scAvg = scInvested / scBtc;
+    const scPnl = ((refSpot - scAvg) / scAvg) * 100;
+    const alpha = scPnl - eqPnl;
+    dcaBenchmark = {
+      sample_days: sorted.length,
+      current_spot_usd: Math.round(refSpot),
+      equal_dca_total_invested_usd: Math.round(eqInvested),
+      equal_dca_avg_entry_usd: Math.round(eqAvg),
+      equal_dca_pnl_pct: Number(eqPnl.toFixed(2)),
+      score_dca_total_invested_usd: Math.round(scInvested),
+      score_dca_avg_entry_usd: Math.round(scAvg),
+      score_dca_pnl_pct: Number(scPnl.toFixed(2)),
+      alpha_vs_equal_dca_pct: Number(alpha.toFixed(2)),
+      verdict_vi:
+        alpha >= 0
+          ? `Score-DCA tạm vượt Equal-DCA +${alpha.toFixed(2)}% trên ${sorted.length} phiên ledger thật.`
+          : `Score-DCA đang KÉM Equal-DCA ${alpha.toFixed(2)}% trên ${sorted.length} phiên ledger thật — chưa chứng minh thêm giá trị so với DCA đều.`,
+    };
+  }
+
+  return {
+    matured_30d_count: matured,
+    weekly_matured_count: maturedWeeks.size,
+    hit_80_band_count: hit80,
+    hit_80_band_pct: withBand > 0 ? Number(((hit80 / withBand) * 100).toFixed(1)) : null,
+    bullish_calls_count: bullishCalls,
+    bullish_positive_30d_pct: bullishCalls > 0 ? Number(((bullishWins / bullishCalls) * 100).toFixed(1)) : null,
+    avg_return_30d_pct: matured > 0 ? Number((sumRet / matured).toFixed(2)) : null,
+    oldest_matured_date: oldest,
+    newest_matured_date: newest,
+    dca_benchmark: dcaBenchmark,
+  };
+}
+
 export async function buildPublicSnapshotData(env: Env): Promise<Record<string, unknown>> {
-  const [term, deriv, macro, etf, cointime, gateEvents] = await Promise.all([
+  const [term, deriv, macro, etf, cointime, gateEvents, newsCached, bridgeCached, wfCached, ledgerRowsRes, otsRow, mempoolCached, onchainCached] = await Promise.all([
     readD1EdgeCache<any>(env.DB, 'terminal_state_v4').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'derivatives_inst_live_v9').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'macro_live_v9').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'etf_flows_live_v4').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'cointime_utxo_v3').catch(() => null),
     readStrategyGateEvents(env.DB, 10).catch(() => []),
+    readD1EdgeCache<InstitutionalNewsItem[]>(env.DB, NEWS_CACHE_KEY).catch(() => null),
+    readD1EdgeCache<any>(env.DB, THUNDERFEED_BRIDGE_CACHE_KEY).catch(() => null),
+    readD1EdgeCache<any>(env.DB, 'walk_forward_brier_v3').catch(() => null),
+    env.DB
+      ? env.DB.prepare('SELECT date_utc, spot_price, confluence_score, quantiles_30d_json FROM forecast_ledger ORDER BY date_utc ASC')
+          .all<{ date_utc: string; spot_price: number; confluence_score: number; quantiles_30d_json: string | null }>()
+          .catch(() => ({ results: [] }))
+      : Promise.resolve({ results: [] }),
+    env.DB
+      ? env.DB.prepare('SELECT COUNT(*) AS ots_cnt FROM ots_anchors')
+          .first<{ ots_cnt: number }>()
+          .catch(() => null)
+      : Promise.resolve(null),
+    readD1EdgeCache<any>(env.DB, 'network_mempool_v2').catch(() => null),
+    readD1EdgeCache<any>(env.DB, 'onchain_hybrid_live_v7').catch(() => null),
   ]);
+  const ledgerRows = ledgerRowsRes?.results || [];
+  const realized30d = scoreMaturedForecastLedger30d(
+    ledgerRows,
+    typeof term?.data?.live?.price === 'number' ? term.data.live.price : null
+  );
+  const ledgerRow = ledgerRows.length > 0
+    ? {
+        cnt: ledgerRows.length,
+        first_date: ledgerRows[0].date_utc,
+        last_date: ledgerRows[ledgerRows.length - 1].date_utc,
+      }
+    : null;
+
+  const allNews = Array.isArray(newsCached?.data) ? newsCached.data : [];
+  const newsTop5 = allNews.slice(0, 5);
+  const newsFull = allNews.slice(0, 25);
+  const rawDerivSummary = deriv?.data?.summary ?? null;
+  const totalOiUsd =
+    rawDerivSummary?.aggregated_oi_usd ??
+    rawDerivSummary?.total_oi_usd ??
+    term?.data?.live?.openInterestUsd ??
+    null;
+  const weightedFundingPct =
+    rawDerivSummary?.avg_funding_8h_pct ??
+    rawDerivSummary?.weighted_funding_rate_pct ??
+    (typeof term?.data?.live?.fundingRate === 'number' ? term.data.live.fundingRate * 100 : null);
+
+  const plainSummaryVi = buildPlainSummaryVi({
+    spotPrice: typeof term?.data?.live?.price === 'number' ? term.data.live.price : null,
+    confluenceScore: typeof term?.data?.quant?.confluenceScore === 'number' ? term.data.quant.confluenceScore : null,
+    mvrv: typeof term?.data?.quant?.mvrv === 'number' ? term.data.quant.mvrv : null,
+    etf7dMillions: typeof etf?.data?.flow7dMillionsUSD === 'number' ? etf.data.flow7dMillionsUSD : null,
+    weightedFundingPct: typeof weightedFundingPct === 'number' ? weightedFundingPct : null,
+  });
+
+  const bridgeRaw = bridgeCached?.data ?? null;
+  const macroBridge = bridgeRaw
+    ? {
+        generatedAtUtc: bridgeRaw.generatedAtUtc ?? null,
+        hero: bridgeRaw.hero ?? null,
+        eventsTop8: Array.isArray(bridgeRaw.events) ? bridgeRaw.events.slice(0, 8) : [],
+        upcomingCalendar: Array.isArray(bridgeRaw.economicCalendar)
+          ? bridgeRaw.economicCalendar.filter((c: any) => c.status === 'upcoming' || c.actual === null).slice(0, 10)
+          : [],
+      }
+    : null;
+
+  const latestGate = gateEvents[0] ?? null;
+  const termQuant = term?.data?.quant ?? null;
+  const unifiedGate = buildEffectiveGate({
+    spotPrice: term?.data?.live?.price ?? null,
+    mvrv: termQuant?.mvrv ?? null,
+    realizedPrice: cointime?.data?.realizedPriceUtxoUsd ?? termQuant?.realizedPrice ?? null,
+    trueMarketMean: cointime?.data?.trueMarketMeanUtxoUsd ?? termQuant?.trueMarketMean ?? null,
+    sthCostBasis: cointime?.data?.sthRealizedPriceUtxoUsd ?? termQuant?.sth155dVwap ?? null,
+    sthStale: Boolean(cointime?.data?.sthStale),
+    sma200w: termQuant?.sma200w ?? null,
+    powerLawFairValue: termQuant?.powerLawFairValue ?? null,
+    etfNetFlow7dUsdM: etf?.data?.flow7dMillionsUSD ?? null,
+    etfNetFlow30dUsdM: etf?.data?.flow30dMillionsUSD ?? null,
+    coinbasePremiumPct: onchainCached?.data?.coinbasePremium?.currentPct ?? null,
+    fedNetLiquidity4wRocPct: macro?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
+    vixIndex: macro?.data?.fred?.vixIndex ?? null,
+    yieldCurve10y2y: macro?.data?.fred?.yieldCurve10y2yBps ?? null,
+    rawPillarMultiplier: termQuant?.raw_recommended_multiplier ?? termQuant?.recommendedMultiplier ?? null,
+    rawKellyMultiplier: termQuant?.raw_kelly_multiplier ?? termQuant?.institutional?.kellyMultiplier ?? null,
+    rawCapitulationUnlocked: termQuant?.raw_capitulation_unlocked ?? termQuant?.capitulationUnlocked ?? false,
+    rawZoneVi: termQuant?.zoneVi ?? null,
+    rawZoneEn: termQuant?.zone ?? null,
+    persistedGate: latestGate
+      ? {
+          gateState: latestGate.new_gate_state,
+          appliedMultiplier: latestGate.applied_multiplier,
+          labelVi: latestGate.gate_label_vi,
+          decisionDateUtc: latestGate.timestamp_utc ?? null,
+          isHardGateLocked: latestGate.new_gate_state !== 'CONFIRMED_INFLOW_ACCUMULATION',
+        }
+      : termQuant?.effectiveGate ?? null,
+  });
+
+  const valuation = buildCanonicalValuation({
+    spot: term?.data?.live,
+    quant: termQuant,
+    cointime: cointime?.data,
+    effectiveGate: unifiedGate,
+  });
+
+  const macroFred = macro?.data?.fred ?? null;
+  const stable = macro?.data?.stablecoinLiquidity ?? null;
+  const fomcOdds = normalizePublicFomcOdds({
+    nextMeeting: macroFred?.fomcOdds?.nextMeeting ?? bridgeRaw?.fomc_odds?.next_meeting ?? null,
+    hike25bpPct: macroFred?.fomcOdds?.hike25bpPct ?? bridgeRaw?.fomc_odds?.hike_25bp_pct ?? null,
+    holdPct: macroFred?.fomcOdds?.holdPct ?? bridgeRaw?.fomc_odds?.hold_pct ?? null,
+    cut25bpPct: macroFred?.fomcOdds?.cut25bpPct ?? bridgeRaw?.fomc_odds?.cut_25bp_pct ?? null,
+    terminalRatePct: macroFred?.fomcOdds?.terminalRatePct ?? bridgeRaw?.fomc_odds?.terminal_rate ?? null,
+    effectiveRatePct: macroFred?.fomcOdds?.effectiveRatePct ?? bridgeRaw?.fomc_odds?.effective_rate_pct ?? bridgeRaw?.fomc_odds?.effective_rate ?? null,
+    targetLowPct: macroFred?.fomcOdds?.targetLowPct ?? macroFred?.fedTargetLowerPct ?? bridgeRaw?.fomc_odds?.target_low_pct ?? null,
+    targetHighPct: macroFred?.fomcOdds?.targetHighPct ?? macroFred?.fedTargetUpperPct ?? bridgeRaw?.fomc_odds?.target_high_pct ?? null,
+    contractsCount: macroFred?.fomcOdds?.contractsCount ?? bridgeRaw?.fomc_odds?.contracts_used ?? bridgeRaw?.fomc_odds?.contracts_count ?? null,
+    contractsExpected: macroFred?.fomcOdds?.contractsExpected ?? bridgeRaw?.fomc_odds?.contracts_expected ?? 6,
+    asOf: macroFred?.fomcOdds?.asOf ?? bridgeRaw?.fomc_odds?.as_of ?? macro?.data?.fetchedAtUtc ?? null,
+    source: macroFred?.fomcOdds?.source ?? bridgeRaw?.fomc_odds?.source ?? 'yahoo_zq_unofficial',
+  });
+  const creditStress = {
+    // ICE BofA HY OAS is restricted to internal-only checks per FRED license terms.
+    // Public API serves Chicago Fed NFCI / Breakeven 10Y instead.
+    hy_oas_pct: null,
+    hy_oas_policy: 'internal_only_ice_bofa',
+    breakeven_10y: macroFred?.breakeven10yPct ?? macroFred?.us10yBreakevenPct ?? bridgeRaw?.credit_stress?.breakeven_10y ?? null,
+    nfci: macroFred?.nfci ?? bridgeRaw?.credit_stress?.nfci ?? null,
+    nfci_date: macroFred?.nfciDate ?? bridgeRaw?.credit_stress?.nfci_date ?? null,
+  };
+  const publicMacroFred = macroFred
+    ? (() => {
+        const copy: Record<string, unknown> = { ...macroFred };
+        delete copy.hyCreditSpreadPct;
+        delete copy.hyCreditSpread30dDeltaBps;
+        delete copy.hyCreditSpreadDate;
+        return copy;
+      })()
+    : null;
+  const vietnamLiquidity = {
+    omo_net_weekly_vnd_b: macroFred?.vietnamLiquidity?.omoNetWeeklyVndB ?? bridgeRaw?.vietnam_liquidity?.omo_net_weekly_vnd_b ?? null,
+    interbank_on_pct: macroFred?.vietnamLiquidity?.interbankOnPct ?? bridgeRaw?.vietnam_liquidity?.interbank_on_pct ?? null,
+    hose_foreign_net_vnd_b: macroFred?.vietnamLiquidity?.foreignFlow?.net1dVndB ?? bridgeRaw?.vietnam_liquidity?.hose_foreign_net_vnd_b ?? null,
+    sjc_premium_pct: macroFred?.vietnamLiquidity?.sjcPremiumPct ?? bridgeRaw?.vietnam_liquidity?.sjc_premium_pct ?? null,
+    gold_ring_9999_vnd: macroFred?.vietnamLiquidity?.goldRing9999SellVnd ?? bridgeRaw?.vietnam_liquidity?.gold_ring_9999_vnd ?? null,
+  };
+  const cryptoLiquidity = {
+    stablecoin_mcap_b: stable?.totalSupplyBillionsUsd ?? null,
+    stablecoin_7d_pct: stable?.change7dPct ?? null,
+    usdt_7d_b: stable?.usdtChange7dBillions ?? null,
+    coinbase_premium_pct: deriv?.data?.coinbase_premium?.coinbasePremiumPct ?? null,
+    etf_total_cum_b: 49.14,
+    oi_btc_1y_percentile: deriv?.data?.leverage_percentile_1y?.current_pct ?? null,
+  };
+
+  const spotNum = typeof term?.data?.live?.price === 'number' && Number.isFinite(term.data.live.price) ? term.data.live.price : null;
+  const sma200wNum = typeof term?.data?.quant?.sma200w === 'number' && Number.isFinite(term.data.quant.sma200w) ? term.data.quant.sma200w : null;
+  const realizedNum = typeof cointime?.data?.realizedPriceUtxoUsd === 'number' && Number.isFinite(cointime.data.realizedPriceUtxoUsd)
+    ? cointime.data.realizedPriceUtxoUsd
+    : typeof term?.data?.quant?.realizedPrice === 'number' && Number.isFinite(term.data.quant.realizedPrice)
+    ? term.data.quant.realizedPrice
+    : null;
+  const sthNum = valuation.sthCostBasisUsd;
+  const nfciNum = typeof creditStress.nfci === 'number' && Number.isFinite(creditStress.nfci) ? creditStress.nfci : null;
+  const fedNetLiqNum = typeof macroFred?.fedNetLiquidityTrillions === 'number' && Number.isFinite(macroFred.fedNetLiquidityTrillions) ? macroFred.fedNetLiquidityTrillions : null;
+  const effectiveGate = {
+    schema_version: PUBLIC_SNAPSHOT_SCHEMA_VERSION,
+    gate_state: unifiedGate.gateState,
+    label_vi: unifiedGate.labelVi,
+    label_en: unifiedGate.labelEn,
+    applied_multiplier: unifiedGate.appliedMultiplier,
+    raw_pillar_multiplier: unifiedGate.rawPillarMultiplier,
+    raw_kelly_multiplier: unifiedGate.rawKellyMultiplier,
+    raw_capitulation_unlocked: unifiedGate.rawCapitulationUnlocked,
+    effective_capitulation_unlocked: unifiedGate.effectiveCapitulationUnlocked,
+    is_hard_gate_locked: unifiedGate.isHardGateLocked,
+    excluded_stale_metrics: unifiedGate.excludedStaleMetrics,
+    decision_date_utc: unifiedGate.decisionDateUtc,
+    source: unifiedGate.source,
+    note_vi: 'Mọi quyết định quy mô lệnh đều bị khóa bởi Hard Gate v6.1 (applied_multiplier); hệ số thô & raw Kelly chỉ mang tính tham chiếu chưa hiệu chuẩn.',
+  };
+  const scoreCalibrationNote =
+    '80-100 = Vùng chiết khấu sâu lịch sử (chờ xác nhận dòng tiền trước khi tăng tỷ trọng); 60-79 = Hấp dẫn; 40-59 = Trung tính; 0-39 = Nóng/Phân phối. Tín hiệu vùng, không phải ngày đáy tuyệt đối.';
+  const invalidationRules = [
+    ...(sma200wNum != null
+      ? [
+          spotNum != null && spotNum < sma200wNum
+            ? `Spot ($${Math.round(spotNum).toLocaleString('en-US')}) is currently BELOW 200W MA ($${Math.round(sma200wNum).toLocaleString('en-US')}) — structural bottom is NOT confirmed; weekly close back above 200W MA is required to confirm trend reversal.`
+            : `Weekly close sustainably below 200W MA ($${Math.round(sma200wNum).toLocaleString('en-US')}) invalidates the structural bottom thesis.`,
+        ]
+      : []),
+    ...(realizedNum != null
+      ? [
+          spotNum != null && spotNum < realizedNum
+            ? `Spot ($${Math.round(spotNum).toLocaleString('en-US')}) is currently BELOW Realized Price ($${Math.round(realizedNum).toLocaleString('en-US')}) — deep capitulation regime; failure to reclaim within 4 weeks extends downside risk.`
+            : `Failure to reclaim Realized Price ($${Math.round(realizedNum).toLocaleString('en-US')}) within 4 weeks shifts regime to deep capitulation.`,
+        ]
+      : []),
+    ...(sthNum != null ? [`Recovery confirmation requires reclaiming STH Cost Basis ($${Math.round(sthNum).toLocaleString('en-US')})${cointime?.data?.sthStale ? ' (lưu ý: STH BGeometrics free đang chậm ~7 ngày nên bị loại khỏi gate)' : ''}.`] : []),
+    `Macro liquidity invalidation if Chicago Fed NFCI > +0.50 (current: ${nfciNum != null ? nfciNum.toFixed(2) : '—'}) or Fed Net Liquidity (${fedNetLiqNum != null ? `$${fedNetLiqNum.toFixed(2)}T` : '—'}) drops >5% in 4W.`,
+  ];
+  const distributionAndExitRules = {
+    scale_out_ladder_mvrv: [
+      { tier: 1, trigger: 'MVRV >= 2.0x or Score < 40', action: 'Trim 15% of position into spot strength' },
+      { tier: 2, trigger: 'MVRV >= 2.4x', action: 'Trim 20% of position' },
+      { tier: 3, trigger: 'MVRV >= 2.8x', action: 'Trim 25% of position' },
+      { tier: 4, trigger: 'MVRV >= 3.2x or Markov Distribution > 40%', action: 'Trim 25% of position' },
+      { tier: 5, trigger: 'MVRV >= 3.6x or Score < 25', action: 'Keep <= 15% core moonbag / move to cash/T-bills' },
+    ],
+    shorting_risk_guard_vi:
+      'Không khuyến nghị short đỉnh một lệnh đơn: BTC có rủi ro short squeeze & phí funding âm/dương thất thường. Chiến lược chưa có backtest phí/funding/drawdown đầy đủ — chỉ dùng cho mục đích nghiên cứu.',
+  };
+  const sha256LedgerSummary = {
+    total_entries: Number(ledgerRow?.cnt ?? 0),
+    first_date_utc: ledgerRow?.first_date ?? null,
+    last_date_utc: ledgerRow?.last_date ?? null,
+    ots_bitcoin_anchors: Number(otsRow?.ots_cnt ?? 0),
+    verify_url: `${BTC_FRONTEND_URL}/verify`,
+    realized_30d_outcomes: realized30d,
+    walk_forward_brier: wfCached?.data
+      ? {
+          evaluated_windows: wfCached.data.evaluatedWindows ?? null,
+          effective_independent_samples: wfCached.data.effectiveIndependentSamples ?? Math.max(1, Math.floor((wfCached.data.evaluatedWindows ?? 0) / 30)),
+          date_range: `${wfCached.data.dateRangeStart ?? ''} -> ${wfCached.data.dateRangeEnd ?? ''}`,
+          model_brier: wfCached.data.modelBrierScore ?? null,
+          climatology_brier: wfCached.data.climatologyBrierScore ?? null,
+          brier_skill_score: wfCached.data.brierSkillScore ?? null,
+          bss_ci_95_low: wfCached.data.bssCi95Low ?? null,
+          bss_ci_95_high: wfCached.data.bssCi95High ?? null,
+          is_bss_statistically_significant: Boolean(wfCached.data.isBssStatisticallySignificant),
+          empirical_coverage_80_pct: wfCached.data.empiricalCoverage80Pct ?? null,
+        }
+      : null,
+  };
+  const dxyDisambiguation = {
+    ice_dxy_spot: macroFred?.iceDxyIndex ?? null,
+    fred_trade_weighted_broad_usd: macroFred?.dxyBroadIndex ?? null,
+    note: 'ICE DXY (~106) tracks 6 major FX futures; FRED DTWEXBGS (~125) is trade-weighted across 26 currencies.',
+  };
+
+  const nuplMetric = Array.isArray(onchainCached?.data?.metrics)
+    ? onchainCached.data.metrics.find((m: any) => m?.key === 'nupl')
+    : null;
+  const asOf = {
+    spot_utc: term?.data?.updatedAt ? new Date(term.data.updatedAt).toISOString() : null,
+    vix_date: macroFred?.vixDate ?? null,
+    fomc_utc: macroFred?.fomcOdds?.updatedAtUtc ?? bridgeRaw?.generatedAtUtc ?? null,
+    hash_ribbons_utc: mempoolCached?.data?.fetchedAtUtc ?? null,
+    nupl_date: nuplMetric?.observed_at ?? null,
+    etf_date: etf?.data?.latestDate ?? null,
+    gate_utc: latestGate?.timestamp_utc ?? null,
+  };
+
+  const unifiedQuant = {
+    ...(termQuant || {}),
+    applied_multiplier: unifiedGate.appliedMultiplier,
+    recommendedMultiplier: unifiedGate.appliedMultiplier,
+    dcaMultiplier: unifiedGate.appliedMultiplier,
+    hardGateLocked: unifiedGate.isHardGateLocked,
+    capitulationUnlocked: unifiedGate.effectiveCapitulationUnlocked,
+    raw_recommended_multiplier: unifiedGate.rawPillarMultiplier,
+    raw_kelly_multiplier: unifiedGate.rawKellyMultiplier,
+    raw_capitulation_unlocked: unifiedGate.rawCapitulationUnlocked,
+    zoneVi: unifiedGate.zoneVi,
+    zone: unifiedGate.zoneEn,
+  };
 
   return {
-    version: '6.1.0',
+    schema_version: PUBLIC_SNAPSHOT_SCHEMA_VERSION,
+    version: '6.7.0',
     read_only: true,
+    companion_thunderfeed_url: COMPANION_THUNDERFEED_URL,
     generated_at_utc: new Date().toISOString(),
+    as_of: asOf,
+    spot_usd: valuation.spotPriceUsd,
+    applied_multiplier: unifiedGate.appliedMultiplier,
+    plain_summary_vi: plainSummaryVi,
+    valuation,
+    effective_gate: effectiveGate,
+    ou_90d_cone: termQuant?.institutional?.cone90d ?? null,
+    dxy_disambiguation: dxyDisambiguation,
+    score_calibration_note: scoreCalibrationNote,
+    invalidation_rules: invalidationRules,
+    distribution_and_exit_rules: distributionAndExitRules,
+    sha256_ledger_summary: sha256LedgerSummary,
+    fomc_odds: fomcOdds,
+    credit_stress: creditStress,
+    vietnam_liquidity: vietnamLiquidity,
+    crypto_liquidity: cryptoLiquidity,
     spot: term?.data?.live ?? null,
-    quant: term?.data?.quant ?? null,
+    quant: unifiedQuant,
     cointime_utxo: cointime?.data ?? null,
-    macro_fred: macro?.data?.fred ?? null,
+    macro_fred: publicMacroFred,
+    freshness_registry: [
+      evaluateFreshnessRecord({
+        metric: 'spot_usd',
+        asOf: term?.updatedAt ?? null,
+        maxAgeMs: DEFAULT_MAX_AGE_MS.spot,
+        source: 'composite_binance_vision_okx_coinbase_kraken',
+        license: 'public_api_cached',
+      }),
+      evaluateFreshnessRecord({
+        metric: 'sth_realized_price',
+        asOf: cointime?.data?.sthRealizedPriceDate ?? null,
+        maxAgeMs: DEFAULT_MAX_AGE_MS.sth_realized_price,
+        source: 'bgeometrics_open_cdn',
+        license: 'personal_research_free_tier_delayed',
+        excludedWhenStale: true,
+      }),
+      evaluateFreshnessRecord({
+        metric: 'true_market_mean',
+        asOf: cointime?.data?.trueMarketMeanUtxoDate ?? null,
+        maxAgeMs: DEFAULT_MAX_AGE_MS.true_market_mean,
+        source: 'bgeometrics_open_cdn',
+        license: 'personal_research_free_tier',
+      }),
+      evaluateFreshnessRecord({
+        metric: 'etf_flows_7d',
+        asOf: etf?.data?.latestDateIso ?? etf?.updatedAt ?? null,
+        maxAgeMs: DEFAULT_MAX_AGE_MS.etf_flows,
+        source: etf?.data?.source ?? 'farside_investors',
+        license: 'attribution_required_verify_tos',
+      }),
+      evaluateFreshnessRecord({
+        metric: 'fed_net_liquidity',
+        asOf: macroFred?.fedNetLiquidityUpdatedAt ?? macroFred?.fedWalclDate ?? null,
+        maxAgeMs: DEFAULT_MAX_AGE_MS.fed_net_liquidity,
+        source: macroFred?.fedNetLiquiditySource ?? 'fred_h41',
+        license: 'public_domain_fed_treasury',
+      }),
+      evaluateFreshnessRecord({
+        metric: 'nfci',
+        asOf: creditStress.nfci_date ?? null,
+        maxAgeMs: DEFAULT_MAX_AGE_MS.nfci,
+        source: 'fred_chicago_fed_nfci',
+        license: 'public_citation_required',
+      }),
+      evaluateFreshnessRecord({
+        metric: 'oi_aggregated',
+        asOf: deriv?.updatedAt ?? null,
+        maxAgeMs: DEFAULT_MAX_AGE_MS.oi_aggregated,
+        source: 'multi_venue_canonical_set',
+        license: 'public_api_cached',
+      }),
+    ],
+    data_license_matrix: {
+      hy_oas_ice_bofa: 'internal_only_not_published',
+      coin_metrics_community: 'internal_reconciliation_only_cc_by_nc_4',
+      credit_stress_public_proxy: 'fred_chicago_fed_nfci',
+      bgeometrics_sth: 'free_tier_t7_delayed_excluded_from_gate',
+    },
     etf_flows: etf?.data
       ? {
           source: etf.data.source,
@@ -60,10 +787,231 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
           flow30dMillionsUSD: etf.data.flow30dMillionsUSD,
         }
       : null,
-    derivatives_summary: deriv?.data?.summary ?? null,
+    derivatives_summary:
+      rawDerivSummary || totalOiUsd != null || weightedFundingPct != null
+        ? {
+            ...(rawDerivSummary || {}),
+            total_oi_usd: totalOiUsd,
+            weighted_funding_rate_pct: weightedFundingPct,
+          }
+        : null,
     leverage_percentile_1y: deriv?.data?.leverage_percentile_1y ?? null,
     recent_strategy_gate_events: gateEvents,
+    news_catalysts_top5: newsTop5.map((n) => ({
+      title: n.titleVi || n.title,
+      category: n.category,
+      sentiment: n.sentiment,
+      impactLevel: n.impactLevel,
+      sources: n.sources,
+      link: n.link,
+      pubDate: n.pubDate,
+    })),
+    news_catalysts: newsFull.map((n) => ({
+      id: n.id,
+      title: n.title,
+      titleVi: n.titleVi || n.title,
+      descriptionVi: n.descriptionVi || n.description || null,
+      category: n.category,
+      sentiment: n.sentiment,
+      impactLevel: n.impactLevel,
+      sources: n.sources,
+      sourcesCount: n.sourcesCount,
+      link: n.link,
+      pubDate: n.pubDate,
+      origin: n.origin,
+      quantAxes: n.quantAxes ?? null,
+    })),
+    macro_bridge: macroBridge,
   };
+}
+
+export function renderBtcBriefMarkdown(payload: Record<string, any>): string {
+  const spot = payload.spot || {};
+  const quant = payload.quant || {};
+  const etf = payload.etf_flows || {};
+  const macro = payload.macro_fred || {};
+  const deriv = payload.derivatives_summary || {};
+  const catalysts: any[] = Array.isArray(payload.news_catalysts)
+    ? payload.news_catalysts.slice(0, 15)
+    : Array.isArray(payload.news_catalysts_top5)
+    ? payload.news_catalysts_top5
+    : [];
+  const plainVi = payload.plain_summary_vi;
+
+  const lines: string[] = [
+    '# BTC Macro Terminal — Institutional Brief',
+    '',
+    `- Generated: ${payload.generated_at_utc}`,
+    `- Frontend: ${BTC_FRONTEND_URL}`,
+    `- Companion ThunderFeed: ${COMPANION_THUNDERFEED_URL}`,
+    '',
+  ];
+
+  if (plainVi) {
+    lines.push('## Tóm tắt Đời thường (Plain-Language Digest)', '');
+    lines.push(`- ${plainVi.valuationVerdictVi}`);
+    lines.push(`- ${plainVi.flowAndLeverageVi}`);
+    lines.push(`- **Gợi ý:** ${plainVi.actionGuidanceVi}`);
+    lines.push('');
+  }
+
+  lines.push(
+    '## Core Valuation & Market State',
+    `- Spot BTC: $${spot.price ?? '—'} (24h: ${spot.priceChange24h ?? '—'}%)`,
+    `- 6-Pillar Score: ${quant.confluenceScore ?? '—'}/100 (${quant.zoneVi || quant.zone || '—'})`,
+    `- MVRV: ${quant.mvrv ?? '—'} | 200W MA: $${quant.sma200w ?? '—'}`,
+    `- US Spot ETF: Day ${etf.dayNetInflowMillionsUSD ?? '—'}M USD | 7D ${etf.flow7dMillionsUSD ?? '—'}M USD | 30D ${etf.flow30dMillionsUSD ?? '—'}M USD`,
+    `- Derivatives: OI ${deriv.total_oi_usd ?? deriv.aggregated_oi_usd ?? '—'} | Avg Funding 8h ${deriv.weighted_funding_rate_pct ?? deriv.avg_funding_8h_pct ?? '—'}%`,
+    `- Macro FRED: US M2 YoY ${macro.usM2YoYPct ?? '—'}% | US 10Y ${macro.us10yYieldPct ?? '—'}% | Fed Net Liq ${macro.fedNetLiquidityTrillions ?? macro.fedNetLiquidityT ?? '—'}T | ON RRP $${macro.fedRrpBillions ?? '—'}B`,
+    `- FOMC Odds: next ${payload.fomc_odds?.next_meeting ?? '—'} | +25bp ${payload.fomc_odds?.hike_25bp_pct ?? '—'}% | hold ${payload.fomc_odds?.hold_pct ?? '—'}% | cut ${payload.fomc_odds?.cut_25bp_pct ?? '—'}% | terminal ${payload.fomc_odds?.terminal_rate != null ? `${payload.fomc_odds.terminal_rate}%` : `hidden (${payload.fomc_odds?.contracts_used ?? '?'}/${payload.fomc_odds?.contracts_expected ?? 6} contracts)`} | src=${payload.fomc_odds?.source ?? '—'}`,
+    `- Credit Stress: NFCI ${payload.credit_stress?.nfci ?? '—'} (Chicago Fed) | Breakeven 10Y ${payload.credit_stress?.breakeven_10y ?? '—'}% (ICE BofA HY OAS withheld: internal-only license)`,
+    `- Crypto Liquidity: Stablecoin $${payload.crypto_liquidity?.stablecoin_mcap_b ?? '—'}B (${payload.crypto_liquidity?.stablecoin_7d_pct ?? '—'}% 7D, USDT 7D ${payload.crypto_liquidity?.usdt_7d_b ?? '—'}B) | Coinbase Prem ${payload.crypto_liquidity?.coinbase_premium_pct ?? '—'}% | ETF Cum $${payload.crypto_liquidity?.etf_total_cum_b ?? '—'}B | OI 1Y Pct ${payload.crypto_liquidity?.oi_btc_1y_percentile ?? '—'}%`,
+    `- Vietnam Liquidity: OMO ${payload.vietnam_liquidity?.omo_net_weekly_vnd_b ?? '—'} tỷ | Interbank ON ${payload.vietnam_liquidity?.interbank_on_pct ?? '—'}% | HOSE Foreign 1D ${payload.vietnam_liquidity?.hose_foreign_net_vnd_b ?? '—'} tỷ | SJC Prem ${payload.vietnam_liquidity?.sjc_premium_pct ?? '—'}% | Ring 9999 ${payload.vietnam_liquidity?.gold_ring_9999_vnd ?? '—'} VND`,
+    '',
+  );
+
+  if (payload.effective_gate) {
+    const eg = payload.effective_gate;
+    const appliedMult = Number(eg.applied_multiplier ?? payload.applied_multiplier ?? 1);
+    lines.push(
+      `- **Effective Hard Gate v6.1:** ${eg.label_vi} (${eg.gate_state}) · Applied Multiplier: ${appliedMult.toFixed(2)}x (raw_pillar: ${eg.raw_pillar_multiplier ?? '—'}x)`,
+      '',
+    );
+  }
+
+  if (Array.isArray(payload.invalidation_rules) && payload.invalidation_rules.length > 0) {
+    lines.push('## Effective Gate, Invalidation, Exit Ladder & Calibration', '');
+    if (payload.effective_gate) {
+      const eg = payload.effective_gate;
+      const appliedMult = Number(eg.applied_multiplier ?? payload.applied_multiplier ?? 1);
+      lines.push(
+        `- **Effective Hard Gate v6.1:** ${eg.label_vi} (${eg.gate_state}) · Applied Multiplier: ${appliedMult.toFixed(2)}x (raw_pillar: ${eg.raw_pillar_multiplier ?? '—'}x). ${eg.note_vi}`,
+      );
+    }
+    if (payload.score_calibration_note) lines.push(`- **Score Meaning:** ${payload.score_calibration_note}`);
+    for (const r of payload.invalidation_rules) lines.push(`- ${r}`);
+    if (payload.distribution_and_exit_rules?.shorting_risk_guard_vi) {
+      lines.push(`- **Distribution/Exit Ladder:** 5 tiers from MVRV 2.0x to 3.6x. ${payload.distribution_and_exit_rules.shorting_risk_guard_vi}`);
+    }
+    const ls = payload.sha256_ledger_summary;
+    if (ls) {
+      lines.push(
+        `- **SHA-256 Ledger:** ${ls.total_entries} anchored entries (${ls.first_date_utc ?? '—'} → ${ls.last_date_utc ?? '—'}), ${ls.ots_bitcoin_anchors} Bitcoin OTS anchors. Verify: ${ls.verify_url}`,
+      );
+      if (ls.realized_30d_outcomes && ls.realized_30d_outcomes.matured_30d_count > 0) {
+        const ro = ls.realized_30d_outcomes;
+        lines.push(
+          `- **Realized 30D Ledger Outcomes:** ${ro.matured_30d_count} daily matured (~${ro.weekly_matured_count} weekly buckets, ${ro.oldest_matured_date} → ${ro.newest_matured_date}) · Avg 30D Return: ${ro.avg_return_30d_pct}% · 80% Band Hit: ${ro.hit_80_band_pct ?? '—'}% · Bullish Call Win Rate: ${ro.bullish_positive_30d_pct ?? '—'}% (${ro.bullish_calls_count} calls).`,
+        );
+        if (ro.dca_benchmark) {
+          const dbm = ro.dca_benchmark;
+          lines.push(
+            `- **DCA Benchmark (${dbm.sample_days} ledger days vs Spot $${dbm.current_spot_usd.toLocaleString('en-US')}):** Equal-DCA $${dbm.equal_dca_avg_entry_usd.toLocaleString('en-US')} (${dbm.equal_dca_pnl_pct}%) vs Score-DCA $${dbm.score_dca_avg_entry_usd.toLocaleString('en-US')} (${dbm.score_dca_pnl_pct}%) · Alpha ${dbm.alpha_vs_equal_dca_pct >= 0 ? '+' : ''}${dbm.alpha_vs_equal_dca_pct}%. ${dbm.verdict_vi}`,
+          );
+        }
+      }
+      if (ls.walk_forward_brier) {
+        const w = ls.walk_forward_brier;
+        lines.push(
+          `- **Walk-Forward Out-of-Sample (30D):** ${w.evaluated_windows} overlapping windows (~${w.effective_independent_samples} non-overlapping, ${w.date_range}), Brier ${w.model_brier} vs Climatology ${w.climatology_brier} (BSS ${w.brier_skill_score}, 95% Block-Bootstrap CI [${w.bss_ci_95_low ?? '—'}, ${w.bss_ci_95_high ?? '—'}], significant=${w.is_bss_statistically_significant}, 80% coverage ${w.empirical_coverage_80_pct}%).`,
+        );
+      }
+    }
+    if (payload.dxy_disambiguation) {
+      lines.push(
+        `- **DXY Disambiguation:** ICE DXY Spot ${payload.dxy_disambiguation.ice_dxy_spot ?? '—'} | FRED Broad USD (DTWEXBGS) ${payload.dxy_disambiguation.fred_trade_weighted_broad_usd ?? '—'}.`,
+      );
+    }
+    lines.push('');
+  }
+
+  if (catalysts.length > 0) {
+    lines.push('## Top Live News & Macro Catalysts (with 4-Axis Impact)', '');
+    for (const c of catalysts) {
+      const srcs = Array.isArray(c.sources) ? c.sources.join(', ') : '';
+      const axisSummary = c.quantAxes?.transmissionSummaryVi ? ` — *${c.quantAxes.transmissionSummaryVi}*` : '';
+      lines.push(`- **[${c.category} · ${c.sentiment}]** ${c.titleVi || c.title} (${srcs})${axisSummary} — [Source](${c.link})`);
+    }
+    lines.push('');
+  }
+
+  return lines.join('\n');
+}
+
+export function renderBtcLlmsTxt(): string {
+  return [
+    '# BTC Macro Terminal + ThunderFeed — Unified Intelligence Ecosystem',
+    '',
+    '> Zero-lookahead Bitcoin quantitative terminal paired with ThunderFeed multi-source macro/geopolitical intelligence.',
+    '',
+    '## BTC Macro Terminal',
+    `- Web UI: ${BTC_FRONTEND_URL}/`,
+    `- Briefing API (JSON): ${BTC_WORKER_URL}/api/v1/brief`,
+    `- Briefing API (Markdown): ${BTC_WORKER_URL}/api/v1/brief?format=markdown`,
+    `- Public Snapshot (JSON): ${BTC_WORKER_URL}/api/v1/public/snapshot`,
+    `- Multi-Source Catalyst Wire (JSON): ${BTC_WORKER_URL}/api/news`,
+    `- ThunderFeed Macro Bridge Cache (JSON): ${BTC_WORKER_URL}/api/v1/macro-bridge`,
+    `- MCP Server (JSON-RPC 2.0, read-only, 7 tools): ${BTC_WORKER_URL}/api/v1/mcp`,
+    `  - Tools: get_btc_live_snapshot, get_derivatives_risk, get_onchain_etf_flows, get_sha256_proof_bundle, get_btc_news_catalysts, get_macro_news_bridge, get_full_ecosystem_brief`,
+    `- RSS 2.0 Feed: ${BTC_FRONTEND_URL}/rss.xml`,
+    `- SHA-256 Proof Verification: ${BTC_FRONTEND_URL}/verify`,
+    '',
+    '## Companion: ThunderFeed',
+    `- Web UI: ${COMPANION_THUNDERFEED_URL}/`,
+    `- Briefing API (JSON/Markdown): ${COMPANION_THUNDERFEED_URL}/api/v1/brief`,
+    `- MCP Server (JSON-RPC 2.0, read-only, 8 tools): ${COMPANION_THUNDERFEED_URL}/api/v1/mcp`,
+    `  - Tools: get_thunderfeed_brief, search_news_events, get_macro_calendar, get_market_instruments, get_equity_fundamentals, get_macro_regime_and_central_banks, get_event_dossier, get_early_warning_radar`,
+    `- Event Dossier JSON API: ${COMPANION_THUNDERFEED_URL}/api/events/{eventId}`,
+    `- RSS 2.0 Feed: ${COMPANION_THUNDERFEED_URL}/rss.xml`,
+    '',
+    '## Data & News Sources',
+    '- BTC Markets & Derivatives: Binance Vision, OKX, Coinbase, Deribit, Hyperliquid, dYdX, Mempool.space.',
+    '- On-Chain & Flows: BGeometrics Open CDN UTXO (Coin Metrics Community: internal reconciliation only), Bitbo/Farside US Spot Bitcoin ETFs, DefiLlama Stablecoins.',
+    '- Macro & Official: FRED (WALCL, WTREGEN, RRPONTSYD, M2SL, Chicago Fed NFCI, VIX; ICE BofA HY OAS internal-only), Federal Reserve, U.S. SEC.',
+    '- Catalyst News Wire: CoinDesk, The Block, Cointelegraph, Bitcoin Magazine, Decrypt, plus ThunderFeed global macro/geopolitics bridge.',
+    '',
+  ].join('\n');
+}
+
+function escapeXml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+export function renderBtcRssXml(items: InstitutionalNewsItem[]): string {
+  const rows = items.slice(0, 30).map((n) => {
+    const pubDate = Number.isFinite(n.timeMs) ? new Date(n.timeMs).toUTCString() : new Date().toUTCString();
+    const title = n.titleVi || n.title;
+    const desc = `${n.descriptionVi || n.description || title} [${n.category} · ${n.sentiment} · ${n.sources.join(', ')}]`;
+    return [
+      '    <item>',
+      `      <title>${escapeXml(title)}</title>`,
+      `      <link>${escapeXml(n.link)}</link>`,
+      `      <guid isPermaLink="false">${escapeXml(n.id)}</guid>`,
+      `      <pubDate>${escapeXml(pubDate)}</pubDate>`,
+      `      <category>${escapeXml(n.category)}</category>`,
+      `      <description>${escapeXml(desc)}</description>`,
+      '    </item>',
+    ].join('\n');
+  });
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<rss version="2.0">',
+    '  <channel>',
+    '    <title>BTC Macro Terminal — Bitcoin &amp; Macro Catalyst Wire</title>',
+    `    <link>${escapeXml(BTC_FRONTEND_URL)}</link>`,
+    '    <description>Multi-source Bitcoin, US Spot ETF, Fed/SEC &amp; ThunderFeed global macro catalyst stream.</description>',
+    '    <language>vi</language>',
+    `    <lastBuildDate>${escapeXml(new Date().toUTCString())}</lastBuildDate>`,
+    ...rows,
+    '  </channel>',
+    '</rss>',
+  ].join('\n');
 }
 
 export async function handlePublicSnapshotEndpoint(
@@ -74,7 +1022,32 @@ export async function handlePublicSnapshotEndpoint(
   return new Response(JSON.stringify(payload), {
     headers: {
       ...corsHeaders,
-      'Cache-Control': 'public, max-age=60',
+      'Cache-Control': 'no-store, max-age=0',
+    },
+  });
+}
+
+export async function handleBtcBriefEndpoint(
+  request: Request,
+  env: Env,
+  corsHeaders: Record<string, string>
+): Promise<Response> {
+  const url = new URL(request.url);
+  const format = (url.searchParams.get('format') || 'json').toLowerCase();
+  const payload = await buildPublicSnapshotData(env);
+  if (format === 'markdown' || format === 'md') {
+    return new Response(renderBtcBriefMarkdown(payload), {
+      headers: {
+        ...corsHeaders,
+        'Content-Type': 'text/markdown; charset=utf-8',
+        'Cache-Control': 'no-store, max-age=0',
+      },
+    });
+  }
+  return new Response(JSON.stringify(payload), {
+    headers: {
+      ...corsHeaders,
+      'Cache-Control': 'no-store, max-age=0',
     },
   });
 }
@@ -90,18 +1063,20 @@ export async function handleMcpJsonRpcRequest(
         protocolVersion: '2024-11-05',
         serverInfo: {
           name: 'btc-quant-analytics-mcp',
-          version: '6.1.0',
+          version: '6.2.0',
           readOnly: true,
         },
         capabilities: { tools: { listChanged: false } },
         tools: MCP_READONLY_TOOLS,
         snapshotEndpoint: '/api/v1/public/snapshot',
+        briefEndpoint: '/api/v1/brief',
+        companionThunderFeedMcp: `${COMPANION_THUNDERFEED_URL}/api/v1/mcp`,
       }),
       { headers: { ...corsHeaders, 'Cache-Control': 'public, max-age=60' } }
     );
   }
 
-  let body: { id?: unknown; method?: string; params?: { name?: string } } = {};
+  let body: { id?: unknown; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } } = {};
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -125,7 +1100,7 @@ export async function handleMcpJsonRpcRequest(
         id: rpcId,
         result: {
           protocolVersion: '2024-11-05',
-          serverInfo: { name: 'btc-quant-analytics-mcp', version: '6.1.0' },
+          serverInfo: { name: 'btc-quant-analytics-mcp', version: '6.2.0' },
           capabilities: { tools: { listChanged: false } },
         },
       }),
@@ -146,6 +1121,7 @@ export async function handleMcpJsonRpcRequest(
 
   if (method === 'tools/call') {
     const toolName = body.params?.name;
+    const args = body.params?.arguments ?? {};
     let toolResult: unknown = null;
 
     if (toolName === 'get_btc_live_snapshot') {
@@ -178,6 +1154,18 @@ export async function handleMcpJsonRpcRequest(
         forecast_ledger_count: ledgerCount?.cnt ?? 0,
         strategy_gate_events: gateEvents,
       };
+    } else if (toolName === 'get_btc_news_catalysts') {
+      const cached = await readD1EdgeCache<InstitutionalNewsItem[]>(env.DB, NEWS_CACHE_KEY).catch(() => null);
+      const fakeUrl = new URL('https://btc-macro-edge-worker.internal/api/news');
+      if (typeof args.category === 'string') fakeUrl.searchParams.set('category', args.category);
+      if (typeof args.limit === 'number') fakeUrl.searchParams.set('limit', String(args.limit));
+      const items = Array.isArray(cached?.data) ? filterNewsItems(cached.data, fakeUrl) : [];
+      toolResult = { count: items.length, items };
+    } else if (toolName === 'get_macro_news_bridge') {
+      const bridge = await readD1EdgeCache<any>(env.DB, THUNDERFEED_BRIDGE_CACHE_KEY).catch(() => null);
+      toolResult = bridge?.data ?? { status: 'bridge_warming', source: COMPANION_THUNDERFEED_URL };
+    } else if (toolName === 'get_full_ecosystem_brief') {
+      toolResult = await buildPublicSnapshotData(env);
     } else {
       return new Response(
         JSON.stringify({

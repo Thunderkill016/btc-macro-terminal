@@ -16,7 +16,12 @@ import {
   computeSharedAllocation,
   type SharedAllocationDecision,
 } from '../../../src/domain/quant/v3/sharedAllocationKernel';
+import {
+  buildEffectiveGate,
+  type EffectiveGateSnapshot,
+} from '../../../src/domain/quant/effectiveGateBuilder';
 import { readD1EdgeCache } from '../core/edgeCache';
+import { readStrategyGateEvents } from '../services/strategyGateLedgerService';
 import type {
   DcaFrequency,
   EdgeQuantSnapshot,
@@ -67,6 +72,7 @@ export interface CachedFlowsPayload {
 
 export interface CachedEtfPayload {
   flow7dMillionsUSD?: number | null;
+  flow30dMillionsUSD?: number | null;
   rolling7dNetFlowMillionsUSD?: number | null;
   dayNetInflowMillionsUSD?: number | null;
   latestDateLabel?: string | null;
@@ -145,6 +151,16 @@ interface CachedTerminalState {
     zone?: string;
     zoneVi?: string;
     recommendedMultiplier?: number;
+    applied_multiplier?: number;
+    raw_recommended_multiplier?: number;
+    effectiveGate?: {
+      gateState?: string;
+      appliedMultiplier?: number;
+      isHardGateLocked?: boolean;
+      labelVi?: string;
+      labelEn?: string;
+      decisionDateUtc?: string | null;
+    };
     isBearTrapActive?: boolean;
     modAhr999?: number;
     realizedPrice?: number;
@@ -161,6 +177,7 @@ export interface EdgeTelegramState {
   live: LiveMarketSnapshot;
   snap: EdgeQuantSnapshot;
   v3Decision: SharedAllocationDecision;
+  effectiveGate: EffectiveGateSnapshot;
   periodBaseBudget: number;
   longMagnetUsd: number | null;
   skew25dPct: number | null;
@@ -194,13 +211,14 @@ export async function loadEdgeTelegramState(
   const periodBaseBudget = computePeriodBaseBudget(monthlyBudgetUsd, dcaFrequency);
   const now = Date.now();
 
-  const [terminalCache, macroCache, etfCache, derivCache, anchorCache, flowsCache] = await Promise.all([
+  const [terminalCache, macroCache, etfCache, derivCache, anchorCache, flowsCache, gateEvents] = await Promise.all([
     readD1EdgeCache<CachedTerminalState>(env.DB, 'terminal_state_v4').catch(() => null),
     readD1EdgeCache<CachedMacroPayload>(env.DB, 'macro_live_v9').catch(() => null),
     readD1EdgeCache<CachedEtfPayload>(env.DB, 'etf_flows_live_v4').catch(() => null),
     readD1EdgeCache<CachedDerivPayload>(env.DB, 'derivatives_inst_live_v9').catch(() => null),
     readD1EdgeCache<V3DailyLimitAnchor>(env.DB, 'v3_limit_targets_v1').catch(() => null),
     readD1EdgeCache<CachedFlowsPayload>(env.DB, 'onchain_flows_v3').catch(() => null),
+    readStrategyGateEvents(env.DB, 1).catch(() => []),
   ]);
 
   const macroData = macroCache?.data ?? null;
@@ -372,10 +390,43 @@ export async function loadEdgeTelegramState(
     periodBaseBudget
   );
 
+  const latestGateRow = gateEvents[0] ?? null;
+  const effectiveGate = buildEffectiveGate({
+    spotPrice: live.price,
+    mvrv: snap.mvrv,
+    realizedPrice: snap.realizedPrice,
+    trueMarketMean: snap.trueMarketMean,
+    sthCostBasis: snap.sth155dVwap,
+    sma200w: snap.sma200w,
+    powerLawFairValue: snap.fairValue,
+    etfNetFlow7dUsdM: etf7dUsdM,
+    etfNetFlow30dUsdM: etfData?.flow30dMillionsUSD ?? null,
+    coinbasePremiumPct: usSpotPremiumPct,
+    fedNetLiquidity4wRocPct: macroData?.fred?.fedNetLiquidity4wRocPct ?? null,
+    vixIndex: macroData?.fred?.vixIndex ?? null,
+    yieldCurve10y2y: macroData?.fred?.yieldCurve10y2yBps ?? null,
+    hmmBearishProb,
+    rawPillarMultiplier: cachedState?.quant?.raw_recommended_multiplier ?? snap.conf.multiplier,
+    rawKellyMultiplier: snap.institutional?.kellyMultiplier ?? snap.conf.multiplier,
+    rawCapitulationUnlocked: Boolean(snap.conf.capitulationUnlocked),
+    rawZoneVi: snap.conf.zoneVi,
+    rawZoneEn: snap.conf.zoneEn,
+    persistedGate: latestGateRow
+      ? {
+          gateState: latestGateRow.new_gate_state,
+          appliedMultiplier: latestGateRow.applied_multiplier,
+          labelVi: latestGateRow.gate_label_vi,
+          decisionDateUtc: latestGateRow.timestamp_utc ?? null,
+          isHardGateLocked: latestGateRow.new_gate_state !== 'CONFIRMED_INFLOW_ACCUMULATION',
+        }
+      : cachedState?.quant?.effectiveGate ?? null,
+  });
+
   return {
     live,
     snap,
     v3Decision,
+    effectiveGate,
     periodBaseBudget,
     longMagnetUsd,
     skew25dPct,

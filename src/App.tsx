@@ -5,6 +5,7 @@ import { WorkspaceShell } from './app/layout/WorkspaceShell';
 import { OverviewPage } from './features/overview/OverviewPage';
 import { CommandPalette } from './components/CommandPalette';
 import { GlossaryHost } from './components/modals/GlossaryHost';
+import { CatalystDossierHost } from './components/modals/CatalystDossierHost';
 import { useRouteSync } from './lib/router';
 import { schedulePrioritizedTask } from './lib/modernScheduler';
 
@@ -226,6 +227,7 @@ export const App: React.FC = () => {
 
       <CommandPalette />
       <GlossaryHost />
+      <CatalystDossierHost />
 
       <Suspense fallback={null}>
         <ShareCardModal />

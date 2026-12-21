@@ -118,31 +118,45 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
     }));
     if (hasPerFundLiveFlows && liveEtf) {
       const knownTickers = new Set(baseList.map((f) => f.ticker));
-      const mappedKnown = baseList.map((fund) => ({
-        ...fund,
-        flow24hMillionsUSD:
-          liveEtf.perFundLatestMillionsUSD[fund.ticker] !== undefined
-            ? liveEtf.perFundLatestMillionsUSD[fund.ticker]
-            : 0,
-        flow7dMillionsUSD:
-          liveEtf.perFund7dMillionsUSD?.[fund.ticker] !== undefined
-            ? liveEtf.perFund7dMillionsUSD[fund.ticker]
-            : 0,
-      }));
+      const mappedKnown = baseList.map((fund) => {
+        const hasRes = Number.isFinite(fund.btcHoldings) && fund.btcHoldings > 0;
+        const raw24 = liveEtf.perFundLatestMillionsUSD[fund.ticker];
+        const raw7 = liveEtf.perFund7dMillionsUSD?.[fund.ticker];
+        return {
+          ...fund,
+          flow24hMillionsUSD:
+            raw24 !== undefined && (hasRes || (Number.isFinite(raw24) && raw24 !== 0))
+              ? raw24
+              : hasRes
+              ? 0
+              : Number.NaN,
+          flow7dMillionsUSD:
+            raw7 !== undefined && (hasRes || (Number.isFinite(raw7) && raw7 !== 0))
+              ? raw7
+              : hasRes
+              ? 0
+              : Number.NaN,
+        };
+      });
       const extraFunds: SpotEtfFundDetail[] = Object.entries(liveEtf.perFundLatestMillionsUSD)
         .filter(([ticker]) => !knownTickers.has(ticker))
-        .map(([ticker, flow24h]) => ({
-          ticker,
-          name: `${ticker} Spot Bitcoin ETF`,
-          issuer: ticker,
-          btcHoldings: 0,
-          aumMillionsUSD: 0,
-          flow24hMillionsUSD: flow24h ?? 0,
-          flow7dMillionsUSD: liveEtf.perFund7dMillionsUSD?.[ticker] ?? 0,
-          expenseRatio: 0.25,
-          custodian: 'Farside Live',
-          sharePct: 0,
-        }));
+        .map(([ticker, flow24h]) => {
+          const flow7d = liveEtf.perFund7dMillionsUSD?.[ticker];
+          const has24h = typeof flow24h === 'number' && Number.isFinite(flow24h) && flow24h !== 0;
+          const has7d = typeof flow7d === 'number' && Number.isFinite(flow7d) && flow7d !== 0;
+          return {
+            ticker,
+            name: `${ticker} Spot Bitcoin ETF`,
+            issuer: ticker,
+            btcHoldings: Number.NaN,
+            aumMillionsUSD: Number.NaN,
+            flow24hMillionsUSD: has24h ? flow24h : Number.NaN,
+            flow7dMillionsUSD: has7d ? flow7d : Number.NaN,
+            expenseRatio: Number.NaN,
+            custodian: 'Farside Live',
+            sharePct: Number.NaN,
+          };
+        });
       return [...mappedKnown, ...extraFunds];
     }
     if (isLiveEtf) {
@@ -533,7 +547,8 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
               {sortedFunds.map((fund) => {
                 const isSelected = selectedFund === fund.ticker;
                 const isPositive24h = fund.flow24hMillionsUSD >= 0;
-                const fundAumM = Math.round((fund.btcHoldings * livePrice) / 1e6);
+                const hasReserves = Number.isFinite(fund.btcHoldings) && fund.btcHoldings > 0;
+                const fundAumM = hasReserves ? Math.round((fund.btcHoldings * livePrice) / 1e6) : Number.NaN;
 
                 return (
                   <tr
@@ -549,9 +564,11 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
                       <span className="inline-flex items-center gap-2">
                         <span className="w-2 h-2 rounded-full bg-[#7C3AED]" aria-hidden="true" />
                         <span>{fund.ticker}</span>
-                        <span className="text-[10px] font-normal text-[var(--text-muted)]">
-                          ({fund.sharePct}%)
-                        </span>
+                        {Number.isFinite(fund.sharePct) && fund.sharePct > 0 && (
+                          <span className="text-[10px] font-normal text-[var(--text-muted)]">
+                            ({fund.sharePct}%)
+                          </span>
+                        )}
                       </span>
                     </th>
 
@@ -566,14 +583,32 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
                       data-label={isVi ? 'BTC nắm giữ' : 'BTC Held'}
                       className="py-2.5 px-3 text-right font-bold text-amber-700 dark:text-amber-300 tabular-nums"
                     >
-                      {fund.btcHoldings.toLocaleString('en-US')} BTC
+                      {hasReserves ? (
+                        `${fund.btcHoldings.toLocaleString('en-US')} BTC`
+                      ) : (
+                        <span
+                          className="text-[10.5px] font-normal font-sans text-[var(--text-muted)]"
+                          title={isVi ? 'Chưa có dữ liệu dự trữ BTC' : 'Reserves pending'}
+                        >
+                          —
+                        </span>
+                      )}
                     </td>
 
                     <td
                       data-label="AUM ($M)"
                       className="py-2.5 px-3 text-right text-[var(--text-primary)] font-semibold tabular-nums"
                     >
-                      ${fundAumM.toLocaleString('en-US')}M
+                      {Number.isFinite(fundAumM) ? (
+                        `$${fundAumM.toLocaleString('en-US')}M`
+                      ) : (
+                        <span
+                          className="text-[10.5px] font-normal font-sans text-[var(--text-muted)]"
+                          title={isVi ? 'Chưa có dữ liệu' : 'No data yet'}
+                        >
+                          —
+                        </span>
+                      )}
                     </td>
 
                     <td data-label="24h Flow" className="py-2.5 px-3 text-right tabular-nums">
@@ -598,12 +633,16 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
                         <span
                           className="text-[10.5px] font-sans text-[var(--text-muted)]"
                           title={
-                            isVi
-                              ? `Nguồn Tier 2 chỉ cung cấp tổng dòng tiền ${activeFunds.length} quỹ; cột từng quỹ tạm ẩn để tránh lệch số liệu`
-                              : 'Aggregate-only live feed active; per-fund breakdown omitted to prevent stale mismatches'
+                            hasReserves
+                              ? isVi
+                                ? `Nguồn Tier 2 chỉ cung cấp tổng dòng tiền ${activeFunds.length} quỹ; cột từng quỹ tạm ẩn để tránh lệch số liệu`
+                                : 'Aggregate-only live feed active; per-fund breakdown omitted to prevent stale mismatches'
+                              : isVi
+                              ? 'Chưa có dữ liệu dòng tiền từ Farside'
+                              : 'Awaiting Farside data'
                           }
                         >
-                          — ({isVi ? 'Chỉ tổng' : 'Agg only'})
+                          — ({hasReserves ? (isVi ? 'Chỉ tổng' : 'Agg only') : (isVi ? 'Chưa có dữ liệu' : 'Pending')})
                         </span>
                       )}
                     </td>
@@ -612,7 +651,7 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
                       data-label="Fee (%)"
                       className="py-2.5 px-3 text-right text-[var(--text-secondary)] tabular-nums"
                     >
-                      {fund.expenseRatio.toFixed(2)}%
+                      {Number.isFinite(fund.expenseRatio) ? `${fund.expenseRatio.toFixed(2)}%` : '—'}
                     </td>
 
                     <td
@@ -664,6 +703,42 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
               </tr>
             </tfoot>
           </table>
+        </div>
+      </div>
+
+      {/* Farside Historical Summary Stats (V3 Sprint 1.4) */}
+      <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+        <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] px-3.5 py-2.5">
+          <span className="block text-[10.5px] text-[var(--text-muted)]">
+            {isVi ? 'Tổng vốn ròng lũy kế' : 'Total Cumulative'}
+          </span>
+          <span className="font-mono font-bold text-sm text-[var(--text-primary)] tabular-nums">
+            ${ETF_AGGREGATE_SUMMARY.cumulativeInflowsBillionsUSD.toFixed(2)}B
+          </span>
+        </div>
+        <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] px-3.5 py-2.5">
+          <span className="block text-[10.5px] text-[var(--text-muted)]">
+            {isVi ? 'Trung bình / ngày' : 'Daily Average'}
+          </span>
+          <span className="font-mono font-bold text-sm text-emerald-700 dark:text-emerald-300 tabular-nums">
+            +${ETF_AGGREGATE_SUMMARY.avgDailyFlowMillionsUSD.toFixed(1)}M
+          </span>
+        </div>
+        <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] px-3.5 py-2.5">
+          <span className="block text-[10.5px] text-[var(--text-muted)]">
+            {isVi ? 'Phiên hút mạnh nhất' : 'Max Daily Inflow'}
+          </span>
+          <span className="font-mono font-bold text-sm text-emerald-700 dark:text-emerald-300 tabular-nums">
+            +${ETF_AGGREGATE_SUMMARY.maxInflowMillionsUSD.toLocaleString('en-US', { maximumFractionDigits: 1 })}M
+          </span>
+        </div>
+        <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] px-3.5 py-2.5">
+          <span className="block text-[10.5px] text-[var(--text-muted)]">
+            {isVi ? 'Phiên rút mạnh nhất' : 'Max Daily Outflow'}
+          </span>
+          <span className="font-mono font-bold text-sm text-rose-700 dark:text-rose-300 tabular-nums">
+            -${Math.abs(ETF_AGGREGATE_SUMMARY.maxOutflowMillionsUSD).toLocaleString('en-US', { maximumFractionDigits: 1 })}M
+          </span>
         </div>
       </div>
 

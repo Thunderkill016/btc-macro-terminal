@@ -151,7 +151,8 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
             .map((h) => (h.price_usd != null ? h.price_usd / sthCostBasis : null))
             .filter((v): v is number => v != null && Number.isFinite(v))
         : [];
-    const cbSpark = (flows?.coinbasePremium?.hourly24h || [])
+    const cbSpark = (flows?.coinbasePremium?.hourly168 || [])
+      .slice(-24)
       .map((p) => p.premiumPct)
       .filter(Number.isFinite);
     const ssrSpark =
@@ -164,8 +165,8 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
     return [
       {
         id: 'mvrv_z',
-        nameVi: 'MVRV Z-Score (1Y Rolling — CoinMetrics)',
-        nameEn: 'MVRV Z-Score (1Y Rolling — CoinMetrics)',
+        nameVi: 'MVRV Z-Score (1Y Rolling — Nội bộ đối chiếu)',
+        nameEn: 'MVRV Z-Score (1Y Rolling — Internal Cross-Check)',
         currentText: mvrvZ != null ? `${mvrvZ.toFixed(2)}σ` : '—',
         bottomRule: '< 0.50σ',
         topRule: '> 2.50σ',

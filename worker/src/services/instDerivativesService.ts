@@ -7,6 +7,11 @@ import {
   fetchOi30dDivergenceComparison,
 } from './globalOiEnrichmentService';
 import { fetchLiveEstimatedLiquidationHeatmap } from './liquidationHeatmapService';
+import {
+  extractKeyLiquidationLevels,
+  fetchCoinbasePremiumIndex,
+  fetchTakerBuyRatios,
+} from './coinbasePremiumService';
 import { upsertD1TelemetrySnapshot } from './instResearchStorageService';
 import {
   fetchJsonTimed,
@@ -1119,6 +1124,17 @@ export async function handleInstitutionalDerivativesEndpoint(
         : 'Balanced Leverage Percentile',
   };
 
+  const [coinbasePremium, takerBuyRatios] =
+    mode === 'live'
+      ? await Promise.all([
+          safeSettled(fetchCoinbasePremiumIndex(4500, spot), null),
+          safeSettled(fetchTakerBuyRatios(4500), null),
+        ])
+      : [null, null];
+  const keyLiquidationLevels = liquidationHeatmap?.bins
+    ? extractKeyLiquidationLevels(liquidationHeatmap.bins, spot)
+    : { shortsAbove: [], longsBelow: [] };
+
   return new Response(
     JSON.stringify({
       asset: 'BTC/USDT',
@@ -1131,6 +1147,7 @@ export async function handleInstitutionalDerivativesEndpoint(
         aggregated_oi_usd: aggregatedOiUsd > 0 ? aggregatedOiUsd : null,
         aggregated_oi_btc: aggregatedOiBtc,
         oi_change_24h_pct: oi24hDeltas.totalChange24hPct,
+        oi_coverage: oi24hDeltas.coverage,
         includes_binance_and_cme: includesBinanceAndCme,
         tracked_venues_count: liveExchanges.length,
         total_venues_count: exchanges.length,
@@ -1238,6 +1255,9 @@ export async function handleInstitutionalDerivativesEndpoint(
         detail_en: divergenceDetailEn,
       },
       liquidation_heatmap: liquidationHeatmap,
+      key_liquidation_levels: keyLiquidationLevels,
+      coinbase_premium: coinbasePremium,
+      taker_buy_ratios: takerBuyRatios,
       leverage_percentile_1y: leveragePercentile1y,
       oi_30d_divergence: oi30dDivergence,
       exchanges,

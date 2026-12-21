@@ -121,8 +121,9 @@ export function resolveFedNetLiquidityMetric(
 
 export function readFedNetLiqLkg(): MacroMetricValue | null {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return null;
-    const raw = window.localStorage.getItem(FED_NET_LIQ_LKG_STORAGE_KEY);
+    const ls = (globalThis as { localStorage?: { getItem(k: string): string | null } }).localStorage;
+    if (!ls) return null;
+    const raw = ls.getItem(FED_NET_LIQ_LKG_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as MacroMetricValue;
     if (typeof parsed?.value === 'number' && Number.isFinite(parsed.value)) {
@@ -136,9 +137,10 @@ export function readFedNetLiqLkg(): MacroMetricValue | null {
 
 export function writeFedNetLiqLkg(metric: MacroMetricValue): void {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
+    const ls = (globalThis as { localStorage?: { setItem(k: string, v: string): void } }).localStorage;
+    if (!ls) return;
     if (typeof metric.value !== 'number' || !Number.isFinite(metric.value)) return;
-    window.localStorage.setItem(
+    ls.setItem(
       FED_NET_LIQ_LKG_STORAGE_KEY,
       JSON.stringify({
         value: metric.value,

@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btc.thunderkill016.workers.dev/schemas/public-snapshot.v1.json",
+  "title": "BTC Macro Terminal Public Snapshot",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "version",
+    "generated_at_utc",
+    "spot_usd",
+    "applied_multiplier",
+    "valuation",
+    "effective_gate",
+    "quant"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "minLength": 1 },
+    "version": { "type": "string", "minLength": 1 },
+    "generated_at_utc": { "type": "string", "minLength": 1 },
+    "spot_usd": { "type": ["number", "null"] },
+    "applied_multiplier": { "type": "number", "minimum": 0, "maximum": 5 },
+    "valuation": {
+      "type": "object",
+      "required": [
+        "spotPriceUsd",
+        "mvrv",
+        "sthCostBasisUsd",
+        "sma200wUsd",
+        "cycleScore",
+        "applied_multiplier",
+        "dcaMultiplier",
+        "hardGateLocked",
+        "raw_dca_multiplier",
+        "raw_capitulation_unlocked",
+        "zoneLabelVi",
+        "updatedAtUtc"
+      ],
+      "properties": {
+        "spotPriceUsd": { "type": ["number", "null"] },
+        "mvrv": { "type": ["number", "null"] },
+        "sthCostBasisUsd": { "type": ["number", "null"] },
+        "sma200wUsd": { "type": ["number", "null"] },
+        "cycleScore": { "type": ["number", "null"] },
+        "applied_multiplier": { "type": "number", "minimum": 0, "maximum": 5 },
+        "dcaMultiplier": { "type": "number", "minimum": 0, "maximum": 5 },
+        "hardGateLocked": { "type": "boolean" },
+        "raw_dca_multiplier": { "type": ["number", "null"] },
+        "raw_kelly_multiplier": { "type": ["number", "null"] },
+        "raw_capitulation_unlocked": { "type": "boolean" },
+        "zoneLabelVi": { "type": ["string", "null"] },
+        "updatedAtUtc": { "type": "string" }
+      }
+    },
+    "effective_gate": {
+      "type": "object",
+      "required": [
+        "applied_multiplier",
+        "gate_state",
+        "label_vi",
+        "label_en",
+        "is_hard_gate_locked"
+      ],
+      "properties": {
+        "applied_multiplier": { "type": "number", "minimum": 0, "maximum": 5 },
+        "gate_state": { "type": "string" },
+        "label_vi": { "type": "string" },
+        "label_en": { "type": "string" },
+        "is_hard_gate_locked": { "type": "boolean" },
+        "effective_capitulation_unlocked": { "type": "boolean" },
+        "raw_pillar_multiplier": { "type": ["number", "null"] },
+        "raw_kelly_multiplier": { "type": ["number", "null"] },
+        "raw_capitulation_unlocked": { "type": "boolean" },
+        "decision_date_utc": { "type": ["string", "null"] },
+        "source": { "type": "string" }
+      }
+    },
+    "quant": {
+      "type": "object",
+      "required": [
+        "applied_multiplier",
+        "recommendedMultiplier",
+        "hardGateLocked",
+        "capitulationUnlocked"
+      ],
+      "properties": {
+        "applied_multiplier": { "type": "number", "minimum": 0, "maximum": 5 },
+        "recommendedMultiplier": { "type": "number", "minimum": 0, "maximum": 5 },
+        "hardGateLocked": { "type": "boolean" },
+        "capitulationUnlocked": { "type": "boolean" },
+        "raw_recommended_multiplier": { "type": ["number", "null"] },
+        "raw_kelly_multiplier": { "type": ["number", "null"] },
+        "raw_capitulation_unlocked": { "type": "boolean" }
+      }
+    },
+    "ou_90d_cone": {
+      "type": ["object", "null"],
+      "properties": {
+        "p10": { "type": "number" },
+        "p25": { "type": "number" },
+        "p50": { "type": "number" },
+        "p75": { "type": "number" },
+        "p90": { "type": "number" }
+      }
+    }
+  }
+}

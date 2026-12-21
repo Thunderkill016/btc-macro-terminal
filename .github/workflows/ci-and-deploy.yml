@@ -34,6 +34,9 @@ jobs:
       - name: TypeScript strict check (Edge Worker)
         run: npx tsc --noEmit --target ES2022 --module ESNext --moduleResolution bundler --strict --skipLibCheck --lib ES2022 --types @cloudflare/workers-types worker/src/index.ts
 
+      - name: Run Gói 0 Contracts & Invariants CI
+        run: npm run test:contracts
+
       - name: Run full Vitest suite (Quant Math, Parity, OTS VM, Security)
         run: npx vitest run
 

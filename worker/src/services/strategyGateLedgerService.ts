@@ -86,6 +86,39 @@ async function ensureStrategyGateTable(db: D1Database | undefined): Promise<void
   }
 }
 
+export const GATE_HYSTERESIS_DWELL_MS = 6 * 3600_000;
+
+export function shouldTransitionStrategyGate(params: {
+  latest: {
+    new_gate_state: string;
+    timestamp_utc: string;
+    applied_multiplier: number;
+  } | null;
+  candidateState: V61GateState;
+  etfNetFlow7dUsdM: number | null;
+  coinbasePremiumPct: number | null;
+  nowMs?: number;
+}): { allow: boolean; reason: 'initial' | 'same_state' | 'missing_data_freeze' | 'hysteresis_hold' | 'safety_override' | 'transition' } {
+  const { latest, candidateState, etfNetFlow7dUsdM, coinbasePremiumPct } = params;
+  const nowMs = params.nowMs ?? Date.now();
+  if (!latest) return { allow: true, reason: 'initial' };
+  if (latest.new_gate_state === candidateState) return { allow: false, reason: 'same_state' };
+  // Missing-Data Freeze: never flip gate state when both flow sensors transiently report null
+  if (etfNetFlow7dUsdM === null && coinbasePremiumPct === null) {
+    return { allow: false, reason: 'missing_data_freeze' };
+  }
+  // Safety override: allow immediate move to take-profit / distribution when valuation overheats
+  if (candidateState === 'DISTRIBUTION_TAKE_PROFIT') {
+    return { allow: true, reason: 'safety_override' };
+  }
+  // Hysteresis Dwell Guard: require >= 6 hours since last transition before flipping again
+  const lastMs = Date.parse(latest.timestamp_utc || '');
+  if (Number.isFinite(lastMs) && nowMs - lastMs < GATE_HYSTERESIS_DWELL_MS) {
+    return { allow: false, reason: 'hysteresis_hold' };
+  }
+  return { allow: true, reason: 'transition' };
+}
+
 export async function recordStrategyGateTransition(
   db: D1Database | undefined,
   params: {
@@ -133,18 +166,43 @@ export async function recordStrategyGateTransition(
 
   const latest = await db
     .prepare(
-      'SELECT new_gate_state, event_hash FROM strategy_gate_events ORDER BY id DESC LIMIT 1'
+      'SELECT new_gate_state, timestamp_utc, applied_multiplier, etf_7d_usd_m, coinbase_premium_pct, event_hash FROM strategy_gate_events ORDER BY id DESC LIMIT 1'
     )
-    .first<{ new_gate_state: string; event_hash: string }>()
+    .first<{
+      new_gate_state: V61GateState;
+      timestamp_utc: string;
+      applied_multiplier: number;
+      etf_7d_usd_m: number | null;
+      coinbase_premium_pct: number | null;
+      event_hash: string;
+    }>()
     .catch(() => null);
 
-  if (latest && latest.new_gate_state === decision.gateState) {
+  const effectiveEtf7d =
+    params.etfNetFlow7dUsdM !== null ? params.etfNetFlow7dUsdM : latest?.etf_7d_usd_m ?? null;
+  const effectiveCbPrem =
+    params.coinbasePremiumPct !== null ? params.coinbasePremiumPct : latest?.coinbase_premium_pct ?? null;
+
+  const transitionCheck = shouldTransitionStrategyGate({
+    latest,
+    candidateState: decision.gateState,
+    etfNetFlow7dUsdM: params.etfNetFlow7dUsdM,
+    coinbasePremiumPct: params.coinbasePremiumPct,
+  });
+
+  if (!transitionCheck.allow && latest) {
     return {
       inserted: false,
-      gateState: decision.gateState,
-      appliedMultiplier: decision.appliedMultiplier,
+      gateState: latest.new_gate_state,
+      appliedMultiplier: Number(latest.applied_multiplier ?? decision.appliedMultiplier),
     };
   }
+  // Keep effective flow values in the canonical record
+  params = {
+    ...params,
+    etfNetFlow7dUsdM: effectiveEtf7d,
+    coinbasePremiumPct: effectiveCbPrem,
+  };
 
   const latestLedger = await db
     .prepare('SELECT entry_hash FROM forecast_ledger ORDER BY idx DESC LIMIT 1')

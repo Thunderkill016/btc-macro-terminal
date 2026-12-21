@@ -6,6 +6,7 @@ const DEFAULT_ALLOWED_ORIGIN = 'https://btc.thunderkill016.workers.dev';
 const ALLOWED_ORIGIN_PATTERNS = [
   /^https:\/\/btc\.thunderkill016\.workers\.dev$/i,
   /^https:\/\/[a-z0-9-]+\.btc\.thunderkill016\.workers\.dev$/i,
+  /^https:\/\/thunderfeed\.thunderkill016\.workers\.dev$/i,
   /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i,
 ];
 

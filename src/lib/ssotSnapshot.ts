@@ -1,6 +1,6 @@
 import { calculateInstitutionalCommandDesk } from '../domain/quant/institutionalQuantEngine';
 import { computeSharedAllocation } from '../domain/quant/v3/sharedAllocationKernel';
-import { evaluateV61HardGate } from '../domain/quant/v61HardGateEngine';
+import { buildEffectiveGate } from '../domain/quant/effectiveGateBuilder';
 import { calculatePowerLawFairValue, getDaysSinceGenesis } from '../domain/quant/sharedCoreMath';
 import type { TerminalState } from '../store/useTerminalStore';
 import { getUpcomingMacroCatalysts, type MacroCatalyst } from './macroCatalysts';
@@ -281,7 +281,7 @@ export function buildSsotAiSnapshotFromState(
     bmaProbUpPct: state.modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? null,
   });
 
-  const v61HardGate = evaluateV61HardGate({
+  const gate = buildEffectiveGate({
     spotPrice: liveSpotUsd,
     mvrv: unified.mvrv,
     realizedPrice: unified.realizedPrice,
@@ -302,8 +302,10 @@ export function buildSsotAiSnapshotFromState(
     hmmBearishProb,
     rawKellyMultiplier: instDesk.kellyMultiplier,
     rawPillarMultiplier,
+    rawCapitulationUnlocked: false,
     isVi: locale === 'vi',
   });
+  const v61HardGate = gate.v61Decision;
 
   const effectiveMultiplier = v61HardGate.appliedMultiplier;
   const weeklyBudgetUsd = Math.round(periodBaseBudget * effectiveMultiplier);

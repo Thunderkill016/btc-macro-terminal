@@ -11,6 +11,7 @@ import type {
 export interface Env {
   DB: D1Database;
   AI?: Ai;
+  THUNDERFEED?: Fetcher;
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
   ADMIN_API_SECRET?: string;

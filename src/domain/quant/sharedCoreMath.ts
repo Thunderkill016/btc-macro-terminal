@@ -380,8 +380,8 @@ export function computeWorkerConfluenceScore(params: {
   let badgeEmoji = '🟢';
 
   if (totalScore >= 80 && capitulationUnlocked) {
-    zoneVi = `Đáy Chu Kỳ Xác Nhận (${multiplier.toFixed(2)}x)`;
-    zoneEn = `Confirmed Bottom (${multiplier.toFixed(2)}x)`;
+    zoneVi = `Vùng Chiết Khấu Sâu · Chờ Xác Nhận (${multiplier.toFixed(2)}x)`;
+    zoneEn = `Deep Discount · Unconfirmed (${multiplier.toFixed(2)}x)`;
   } else if (totalScore >= 60) {
     zoneVi = capitulationUnlocked
       ? `Vùng Định Giá Rẻ (${multiplier.toFixed(2)}x)`

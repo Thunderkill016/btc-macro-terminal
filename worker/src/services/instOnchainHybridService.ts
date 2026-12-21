@@ -1,4 +1,5 @@
 import { getOrRefreshCointimeUtxo } from './cointimeUtxoService';
+import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
 import { upsertD1TelemetrySnapshot } from './instResearchStorageService';
 import { computePercentile, fetchJsonTimed, pctChange, stdDev, type HybridMetricItem, type InstitutionalEnv, type LiveSnapshotSummary } from './instSharedHelpers';
 
@@ -23,7 +24,7 @@ export async function handleHybridOnchainEndpoint(
   const cmUrl = `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMrktCurUSD,CapMVRVCur,AdrActCnt,PriceUSD,FlowInExNtv,FlowOutExNtv,FlowInExUSD,FlowOutExUSD,SplyExNtv,SplyCur,IssTotNtv,IssTotUSD,FeeTotNtv&frequency=1d&start_time=${startDate}&page_size=450`;
 
   const shouldFetchBg = !cachedBgSopr || Date.now() - cachedBgSopr.fetchedAt > 6 * 3600_000;
-  const [cmRes, bgRes] = await Promise.all([
+  const [cmRes, bgRes, sthSoprRes, ssrrRes] = await Promise.all([
     fetchJsonTimed<{
       data?: Array<{
         time?: string;
@@ -46,7 +47,39 @@ export async function handleHybridOnchainEndpoint(
     shouldFetchBg
       ? fetchJsonTimed<{ d?: string; sopr?: string | number }>('https://bitcoin-data.com/v1/sopr/last', 2500)
       : Promise.resolve(null),
+    fetchJsonTimed<{ d?: string; sthSopr?: string | number; delayed?: boolean }>('https://bitcoin-data.com/v1/sth-sopr/last', 2800),
+    fetchJsonTimed<{ d?: string; sellSideRiskRatio?: string | number }>('https://bitcoin-data.com/v1/sell-side-risk-ratio/last', 2800),
   ]);
+
+  const sthSoprVal = sthSoprRes?.sthSopr != null && Number.isFinite(Number(sthSoprRes.sthSopr)) ? Number(Number(sthSoprRes.sthSopr).toFixed(4)) : null;
+  const ssrrVal = ssrrRes?.sellSideRiskRatio != null && Number.isFinite(Number(ssrrRes.sellSideRiskRatio)) ? Number(Number(ssrrRes.sellSideRiskRatio).toFixed(6)) : null;
+  const beLkgKey = 'bottom_exhaustion_lkg_v1';
+  let bottomExhaustion: {
+    sth_sopr: { value: number; date: string | null; delayed: boolean; status_vi: string } | null;
+    sell_side_risk_ratio: { value: number; date: string | null; status_vi: string } | null;
+  } = {
+    sth_sopr: sthSoprVal != null ? {
+      value: sthSoprVal,
+      date: sthSoprRes?.d ?? null,
+      delayed: Boolean(sthSoprRes?.delayed),
+      status_vi: sthSoprVal < 1 ? 'Đang cắt lỗ / Rũ bỏ tay yếu (< 1.0)' : 'Có lãi ngắn hạn (≥ 1.0)',
+    } : null,
+    sell_side_risk_ratio: ssrrVal != null ? {
+      value: ssrrVal,
+      date: ssrrRes?.d ?? null,
+      status_vi: ssrrVal <= 0.001 ? 'Cạn kiệt áp lực bán (Vùng đáy lịch sử)' : ssrrVal <= 0.0025 ? 'Áp lực bán thấp' : 'Biến động phân phối cao',
+    } : null,
+  };
+  if (mode === 'live') {
+    const cachedBe = await readD1EdgeCache<typeof bottomExhaustion>(env.DB, beLkgKey).catch(() => null);
+    if (!bottomExhaustion.sth_sopr && cachedBe?.data?.sth_sopr) bottomExhaustion.sth_sopr = cachedBe.data.sth_sopr;
+    if (!bottomExhaustion.sell_side_risk_ratio && cachedBe?.data?.sell_side_risk_ratio) {
+      bottomExhaustion.sell_side_risk_ratio = cachedBe.data.sell_side_risk_ratio;
+    }
+    if (sthSoprVal != null || ssrrVal != null) {
+      await writeD1EdgeCache(env.DB, beLkgKey, bottomExhaustion).catch(() => undefined);
+    }
+  }
 
   if (bgRes && bgRes.sopr != null && Number.isFinite(Number(bgRes.sopr)) && Number(bgRes.sopr) > 0.4) {
     cachedBgSopr = {
@@ -588,6 +621,7 @@ export async function handleHybridOnchainEndpoint(
       simulated_count: metrics.filter((m) => m.freshness_status === 'simulated').length,
       onchain_pillar_z: onchainCompositeZ,
       cointime_utxo: cointimeUtxo,
+      bottom_exhaustion: bottomExhaustion,
       metrics,
       history,
     }),

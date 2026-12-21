@@ -749,6 +749,21 @@ export interface LiveFredMacroSnapshot {
   usdJpy30dChangePct?: number | null;
   usdJpyDate?: string | null;
   lynAldenCarryRegime?: 'CALM_PLUMBING' | 'REPO_STRESS_WATCH' | 'YEN_CARRY_UNWIND_RISK' | 'DUAL_LIQUIDITY_STRESS';
+  fedTargetLowerPct?: number | null;
+  fedTargetUpperPct?: number | null;
+  fedTargetRangeLabel?: string | null;
+  iceDxyIndex?: number | null;
+  iceDxyChangePct?: number | null;
+  brentUsd?: number | null;
+  brentChangePct?: number | null;
+  xauUsd?: number | null;
+  sjcVndPerLuong?: number | null;
+  vnIndex?: number | null;
+  vnIndexChangePct?: number | null;
+  nfci?: number | null;
+  nfciDate?: string | null;
+  breakeven10yPct?: number | null;
+  macroCoreSsotSynced?: boolean;
   vixHistory90D?: Array<{ date: string; value: number }>;
   netLiquidityHistory52W?: Array<{
     date: string;

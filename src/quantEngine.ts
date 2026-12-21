@@ -50,7 +50,6 @@ export interface QuantTerminalData {
   weightedAvgExit?: number;
   // Tọa độ & Dữ liệu vẽ 3 biểu đồ chuẩn giao diện mẫu
   splineChartPoints: { date: string; price: number; fairValue: number; isBuyZone: boolean }[];
-  allSplineChartPoints?: { date: string; price: number; fairValue: number; isBuyZone: boolean }[];
   allSplineChartPoints?: { date: string; isoDate?: string; time?: string; price: number; fairValue: number; isBuyZone: boolean }[];
   splineSvgPath: string;
   netSpotFlows: { date: string; deltaMillions: number; heightPct: number; isPositive: boolean }[];
@@ -382,8 +381,8 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
     async function fetchAllQuantData() {
       try {
         const [dailyRes, weeklyRes, fngRes, cmRes, feeRes] = await Promise.allSettled([
-          fetch('https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=1000').then((r) => r.json()),
-          fetch('https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1w&limit=220').then((r) => r.json()),
+          fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=1000').then((r) => r.json()),
+          fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1w&limit=220').then((r) => r.json()),
           fetch('https://api.alternative.me/fng/?limit=1').then((r) => r.json()),
           fetch('https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMVRVCur,PriceUSD&page_size=1460').then((r) => r.json()),
           fetch('https://mempool.space/api/v1/fees/recommended').then((r) => r.json()),
@@ -942,8 +941,8 @@ export async function fetchQuantDataWithCache() {
   }
 
   const [dailyRes, weeklyRes, fngRes, cmRes, feeRes] = await Promise.allSettled([
-    fetch('https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=365').then((r) => r.json()),
-    fetch('https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1w&limit=250').then((r) => r.json()),
+    fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=365').then((r) => r.json()),
+    fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1w&limit=250').then((r) => r.json()),
     fetch('https://api.alternative.me/fng/?limit=1').then((r) => r.json()),
     fetch('https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMVRVCur&page_size=30').then((r) => r.json()),
     fetch('https://mempool.space/api/v1/fees/recommended').then((r) => r.json()),

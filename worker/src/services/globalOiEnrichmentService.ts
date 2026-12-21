@@ -1,5 +1,10 @@
 import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
 import { fetchJsonWithRetry } from './instSharedHelpers';
+import {
+  CANONICAL_OI_VENUES,
+  evaluateCanonicalOiCoverage,
+  type OiCoverageSummary,
+} from '../../../src/domain/quant/dataContractGuards';
 
 export interface TradingViewCmeScanRow {
   s?: string;
@@ -44,6 +49,7 @@ export interface CoinMarketCapMarketPairRow {
 export interface Oi24hDeltaResult {
   totalChange24hPct: number | null;
   venueChanges24hPct: Record<string, number | null>;
+  coverage: OiCoverageSummary;
 }
 
 const CME_CACHE_KEY = 'cme_btc_oi_v1';
@@ -411,7 +417,11 @@ export async function computeOi24hChanges(
   venueOiMap: Record<string, number>
 ): Promise<Oi24hDeltaResult> {
   if (!db || currentTotalUsd <= 0) {
-    return { totalChange24hPct: null, venueChanges24hPct: {} };
+    return {
+      totalChange24hPct: null,
+      venueChanges24hPct: {},
+      coverage: evaluateCanonicalOiCoverage(venueOiMap, null, CANONICAL_OI_VENUES),
+    };
   }
 
   const nowMs = Date.now();
@@ -448,11 +458,30 @@ export async function computeOi24hChanges(
 
   let totalChange24hPct: number | null = null;
   const venueChanges24hPct: Record<string, number | null> = {};
+  const coverage = evaluateCanonicalOiCoverage(
+    venueOiMap,
+    baseline?.venues ?? null,
+    CANONICAL_OI_VENUES
+  );
 
   if (baseline && baseline.totalUsd > 0) {
-    totalChange24hPct = Number(
-      (((currentTotalUsd - baseline.totalUsd) / baseline.totalUsd) * 100).toFixed(2)
-    );
+    // Only compute aggregate 24h OI change across the EXACT same canonical venue set.
+    // If any canonical venue (e.g. Bitget Futures) drops out, oi_change must be null.
+    if (coverage.same_venue_comparable) {
+      const curCanonicalSum = CANONICAL_OI_VENUES.reduce(
+        (sum, v) => sum + (venueOiMap[v] || 0),
+        0
+      );
+      const baseCanonicalSum = CANONICAL_OI_VENUES.reduce(
+        (sum, v) => sum + (baseline!.venues?.[v] || 0),
+        0
+      );
+      if (baseCanonicalSum > 0 && curCanonicalSum > 0) {
+        totalChange24hPct = Number(
+          (((curCanonicalSum - baseCanonicalSum) / baseCanonicalSum) * 100).toFixed(2)
+        );
+      }
+    }
     for (const [venue, curUsd] of Object.entries(venueOiMap)) {
       const prevUsd = baseline.venues?.[venue];
       venueChanges24hPct[venue] =
@@ -460,25 +489,9 @@ export async function computeOi24hChanges(
           ? Number((((curUsd - prevUsd) / prevUsd) * 100).toFixed(2))
           : null;
     }
-  } else {
-    // Fallback to yesterday's telemetry_snapshots row for total OI if available
-    try {
-      const yRow = await db
-        .prepare(
-          'SELECT aggregated_oi_usd FROM telemetry_snapshots WHERE aggregated_oi_usd IS NOT NULL ORDER BY snapshot_date DESC LIMIT 2'
-        )
-        .all<{ aggregated_oi_usd?: number }>();
-      const prevRow = yRow.results?.[1];
-      const prevOi = Number(prevRow?.aggregated_oi_usd);
-      if (Number.isFinite(prevOi) && prevOi > 1e9) {
-        totalChange24hPct = Number((((currentTotalUsd - prevOi) / prevOi) * 100).toFixed(2));
-      }
-    } catch {
-      // Non-fatal
-    }
   }
 
-  return { totalChange24hPct, venueChanges24hPct };
+  return { totalChange24hPct, venueChanges24hPct, coverage };
 }
 
 export interface Oi30dVenueMetric {

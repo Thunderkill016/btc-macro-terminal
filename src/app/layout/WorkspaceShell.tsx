@@ -499,6 +499,14 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                 <Bell className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
                 <span>{isVi ? 'Cảnh báo @AtorynBot' : '@AtorynBot Alerts'}</span>
               </button>
+              <a
+                href="https://thunderfeed.thunderkill016.workers.dev"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-1.5 px-2.5 rounded-md border border-[var(--border-card)] hover:border-[#2563EB]/40 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <span>{isVi ? 'ThunderFeed Vĩ Mô ↗' : 'ThunderFeed Macro ↗'}</span>
+              </a>
             </div>
           ) : (
             <button

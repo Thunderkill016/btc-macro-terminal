@@ -101,6 +101,14 @@ export interface RealFxCryptoPrices {
   btcGoldMayer?: number;
 }
 
+export interface CatalystQuantAxes {
+  macroLiquidity: { bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL'; noteVi: string };
+  etfInstitutional: { bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL'; noteVi: string };
+  derivativesLeverage: { bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL'; noteVi: string };
+  onchainSupply: { bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL'; noteVi: string };
+  transmissionSummaryVi: string;
+}
+
 export interface RealNewsItem {
   id: string;
   title: string;
@@ -111,8 +119,18 @@ export interface RealNewsItem {
   description: string;
   descriptionVi?: string;
   source: string;
-  category?: 'FED_MACRO' | 'ETF_INSTITUTIONAL' | 'ONCHAIN_MINING' | 'BITCOIN_MARKET';
+  sources?: string[];
+  sourcesCount?: number;
+  category?:
+    | 'FED_MACRO'
+    | 'ETF_INSTITUTIONAL'
+    | 'ONCHAIN_MINING'
+    | 'REGULATION_SEC'
+    | 'BITCOIN_MARKET';
   sentiment?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  impactLevel?: 'HIGH' | 'MEDIUM' | 'LOW';
+  origin?: 'btc_rss' | 'thunderfeed';
+  quantAxes?: CatalystQuantAxes;
 }
 
 // Bitcoin Genesis Epoch: Jan 3, 2009 18:15:05 UTC

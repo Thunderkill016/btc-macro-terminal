@@ -39,6 +39,9 @@ export interface CointimeUtxoPayload {
   tmmAgeDays: number | null;
   lthAgeDays: number | null;
   sthAgeDays: number | null;
+  sthStale?: boolean;
+  maxAgeDays?: { tmm: number; lth: number; sth: number };
+  excludedFromGate?: string[];
   freshnessBreakdown: {
     tmmStatus: 'T-1_LIVE' | 'DELAYED' | 'UNAVAILABLE';
     lthStatus: 'T-2_LIVE' | 'DELAYED' | 'UNAVAILABLE';
@@ -291,6 +294,9 @@ export async function getOrRefreshCointimeUtxo(params: {
           tmmAgeDays: null,
           lthAgeDays: null,
           sthAgeDays: null,
+          sthStale: true,
+          maxAgeDays: { tmm: 3, lth: 4, sth: 3 },
+          excludedFromGate: ['sth_realized_price', 'sth_sopr'],
           freshnessBreakdown: {
             tmmStatus: 'DELAYED',
             lthStatus: lkg?.lthRealizedPriceUtxoUsd ? 'T-2_LIVE' : 'UNAVAILABLE',
@@ -335,6 +341,9 @@ export async function getOrRefreshCointimeUtxo(params: {
       tmmAgeDays: null,
       lthAgeDays: null,
       sthAgeDays: null,
+      sthStale: true,
+      maxAgeDays: { tmm: 3, lth: 4, sth: 3 },
+      excludedFromGate: ['sth_realized_price', 'sth_sopr'],
       freshnessBreakdown: {
         tmmStatus: 'UNAVAILABLE',
         lthStatus: 'UNAVAILABLE',
@@ -406,6 +415,9 @@ export async function getOrRefreshCointimeUtxo(params: {
   const sthAgeDays = cleanSthDate
     ? Math.max(0, Math.round((Date.now() - Date.parse(`${cleanSthDate}T00:00:00Z`)) / 86400_000))
     : null;
+  const sthStale = sthAgeDays == null || sthAgeDays > 3;
+  const excludedFromGate: string[] = [];
+  if (sthStale) excludedFromGate.push('sth_realized_price', 'sth_sopr');
   const isT7Delayed = ageDays > 3;
 
   const payload: CointimeUtxoPayload = {
@@ -432,6 +444,9 @@ export async function getOrRefreshCointimeUtxo(params: {
     tmmAgeDays: ageDays,
     lthAgeDays,
     sthAgeDays,
+    sthStale,
+    maxAgeDays: { tmm: 3, lth: 4, sth: 3 },
+    excludedFromGate,
     freshnessBreakdown: {
       tmmStatus: ageDays <= 2 ? 'T-1_LIVE' : 'DELAYED',
       lthStatus: lthAgeDays !== null ? (lthAgeDays <= 3 ? 'T-2_LIVE' : 'DELAYED') : 'UNAVAILABLE',

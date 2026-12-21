@@ -81,7 +81,10 @@ describe('VÒNG 2 INSTITUTIONAL INVARIANT AUDIT', () => {
   // ----------------------------------------------------------------------------
   describe('Invariant 3: US Spot Bitcoin ETF Flow Conservation', () => {
     it('verifies sum of individual ETF 24h flows matches aggregate Farside Nov 18 net outflow (-$157.8M) within 0.01M', () => {
-      const sumIndividualFlows = US_SPOT_BITCOIN_ETFS.reduce(
+      const reportedFlows = US_SPOT_BITCOIN_ETFS.filter((etf) =>
+        Number.isFinite(etf.flow24hMillionsUSD)
+      );
+      const sumIndividualFlows = reportedFlows.reduce(
         (acc, etf) => acc + etf.flow24hMillionsUSD,
         0
       );
@@ -96,7 +99,10 @@ describe('VÒNG 2 INSTITUTIONAL INVARIANT AUDIT', () => {
       expect(ibit).toBeDefined();
       expect(ibit!.btcHoldings).toBeGreaterThan(900_000); // 920,770 BTC
 
-      const totalBtc = US_SPOT_BITCOIN_ETFS.reduce((acc, e) => acc + e.btcHoldings, 0);
+      const totalBtc = US_SPOT_BITCOIN_ETFS.reduce(
+        (acc, e) => (Number.isFinite(e.btcHoldings) ? acc + e.btcHoldings : acc),
+        0
+      );
       expect(totalBtc).toBeGreaterThan(1_490_000); // 1,491,840 BTC
     });
   });

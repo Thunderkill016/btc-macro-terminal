@@ -36,10 +36,12 @@ import {
   upgradePendingOtsAnchors,
 } from '../services/otsAnchorService';
 import { fetchLiveStablecoinLiquidity } from '../services/stablecoinLiquidityService';
+import { refreshInstitutionalNewsFeed } from '../services/newsFeed';
 import { runAndPersistDataIntegrityAudit } from '../services/dataIntegrityAuditService';
 import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from '../services/marketSnapshot';
 import { evaluateCustomAlertsCron } from './alerts';
-import { recordStrategyGateTransition } from '../services/strategyGateLedgerService';
+import { recordStrategyGateTransition, readStrategyGateEvents } from '../services/strategyGateLedgerService';
+import { buildEffectiveGate } from '../../../src/domain/quant/effectiveGateBuilder';
 import { getUserProfile } from '../telegram/userRepo';
 import {
   buildDailyLimitAnchor,
@@ -303,6 +305,54 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     }
   }
 
+  // Unified Effective Gate builder (single source of truth across terminal_state_v4, JSON, HTML, brief, Telegram)
+  const [cachedEtfForGate, cachedDerivForGate, cachedMacroForGate, existingGateEvents] = await Promise.all([
+    readD1EdgeCache<{ flow7dMillionsUSD?: number | null; flow30dMillionsUSD?: number | null }>(
+      env.DB,
+      'etf_flows_live_v4'
+    ).catch(() => null),
+    readD1EdgeCache<{ coinbase_premium?: { coinbasePremiumPct?: number | null } }>(
+      env.DB,
+      'derivatives_inst_live_v9'
+    ).catch(() => null),
+    readD1EdgeCache<{ fred?: { fedNetLiquidity4wRocPct?: number | null; vixIndex?: number | null; yieldCurve10y2yBps?: number | null } }>(
+      env.DB,
+      'macro_live_v9'
+    ).catch(() => null),
+    readStrategyGateEvents(env.DB, 1).catch(() => []),
+  ]);
+  const latestPersistedGate = existingGateEvents[0] ?? null;
+  const cbPremForGate = cachedDerivForGate?.data?.coinbase_premium?.coinbasePremiumPct ?? null;
+  const terminalEffectiveGate = buildEffectiveGate({
+    spotPrice: live.price,
+    mvrv: activeSnap.mvrv,
+    realizedPrice: activeSnap.realizedPrice,
+    trueMarketMean: activeSnap.trueMarketMean,
+    sthCostBasis: activeSnap.sth155dVwap,
+    sma200w,
+    powerLawFairValue: fairValue,
+    etfNetFlow7dUsdM: cachedEtfForGate?.data?.flow7dMillionsUSD ?? null,
+    etfNetFlow30dUsdM: cachedEtfForGate?.data?.flow30dMillionsUSD ?? null,
+    coinbasePremiumPct: typeof cbPremForGate === 'number' && Number.isFinite(cbPremForGate) ? cbPremForGate : null,
+    fedNetLiquidity4wRocPct: cachedMacroForGate?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
+    vixIndex: cachedMacroForGate?.data?.fred?.vixIndex ?? null,
+    yieldCurve10y2y: cachedMacroForGate?.data?.fred?.yieldCurve10y2yBps ?? null,
+    rawPillarMultiplier: conf.multiplier,
+    rawKellyMultiplier: institutional?.kellyMultiplier ?? conf.multiplier,
+    rawCapitulationUnlocked: Boolean(conf.capitulationUnlocked),
+    rawZoneVi: conf.zoneVi,
+    rawZoneEn: conf.zoneEn,
+    persistedGate: latestPersistedGate
+      ? {
+          gateState: latestPersistedGate.new_gate_state,
+          appliedMultiplier: latestPersistedGate.applied_multiplier,
+          labelVi: latestPersistedGate.gate_label_vi,
+          decisionDateUtc: latestPersistedGate.timestamp_utc ?? null,
+          isHardGateLocked: latestPersistedGate.new_gate_state !== 'CONFIRMED_INFLOW_ACCUMULATION',
+        }
+      : null,
+  });
+
   // Cache state for frontend
   const terminalStatePayload = {
     updatedAt: Date.now(),
@@ -335,10 +385,26 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       mayerMultiple: mayer,
       confluenceScore: conf.score,
       confluenceScoreExact: conf.scoreExact,
-      capitulationUnlocked: conf.capitulationUnlocked,
-      zone: conf.zoneEn,
-      zoneVi: conf.zoneVi,
-      recommendedMultiplier: conf.multiplier,
+      applied_multiplier: terminalEffectiveGate.appliedMultiplier,
+      recommendedMultiplier: terminalEffectiveGate.appliedMultiplier,
+      dcaMultiplier: terminalEffectiveGate.appliedMultiplier,
+      capitulationUnlocked: terminalEffectiveGate.effectiveCapitulationUnlocked,
+      hardGateLocked: terminalEffectiveGate.isHardGateLocked,
+      raw_recommended_multiplier: Number(conf.multiplier.toFixed(2)),
+      raw_kelly_multiplier: Number((institutional?.kellyMultiplier ?? conf.multiplier).toFixed(2)),
+      raw_capitulation_unlocked: Boolean(conf.capitulationUnlocked),
+      zone: terminalEffectiveGate.zoneEn,
+      zoneVi: terminalEffectiveGate.zoneVi,
+      effectiveGate: {
+        schemaVersion: terminalEffectiveGate.schemaVersion,
+        gateState: terminalEffectiveGate.gateState,
+        appliedMultiplier: terminalEffectiveGate.appliedMultiplier,
+        isHardGateLocked: terminalEffectiveGate.isHardGateLocked,
+        labelVi: terminalEffectiveGate.labelVi,
+        labelEn: terminalEffectiveGate.labelEn,
+        decisionDateUtc: terminalEffectiveGate.decisionDateUtc,
+        source: terminalEffectiveGate.source,
+      },
       isBearTrapActive: isBearTrap,
       modAhr999: activeSnap.modAhr999,
       realizedPrice: activeSnap.realizedPrice,
@@ -409,17 +475,17 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   // Record Hard Gate v6.1 transition state into additive strategy_gate_events SHA-256 log (0 outbound sockets)
   try {
     if (live.price > 1000) {
-      const [cachedEtf, cachedOc] = await Promise.all([
+      const [cachedEtf, cachedDeriv] = await Promise.all([
         readD1EdgeCache<{ flow7dMillionsUSD?: number | null; flow30dMillionsUSD?: number | null }>(
           env.DB,
           'etf_flows_live_v4'
         ).catch(() => null),
-        readD1EdgeCache<{ metrics?: Record<string, { value?: number | null }> }>(
+        readD1EdgeCache<{ coinbase_premium?: { coinbasePremiumPct?: number | null } }>(
           env.DB,
-          'onchain_hybrid_live_v7'
+          'derivatives_inst_live_v9'
         ).catch(() => null),
       ]);
-      const cbPrem = cachedOc?.data?.metrics?.coinbase_premium_pct?.value ?? null;
+      const cbPrem = cachedDeriv?.data?.coinbase_premium?.coinbasePremiumPct ?? null;
       await recordStrategyGateTransition(env.DB, {
         spotPrice: live.price,
         mvrv: activeSnap.mvrv,
@@ -486,7 +552,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     (async () => {
       if (cronSlot === 0) {
         try {
-          const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY);
+          const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY, env.THUNDERFEED);
           const [deribitOptions, p2pQuote, fxJson, stablecoinLiquidity] = await Promise.all([
             fetchLiveDeribitOptionsSurface(live.price, env.DB),
             fetchLiveVietnamP2PQuote(25603),
@@ -727,6 +793,11 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
 
         // Auto-upgrade any pending OpenTimestamps proofs to confirmed Bitcoin Block Headers (<= 2 sockets, no-op when confirmed)
         await upgradePendingOtsAnchors(env.DB).catch(() => null);
+
+        // Pre-warm multi-source Bitcoin/Macro/ThunderFeed catalyst wire (<= 4 sockets/batch)
+        await refreshInstitutionalNewsFeed(env.DB, env.AI, env.THUNDERFEED).catch((e) => {
+          console.error('Pre-warm news_feed_v3 failed:', e);
+        });
       }
     })()
   );
@@ -741,7 +812,7 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
         : null;
     // Fetch FRED (<=4 sockets) then Deribit (2 sockets) sequentially to keep strict <=4 socket headroom,
     // catching individually so an upstream blip can NEVER abort today's SHA-256 Forecast Ledger seal
-    const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY).catch(() => null);
+    const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY, env.THUNDERFEED).catch(() => null);
     const deribitOpt = await fetchLiveDeribitOptionsSurface(live.price).catch(() => null);
     const cachedEtf = await readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
       env.DB,
@@ -761,6 +832,38 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
     });
     const { sma200d, geom200d, sma200w, rsi14, ahr999, mayer, conf, institutional, realizedVolPct } =
       dailySnap;
+    const dailyGateEvents = await readStrategyGateEvents(env.DB, 1).catch(() => []);
+    const latestDailyGate = dailyGateEvents[0] ?? null;
+    const dailyEffectiveGate = buildEffectiveGate({
+      spotPrice: live.price,
+      mvrv: dailySnap.mvrv,
+      realizedPrice: dailySnap.realizedPrice,
+      trueMarketMean: dailySnap.trueMarketMean,
+      sthCostBasis: dailySnap.sth155dVwap,
+      sma200w,
+      powerLawFairValue: dailySnap.fairValue,
+      etfNetFlow7dUsdM:
+        cachedEtf?.data?.flow7dMillionsUSD ??
+        cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
+        null,
+      fedNetLiquidity4wRocPct: fred?.fedNetLiquidity4wRocPct ?? null,
+      vixIndex: fred?.vixIndex ?? null,
+      yieldCurve10y2y: fred?.yieldCurve10y2yBps ?? null,
+      rawPillarMultiplier: conf.multiplier,
+      rawKellyMultiplier: institutional?.kellyMultiplier ?? conf.multiplier,
+      rawCapitulationUnlocked: Boolean(conf.capitulationUnlocked),
+      rawZoneVi: conf.zoneVi,
+      rawZoneEn: conf.zoneEn,
+      persistedGate: latestDailyGate
+        ? {
+            gateState: latestDailyGate.new_gate_state,
+            appliedMultiplier: latestDailyGate.applied_multiplier,
+            labelVi: latestDailyGate.gate_label_vi,
+            decisionDateUtc: latestDailyGate.timestamp_utc ?? null,
+            isHardGateLocked: latestDailyGate.new_gate_state !== 'CONFIRMED_INFLOW_ACCUMULATION',
+          }
+        : null,
+    });
 
     // Lock today's canonical V3 Limit Tier 2 & Tier 3 alert anchor at 00:05 UTC
     try {
@@ -903,15 +1006,16 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
           }
         >();
 
-        // Detect UTXO Capitulation Gate transition (1.85x LOCKED <-> 2.50x UNLOCKED)
+        // Detect UTXO Capitulation Gate transition (uses effective Hard Gate v6.1 state)
         const prevGateCache = await readD1EdgeCache<{ unlocked: boolean }>(
           env.DB,
           'cap_gate_state_v1'
         ).catch(() => null);
+        const effectiveCapUnlocked = dailyEffectiveGate.effectiveCapitulationUnlocked;
         const gateChanged =
-          prevGateCache != null && prevGateCache.data.unlocked !== conf.capitulationUnlocked;
+          prevGateCache != null && prevGateCache.data.unlocked !== effectiveCapUnlocked;
         await writeD1EdgeCache(env.DB, 'cap_gate_state_v1', {
-          unlocked: conf.capitulationUnlocked,
+          unlocked: effectiveCapUnlocked,
           spotUsd: live.price,
           updatedAtUtc: new Date().toISOString(),
         }).catch(() => {});
@@ -921,7 +1025,7 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
             env.DB,
             'CAP_GATE:global',
             24 * 3600_000,
-            conf.capitulationUnlocked ? 1 : 0
+            effectiveCapUnlocked ? 1 : 0
           ));
 
         const isOverheatedAlert = conf.score < 30;
@@ -950,12 +1054,12 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
           const isPro = sub.mode === 'pro';
           const headerLine = allowGateAlert
             ? isVi
-              ? conf.capitulationUnlocked
+              ? effectiveCapUnlocked
                 ? `🔓 <b>MỞ KHÓA CỔNG CAPITULATION (1.85x → 2.50x)</b>`
-                : `🔒 <b>KHÓA CỔNG CAPITULATION (Trần 1.85x)</b>`
-              : conf.capitulationUnlocked
+                : `🔒 <b>KHÓA CỔNG CAPITULATION (Hard Gate v6.1 Active)</b>`
+              : effectiveCapUnlocked
                 ? `🔓 <b>CAPITULATION GATE UNLOCKED (1.85x → 2.50x)</b>`
-                : `🔒 <b>CAPITULATION GATE LOCKED (1.85x Cap)</b>`
+                : `🔒 <b>CAPITULATION GATE LOCKED (Hard Gate v6.1 Active)</b>`
             : isOverheatedAlert
             ? isVi
               ? `🔥 <b>CẢNH BÁO QUÁ NHIỆT CHU KỲ • HẠ TỶ TRỌNG / CHỐT LỜI</b>`
@@ -985,26 +1089,26 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
               ? `${headerLine}\n` +
                 `━━━━━━━━━━━━━━━━━━\n` +
                 `• <b>Giá BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
-                `• <b>Điểm chu kỳ:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> (${conf.zoneVi})\n` +
-                `• <b>Mức mua gợi ý:</b> <b>${conf.multiplier.toFixed(2)}x</b> ngân sách · Phí rút ví: <code>${live.mempool.halfHourFee} sat/vB</code>${macroSummaryVi}`
+                `• <b>Điểm chu kỳ:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> (${dailyEffectiveGate.zoneVi})\n` +
+                `• <b>Mức mua hiệu lực (Hard Gate):</b> <b>${dailyEffectiveGate.appliedMultiplier.toFixed(2)}x</b> ngân sách · Phí rút ví: <code>${live.mempool.halfHourFee} sat/vB</code>${macroSummaryVi}`
               : `${headerLine}\n` +
                 `━━━━━━━━━━━━━━━━━━\n` +
                 `• <b>BTC Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
-                `• <b>Cycle Score:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> (${conf.zoneEn})\n` +
-                `• <b>Suggested Sizing:</b> <b>${conf.multiplier.toFixed(2)}x</b> · Mempool Fee: <code>${live.mempool.halfHourFee} sat/vB</code>${macroSummaryEn}`
+                `• <b>Cycle Score:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> (${dailyEffectiveGate.zoneEn})\n` +
+                `• <b>Effective Gate Sizing:</b> <b>${dailyEffectiveGate.appliedMultiplier.toFixed(2)}x</b> · Mempool Fee: <code>${live.mempool.halfHourFee} sat/vB</code>${macroSummaryEn}`
             : isVi
               ? `${headerLine}\n` +
                 `━━━━━━━━━━━━━━━━━━\n` +
                 `• <b>Spot BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
-                `• <b>Điểm Hợp Lưu:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> → <b>DCA ${conf.multiplier.toFixed(2)}x</b> (${conf.zoneVi})\n` +
-                `• <b>Markov / Kelly:</b> ${institutional.regimeResult.labelVi} • Kelly <code>${institutional.kellyMultiplier.toFixed(2)}x</code>\n` +
+                `• <b>Điểm Hợp Lưu:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> → <b>DCA hiệu lực ${dailyEffectiveGate.appliedMultiplier.toFixed(2)}x</b> (${dailyEffectiveGate.labelVi}) · <i>raw_pillar ${conf.multiplier.toFixed(2)}x</i>\n` +
+                `• <b>Markov / Raw Kelly (tham chiếu):</b> ${institutional.regimeResult.labelVi} • raw_kelly <code>${institutional.kellyMultiplier.toFixed(2)}x</code>\n` +
                 `• <b>Netflow / SOPR / Ngoài sàn:</b> <code>${nfText}</code> · <code>${soprText}</code> · <code>${offExText}</code>\n` +
                 `• <b>Thanh lý OKX (${liqWindowTag.trim() || 'gần nhất'}):</b> <code>${liqText}</code>${macroSummaryVi}`
               : `${headerLine}\n` +
                 `━━━━━━━━━━━━━━━━━━\n` +
                 `• <b>Spot BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
-                `• <b>Confluence Score:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> → <b>DCA ${conf.multiplier.toFixed(2)}x</b> (${conf.zoneEn})\n` +
-                `• <b>Markov / Kelly:</b> ${institutional.regimeResult.labelEn} • Kelly <code>${institutional.kellyMultiplier.toFixed(2)}x</code>\n` +
+                `• <b>Confluence Score:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> → <b>Effective DCA ${dailyEffectiveGate.appliedMultiplier.toFixed(2)}x</b> (${dailyEffectiveGate.labelEn}) · <i>raw_pillar ${conf.multiplier.toFixed(2)}x</i>\n` +
+                `• <b>Markov / Raw Kelly (ref):</b> ${institutional.regimeResult.labelEn} • raw_kelly <code>${institutional.kellyMultiplier.toFixed(2)}x</code>\n` +
                 `• <b>Netflow / SOPR / Off-Ex:</b> <code>${nfText}</code> · <code>${soprText}</code> · <code>${offExText}</code>\n` +
                 `• <b>OKX Liq (${liqWindowTag.trim() || 'recent'}):</b> <code>${liqText}</code>${macroSummaryEn}`;
 

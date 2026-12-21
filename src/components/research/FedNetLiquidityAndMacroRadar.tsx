@@ -242,16 +242,57 @@ export const FedNetLiquidityAndMacroRadar: React.FC = () => {
             )}
             <p className="text-[var(--text-secondary)] leading-relaxed">{regimeMeta.summary}</p>
           </div>
-          {livePrice > 1000 && stablecoinLiquidity?.source === 'defillama_live' && (
-            <div className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
-              {isVi ? 'Stablecoin MCap:' : 'Stablecoin Cap:'}{' '}
-              <strong className="text-[var(--text-primary)]">
-                ${stablecoinLiquidity.totalSupplyBillionsUsd.toFixed(1)}B
-              </strong>{' '}
-              ({stablecoinLiquidity.change30dPct >= 0 ? '+' : ''}
-              {stablecoinLiquidity.change30dPct.toFixed(1)}% 30D)
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[var(--text-muted)] shrink-0">
+            {fredMacro?.fedTargetRangeLabel && (
+              <span>
+                Fed: <strong className="text-[var(--text-primary)]">{fredMacro.fedTargetRangeLabel}</strong>
+              </span>
+            )}
+            {fredMacro?.iceDxyIndex != null && (
+              <span>
+                ICE DXY: <strong className="text-[var(--text-primary)]">{fredMacro.iceDxyIndex.toFixed(2)}</strong>
+              </span>
+            )}
+            {fredMacro?.brentUsd != null && (
+              <span>
+                Brent: <strong className="text-[var(--text-primary)]">${fredMacro.brentUsd.toFixed(2)}</strong>
+              </span>
+            )}
+            {(fredMacro as any)?.breakeven10yPct != null && (
+              <span>
+                BE10Y: <strong className="text-[var(--text-primary)]">{Number((fredMacro as any).breakeven10yPct).toFixed(2)}%</strong>
+              </span>
+            )}
+            {(fredMacro as any)?.nfci != null && (
+              <span>
+                NFCI: <strong className="text-[var(--text-primary)]">{Number((fredMacro as any).nfci).toFixed(2)}</strong>
+              </span>
+            )}
+            {(fredMacro as any)?.fomcOdds?.terminalRatePct != null &&
+              Number((fredMacro as any)?.fomcOdds?.contractsCount ?? 0) >=
+                Number((fredMacro as any)?.fomcOdds?.contractsExpected ?? 6) && (
+              <span>
+                FOMC Peak: <strong className="text-[var(--text-primary)]">{Number((fredMacro as any).fomcOdds.terminalRatePct).toFixed(2)}%</strong>
+              </span>
+            )}
+            {livePrice > 1000 && stablecoinLiquidity?.source === 'defillama_live' && (
+              <span>
+                {isVi ? 'Stablecoin MCap:' : 'Stablecoin Cap:'}{' '}
+                <strong className="text-[var(--text-primary)]">
+                  ${stablecoinLiquidity.totalSupplyBillionsUsd.toFixed(1)}B
+                </strong>{' '}
+                ({stablecoinLiquidity.change30dPct >= 0 ? '+' : ''}
+                {stablecoinLiquidity.change30dPct.toFixed(1)}% 30D
+                {(stablecoinLiquidity as any)?.usdtBillionsUsd != null
+                  ? ` · USDT $${Number((stablecoinLiquidity as any).usdtBillionsUsd).toFixed(1)}B`
+                  : ''}
+                {(stablecoinLiquidity as any)?.usdcBillionsUsd != null
+                  ? ` / USDC $${Number((stablecoinLiquidity as any).usdcBillionsUsd).toFixed(1)}B`
+                  : ''}
+                )
+              </span>
+            )}
+          </div>
         </div>
 
         {/* 4 Institutional Macro Plumbing KPI Cards */}
@@ -296,8 +337,8 @@ export const FedNetLiquidityAndMacroRadar: React.FC = () => {
             plainExplanation={
               fedNetLiqMetric.value != null && fredMacro
                 ? isVi
-                  ? `WALCL $${fredMacro.fedWalclTrillions.toFixed(2)}T − TGA $${(fredMacro.fedTgaBillions ?? 0).toFixed(0)}B − RRP $${(fredMacro.fedRrpBillions ?? 0).toFixed(0)}B.`
-                  : `Assets $${fredMacro.fedWalclTrillions.toFixed(2)}T − TGA $${(fredMacro.fedTgaBillions ?? 0).toFixed(0)}B − RRP $${(fredMacro.fedRrpBillions ?? 0).toFixed(0)}B.`
+                  ? `WALCL $${fredMacro.fedWalclTrillions.toFixed(2)}T − TGA $${(fredMacro.fedTgaBillions ?? 0).toFixed(1)}B − RRP $${(fredMacro.fedRrpBillions ?? 0).toFixed(2)}B.`
+                  : `Assets $${fredMacro.fedWalclTrillions.toFixed(2)}T − TGA $${(fredMacro.fedTgaBillions ?? 0).toFixed(1)}B − RRP $${(fredMacro.fedRrpBillions ?? 0).toFixed(2)}B.`
                 : fedNetLiqMetric.value != null
                 ? isVi
                   ? `Đang dùng bản ghi D1/LKG gần nhất (${fedNetLiqMetric.updatedAt ?? 'gần đây'}).`

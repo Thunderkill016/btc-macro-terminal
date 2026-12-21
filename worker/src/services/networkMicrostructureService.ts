@@ -54,11 +54,83 @@ async function fetchJsonSafe(url: string, timeoutMs = 4500): Promise<any | null>
   }
 }
 
+export function resolveHashRibbonsWithHysteresis(params: {
+  hrVals: number[];
+  fallbackHashrateEh: number;
+  previous?: Pick<
+    EdgeMempoolNetworkPayload,
+    'hashSma30D' | 'hashSma60D' | 'hashRibbonsStatus' | 'hashRibbonsStatusVi' | 'hashRibbonsDiffPct'
+  > | null;
+}): {
+  hashSma30D: number;
+  hashSma60D: number;
+  hashRibbonsStatus: EdgeMempoolNetworkPayload['hashRibbonsStatus'];
+  hashRibbonsStatusVi: string;
+  hashRibbonsDiffPct: number;
+} {
+  const { hrVals, fallbackHashrateEh, previous } = params;
+  // Missing-Data Freeze: if mempool 1y history transiently fails, keep previous valid regime
+  if (hrVals.length < 60) {
+    if (previous && previous.hashSma30D > 0 && previous.hashSma60D > 0) {
+      return {
+        hashSma30D: previous.hashSma30D,
+        hashSma60D: previous.hashSma60D,
+        hashRibbonsStatus: previous.hashRibbonsStatus,
+        hashRibbonsStatusVi: previous.hashRibbonsStatusVi,
+        hashRibbonsDiffPct: previous.hashRibbonsDiffPct,
+      };
+    }
+    return {
+      hashSma30D: fallbackHashrateEh,
+      hashSma60D: fallbackHashrateEh,
+      hashRibbonsStatus: 'EXPANSION',
+      hashRibbonsStatusVi: 'Mạng Lưới Mở Rộng Ổn Định',
+      hashRibbonsDiffPct: 0,
+    };
+  }
+
+  const avg30 = hrVals.slice(-30).reduce((a, b) => a + b, 0) / 30;
+  const avg60 = hrVals.slice(-60).reduce((a, b) => a + b, 0) / 60;
+  const hashSma30D = Number((avg30 / 1e18).toFixed(1));
+  const hashSma60D = Number((avg60 / 1e18).toFixed(1));
+  const hashRibbonsDiffPct = Number((((avg30 - avg60) / Math.max(1, avg60)) * 100).toFixed(2));
+
+  // Hysteresis deadband ±0.5% prevents rapid oscillation between CAPITULATION and RECOVERY/EXPANSION
+  const prevStatus = previous?.hashRibbonsStatus;
+  let hashRibbonsStatus: EdgeMempoolNetworkPayload['hashRibbonsStatus'];
+  if (hashRibbonsDiffPct <= -0.5) {
+    hashRibbonsStatus = 'CAPITULATION';
+  } else if (hashRibbonsDiffPct >= 0.5) {
+    hashRibbonsStatus = hashRibbonsDiffPct <= 2.0 ? 'RECOVERY' : 'EXPANSION';
+  } else if (prevStatus) {
+    hashRibbonsStatus = prevStatus;
+  } else {
+    hashRibbonsStatus = hashRibbonsDiffPct < 0 ? 'CAPITULATION' : 'RECOVERY';
+  }
+
+  const hashRibbonsStatusVi =
+    hashRibbonsStatus === 'CAPITULATION'
+      ? 'Thợ Đào Đầu Hàng (Vùng Gom Sâu)'
+      : hashRibbonsStatus === 'RECOVERY'
+      ? 'Tín Hiệu Mua Hash Ribbons (Recovery Cross)'
+      : 'Mạng Lưới Mở Rộng Ổn Định';
+
+  return {
+    hashSma30D,
+    hashSma60D,
+    hashRibbonsStatus,
+    hashRibbonsStatusVi,
+    hashRibbonsDiffPct,
+  };
+}
+
 /**
  * Fetches live Mempool fees, difficulty retarget & Hash Ribbons (30D vs 60D SMA)
  * in a single 4-socket batch from Cloudflare Edge.
  */
-export async function fetchLiveMempoolNetworkSnapshot(): Promise<EdgeMempoolNetworkPayload> {
+export async function fetchLiveMempoolNetworkSnapshot(
+  previous?: EdgeMempoolNetworkPayload | null
+): Promise<EdgeMempoolNetworkPayload> {
   const nowIso = new Date().toISOString();
   // Stagger into two <= 2-socket batches to avoid mempool.space per-IP burst throttling on Edge
   let [fees, diff] = await Promise.all([
@@ -79,30 +151,12 @@ export async function fetchLiveMempoolNetworkSnapshot(): Promise<EdgeMempoolNetw
   const hashrateRaw = Number(hr3d?.currentHashrate) || 9.95e20;
   const hashrateEh = Number((hashrateRaw / 1e18).toFixed(1));
 
-  let hashSma30D = hashrateEh;
-  let hashSma60D = hashrateEh;
-  let hashRibbonsStatus: EdgeMempoolNetworkPayload['hashRibbonsStatus'] = 'EXPANSION';
-  let hashRibbonsStatusVi = 'Mạng Lưới Mở Rộng Ổn Định';
-  let hashRibbonsDiffPct = 0;
-
   const hashrates = Array.isArray(hr1y?.hashrates) ? hr1y.hashrates : [];
   const hrVals: number[] = hashrates
     .map((h: any) => Number(h?.avgHashrate) || 0)
     .filter((v: number) => v > 0);
-  if (hrVals.length >= 60) {
-    const avg30 = hrVals.slice(-30).reduce((a, b) => a + b, 0) / 30;
-    const avg60 = hrVals.slice(-60).reduce((a, b) => a + b, 0) / 60;
-    hashSma30D = Number((avg30 / 1e18).toFixed(1));
-    hashSma60D = Number((avg60 / 1e18).toFixed(1));
-    hashRibbonsDiffPct = Number((((avg30 - avg60) / Math.max(1, avg60)) * 100).toFixed(2));
-    if (avg30 < avg60) {
-      hashRibbonsStatus = 'CAPITULATION';
-      hashRibbonsStatusVi = 'Thợ Đào Đầu Hàng (Vùng Gom Sâu)';
-    } else if (hashRibbonsDiffPct >= 0 && hashRibbonsDiffPct <= 2.0) {
-      hashRibbonsStatus = 'RECOVERY';
-      hashRibbonsStatusVi = 'Tín Hiệu Mua Hash Ribbons (Recovery Cross)';
-    }
-  }
+  const { hashSma30D, hashSma60D, hashRibbonsStatus, hashRibbonsStatusVi, hashRibbonsDiffPct } =
+    resolveHashRibbonsWithHysteresis({ hrVals, fallbackHashrateEh: hashrateEh, previous });
 
   return {
     fastestFee: Number(fees?.fastestFee) || 3,
