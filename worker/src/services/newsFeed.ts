@@ -786,7 +786,8 @@ async function translateItemsWithWorkersAi(
 export async function refreshInstitutionalNewsFeed(
   db?: D1Database,
   ai?: Ai,
-  thunderfeedService?: Fetcher
+  thunderfeedService?: Fetcher,
+  options?: { skipAiTranslation?: boolean }
 ): Promise<InstitutionalNewsItem[]> {
   const fetchTasks = [
     ...RSS_SOURCES.map((src) => async () => {
@@ -840,7 +841,9 @@ export async function refreshInstitutionalNewsFeed(
   const rssItems = allClustered.filter((i) => i.origin === 'btc_rss').slice(0, 40 - tfItems.length);
   const balanced = [...tfItems, ...rssItems].sort((a, b) => b.timeMs - a.timeMs);
 
-  const translated = await translateItemsWithWorkersAi(balanced, ai, db);
+  const translated = options?.skipAiTranslation
+    ? balanced
+    : await translateItemsWithWorkersAi(balanced, ai, db);
   const enriched = translated.map((item) => ({
     ...item,
     quantAxes: evaluateBtcCatalystAxes(item),
@@ -891,32 +894,45 @@ export async function handleNewsFeedRequest(
   thunderfeedService?: Fetcher
 ): Promise<Response> {
   try {
+    let staleFallback: InstitutionalNewsItem[] | null = null;
     if (db) {
       const cached = await readD1EdgeCache<InstitutionalNewsItem[]>(db, NEWS_CACHE_KEY);
-      if (
-        cached &&
-        Array.isArray(cached.data) &&
-        cached.data.length > 0 &&
-        Date.now() - cached.updatedAt < NEWS_TTL_MS
-      ) {
-        const filtered = filterNewsItems(cached.data, requestUrl);
-        return new Response(JSON.stringify(filtered), {
-          headers: {
-            ...corsHeaders,
-            'Cache-Control': 'public, max-age=180',
-            'X-Cache-Status': 'D1-HIT',
-          },
-        });
+      if (cached && Array.isArray(cached.data) && cached.data.length > 0) {
+        if (Date.now() - cached.updatedAt < NEWS_TTL_MS) {
+          const filtered = filterNewsItems(cached.data, requestUrl);
+          return new Response(JSON.stringify(filtered), {
+            headers: {
+              ...corsHeaders,
+              'Cache-Control': 'public, max-age=180',
+              'X-Cache-Status': 'D1-HIT',
+            },
+          });
+        }
+        staleFallback = cached.data;
       }
     }
 
-    const items = await refreshInstitutionalNewsFeed(db, ai, thunderfeedService);
+    if (staleFallback) {
+      // Serve Last-Known-Good immediately so HTTP /api/news never blocks on RSS/AI cold refresh (cron updates D1 every 10m)
+      const filtered = filterNewsItems(staleFallback, requestUrl);
+      return new Response(JSON.stringify(filtered), {
+        headers: {
+          ...corsHeaders,
+          'Cache-Control': 'public, max-age=60',
+          'X-Cache-Status': 'D1-STALE-LKG',
+        },
+      });
+    }
+
+    const items = await refreshInstitutionalNewsFeed(db, ai, thunderfeedService, {
+      skipAiTranslation: true,
+    });
     const filtered = filterNewsItems(items, requestUrl);
     return new Response(JSON.stringify(filtered), {
       headers: {
         ...corsHeaders,
         'Cache-Control': 'public, max-age=180',
-        'X-Cache-Status': 'MISS',
+        'X-Cache-Status': 'MISS-FAST',
       },
     });
   } catch (err: any) {
