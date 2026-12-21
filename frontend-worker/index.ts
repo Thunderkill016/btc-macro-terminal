@@ -737,12 +737,74 @@ export default {
         },
       });
     }
+    if (request.method === 'GET' && reqUrl.pathname === '/status') {
+      let snap: any = null;
+      let fetchError: string | null = null;
+      try {
+        const res = await fetch(
+          'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/public/snapshot',
+          { signal: AbortSignal.timeout(6000) }
+        );
+        if (res.ok) snap = await res.json();
+        else fetchError = `HTTP ${res.status}`;
+      } catch (e: any) {
+        fetchError = String(e?.message || e);
+      }
+      const freshness: any[] = Array.isArray(snap?.freshness_registry) ? snap.freshness_registry : [];
+      const eg = snap?.effective_gate ?? null;
+      const fomc = snap?.fomc_odds ?? null;
+      const parityOk =
+        snap &&
+        Number.isFinite(Number(eg?.applied_multiplier)) &&
+        Math.abs(Number(snap.applied_multiplier) - Number(eg.applied_multiplier)) < 1e-6 &&
+        Math.abs(Number(snap?.valuation?.dcaMultiplier) - Number(eg.applied_multiplier)) < 1e-6 &&
+        Math.abs(Number(snap?.quant?.recommendedMultiplier) - Number(eg.applied_multiplier)) < 1e-6;
+      const payload = {
+        status: !fetchError && parityOk && snap?.credit_stress?.hy_oas_pct === null ? 'healthy' : 'degraded',
+        checked_at_utc: new Date().toISOString(),
+        schema_version: snap?.schema_version ?? null,
+        applied_multiplier: snap?.applied_multiplier ?? null,
+        multiplier_parity_ok: Boolean(parityOk),
+        hy_oas_redacted: snap?.credit_stress?.hy_oas_pct === null,
+        fomc_contracts: fomc ? `${fomc.contracts_used ?? '—'}/${fomc.contracts_expected ?? 6}` : null,
+        freshness,
+        error: fetchError,
+      };
+      if (reqUrl.searchParams.get('format') === 'json') {
+        return new Response(JSON.stringify(payload, null, 2), {
+          headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=30' },
+        });
+      }
+      const rowsHtml = freshness
+        .map((f) => {
+          const badge = f.stale
+            ? '<span style="color:#fbbf24">STALE</span>'
+            : '<span style="color:#34d399">FRESH</span>';
+          const excl = f.excluded_from_gate ? ' (excluded from gate)' : '';
+          return `<tr><td><code>${escapeRssXml(String(f.metric))}</code></td><td>${badge}${excl}</td><td>${escapeRssXml(String(f.as_of ?? '—'))}</td><td>${escapeRssXml(String(f.source ?? '—'))}</td><td>${escapeRssXml(String(f.license ?? '—'))}</td></tr>`;
+        })
+        .join('\n');
+      const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BTC Quant — System Status</title><style>body{font-family:system-ui,sans-serif;background:#020617;color:#e2e8f0;max-width:960px;margin:0 auto;padding:24px;line-height:1.5}a{color:#38bdf8}table{width:100%;border-collapse:collapse;margin-top:16px;font-size:14px}th,td{border:1px solid #1e293b;padding:8px 10px;text-align:left}th{background:#0f172a;color:#94a3b8}.card{background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:16px;margin-top:16px}.ok{color:#34d399}.warn{color:#fbbf24}</style></head><body><h1>BTC Quant — Trạng Thái Hệ Thống (<code>/status</code>)</h1><p><a href="/">← Trang chính</a> · <a href="/methodology">Phương pháp &amp; Giấy phép</a> · <a href="/status?format=json">JSON</a></p><div class="card"><p>Trạng thái: <strong class="${payload.status === 'healthy' ? 'ok' : 'warn'}">${payload.status.toUpperCase()}</strong> · Schema: <code>${escapeRssXml(String(payload.schema_version ?? '—'))}</code> · Kiểm tra: <code>${payload.checked_at_utc}</code></p><p>Multiplier Parity: <strong class="${parityOk ? 'ok' : 'warn'}">${parityOk ? 'PASS' : 'CHECK'}</strong> (<code>${escapeRssXml(String(payload.applied_multiplier ?? '—'))}×</code>) · HY OAS Redacted: <strong>${payload.hy_oas_redacted ? 'YES (NFCI public)' : 'CHECK'}</strong> · FOMC Contracts: <code>${escapeRssXml(String(payload.fomc_contracts ?? '—'))}</code></p>${fetchError ? `<p class="warn">Lỗi lấy snapshot: ${escapeRssXml(fetchError)}</p>` : ''}</div><table><thead><tr><th>Metric</th><th>Freshness</th><th>As Of</th><th>Source</th><th>License</th></tr></thead><tbody>${rowsHtml || '<tr><td colspan="5">Chưa có dữ liệu freshness_registry.</td></tr>'}</tbody></table></body></html>`;
+      return new Response(html, {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=30' },
+      });
+    }
+
+    if (request.method === 'GET' && reqUrl.pathname === '/methodology') {
+      const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BTC Quant — Methodology, Limitations &amp; Licenses</title><style>body{font-family:system-ui,sans-serif;background:#020617;color:#e2e8f0;max-width:960px;margin:0 auto;padding:24px;line-height:1.6}a{color:#38bdf8}h2{margin-top:28px;border-bottom:1px solid #1e293b;padding-bottom:6px}table{width:100%;border-collapse:collapse;margin-top:12px;font-size:14px}th,td{border:1px solid #1e293b;padding:8px 10px;text-align:left}th{background:#0f172a;color:#94a3b8}.box{background:#0f172a;border:1px solid #334155;border-radius:12px;padding:16px;margin-top:14px}</style></head><body><h1>Phương Pháp Luận, Hạn Chế &amp; Giấy Phép Dữ Liệu</h1><p><a href="/">← Trang chính</a> · <a href="/status">Trạng thái (/status)</a> · <a href="/verify">Xác minh SHA-256</a></p><div class="box"><strong>Kết luận trung thực (Gói 1 — <code>model_card.json</code>): <code>VALUATION_AND_CONTEXT_ONLY</code></strong><br>Vì khoảng tin cậy 95% (circular block bootstrap) của Brier Skill Score hướng giá <code>P(R90 &gt; 0)</code> cắt qua 0 và số cửa sổ độc lập <code>n_eff</code> còn nhỏ (41 cửa sổ 90D ở 2015–2026; 19 ở 2021–2026), hệ thống sử dụng ngôn ngữ <em>định giá &amp; quản trị rủi ro</em>, không tuyên bố dự báo ngày đáy tuyệt đối.</div><h2>1. Kết Quả Walk-Forward (Purge ≥ Horizon &amp; Embargo ≥ Horizon)</h2><table><thead><tr><th>Mục tiêu / Mô hình</th><th>n_eff</th><th>Metric</th><th>CI 95% / Coverage</th></tr></thead><tbody><tr><td>P(R30 &gt; 0) · 4 Trụ (2015–2026)</td><td>127</td><td>BSS -0.0670</td><td>[-0.1814, +0.0474]</td></tr><tr><td>P(R90 &gt; 0) · 4 Trụ (2015–2026)</td><td>41</td><td>BSS -0.0417</td><td>[-0.3035, +0.1973]</td></tr><tr><td>P(MaxDD90 &lt; -20%) · Dist 200W MA</td><td>41</td><td>BSS +0.1376 (ECE 0.0457)</td><td>[+0.0033, +0.2612], Holm p=0.11</td></tr><tr><td>P(R90 &gt; 0) · MVRV vs 7F (2021–2026)</td><td>19</td><td>MVRV -0.1626 · 7F -0.4249</td><td>7F vs MVRV [-0.5237, +0.0363]</td></tr><tr><td>Kiểm thử rò rỉ (Permutation / Lag-1)</td><td>—</td><td>perm -0.0138 · lag1 +0.0015</td><td>PASS (|BSS| &lt; 0.05)</td></tr></tbody></table><h2>2. So Sánh Cone 90D &amp; ACI (Gói 2 — <code>goi2_calibration.json</code>)</h2><table><thead><tr><th>Mô hình Cone 90D</th><th>Mean Pinball</th><th>Coverage 80%</th><th>Ghi chú</th></tr></thead><tbody><tr><td><strong>rw_ewma_vol</strong></td><td><strong>0.12519</strong></td><td>80.6% (+0.62pp)</td><td>Tốt nhất theo pinball</td></tr><tr><td>fhs_vol_scaled</td><td>0.14534</td><td>73.6% (-6.43pp)</td><td>Không giả định hồi quy</td></tr><tr><td>ou_walkforward_kappa</td><td>0.14574</td><td>69.1% (-10.91pp)</td><td>WF median κ = 1.535</td></tr><tr><td>ou_fixed_kappa_2_05</td><td>0.14726</td><td>64.5% (-15.55pp)</td><td>Quá hẹp</td></tr></tbody></table><p>Delayed-feedback ACI (<code>γ = 0.005</code>, trễ 90D): coverage toàn kỳ <strong>78.7%</strong>, 12 tháng gần nhất <strong>78.4%</strong> (đạt biên 80% ± 3pp). Low-vol: 65.2% · High-vol: 92.2%.</p><h2>3. Ma Trận Giấy Phép &amp; Nguồn Dữ Liệu</h2><table><thead><tr><th>Nguồn</th><th>Điều khoản / Rủi ro</th><th>Chính sách sử dụng</th></tr></thead><tbody><tr><td>FRED: ICE BofA HY OAS</td><td>Chỉ nội bộ, cấm phân phối lại (Cao)</td><td>Ẩn trên mọi API &amp; UI công khai; thay bằng Chicago Fed NFCI</td></tr><tr><td>Coin Metrics Community</td><td>CC BY-NC 4.0, ghi công (Cao nếu công khai)</td><td>Đánh dấu benchmark nghiên cứu nội bộ; đang chuẩn bị nguồn thay thế Gói 3</td></tr><tr><td>BGeometrics Free CDN</td><td>8 req/h, 15 req/ngày (Trung bình)</td><td>Độ trễ ~7D ở STH → gắn STALE và tự động loại khỏi Hard Gate</td></tr><tr><td>FRED (Fed, BLS, Treasury, NFCI)</td><td>Công khai, ghi nguồn (Thấp)</td><td>Ghi nguồn &amp; ngày as_of</td></tr><tr><td>Binance Vision / Deribit / OKX / Coinbase</td><td>API công khai, cache (Trung bình)</td><td>Không phát lại tick thô; alias chuẩn tập sàn OI</td></tr><tr><td>Farside ETF / Yahoo ZQ</td><td>Chưa xác minh ToS / không chính thức</td><td>Ẩn terminal FOMC khi thiếu hợp đồng (&lt;6)</td></tr></tbody></table><h2>4. Miễn Trừ Trách Nhiệm &amp; Quyền Riêng Tư</h2><p>Đây là công cụ nghiên cứu định lượng cá nhân mã nguồn mở nội bộ, <strong>không phải tư vấn đầu tư tài chính</strong>. Hệ thống không lưu dữ liệu danh mục người dùng lên máy chủ. Xác minh độc lập chuỗi băm và chữ ký Ed25519 (Ledger v2) thực thi phía client qua WebCrypto.</p></body></html>`;
+      return new Response(html, {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=3600' },
+      });
+    }
+
     if (request.method === 'GET' && reqUrl.pathname === '/rss.xml') {
       let items: any[] = [];
       if (env.DB) {
         try {
           const row = await env.DB.prepare(
-            `SELECT payload_json FROM edge_json_cache WHERE cache_key = 'news_feed_v3' LIMIT 1`
+            `SELECT payload_json FROM edge_json_cache WHERE cache_key IN ('news_feed_v4', 'news_feed_v3') ORDER BY updated_at DESC LIMIT 1`
           ).first<{ payload_json: string }>();
           if (row?.payload_json) {
             const parsed = JSON.parse(row.payload_json);

@@ -18,6 +18,8 @@
       "/research",
       "/verify",
       "/settings",
+      "/status",
+      "/methodology",
       "/llms.txt",
       "/rss.xml"
     ]
