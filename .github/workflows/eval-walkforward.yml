@@ -1,0 +1,38 @@
+name: Goi 1 Walk-Forward Evaluation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'eval/**'
+      - 'src/data/historicalMultiCycleCandles.ts'
+      - 'src/data/historicalExogenousPit.ts'
+      - '.github/workflows/eval-walkforward.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'eval/**'
+      - 'src/data/historicalMultiCycleCandles.ts'
+      - 'src/data/historicalExogenousPit.ts'
+  workflow_dispatch:
+
+jobs:
+  walkforward-eval:
+    name: Purged Walk-Forward & Leakage Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run walk-forward unit & leakage tests
+        run: python -m unittest -v eval.test_walkforward
+
+      - name: Run evaluation and verify model_card.json matches contract
+        run: |
+          python eval/walkforward.py --out /tmp/model_card.json --bootstrap 500
+          python -c "import json; d=json.load(open('/tmp/model_card.json')); assert d['leakage_checks']['permutation_test']['passed']; assert d['leakage_checks']['lag_1_step_check']['passed']; print('OK:', d['honest_verdict']['ui_language_tier'])"
