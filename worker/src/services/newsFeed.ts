@@ -100,7 +100,10 @@ export function classifyNewsSentiment(rawText: string): 'BULLISH' | 'BEARISH' | 
   const fullText = String(rawText || '').toLowerCase();
   let sentimentScore = 0;
   if (
-    /\b(record outflow|largest outflow|heavy outflow|net outflow|flash crash|market crash|sell-off|selloff|price drop|khủng hoảng|bán tháo|lao dốc)\b/i.test(
+    /\b(record outflow|largest outflow|heavy outflow|net outflow|flash crash|market crash|sell-off|selloff|price drop|drops below|falls below|slips below|sinks below|dips below|breaks below|wipes?\s+out|erases?\s+(?:weekend\s+)?gains?|khủng hoảng|bán tháo|lao dốc|giảm xuống dưới|rơi xuống dưới|xóa sạch đà tăng)\b/i.test(
+      fullText
+    ) ||
+    /\b(rally|gains?|surge|bounce|rebound)\b.{0,24}\b(fades?|faded|fading|vanishes?|vanished|evaporat\w*|fizzl\w*|revers\w*|erased|wiped|biến mất|hụt hơi)\b/i.test(
       fullText
     )
   ) {
@@ -121,7 +124,7 @@ export function classifyNewsSentiment(rawText: string): 'BULLISH' | 'BEARISH' | 
     sentimentScore += 1;
   }
   if (
-    /\b(drop|drops|crash|crashes|dump|dumps|outflow|outflows|fear|ban|bans|banned|lawsuit|hack|hacked|exploit|plunge|plunges|hike|hikes|liquidat\w*|panic|collapse|recession|decline|declines|slump|loss|losses|sụt giảm|thanh lý|tấn công|kiện|rút ròng|suy thoái)\b/i.test(
+    /\b(drop|drops|fall|falls|fell|slip|slips|dip|dips|sink|sinks|retreat|retreats|tumble|tumbles|fade|fades|faded|pullback|crash|crashes|dump|dumps|outflow|outflows|fear|ban|bans|banned|lawsuit|hack|hacked|exploit|plunge|plunges|hike|hikes|liquidat\w*|panic|collapse|recession|decline|declines|slump|loss|losses|sụt giảm|giảm|rơi xuống|thanh lý|tấn công|kiện|rút ròng|suy thoái|biến mất|hụt hơi)\b/i.test(
       fullText
     )
   ) {
@@ -630,6 +633,18 @@ export function sanitizeTranslatedHeadlineVi(origEn: string, translatedVi: strin
   if (/\bBase\b/.test(orig) && /mạng lưới cơ sở/i.test(fixed)) {
     fixed = fixed.replace(/mạng lưới cơ sở/gi, 'mạng lưới Base');
   }
+  // Proper-noun & financial-idiom guards for Strategy (MSTR) and "rally"
+  if (/\b(Strategy|MSTR)\b/i.test(orig) || /Chiến lược\s*\(\s*MSTR\s*\)/i.test(fixed)) {
+    fixed = fixed
+      .replace(/Chiến lược\s*\(\s*MSTR\s*\)/gi, 'Strategy (MSTR)')
+      .replace(
+        /Chiến lược(?=\s+(?:mua|tích lũy|bán|của|nắm giữ|huy động|phát hành|đầu tư|chi|chi tiêu|nâng|mở rộng|công bố|cho biết|tiếp tục)\b)/gi,
+        'Strategy'
+      );
+  }
+  if (/\brall(?:y|ies|ied|ying)\b/i.test(orig) || /cuộc biểu tình/i.test(fixed)) {
+    fixed = fixed.replace(/cuộc biểu tình/gi, 'nhịp tăng');
+  }
   return fixed.slice(0, 160);
 }
 
@@ -691,8 +706,8 @@ async function translateItemsWithWorkersAi(
     const sys = [
       'Bạn là biên tập viên tài chính Bitcoin & Vĩ mô chuyên nghiệp.',
       'Dịch chính xác tiêu đề (vi) và tóm tắt ngắn 1 câu (descVi) từ tiếng Anh sang tiếng Việt tự nhiên, KHÔNG ĐẢO NGHĨA (bullish = tích cực/tăng giá, bearish = tiêu cực/giảm giá).',
-      'Giữ NGUYÊN tên riêng mạng lưới/giao thức/tổ chức: Base, Arbitrum, Optimism, Solana, Ethereum, Tripwire, Waystone, Hyperliquid, Deribit, MicroStrategy, BlackRock, UTXO Management.',
-      'Thuật ngữ chuẩn: "Spot Bitcoin ETF" -> "ETF Bitcoin giao ngay", "Funding Rate" -> "Funding Rate", "liquidation" -> "thanh lý đòn bẩy", "hawkish" -> "diều hâu", "dovish" -> "ôn hòa", "Fed" -> "Fed", "SEC" -> "SEC".',
+      'Giữ NGUYÊN tên riêng mạng lưới/giao thức/tổ chức: Strategy, MSTR, Base, Arbitrum, Optimism, Solana, Ethereum, Tripwire, Waystone, Hyperliquid, Deribit, MicroStrategy, BlackRock, UTXO Management (TUYỆT ĐỐI không dịch Strategy thành "Chiến lược").',
+      'Thuật ngữ chuẩn: "Spot Bitcoin ETF" -> "ETF Bitcoin giao ngay", "rally" -> "nhịp tăng" (TUYỆT ĐỐI không dịch là "cuộc biểu tình"), "Funding Rate" -> "Funding Rate", "liquidation" -> "thanh lý đòn bẩy", "hawkish" -> "diều hâu", "dovish" -> "ôn hòa", "Fed" -> "Fed", "SEC" -> "SEC".',
       'Trả về DUY NHẤT JSON: {"items":[{"idx":0,"vi":"...","descVi":"..."}]}',
     ].join('\n');
 
@@ -886,6 +901,33 @@ export function filterNewsItems(
   const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(50, Math.floor(limitRaw))) : 40;
 
   return items
+    .map((item) => {
+      const nextSentiment = classifyNewsSentiment(
+        `${item.title || ''} ${item.description || ''} ${item.titleVi || ''}`
+      );
+      const nextTitleVi = item.titleVi
+        ? sanitizeTranslatedHeadlineVi(item.title, item.titleVi) || item.titleVi
+        : item.titleVi;
+      const nextDescVi = item.descriptionVi
+        ? sanitizeTranslatedHeadlineVi(item.description, item.descriptionVi) || item.descriptionVi
+        : item.descriptionVi;
+      if (
+        nextSentiment === item.sentiment &&
+        nextTitleVi === item.titleVi &&
+        nextDescVi === item.descriptionVi
+      ) {
+        return item;
+      }
+      const patched: InstitutionalNewsItem = {
+        ...item,
+        sentiment: nextSentiment,
+        titleVi: nextTitleVi,
+        descriptionVi: nextDescVi,
+      };
+      return nextSentiment !== item.sentiment
+        ? { ...patched, quantAxes: evaluateBtcCatalystAxes(patched) }
+        : patched;
+    })
     .filter((item) => {
       if (!passesStrictCatalystFilter(`${item.title} ${item.titleVi || ''}`, `${item.description} ${item.descriptionVi || ''}`)) {
         return false;

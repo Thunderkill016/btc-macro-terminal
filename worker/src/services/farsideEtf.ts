@@ -101,8 +101,11 @@ export function parseFarsideHtml(html: string): EtfDailyRow[] {
       }
     }
 
-    // Skip unsettled placeholder row where every cell is "-"
-    if (!anyNumericCell) continue;
+    // Skip unsettled placeholder rows where every cell is "-" OR explicit zeros with no non-zero flow
+    // (Farside pre-populates today's date with 0s before U.S. ETF issuers report; missing != 0)
+    const hasAnyNonZeroFlow =
+      Math.abs(totalM) > 0.001 || Object.values(byFundM).some((v) => Math.abs(v) > 0.001);
+    if (!anyNumericCell || !hasAnyNonZeroFlow) continue;
 
     if (!totalExplicit) {
       totalM = Number(

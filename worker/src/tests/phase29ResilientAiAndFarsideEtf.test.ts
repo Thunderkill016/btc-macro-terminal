@@ -13,6 +13,10 @@ import {
   parseFarsideHtml,
 } from '../services/farsideEtf';
 import { fetchLiveUsSpotEtfFlows } from '../services/etfFlowsService';
+import {
+  classifyNewsSentiment,
+  sanitizeTranslatedHeadlineVi,
+} from '../services/newsFeed';
 
 const SAMPLE_SSOT: SsotAiSnapshot = {
   timestampUtc: '2026-12-08T00:00:00Z',
@@ -233,5 +237,52 @@ describe('Phase 29: 3-Tier AI Timeout Resilience & Farside US Spot ETF Parser', 
       rows: parsed,
     }));
     expect(lkg?.source).toBe('d1_lkg');
+  });
+
+  it('skips unsettled Farside explicit-zero placeholder rows so 7D sum matches -$902.4M', async () => {
+    const html = `
+      <table class="etf">
+        <thead><tr><th>Date</th><th>IBIT</th><th>FBTC</th><th>GBTC</th><th>Total</th></tr></thead>
+        <tbody>
+          <tr><td>14 Dec 2026</td><td>(153.9)</td><td>(115.4)</td><td>(23.9)</td><td>(293.2)</td></tr>
+          <tr><td>15 Dec 2026</td><td>(140.7)</td><td>(110.1)</td><td>-</td><td>(250.8)</td></tr>
+          <tr><td>16 Dec 2026</td><td>(120.8)</td><td>(137.9)</td><td>(22.9)</td><td>(281.6)</td></tr>
+          <tr><td>17 Dec 2026</td><td>(36.4)</td><td>(33.0)</td><td>(20.0)</td><td>(89.4)</td></tr>
+          <tr><td>18 Dec 2026</td><td>18.6</td><td>(6.0)</td><td>-</td><td>12.6</td></tr>
+          <tr><td>21 Dec 2026</td><td>0.0</td><td>0.0</td><td>0.0</td><td>0.0</td></tr>
+        </tbody>
+      </table>
+    `;
+    const rows = parseFarsideHtml(html);
+    expect(rows).toHaveLength(5);
+    expect(rows[rows.length - 1].dateIso).toBe('2026-12-18');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        String(url).includes('farside.co.uk')
+          ? new Response(html, { status: 200 })
+          : new Response('[]', { status: 200 })
+      )
+    );
+    const summary = await fetchFarsideEtfFlows(async () => null);
+    expect(summary?.latestDate).toBe('2026-12-18');
+    expect(summary?.rolling7dNetFlowM).toBeCloseTo(-902.4, 1);
+  });
+
+  it('classifies fading-rally drop headlines as BEARISH and preserves Strategy / rally idioms in Vietnamese', () => {
+    expect(classifyNewsSentiment('Bitcoin drops below $45,000 as weekend rally fades')).toBe('BEARISH');
+    expect(
+      sanitizeTranslatedHeadlineVi(
+        'Bitcoin drops below $45,000 as weekend rally fades',
+        'Giá Bitcoin giảm xuống dưới $45.000 khi cuộc biểu tình cuối tuần biến mất'
+      )
+    ).toBe('Giá Bitcoin giảm xuống dưới $45.000 khi nhịp tăng cuối tuần biến mất');
+    expect(
+      sanitizeTranslatedHeadlineVi(
+        'Strategy adds 5,000 BTC to treasury',
+        'Chiến lược (MSTR) mua thêm 5.000 BTC'
+      )
+    ).toBe('Strategy (MSTR) mua thêm 5.000 BTC');
   });
 });

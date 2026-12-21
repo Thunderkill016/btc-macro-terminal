@@ -149,15 +149,16 @@ const LiveSpotHeaderPill: React.FC<LiveSpotHeaderPillProps> = ({
   const ageText =
     elapsedSec < 60
       ? isVi
-        ? `${elapsedSec}s trước`
-        : `${elapsedSec}s ago`
+        ? `${elapsedSec}s`
+        : `${elapsedSec}s`
       : elapsedSec < 3600
       ? isVi
-        ? `${Math.floor(elapsedSec / 60)}p trước`
-        : `${Math.floor(elapsedSec / 60)}m ago`
+        ? `${Math.floor(elapsedSec / 60)}p`
+        : `${Math.floor(elapsedSec / 60)}m`
       : isVi
-      ? `${Math.floor(elapsedSec / 3600)}g trước`
-      : `${Math.floor(elapsedSec / 3600)}h ago`;
+      ? `${Math.floor(elapsedSec / 3600)}g`
+      : `${Math.floor(elapsedSec / 3600)}h`;
+  const asOfUtc = lastUpdated > 0 ? new Date(lastUpdated).toISOString().slice(11, 16) : null;
 
   return (
     <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)]">
@@ -182,10 +183,10 @@ const LiveSpotHeaderPill: React.FC<LiveSpotHeaderPillProps> = ({
       </span>
       <span
         data-testid="live-price-age"
-        title={isVi ? 'Tần suất thích ứng: WebSocket live · API SWR 60s–300s' : 'Adaptive cadence: live WebSocket · SWR 60s–300s'}
-        className="hidden 2xl:inline text-[10px] font-mono text-[var(--text-muted)] border-l border-[var(--border-card)] pl-2 whitespace-nowrap tabular-nums"
+        title={isVi ? `Cập nhật ${ageText} trước · WebSocket live · API SWR 60s–300s` : `Updated ${ageText} ago · live WebSocket · SWR 60s–300s`}
+        className="hidden xl:inline text-[10px] font-mono text-[var(--text-muted)] border-l border-[var(--border-card)] pl-2 whitespace-nowrap tabular-nums"
       >
-        {isVi ? `Cập nhật ${ageText} · SWR` : `Updated ${ageText} · SWR`}
+        {asOfUtc ? `${asOfUtc} UTC` : ageText}
       </span>
     </div>
   );

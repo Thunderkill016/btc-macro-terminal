@@ -286,7 +286,7 @@ export const OverviewPage: React.FC = () => {
           <span className="px-2.5 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-secondary)] tabular-nums">
             USDT/VND P2P:{' '}
             <strong className="text-[var(--text-primary)]">
-              {Math.round(p2pRate).toLocaleString('vi-VN')}₫
+              {Math.round(p2pRate).toLocaleString('vi-VN')} ₫
             </strong>{' '}
             <span className={p2pPremiumPct > 2.5 ? 'text-[#D97706]' : 'text-[#16865C]'}>
               ({p2pPremiumPct >= 0 ? '+' : ''}
@@ -336,9 +336,33 @@ export const OverviewPage: React.FC = () => {
           )}
           {fredMacro?.vnIndex != null && (
             <span className="px-2 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-secondary)] tabular-nums">
-              VN-Index: <strong className="text-[var(--text-primary)]">{fredMacro.vnIndex.toFixed(1)}</strong>
+              VN-Index:{' '}
+              <strong className="text-[var(--text-primary)]">
+                {fredMacro.vnIndex.toLocaleString('en-US', {
+                  minimumFractionDigits: 1,
+                  maximumFractionDigits: 1,
+                })}
+              </strong>
             </span>
           )}
+          {(() => {
+            const rawAsOf =
+              fredMacro?.fedNetLiquidityUpdatedAt ||
+              (ticker.lastUpdated > 0 ? new Date(ticker.lastUpdated).toISOString() : null);
+            if (!rawAsOf) return null;
+            const d = new Date(rawAsOf);
+            if (!Number.isFinite(d.getTime())) return null;
+            const hhmm = d.toISOString().slice(11, 16);
+            const mmdd = `${d.toISOString().slice(8, 10)}/${d.toISOString().slice(5, 7)}`;
+            return (
+              <span
+                title={`UTC: ${d.toISOString()}`}
+                className="px-2 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-muted)] tabular-nums whitespace-nowrap"
+              >
+                {isVi ? `as-of ${mmdd} ${hhmm} UTC` : `as-of ${mmdd} ${hhmm} UTC`}
+              </span>
+            );
+          })()}
         </div>
 
         {(isSwrRevalidating || (isLoadingRealData && !isQuantPipelineInitialized)) && (
@@ -529,7 +553,24 @@ export const OverviewPage: React.FC = () => {
                       {currency === 'USD'
                         ? `≈ ${suggestedVnd.toLocaleString('vi-VN')} ₫`
                         : `≈ $${suggestedUsd.toLocaleString('en-US')}`}{' '}
-                      · ~{suggestedBtc.toFixed(5)} BTC
+                      · ~{suggestedBtc.toFixed(5)} BTC{' '}
+                      <span
+                        className="font-sans text-[10px] text-[var(--text-muted)]"
+                        title={
+                          isVi
+                            ? 'Tính theo giá Spot; tổng 3 tầng Limit sẽ cao hơn vì đặt giá mua thấp hơn Spot.'
+                            : 'Calculated at live Spot; 3-tier Limit sum is higher due to bids placed below Spot.'
+                        }
+                      >
+                        ({isVi ? 'theo Spot' : 'at Spot'} · 3T Limit ≈{' '}
+                        {v3Allocation.tranches
+                          .reduce(
+                            (sum, tr) => sum + (tr.limitPriceUsd > 0 ? tr.amountUsd / tr.limitPriceUsd : 0),
+                            0
+                          )
+                          .toFixed(5)}{' '}
+                        BTC)
+                      </span>
                     </div>
                   </>
                 )}
@@ -848,7 +889,7 @@ export const OverviewPage: React.FC = () => {
                     <strong className="text-[#2563EB] dark:text-blue-400">
                       {showKernelSkeleton
                         ? '—'
-                        : `${v61HardGate.appliedMultiplier.toFixed(2)}× · ${dualSynthesis.momentumTier.probUpPct.toFixed(0)}%`}
+                        : `${v61HardGate.appliedMultiplier.toFixed(2)}× · ${dualSynthesis.momentumTier.probUpPct.toFixed(1)}%`}
                     </strong>
                   </div>
                 </div>
@@ -1054,7 +1095,7 @@ export const OverviewPage: React.FC = () => {
                       : 'text-[#16865C] dark:text-emerald-400'
                   }`}
                 >
-                  {fredMacro.vixIndex.toFixed(1)}
+                  {fredMacro.vixIndex.toFixed(2)}
                 </strong>
               </button>
             )}
@@ -1112,8 +1153,8 @@ export const OverviewPage: React.FC = () => {
           badgeText={
             sthUnderWater
               ? isVi
-                ? `Mạng lưới ${mvrvGainPct >= 0 ? '+' : ''}${mvrvGainPct}% · STH lỗ ${Math.abs(unified.sthDiscountPct).toFixed(0)}%`
-                : `Net ${mvrvGainPct >= 0 ? '+' : ''}${mvrvGainPct}% · STH ${unified.sthDiscountPct.toFixed(0)}%`
+                ? `Mạng lưới ${mvrvGainPct >= 0 ? '+' : ''}${mvrvGainPct}% · STH lỗ ${Math.abs(unified.sthDiscountPct).toFixed(1)}%`
+                : `Net ${mvrvGainPct >= 0 ? '+' : ''}${mvrvGainPct}% · STH ${unified.sthDiscountPct.toFixed(1)}%`
               : mvrvCopy.headline
           }
           plainExplanation={
@@ -1242,7 +1283,7 @@ export const OverviewPage: React.FC = () => {
           technicalDetails={
             <>
               <div>Fast / 30m / Eco: {mempool?.fastestFee ?? 3} / {feeSat} / {mempool?.economyFee ?? 1} sat/vB (mempool.space live)</div>
-              <div>Official USD/VND: {Math.round(ticker.officialUsdVndRate || 25450).toLocaleString('vi-VN')} ₫</div>
+              <div>Official USD/VND (open.er-api.com): {Math.round(ticker.officialUsdVndRate || 25450).toLocaleString('vi-VN')} ₫</div>
               <div>P2P Premium: {(ticker.p2pPremiumPercent ?? 0).toFixed(2)}%</div>
             </>
           }
@@ -1327,7 +1368,7 @@ export const OverviewPage: React.FC = () => {
                     </span>
                   </th>
                   <td className="py-2.5 px-3 font-mono text-[var(--text-secondary)] tabular-nums">
-                    {sig.value || '--'}
+                    {(sig.value || '--').replace(/(\d)x\b/g, '$1×')}
                   </td>
                   <td className="py-2.5 px-3 text-right font-mono font-bold text-[var(--text-primary)] tabular-nums">
                     {Math.round(sig.score ?? 50)}/100
