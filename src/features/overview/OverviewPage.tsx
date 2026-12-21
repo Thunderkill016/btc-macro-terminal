@@ -801,7 +801,11 @@ export const OverviewPage: React.FC = () => {
                     `Spot: $${Math.round(livePrice).toLocaleString('en-US')} | Score: ${score}/100 | Gate: ${v61HardGate.appliedMultiplier.toFixed(2)}× (${v61HardGate.gateState})`,
                     `MVRV: ${unified.mvrv.toFixed(2)}× | Realized: $${Math.round(unified.realizedPrice).toLocaleString('en-US')} | 200W MA: $${Math.round(unified.floorSma200w).toLocaleString('en-US')}`,
                     `90D Cone (P10–P90): $${Math.round(instDesk.cone90d.p10).toLocaleString('en-US')}–$${Math.round(instDesk.cone90d.p90).toLocaleString('en-US')} (P50 $${Math.round(instDesk.cone90d.p50).toLocaleString('en-US')})`,
-                    `ETF 7D: ${macro?.etfNetInflow7dUsd != null ? `${macro.etfNetInflow7dUsd >= 0 ? '+' : ''}$${macro.etfNetInflow7dUsd.toFixed(1)}M` : 'n/a'} | US10Y: ${(fredMacro?.us10yYieldPct ?? macro?.us10y ?? 0).toFixed(2)}% | Tier: VALUATION_AND_CONTEXT_ONLY`,
+                    `ETF 7D: ${
+                      macro?.etfNetInflow7dUsd != null
+                        ? `${macro.etfNetInflow7dUsd >= 0 ? '+' : '-'}$${Math.abs(macro.etfNetInflow7dUsd).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}M`
+                        : 'n/a'
+                    } | US10Y: ${(fredMacro?.us10yYieldPct ?? macro?.us10y ?? 0).toFixed(2)}% | Tier: VALUATION_AND_CONTEXT_ONLY`,
                   ].join('\n');
                   void navigator.clipboard?.writeText(brief).catch(() => {});
                   setCopiedBrief(true);
@@ -889,7 +893,7 @@ export const OverviewPage: React.FC = () => {
                     <strong className="text-[#2563EB] dark:text-blue-400">
                       {showKernelSkeleton
                         ? '—'
-                        : `${v61HardGate.appliedMultiplier.toFixed(2)}× · ${dualSynthesis.momentumTier.probUpPct.toFixed(1)}%`}
+                        : `${v61HardGate.appliedMultiplier.toFixed(2)}× · ${dualSynthesis.momentumTier.probUpPct.toFixed(isPro ? 1 : 0)}%`}
                     </strong>
                   </div>
                 </div>
@@ -1368,7 +1372,9 @@ export const OverviewPage: React.FC = () => {
                     </span>
                   </th>
                   <td className="py-2.5 px-3 font-mono text-[var(--text-secondary)] tabular-nums">
-                    {(sig.value || '--').replace(/(\d)x\b/g, '$1×')}
+                    {(sig.value || '--')
+                      .replace(/(\d)x\b/g, '$1×')
+                      .replace(/\$(\d{4,})(\.\d+)?M\b/g, (_m, n: string, d?: string) => `$${Number(n).toLocaleString('en-US')}${d || ''}M`)}
                   </td>
                   <td className="py-2.5 px-3 text-right font-mono font-bold text-[var(--text-primary)] tabular-nums">
                     {Math.round(sig.score ?? 50)}/100
@@ -1384,7 +1390,7 @@ export const OverviewPage: React.FC = () => {
                             : 'text-[#D97706]'
                         }`}
                       />
-                      <span>{sig.action}</span>
+                      <span>{(sig.action || '').replace(/(\d)x\b/g, '$1×')}</span>
                     </span>
                   </td>
                 </tr>
