@@ -4,6 +4,7 @@ import { normalizePublicFomcOdds } from '../src/domain/quant/dataContractGuards'
 interface FrontendWorkerEnv {
   ASSETS: Fetcher;
   DB?: D1Database;
+  EDGE_WORKER?: Fetcher;
 }
 
 export interface EdgeSsrBootstrapSnapshot {
@@ -741,10 +742,14 @@ export default {
       let snap: any = null;
       let fetchError: string | null = null;
       try {
-        const res = await fetch(
-          'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/public/snapshot',
-          { signal: AbortSignal.timeout(6000) }
-        );
+        const res = env.EDGE_WORKER
+          ? await env.EDGE_WORKER.fetch('https://edge.internal/api/v1/public/snapshot', {
+              headers: { Accept: 'application/json' },
+            })
+          : await fetch(
+              'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/public/snapshot',
+              { signal: AbortSignal.timeout(6000) }
+            );
         if (res.ok) snap = await res.json();
         else fetchError = `HTTP ${res.status}`;
       } catch (e: any) {
@@ -772,7 +777,7 @@ export default {
       };
       if (reqUrl.searchParams.get('format') === 'json') {
         return new Response(JSON.stringify(payload, null, 2), {
-          headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=30' },
+          headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
         });
       }
       const rowsHtml = freshness
@@ -787,7 +792,7 @@ export default {
       const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BTC Quant — System Status</title><style>body{font-family:system-ui,sans-serif;background:#020617;color:#e2e8f0;max-width:960px;margin:0 auto;padding:24px;line-height:1.5}a{color:#38bdf8}table{width:100%;border-collapse:collapse;margin-top:16px;font-size:14px}th,td{border:1px solid #1e293b;padding:8px 10px;text-align:left}th{background:#0f172a;color:#94a3b8}.card{background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:16px;margin-top:16px}.ok{color:#34d399}.warn{color:#fbbf24}</style></head><body><h1>BTC Quant — Trạng Thái Hệ Thống (<code>/status</code>)</h1><p><a href="/">← Trang chính</a> · <a href="/methodology">Phương pháp &amp; Giấy phép</a> · <a href="/status?format=json">JSON</a></p><div class="card"><p>Trạng thái: <strong class="${payload.status === 'healthy' ? 'ok' : 'warn'}">${payload.status.toUpperCase()}</strong> · Schema: <code>${escapeRssXml(String(payload.schema_version ?? '—'))}</code> · Kiểm tra: <code>${payload.checked_at_utc}</code></p><p>Multiplier Parity: <strong class="${parityOk ? 'ok' : 'warn'}">${parityOk ? 'PASS' : 'CHECK'}</strong> (<code>${escapeRssXml(String(payload.applied_multiplier ?? '—'))}×</code>) · HY OAS Redacted: <strong>${payload.hy_oas_redacted ? 'YES (NFCI public)' : 'CHECK'}</strong> · FOMC Contracts: <code>${escapeRssXml(String(payload.fomc_contracts ?? '—'))}</code></p>${fetchError ? `<p class="warn">Lỗi lấy snapshot: ${escapeRssXml(fetchError)}</p>` : ''}</div><table><thead><tr><th>Metric</th><th>Freshness</th><th>As Of</th><th>Source</th><th>License</th></tr></thead><tbody>${rowsHtml || '<tr><td colspan="5">Chưa có dữ liệu freshness_registry.</td></tr>'}</tbody></table></body></html>`;
       return new Response(html, {
         status: 200,
-        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=30' },
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
       });
     }
 

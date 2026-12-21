@@ -30,5 +30,11 @@
       "database_name": "btc-macro-db",
       "database_id": "256a6203-4447-4dd8-b5a9-ad53e2fae0ae"
     }
+  ],
+  "services": [
+    {
+      "binding": "EDGE_WORKER",
+      "service": "btc-macro-edge-worker"
+    }
   ]
 }
