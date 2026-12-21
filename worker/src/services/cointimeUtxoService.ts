@@ -210,14 +210,53 @@ async function fetchBgSupplyProfitApiFallback(
   }
 }
 
+async function fetchBgAuthedLatest(
+  pathSegment: string,
+  valueField: string,
+  apiKey?: string,
+  minValidValue = 0
+): Promise<{ date: string; value: number } | null> {
+  if (!apiKey || !apiKey.trim()) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(`https://bitcoin-data.com/api/v1/${pathSegment}/last`, {
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${apiKey.trim()}`,
+        Accept: 'application/json',
+        'User-Agent': 'BTCMacroTerminal/6.7',
+      },
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as Record<string, unknown>;
+    const rawVal = Number(json?.[valueField]);
+    const dateStr = typeof json?.d === 'string' && json.d.length >= 10 ? json.d.slice(0, 10) : null;
+    if (!dateStr || !Number.isFinite(rawVal) || rawVal <= minValidValue) return null;
+    return { date: dateStr, value: rawVal };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function getOrRefreshCointimeUtxo(params: {
   db: D1Database | undefined;
   spotPriceUsd: number;
   realizedCapT1Usd?: number | null;
   circulatingSupplyT1Btc?: number | null;
+  bgeometricsApiKey?: string;
   bypassCache?: boolean;
 }): Promise<CointimeUtxoPayload> {
-  const { db, spotPriceUsd, realizedCapT1Usd, circulatingSupplyT1Btc, bypassCache = false } = params;
+  const {
+    db,
+    spotPriceUsd,
+    realizedCapT1Usd,
+    circulatingSupplyT1Btc,
+    bgeometricsApiKey,
+    bypassCache = false,
+  } = params;
   const nowIso = new Date().toISOString();
 
   // Read D1 cache + independent non-volatile Last-Known-Good field store in parallel
@@ -258,11 +297,26 @@ export async function getOrRefreshCointimeUtxo(params: {
   ]);
 
   const tmmPt = extractLatestBgSeriesPoint(tmmRaw, 10000);
-  const sthPt = extractLatestBgSeriesPoint(sthRaw, 10000);
+  let sthPt = extractLatestBgSeriesPoint(sthRaw, 10000);
   const lthPt = extractLatestBgSeriesPoint(lthRaw, 5000);
   const rpPt = extractLatestBgSeriesPoint(rpRaw, 5000);
-  const sthSoprPt = extractLatestBgSeriesPoint(sthSoprRaw, 0.3);
+  let sthSoprPt = extractLatestBgSeriesPoint(sthSoprRaw, 0.3);
   let profitPt = extractLatestBgSeriesPoint(profitRaw, 1);
+
+  // Authenticated BGeometrics free-tier upgrade (strictly <= 1 refresh / 12h = <= 4 req/day vs 15/day cap)
+  if (bgeometricsApiKey && db) {
+    const authGate = await readD1EdgeCache<{ ts: number }>(db, 'bgeometrics_authed_gate_v1').catch(() => null);
+    const due = !authGate || Date.now() - authGate.updatedAt >= 12 * 3600_000;
+    if (due) {
+      await writeD1EdgeCache(db, 'bgeometrics_authed_gate_v1', { ts: Date.now() }).catch(() => {});
+      const [authSth, authSopr] = await Promise.all([
+        fetchBgAuthedLatest('sth-realized-price', 'sthRealizedPrice', bgeometricsApiKey, 10000),
+        fetchBgAuthedLatest('sth-sopr', 'sthSopr', bgeometricsApiKey, 0.3),
+      ]);
+      if (authSth && (!sthPt || authSth.date > sthPt.date)) sthPt = authSth;
+      if (authSopr && (!sthSoprPt || authSopr.date > sthSoprPt.date)) sthSoprPt = authSopr;
+    }
+  }
   if (!profitPt) {
     profitPt = await fetchBgSupplyProfitApiFallback(circulatingSupplyT1Btc);
   }

@@ -21,6 +21,7 @@ export interface Env {
   CRYPTOQUANT_API_KEY?: string;
   COINGLASS_API_KEY?: string;
   FRED_API_KEY?: string;
+  BGEOMETRICS_API_KEY?: string;
   DERIV_RELAY_URL?: string;
   DERIV_RELAY_TOKEN?: string;
   LEDGER_ED25519_PRIVATE_KEY_JWK?: string;

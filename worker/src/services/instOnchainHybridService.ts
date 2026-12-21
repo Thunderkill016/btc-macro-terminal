@@ -606,6 +606,7 @@ export async function handleHybridOnchainEndpoint(
           spotPriceUsd: live.price,
           realizedCapT1Usd: latest?.rcap ?? null,
           circulatingSupplyT1Btc: latest?.splyCur ?? null,
+          bgeometricsApiKey: env.BGEOMETRICS_API_KEY,
           bypassCache: false,
         })
       : null;

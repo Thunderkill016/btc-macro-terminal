@@ -227,7 +227,7 @@ export const OuFanChart: React.FC<OuFanChartProps> = ({
       lineWidth: 2,
       lineStyle: LineStyle.Dashed,
       priceLineVisible: false,
-      lastValueVisible: true,
+      lastValueVisible: false,
       priceFormat: usdPriceFormat,
     });
     seriesRefs.current.p75 = chart.addLineSeries({
@@ -242,7 +242,7 @@ export const OuFanChart: React.FC<OuFanChartProps> = ({
       color: '#2563EB',
       lineWidth: 2,
       priceLineVisible: false,
-      lastValueVisible: true,
+      lastValueVisible: false,
       priceFormat: usdPriceFormat,
     });
     seriesRefs.current.p25 = chart.addLineSeries({
@@ -258,7 +258,7 @@ export const OuFanChart: React.FC<OuFanChartProps> = ({
       lineWidth: 2,
       lineStyle: LineStyle.Dashed,
       priceLineVisible: false,
-      lastValueVisible: true,
+      lastValueVisible: false,
       priceFormat: usdPriceFormat,
     });
 

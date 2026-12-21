@@ -4,6 +4,7 @@ export interface InstitutionalEnv {
   CRYPTOQUANT_API_KEY?: string;
   COINGLASS_API_KEY?: string;
   FRED_API_KEY?: string;
+  BGEOMETRICS_API_KEY?: string;
   DERIV_RELAY_URL?: string;
   DERIV_RELAY_TOKEN?: string;
 }

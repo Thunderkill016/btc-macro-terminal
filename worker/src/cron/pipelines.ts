@@ -66,7 +66,11 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   const live = await getLiveMarketSnapshot();
   const [cointime, cachedMacro, cachedEtf] = await Promise.all([
     env.ENVIRONMENT !== 'test'
-      ? getOrRefreshCointimeUtxo({ db: env.DB, spotPriceUsd: live.price }).catch(() => null)
+      ? getOrRefreshCointimeUtxo({
+          db: env.DB,
+          spotPriceUsd: live.price,
+          bgeometricsApiKey: env.BGEOMETRICS_API_KEY,
+        }).catch(() => null)
       : Promise.resolve(null),
     readD1EdgeCache<{ fred?: { usM2YoYPct?: number; dxy30dChangePct?: number } }>(
       env.DB,
@@ -808,7 +812,11 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
     const live = await getLiveMarketSnapshot();
     const cointime =
       env.ENVIRONMENT !== 'test'
-        ? await getOrRefreshCointimeUtxo({ db: env.DB, spotPriceUsd: live.price }).catch(() => null)
+        ? await getOrRefreshCointimeUtxo({
+            db: env.DB,
+            spotPriceUsd: live.price,
+            bgeometricsApiKey: env.BGEOMETRICS_API_KEY,
+          }).catch(() => null)
         : null;
     // Fetch FRED (<=4 sockets) then Deribit (2 sockets) sequentially to keep strict <=4 socket headroom,
     // catching individually so an upstream blip can NEVER abort today's SHA-256 Forecast Ledger seal
