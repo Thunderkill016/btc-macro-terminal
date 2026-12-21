@@ -78,7 +78,7 @@ const SIMPLE_MODE_NAV_OVERRIDES: ReadonlyArray<SidebarNavItem> = [
     tab: 'portfolio',
     path: '/portfolio',
     group: 'portfolio_system',
-    labelVi: 'Danh Mục, Vàng SJC & Ví Lạnh',
+    labelVi: 'Danh Mục & Ví Lạnh',
     labelEn: 'Portfolio, Gold & Custody',
   },
   {
