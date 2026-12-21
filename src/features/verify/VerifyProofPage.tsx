@@ -11,6 +11,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
+import { LedgerV2VerifierCard } from '../../components/verify/LedgerV2VerifierCard';
 import {
   EDGE_WORKER_BASE,
   fetchEdgeForecastLedger,
@@ -882,6 +883,8 @@ export const VerifyProofPage: React.FC = () => {
           </div>
         )}
       </SectionCard>
+
+      <LedgerV2VerifierCard isVi={isVi} />
     </div>
   );
 };

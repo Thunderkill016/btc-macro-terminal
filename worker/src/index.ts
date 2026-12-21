@@ -1929,6 +1929,10 @@ export default {
         },
       });
     }
+    if (url.pathname === '/api/v1/ledger/v2' && request.method === 'GET') {
+      const { handleLedgerV2Endpoint } = await import('./services/ledgerV2Service');
+      return handleLedgerV2Endpoint(url, env, corsHeaders);
+    }
     if (url.pathname === '/api/v1/audit/data-integrity' && request.method === 'GET') {
       const simulateOutage = url.searchParams.get('simulateOutage') === '1';
       const forceRefresh = url.searchParams.get('refresh') === '1' || bypassSwr;

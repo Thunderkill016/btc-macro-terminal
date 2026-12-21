@@ -55,4 +55,56 @@ describe('Gói 4: Ledger v2 WebCrypto Ed25519 & SHA-256 Chain', () => {
     expect(brokenChain.ok).toBe(false);
     expect(brokenChain.brokenAtIndex).toBe(0);
   });
+
+  it('serves /api/v1/ledger/v2 JSONL both unsigned and Ed25519-signed via JWK secret', async () => {
+    const { handleLedgerV2Endpoint } = await import('../../worker/src/services/ledgerV2Service');
+    const sampleRows = [
+      {
+        idx: 1,
+        date_utc: '2026-12-20',
+        timestamp_utc: '2026-12-20T00:05:00Z',
+        model_ver_hash: 'v4.2-test',
+        prev_entry_hash: '0'.repeat(64),
+        entry_hash: 'b'.repeat(64),
+        spot_price: 45000,
+        dvol: 55,
+        confluence_score: 88,
+        calibrated_prob_90d: 0.56,
+        brier_skill_score: 0,
+        quantiles_30d_json: JSON.stringify({ p5: 38000, p15: 40000, p50: 45500, p85: 52000, p95: 56000 }),
+        quantiles_90d_json: JSON.stringify({ p5: 30000, p15: 35000, p50: 48000, p85: 62000, p95: 70000 }),
+        events_json: JSON.stringify({ pCloseBelow200w30D: 0.2, pDrawdownOver15Pct30D: 0.25, pReturnOver20Pct90D: 0.35 }),
+      },
+    ];
+    const mockDb = {
+      prepare: () => ({
+        bind: () => ({
+          all: async () => ({ results: sampleRows }),
+        }),
+      }),
+    };
+
+    const unsignedRes = await handleLedgerV2Endpoint(
+      new URL('https://edge.internal/api/v1/ledger/v2?format=json&limit=5'),
+      { DB: mockDb } as any,
+      { 'Content-Type': 'application/json' }
+    );
+    const unsignedBody = (await unsignedRes.json()) as any;
+    expect(unsignedBody.signature_mode).toBe('unsigned_pending_secret');
+    expect(unsignedBody.count).toBe(1);
+
+    const kp = await generateEd25519KeyPair();
+    const privJwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
+    const signedRes = await handleLedgerV2Endpoint(
+      new URL('https://edge.internal/api/v1/ledger/v2?format=jsonl&limit=5'),
+      { DB: mockDb, LEDGER_ED25519_PRIVATE_KEY_JWK: JSON.stringify(privJwk) } as any,
+      { 'Content-Type': 'application/json' }
+    );
+    const line = (await signedRes.text()).trim();
+    const parsed = JSON.parse(line);
+    expect(parsed.signature_status).toBe('ed25519_signed');
+    const { signature_status: _s, legacy_v1_entry_hash: _v, ...verifiable } = parsed;
+    const check = await verifyLedgerV2Record(verifiable);
+    expect(check.ok).toBe(true);
+  });
 });

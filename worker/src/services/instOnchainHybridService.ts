@@ -620,6 +620,17 @@ export async function handleHybridOnchainEndpoint(
       unavailable_count: metrics.filter((m) => m.freshness_status === 'unavailable').length,
       simulated_count: metrics.filter((m) => m.freshness_status === 'simulated').length,
       onchain_pillar_z: onchainCompositeZ,
+      license_notice: {
+        coin_metrics_community: {
+          license: 'CC BY-NC 4.0',
+          policy: 'internal_research_benchmark_attribution_required',
+          note: 'Attributed non-commercial benchmark while Goi 3 BGeometrics/BigQuery UTXO replacement is provisioned.',
+        },
+        bgeometrics_open_cdn: {
+          license: 'personal_research_free_tier',
+          policy: 'cached_12h_sth_stale_excluded_from_gate',
+        },
+      },
       cointime_utxo: cointimeUtxo,
       bottom_exhaustion: bottomExhaustion,
       metrics,

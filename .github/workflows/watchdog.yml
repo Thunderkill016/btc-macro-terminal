@@ -2,7 +2,8 @@ name: Goi 4 Production Watchdog
 
 on:
   schedule:
-    - cron: '17,47 * * * *'
+    # Conservative 4x/day cadence while repository is PRIVATE (safe within free Actions minutes)
+    - cron: '17 */6 * * *'
   workflow_dispatch:
 
 jobs:

@@ -85,7 +85,7 @@ export async function signLedgerV2Record(
   const msgBytes = new TextEncoder().encode(canonical);
   const recordHash = await sha256Hex(canonical);
   const sig = await crypto.subtle.sign({ name: 'Ed25519' }, keyPair.privateKey, msgBytes);
-  const spki = await crypto.subtle.exportKey('spki', keyPair.publicKey);
+  const spki = (await crypto.subtle.exportKey('spki', keyPair.publicKey)) as ArrayBuffer;
   return {
     ...payload,
     record_hash: recordHash,

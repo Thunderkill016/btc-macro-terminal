@@ -23,6 +23,7 @@ export interface Env {
   FRED_API_KEY?: string;
   DERIV_RELAY_URL?: string;
   DERIV_RELAY_TOKEN?: string;
+  LEDGER_ED25519_PRIVATE_KEY_JWK?: string;
   ENVIRONMENT?: string;
 }
 
