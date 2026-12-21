@@ -30,9 +30,10 @@ jobs:
           python-version: '3.12'
 
       - name: Run walk-forward unit & leakage tests
-        run: python -m unittest -v eval.test_walkforward
+        run: python -m unittest -v eval.test_walkforward eval.test_goi2_calibration
 
-      - name: Run evaluation and verify model_card.json matches contract
+      - name: Run evaluation and verify model_card.json and goi2_calibration.json
         run: |
           python eval/walkforward.py --out /tmp/model_card.json --bootstrap 500
-          python -c "import json; d=json.load(open('/tmp/model_card.json')); assert d['leakage_checks']['permutation_test']['passed']; assert d['leakage_checks']['lag_1_step_check']['passed']; print('OK:', d['honest_verdict']['ui_language_tier'])"
+          python -m eval.goi2_calibration --out /tmp/goi2_calibration.json
+          python -c "import json; d=json.load(open('/tmp/model_card.json')); assert d['leakage_checks']['permutation_test']['passed']; assert d['leakage_checks']['lag_1_step_check']['passed']; g=json.load(open('/tmp/goi2_calibration.json')); assert all(v['strictly_monotonic'] for v in g['cone_comparison_90d']['models'].values()); print('OK:', d['honest_verdict']['ui_language_tier'], '| best_cone:', g['cone_comparison_90d']['best_by_pinball'])"
