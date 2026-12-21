@@ -11,6 +11,7 @@
 
 import {
   computeSharedAllocation,
+  getTrancheWeightPcts,
   type SharedAllocationDecision,
 } from '../../../src/domain/quant/v3/sharedAllocationKernel';
 import { readD1EdgeCache } from '../core/edgeCache';
@@ -197,6 +198,7 @@ export function renderV3ExecutionPlanFromState(
   const isPro = mode === 'pro';
   const { live, snap, v3Decision, anchor, periodBaseBudget } = state;
   const [t1, t2, t3] = v3Decision.tranches;
+  const [w1, w2, w3] = getTrancheWeightPcts(v3Decision.tranches);
 
   const pctDiff = (px: number) => {
     const pct = ((px - live.price) / Math.max(1, live.price)) * 100;
@@ -216,11 +218,11 @@ export function renderV3ExecutionPlanFromState(
         `• <b>Giá BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
         `• <b>Điểm mua chu kỳ:</b> <b>${snap.conf.scoreExact.toFixed(1)}/100</b> — <i>${snap.conf.zoneVi}</i>\n` +
         `• <b>Vốn chu kỳ (${fmtFreqVi(dcaFrequency)}):</b> Gốc <code>$${periodBaseBudget}</code> × <b>${v3Decision.valuationMultiplier.toFixed(2)}x</b> = <b>$${Math.round(v3Decision.totalBudgetUsd).toLocaleString()}</b> (~${totalVnd} ≈ ${totalSats} sats)\n\n` +
-        `<b>1️⃣ Bước 1 — Mua ngay giá hiện tại (${Math.round(t1.weight * 100)}%)</b>\n` +
+        `<b>1️⃣ Bước 1 — Mua ngay giá hiện tại (${w1}%)</b>\n` +
         `   ↳ <b>$${Math.round(t1.amountUsd).toLocaleString()}</b> (~${fmtVnd(t1.amountUsd)}) quanh <code>$${t1.limitPriceUsd.toLocaleString()}</code>\n\n` +
-        `<b>2️⃣ Bước 2 — Đặt Limit chờ rung lắc (${Math.round(t2.weight * 100)}%)</b>\n` +
+        `<b>2️⃣ Bước 2 — Đặt Limit chờ rung lắc (${w2}%)</b>\n` +
         `   ↳ <b>$${Math.round(t2.amountUsd).toLocaleString()}</b> (~${fmtVnd(t2.amountUsd)}) tại <code>$${t2.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t2.limitPriceUsd)})\n\n` +
-        `<b>3️⃣ Bước 3 — Dự phòng bắt đáy sâu (${Math.round(t3.weight * 100)}%)</b>\n` +
+        `<b>3️⃣ Bước 3 — Dự phòng bắt đáy sâu (${w3}%)</b>\n` +
         `   ↳ <b>$${Math.round(t3.amountUsd).toLocaleString()}</b> (~${fmtVnd(t3.amountUsd)}) tại <code>$${t3.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t3.limitPriceUsd)})\n\n` +
         `💡 <i>Khớp xong hãy gõ <code>/mua ${Math.round(t1.amountUsd)}</code> để ghi sổ giá vốn. Đổi ngân sách: <code>/von ${monthlyBudgetUsd} weekly</code></i>`
       );
@@ -232,11 +234,11 @@ export function renderV3ExecutionPlanFromState(
       `• <b>BTC Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
       `• <b>Cycle Score:</b> <b>${snap.conf.scoreExact.toFixed(1)}/100</b> — <i>${snap.conf.zoneEn}</i>\n` +
       `• <b>${fmtFreqEn(dcaFrequency)} Allocation:</b> Base <code>$${periodBaseBudget}</code> × <b>${v3Decision.valuationMultiplier.toFixed(2)}x</b> = <b>$${Math.round(v3Decision.totalBudgetUsd).toLocaleString()}</b> (≈ ${totalSats} sats)\n\n` +
-      `<b>1️⃣ Step 1 — Buy Now at Spot (${Math.round(t1.weight * 100)}%)</b>\n` +
+      `<b>1️⃣ Step 1 — Buy Now at Spot (${w1}%)</b>\n` +
       `   ↳ <b>$${Math.round(t1.amountUsd).toLocaleString()}</b> near <code>$${t1.limitPriceUsd.toLocaleString()}</code>\n\n` +
-      `<b>2️⃣ Step 2 — Tactical Dip Limit (${Math.round(t2.weight * 100)}%)</b>\n` +
+      `<b>2️⃣ Step 2 — Tactical Dip Limit (${w2}%)</b>\n` +
       `   ↳ <b>$${Math.round(t2.amountUsd).toLocaleString()}</b> @ <code>$${t2.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t2.limitPriceUsd)})\n\n` +
-      `<b>3️⃣ Step 3 — Deep Floor Reserve (${Math.round(t3.weight * 100)}%)</b>\n` +
+      `<b>3️⃣ Step 3 — Deep Floor Reserve (${w3}%)</b>\n` +
       `   ↳ <b>$${Math.round(t3.amountUsd).toLocaleString()}</b> @ <code>$${t3.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t3.limitPriceUsd)})\n\n` +
       `💡 <i>Log fills anytime via <code>/mua ${Math.round(t1.amountUsd)}</code> · Adjust budget: <code>/von ${monthlyBudgetUsd} weekly</code></i>`
     );
@@ -260,9 +262,9 @@ export function renderV3ExecutionPlanFromState(
       `• <b>Headwind H(t):</b> <code>${headwindPct}%</code> | <b>Cap Gate:</b> ${gateTextVi}\n` +
       `• <b>Sàn 3 Lớp:</b> 200W MA <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · TMM <code>$${Math.round(snap.trueMarketMean).toLocaleString()}</code> · RP <code>$${Math.round(snap.realizedPrice).toLocaleString()}</code>\n\n` +
       `<b>Thang Chia Lệnh 3 Tầng (Hiệu lực 14D):</b>\n` +
-      `• <b>T1 Market (${Math.round(t1.weight * 100)}%):</b> <b>$${Math.round(t1.amountUsd).toLocaleString()}</b> @ <code>$${t1.limitPriceUsd.toLocaleString()}</code>\n` +
-      `• <b>T2 Limit Nhịp Rũ (${Math.round(t2.weight * 100)}%):</b> <b>$${Math.round(t2.amountUsd).toLocaleString()}</b> @ <code>$${t2.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t2.limitPriceUsd)})\n` +
-      `• <b>T3 Limit Sàn On-Chain (${Math.round(t3.weight * 100)}%):</b> <b>$${Math.round(t3.amountUsd).toLocaleString()}</b> @ <code>$${t3.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t3.limitPriceUsd)})` +
+      `• <b>T1 Market (${w1}%):</b> <b>$${Math.round(t1.amountUsd).toLocaleString()}</b> @ <code>$${t1.limitPriceUsd.toLocaleString()}</code>\n` +
+      `• <b>T2 Limit Nhịp Rũ (${w2}%):</b> <b>$${Math.round(t2.amountUsd).toLocaleString()}</b> @ <code>$${t2.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t2.limitPriceUsd)})\n` +
+      `• <b>T3 Limit Sàn On-Chain (${w3}%):</b> <b>$${Math.round(t3.amountUsd).toLocaleString()}</b> @ <code>$${t3.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t3.limitPriceUsd)})` +
       anchorLineVi
     );
   }
@@ -275,9 +277,9 @@ export function renderV3ExecutionPlanFromState(
     `• <b>Headwind H(t):</b> <code>${headwindPct}%</code> | <b>Cap Gate:</b> ${gateTextEn}\n` +
     `• <b>3-Layer Floors:</b> 200W MA <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · TMM <code>$${Math.round(snap.trueMarketMean).toLocaleString()}</code> · RP <code>$${Math.round(snap.realizedPrice).toLocaleString()}</code>\n\n` +
     `<b>3-Tier Order Ladder (14D GTC):</b>\n` +
-    `• <b>T1 Market (${Math.round(t1.weight * 100)}%):</b> <b>$${Math.round(t1.amountUsd).toLocaleString()}</b> @ <code>$${t1.limitPriceUsd.toLocaleString()}</code>\n` +
-    `• <b>T2 Tactical Dip (${Math.round(t2.weight * 100)}%):</b> <b>$${Math.round(t2.amountUsd).toLocaleString()}</b> @ <code>$${t2.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t2.limitPriceUsd)})\n` +
-    `• <b>T3 On-Chain Floor (${Math.round(t3.weight * 100)}%):</b> <b>$${Math.round(t3.amountUsd).toLocaleString()}</b> @ <code>$${t3.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t3.limitPriceUsd)})` +
+    `• <b>T1 Market (${w1}%):</b> <b>$${Math.round(t1.amountUsd).toLocaleString()}</b> @ <code>$${t1.limitPriceUsd.toLocaleString()}</code>\n` +
+    `• <b>T2 Tactical Dip (${w2}%):</b> <b>$${Math.round(t2.amountUsd).toLocaleString()}</b> @ <code>$${t2.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t2.limitPriceUsd)})\n` +
+    `• <b>T3 On-Chain Floor (${w3}%):</b> <b>$${Math.round(t3.amountUsd).toLocaleString()}</b> @ <code>$${t3.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t3.limitPriceUsd)})` +
     anchorLineEn
   );
 }

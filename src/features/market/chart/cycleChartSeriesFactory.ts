@@ -176,7 +176,7 @@ export function createMainChartSeries(
 
   // 5. 200-Week MA Historical Support Band (Core Anchor #1 on Y-axis alongside Spot)
   const ma200w = chart.addLineSeries({
-    color: '#F59E0B',
+    color: '#10B981', // green — matches legend swatch for 200W MA
     lineWidth: 2,
     title: '200W MA',
     lastValueVisible: false,
@@ -185,16 +185,16 @@ export function createMainChartSeries(
 
   // 6. Pi Cycle Top Indicator (values shown in Interactive Legend Bar)
   const piCycle111 = chart.addLineSeries({
-    color: '#F59E0B',
+    color: '#FBBF24', // light amber (111DMA) — same family as Pi Cycle legend swatch
     lineWidth: 2,
-    lineStyle: 0,
+    lineStyle: 2,
     title: '',
     lastValueVisible: false,
     priceLineVisible: false,
   });
 
   const piCycle350x2 = chart.addLineSeries({
-    color: '#10B981',
+    color: '#F59E0B', // orange (350DMA×2 = Pi Cycle Top readout) — matches legend swatch
     lineWidth: 2,
     lineStyle: 0,
     title: '',

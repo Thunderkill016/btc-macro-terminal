@@ -12,6 +12,7 @@ import {
   FlaskConical,
   LayoutDashboard,
   Menu,
+  MoreHorizontal,
   Moon,
   Orbit,
   RefreshCw,
@@ -182,7 +183,7 @@ const LiveSpotHeaderPill: React.FC<LiveSpotHeaderPillProps> = ({
       <span
         data-testid="live-price-age"
         title={isVi ? 'Tần suất thích ứng: WebSocket live · API SWR 60s–300s' : 'Adaptive cadence: live WebSocket · SWR 60s–300s'}
-        className="hidden xl:inline text-[10px] font-mono text-[var(--text-muted)] border-l border-[var(--border-card)] pl-2 whitespace-nowrap tabular-nums"
+        className="hidden 2xl:inline text-[10px] font-mono text-[var(--text-muted)] border-l border-[var(--border-card)] pl-2 whitespace-nowrap tabular-nums"
       >
         {isVi ? `Cập nhật ${ageText} · SWR` : `Updated ${ageText} · SWR`}
       </span>
@@ -211,6 +212,51 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
   const fetchRealData = useTerminalStore((s) => s.fetchRealData);
   const isLoadingRealData = useTerminalStore((s) => s.isLoadingRealData);
   const [cleanCapture, setCleanCapture] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+
+  const toggleCleanCapture = () => {
+    setCleanCapture((prev) => {
+      const next = !prev;
+      if (typeof document !== 'undefined') {
+        document.documentElement.classList.toggle('clean-capture', next);
+      }
+      return next;
+    });
+  };
+
+  // Close the secondary tools menu on outside click / Escape
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [moreMenuOpen]);
+
+  // Publish the real sticky header height so sticky side rails never slide under it
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const publish = () =>
+      document.documentElement.style.setProperty('--terminal-header-h', `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    publish();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(publish);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
@@ -650,10 +696,10 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
       {/* RIGHT MAIN COLUMN (64px Sticky Header + Main Workspace Canvas)    */}
       {/* ================================================================ */}
       <div className="min-w-0 flex flex-col">
-        <header className="terminal-persistent-header sticky top-0 z-30 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200 dark:border-white/10">
+        <header ref={headerRef} className="terminal-persistent-header sticky top-0 z-30 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200 dark:border-white/10">
           <div className="min-h-14 sm:min-h-16 max-w-[1440px] mx-auto px-3 sm:px-6 pt-2 pb-3 flex items-center justify-between gap-2 sm:gap-3">
             {/* Left: Mobile Menu Button + Page Heading */}
-            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
               <button
                 type="button"
                 onClick={openMobileDrawer}
@@ -664,11 +710,11 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
               >
                 <Menu className="w-4 h-4" />
               </button>
-              <div className="min-w-0">
+              <div className="min-w-0 lg:min-w-[300px]">
                 <div className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] tracking-tight truncate">
                   {isVi ? currentRoute.labelVi : currentRoute.labelEn}
                 </div>
-                <div className="hidden lg:block text-[11px] text-[var(--text-muted)] leading-snug">
+                <div className="hidden lg:block text-[11px] text-[var(--text-muted)] leading-snug line-clamp-2">
                   {isVi ? currentRoute.descriptionVi : currentRoute.descriptionEn}
                 </div>
               </div>
@@ -720,66 +766,6 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                 </button>
               </div>
 
-              {/* Currency & Language */}
-              <button
-                type="button"
-                onClick={() => setCurrency(currency === 'USD' ? 'VND' : 'USD')}
-                aria-label={isVi ? `Đổi tiền tệ (${currency})` : `Toggle currency (${currency})`}
-                className="hidden sm:inline-flex h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[var(--border-accent-hover)] text-[11px] font-mono font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] items-center justify-center transition-colors cursor-pointer"
-              >
-                {currency}
-              </button>
-              <button
-                type="button"
-                onClick={() => setLocale(isVi ? 'en' : 'vi')}
-                aria-label={isVi ? 'Switch to English' : 'Chuyển sang Tiếng Việt'}
-                className="hidden sm:inline-flex h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[var(--border-accent-hover)] text-[11px] font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] items-center justify-center transition-colors cursor-pointer"
-              >
-                {isVi ? 'VI' : 'EN'}
-              </button>
-
-              {/* Manual Refresh & Clean Capture (Spec v4 Spot Tools) */}
-              <button
-                type="button"
-                onClick={() => void fetchRealData()}
-                disabled={isLoadingRealData}
-                title={isVi ? 'Làm mới dữ liệu ngay' : 'Force refresh data now'}
-                aria-label={isVi ? 'Làm mới dữ liệu' : 'Refresh data'}
-                className="hidden sm:inline-flex h-8 w-8 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[var(--border-accent-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingRealData ? 'animate-spin' : ''}`} />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setCleanCapture((prev) => {
-                    const next = !prev;
-                    if (typeof document !== 'undefined') {
-                      document.documentElement.classList.toggle('clean-capture', next);
-                    }
-                    return next;
-                  });
-                }}
-                aria-pressed={cleanCapture}
-                title={
-                  isVi
-                    ? cleanCapture
-                      ? 'Thoát chế độ chụp gọn (Clean Capture)'
-                      : 'Chế độ chụp gọn (ẩn thanh công cụ phụ)'
-                    : cleanCapture
-                    ? 'Exit Clean Capture mode'
-                    : 'Clean Capture screenshot mode'
-                }
-                aria-label={isVi ? 'Chế độ chụp gọn' : 'Clean Capture mode'}
-                className={`hidden md:inline-flex h-8 w-8 rounded-lg border items-center justify-center transition-colors cursor-pointer ${
-                  cleanCapture
-                    ? 'bg-[#2563EB] border-[#2563EB] text-white'
-                    : 'bg-[var(--bg-elevated)] border-[var(--border-card)] hover:border-[var(--border-accent-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Camera className="w-3.5 h-3.5" />
-              </button>
-
               {/* Light / Dark Toggle */}
               <button
                 type="button"
@@ -803,17 +789,100 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                 )}
               </button>
 
-              {/* Plain-Language Metric Glossary Button */}
-              <button
-                type="button"
-                onClick={() => openMetricGlossary()}
-                data-testid="open-metric-glossary-btn"
-                title={isVi ? 'Mở sổ tay giải thích tất cả chỉ số định lượng' : 'Open plain-language metric glossary'}
-                className="h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[#2563EB]/45 text-xs font-semibold text-[var(--text-secondary)] hover:text-[#2563EB] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <BookOpen className="w-3.5 h-3.5 shrink-0 text-[#2563EB]" aria-hidden="true" />
-                <span className="hidden lg:inline">{isVi ? 'Sổ tay' : 'Guide'}</span>
-              </button>
+              {/* Secondary tools menu: Guide, Currency, Language, Refresh, Clean Capture */}
+              <div ref={moreMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setMoreMenuOpen((v) => !v)}
+                  aria-haspopup="menu"
+                  aria-expanded={moreMenuOpen}
+                  aria-label={isVi ? 'Công cụ khác' : 'More tools'}
+                  title={isVi ? 'Sổ tay, tiền tệ, ngôn ngữ, làm mới, chụp gọn' : 'Guide, currency, language, refresh, clean capture'}
+                  data-testid="header-more-menu-btn"
+                  className={`h-8 w-8 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+                    moreMenuOpen
+                      ? 'bg-[var(--bg-subtle)] border-[var(--border-accent-hover)] text-[var(--text-primary)]'
+                      : 'bg-[var(--bg-elevated)] border-[var(--border-card)] hover:border-[var(--border-accent-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+                </button>
+                {moreMenuOpen && (
+                  <div
+                    role="menu"
+                    data-testid="header-more-menu"
+                    className="absolute right-0 top-full mt-2 w-64 rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] p-1.5 z-50"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        openMetricGlossary();
+                        setMoreMenuOpen(false);
+                      }}
+                      data-testid="open-metric-glossary-btn"
+                      className="w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] transition-colors cursor-pointer text-left whitespace-nowrap disabled:opacity-50"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <BookOpen className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
+                        {isVi ? 'Sổ tay giải thích chỉ số' : 'Metric glossary'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => setCurrency(currency === 'USD' ? 'VND' : 'USD')}
+                      aria-label={isVi ? `Đổi tiền tệ (${currency})` : `Toggle currency (${currency})`}
+                      className="hidden sm:flex w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] transition-colors cursor-pointer text-left whitespace-nowrap disabled:opacity-50"
+                    >
+                      <span>{isVi ? 'Tiền tệ hiển thị' : 'Display currency'}</span>
+                      <span className="font-mono font-bold text-[var(--text-primary)]">{currency}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => setLocale(isVi ? 'en' : 'vi')}
+                      aria-label={isVi ? 'Switch to English' : 'Chuyển sang Tiếng Việt'}
+                      className="hidden sm:flex w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] transition-colors cursor-pointer text-left whitespace-nowrap disabled:opacity-50"
+                    >
+                      <span>{isVi ? 'Ngôn ngữ' : 'Language'}</span>
+                      <span className="font-bold text-[var(--text-primary)]">{isVi ? 'VI → EN' : 'EN → VI'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void fetchRealData()}
+                      disabled={isLoadingRealData}
+                      className="hidden sm:flex w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] transition-colors cursor-pointer text-left whitespace-nowrap disabled:opacity-50"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <RefreshCw className={`w-3.5 h-3.5 ${isLoadingRealData ? 'animate-spin' : ''}`} aria-hidden="true" />
+                        {isVi ? 'Làm mới dữ liệu ngay' : 'Refresh data now'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={cleanCapture}
+                      onClick={toggleCleanCapture}
+                      title={
+                        isVi
+                          ? 'Ẩn thanh công cụ phụ để chụp màn hình gọn'
+                          : 'Hide secondary toolbars for clean screenshots'
+                      }
+                      className="hidden md:flex w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] transition-colors cursor-pointer text-left whitespace-nowrap disabled:opacity-50"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                        {isVi ? 'Chế độ chụp gọn' : 'Clean Capture'}
+                      </span>
+                      <span className={cleanCapture ? 'text-[#2563EB] font-bold' : 'text-[var(--text-muted)]'}>
+                        {cleanCapture ? (isVi ? 'BẬT' : 'ON') : isVi ? 'TẮT' : 'OFF'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
 
               {/* Primary Ask AI Button */}
               <button

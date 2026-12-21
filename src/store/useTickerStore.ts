@@ -186,6 +186,12 @@ export const useTickerStore = create<TickerState>((set, get) => ({
       lastUpdated: tickerUpdate.lastUpdated ?? Date.now(),
     };
 
+    // 24H range can never exclude the live Spot (REST 24h stats lag the WebSocket price)
+    if (newPrice > 1000) {
+      if (nextTicker.low24h > 1000) nextTicker.low24h = Math.min(nextTicker.low24h, newPrice);
+      if (nextTicker.high24h > 1000) nextTicker.high24h = Math.max(nextTicker.high24h, newPrice);
+    }
+
     const hydrated = get().isSpotHydrated || (typeof newPrice === 'number' && newPrice > 1000);
     set({
       ticker: nextTicker,

@@ -1,3 +1,4 @@
+import { getTrancheWeightPcts } from '../../domain/quant/v3/sharedAllocationKernel';
 import React, { Suspense, lazy, useState } from 'react';
 import {
   ArrowRight,
@@ -662,7 +663,7 @@ export const OverviewPage: React.FC = () => {
                 </div>
               ) : (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                {v3Allocation.tranches.map((tr) => {
+                {v3Allocation.tranches.map((tr, trIdx) => {
                   const trVnd = Math.round(tr.amountUsd * p2pRate);
                   const trBtc = tr.limitPriceUsd > 0 ? tr.amountUsd / tr.limitPriceUsd : 0;
                   const titleLabel =
@@ -697,7 +698,7 @@ export const OverviewPage: React.FC = () => {
                       <div className="flex items-start justify-between gap-1.5 text-[10.5px] font-bold text-[var(--text-secondary)] leading-snug">
                         <span>{titleLabel}</span>
                         <span className="font-mono text-[#2563EB] dark:text-blue-300 shrink-0">
-                          {Math.round(tr.weight * 100)}%
+                          {getTrancheWeightPcts(v3Allocation.tranches)[trIdx]}%
                         </span>
                       </div>
                       <div className="text-sm font-extrabold font-mono text-[var(--text-primary)] tabular-nums">
@@ -724,7 +725,7 @@ export const OverviewPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setAddTransactionModalOpen(true)}
-                className="px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="px-3 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
               >
                 <PlusCircle className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{isVi ? 'Ghi nhận lệnh' : 'Log DCA Purchase'}</span>
@@ -732,10 +733,10 @@ export const OverviewPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setBudgetModalOpen(true)}
-                className="px-3.5 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="px-3 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--text-muted)]" aria-hidden="true" />
-                <span>{isVi ? 'Đổi ngân sách mỗi kỳ' : 'Edit Periodic Budget'}</span>
+                <span>{isVi ? 'Đổi ngân sách' : 'Edit Budget'}</span>
               </button>
               <button
                 type="button"
@@ -746,10 +747,10 @@ export const OverviewPage: React.FC = () => {
                       : 'Explain in plain English whether today is a good zone to accumulate Bitcoin and how to size it.'
                   )
                 }
-                className="px-3.5 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] text-xs font-semibold text-[#2563EB] dark:text-blue-300 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="px-3 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] text-xs font-semibold text-[#2563EB] dark:text-blue-300 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{isVi ? 'Hỏi AI giải thích dễ hiểu' : 'Ask AI Plain Summary'}</span>
+                <span>{isVi ? 'Hỏi AI giải thích' : 'Ask AI Summary'}</span>
               </button>
               <button
                 type="button"
@@ -765,7 +766,7 @@ export const OverviewPage: React.FC = () => {
                   setCopiedBrief(true);
                   setTimeout(() => setCopiedBrief(false), 2000);
                 }}
-                className="px-3 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] text-xs font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="px-3 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] text-xs font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
               >
                 <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{copiedBrief ? (isVi ? 'Đã chép Brief!' : 'Copied!') : isVi ? 'Copy Brief' : 'Copy Brief'}</span>
@@ -799,10 +800,10 @@ export const OverviewPage: React.FC = () => {
               </div>
               <div className="inline-flex items-center gap-2 shrink-0">
                 <a href="/methodology" className="font-semibold text-sky-700 dark:text-sky-300 hover:underline whitespace-nowrap">
-                  /methodology
+                  {isVi ? 'Phương pháp luận →' : 'Methodology →'}
                 </a>
                 <a href="/status" className="font-semibold text-sky-700 dark:text-sky-300 hover:underline whitespace-nowrap">
-                  /status
+                  {isVi ? 'Trạng thái hệ thống →' : 'System status →'}
                 </a>
               </div>
             </div>
@@ -813,7 +814,7 @@ export const OverviewPage: React.FC = () => {
         {aiRailOpen && (
           <section
             data-testid="overview-ai-sidebar"
-            className="xl:col-span-4 xl:sticky xl:top-20 h-fit self-start rounded-xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-[var(--shadow-card)] flex flex-col justify-between"
+            className="xl:col-span-4 xl:sticky xl:top-[calc(var(--terminal-header-h,96px)+12px)] h-fit self-start rounded-xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-[var(--shadow-card)] flex flex-col justify-between"
           >
             <div>
               <div className="px-4 py-3 border-b border-[var(--border-card)] flex items-center justify-between gap-2">

@@ -1,3 +1,4 @@
+import { getTrancheWeightPcts } from '../../domain/quant/v3/sharedAllocationKernel';
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Cpu, Radar, ShieldAlert, ShieldCheck, Sparkles, TrendingUp } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
@@ -546,8 +547,8 @@ export const QuantModelsPage: React.FC = () => {
               {(v3Allocation.headwindIndex * 100).toFixed(0)}%
             </div>
             <div className="text-[11px] font-mono text-[var(--text-secondary)] mt-0.5">
-              Tier 1 Spot {Math.round(v3Allocation.tranches[0].weight * 100)}% · Limit{' '}
-              {Math.round((1 - v3Allocation.tranches[0].weight) * 100)}%
+              Tier 1 Spot {getTrancheWeightPcts(v3Allocation.tranches)[0]}% · Limit{' '}
+              {100 - getTrancheWeightPcts(v3Allocation.tranches)[0]}%
             </div>
             {(() => {
               const ivSlope =

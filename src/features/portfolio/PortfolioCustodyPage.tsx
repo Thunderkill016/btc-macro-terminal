@@ -1224,7 +1224,7 @@ export const PortfolioCustodyPage: React.FC = () => {
         </div>
 
         {/* Right Sticky Column: Cold Wallet Fee Sniper & Security Checklist */}
-        <div className="lg:col-span-4 lg:sticky lg:top-20 self-start space-y-5">
+        <div className="lg:col-span-4 lg:sticky lg:top-[calc(var(--terminal-header-h,96px)+12px)] self-start space-y-5">
           <SectionCard
             title={isVi ? 'Khi Nào Nên Rút Về Ví Lạnh?' : 'When to Withdraw to Cold Wallet?'}
             subtitle={

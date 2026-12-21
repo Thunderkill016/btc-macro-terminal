@@ -477,16 +477,43 @@ export async function fetchMarketCrossExchange(
 
   const lkg = readLkgCrossExchange();
   const prevLkgCx = lkg?.data?.cross_exchange_consistency;
+  let usedStaleVenueFallback = false;
 
   if (res?.cross_exchange_consistency || prevLkgCx) {
     const freshCx = res?.cross_exchange_consistency;
-    const mergedCoinbase = validPx(freshCx?.coinbase_spot_usd) ?? validPx(prevLkgCx?.coinbase_spot_usd);
-    const mergedOkx = validPx(freshCx?.okx_spot_usd) ?? validPx(prevLkgCx?.okx_spot_usd);
+
+    // Per-venue LKG guard (mirrors Edge Worker): when at least 1 venue is live, a cached quote is only
+    // merged if it is <= 5 minutes old AND within 0.75% of the live median (never show a stale outlier).
+    const liveQuotes = [
+      validPx(freshCx?.coinbase_spot_usd),
+      validPx(freshCx?.okx_spot_usd),
+      validPx(freshCx?.deribit_index_usd) ?? validPx(directDeribitPrice),
+      validPx(freshCx?.kraken_spot_usd),
+    ]
+      .filter((v): v is number => v !== null)
+      .sort((a, b) => a - b);
+    const liveMedian =
+      liveQuotes.length === 0
+        ? null
+        : liveQuotes.length % 2 === 1
+        ? liveQuotes[(liveQuotes.length - 1) / 2]
+        : (liveQuotes[liveQuotes.length / 2 - 1] + liveQuotes[liveQuotes.length / 2]) / 2;
+    const lkgIsFresh = Boolean(lkg && Date.now() - lkg.savedAt <= 5 * 60_000);
+    const safeLkg = (cached: unknown): number | null => {
+      const px = validPx(cached);
+      if (px === null) return null;
+      if (liveMedian === null) return px; // total outage -> keep whole LKG snapshot on screen
+      if (!lkgIsFresh) return null;
+      return Math.abs(px - liveMedian) / liveMedian <= 0.0075 ? px : null;
+    };
+
+    const mergedCoinbase = validPx(freshCx?.coinbase_spot_usd) ?? safeLkg(prevLkgCx?.coinbase_spot_usd);
+    const mergedOkx = validPx(freshCx?.okx_spot_usd) ?? safeLkg(prevLkgCx?.okx_spot_usd);
     const mergedDeribit =
       validPx(freshCx?.deribit_index_usd) ??
       validPx(directDeribitPrice) ??
-      validPx(prevLkgCx?.deribit_index_usd);
-    const mergedKraken = validPx(freshCx?.kraken_spot_usd) ?? validPx(prevLkgCx?.kraken_spot_usd);
+      safeLkg(prevLkgCx?.deribit_index_usd);
+    const mergedKraken = validPx(freshCx?.kraken_spot_usd) ?? safeLkg(prevLkgCx?.kraken_spot_usd);
 
     const uniqueValid = [mergedCoinbase, mergedOkx, mergedDeribit, mergedKraken].filter(
       (v): v is number => v !== null
@@ -498,6 +525,8 @@ export async function fetchMarketCrossExchange(
         validPx(freshCx?.deribit_index_usd) === null &&
         validPx(directDeribitPrice) === null) ||
       (mergedKraken !== null && validPx(freshCx?.kraken_spot_usd) === null);
+
+    usedStaleVenueFallback = usedPerVenueFallback;
 
     const counterMean =
       mergedOkx ??
@@ -539,7 +568,7 @@ export async function fetchMarketCrossExchange(
   }
 
   const validVenues = res?.cross_exchange_consistency?.valid_venues_count ?? 0;
-  if (res && validVenues >= 2) {
+  if (res && validVenues >= 2 && !usedStaleVenueFallback) {
     writeLkgCrossExchange(res);
   }
   return res;

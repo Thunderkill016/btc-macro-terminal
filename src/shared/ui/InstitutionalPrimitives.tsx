@@ -290,12 +290,24 @@ export const MetricKpiCard: React.FC<{
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[10.5px] font-mono tabular-nums text-[var(--text-muted)]">
           {latestTag ? (
             <span
-              title={latestTag.utcTooltip}
+              title={
+                latestTag.ageMinutes > 24 * 60
+                  ? `${latestTag.utcTooltip} · ${isVi ? 'Dữ liệu trễ hơn 24 giờ' : 'Data older than 24h'}`
+                  : latestTag.utcTooltip
+              }
               data-testid="kpi-latest-tag"
-              className="inline-flex items-center gap-1 cursor-help whitespace-nowrap"
+              data-stale={latestTag.ageMinutes > 24 * 60 ? 'true' : undefined}
+              className={`inline-flex items-center gap-1 cursor-help whitespace-nowrap ${
+                latestTag.ageMinutes > 24 * 60
+                  ? 'rounded px-1.5 py-0.5 -ml-1.5 bg-amber-100/80 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 font-semibold'
+                  : ''
+              }`}
             >
               <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
               <span>{latestTag.label}</span>
+              {latestTag.ageMinutes > 24 * 60 && (
+                <span className="font-sans text-[10px]">{isVi ? '· Trễ >24h' : '· Delayed >24h'}</span>
+              )}
             </span>
           ) : (
             <span />

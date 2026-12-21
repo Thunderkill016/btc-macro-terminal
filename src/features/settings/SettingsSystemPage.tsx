@@ -455,8 +455,8 @@ export const SettingsSystemPage: React.FC = () => {
         }
         action={
           <div className="inline-flex items-center gap-2 text-[11px]">
-            <a href="/status" className="font-semibold text-[#2563EB] hover:underline whitespace-nowrap">/status</a>
-            <a href="/methodology" className="font-semibold text-[#2563EB] hover:underline whitespace-nowrap">/methodology</a>
+            <a href="/status" className="font-semibold text-[#2563EB] hover:underline whitespace-nowrap">{isVi ? 'Trạng thái hệ thống' : 'System status'}</a>
+            <a href="/methodology" className="font-semibold text-[#2563EB] hover:underline whitespace-nowrap">{isVi ? 'Phương pháp luận' : 'Methodology'}</a>
           </div>
         }
       >

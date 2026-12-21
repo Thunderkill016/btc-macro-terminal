@@ -70,6 +70,26 @@ export interface SharedAllocationDecision {
 
 export const REQUIRED_ALLOCATION_FACTORS = 7;
 
+/**
+ * Largest-remainder rounding: converts tranche weights (0..1) into integer percents
+ * that ALWAYS sum to exactly 100 (avoids 46% + 34% + 21% = 101% display artifacts).
+ */
+export function getTrancheWeightPcts(tranches: ReadonlyArray<{ weight: number }>): number[] {
+  const raw = tranches.map((t) => (Number.isFinite(t.weight) ? Math.max(0, t.weight) * 100 : 0));
+  const total = raw.reduce((a, b) => a + b, 0);
+  if (total <= 0) return raw.map(() => 0);
+  const norm = raw.map((r) => (r * 100) / total);
+  const floors = norm.map((n) => Math.floor(n));
+  let remainder = 100 - floors.reduce((a, b) => a + b, 0);
+  const order = norm
+    .map((n, i) => ({ i, frac: n - Math.floor(n) }))
+    .sort((a, b) => b.frac - a.frac || a.i - b.i);
+  for (let k = 0; k < order.length && remainder > 0; k++, remainder--) {
+    floors[order[k].i] += 1;
+  }
+  return floors;
+}
+
 function clip(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
