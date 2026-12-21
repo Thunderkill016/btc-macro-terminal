@@ -642,10 +642,20 @@ export const QuantModelsPage: React.FC = () => {
                   {isVi ? 'Cửa Sổ Tới Hạn Δt_c' : 'Median Horizon Δt_c'}
                 </div>
                 <div className="text-xl font-extrabold font-mono text-[var(--text-primary)] tabular-nums mt-1">
-                  {lppls.medianCriticalDaysAhead != null ? `${lppls.medianCriticalDaysAhead}D` : '—'}
+                  {lppls.medianCriticalDaysAhead != null
+                    ? `${lppls.medianCriticalDaysAhead}D`
+                    : isVi
+                    ? 'Không kích hoạt'
+                    : 'Inactive'}
                 </div>
                 <div className="text-[10.5px] text-[var(--text-secondary)]">
-                  {isVi ? 'Điểm tới hạn đảo pha' : 'Median critical horizon'}
+                  {lppls.medianCriticalDaysAhead != null
+                    ? isVi
+                      ? 'Điểm tới hạn đảo pha'
+                      : 'Median critical horizon'
+                    : isVi
+                    ? '0 khung hội tụ bong bóng'
+                    : '0 qualified bubble windows'}
                 </div>
               </div>
               <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5">

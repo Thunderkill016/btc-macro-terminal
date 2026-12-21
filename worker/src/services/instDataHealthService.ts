@@ -146,17 +146,36 @@ export async function fetchCrossExchangeConsistency(
     ? await readD1EdgeCache<CrossExchangeEndpointPayload>(db, CROSS_EX_LKG_CACHE_KEY).catch(() => null)
     : null;
   const prevCx = prevD1Lkg?.data?.cross_exchange_consistency;
+  const prevIsFresh = Boolean(prevD1Lkg && Date.now() - prevD1Lkg.updatedAt <= 5 * 60_000);
 
-  // Per-exchange LKG merge so temporary single-venue timeouts never blank a working quote to null
-  const mergedCoinbase = liveCb ?? validPx(prevCx?.coinbase_spot_usd);
-  const mergedOkx = liveOkx ?? validPx(prevCx?.okx_spot_usd);
-  const mergedDeribit = liveDer ?? validPx(prevCx?.deribit_index_usd);
-  const mergedKraken = liveKrk ?? validPx(prevCx?.kraken_spot_usd);
+  const liveQuotesRaw = [liveCb, liveOkx, liveDer, liveKrk].filter(
+    (v): v is number => v !== null
+  );
+  const sortedLive = [...liveQuotesRaw].sort((a, b) => a - b);
+  const liveMedian =
+    sortedLive.length > 0 ? sortedLive[Math.floor(sortedLive.length / 2)] : null;
+
+  // When ALL upstream venues fail (liveMedian === null), preserve D1 LKG so UI stays populated.
+  // When ANY venue is live, merge a cached single-venue quote ONLY if <=5m old AND within 0.75% of live median
+  // (prevents stale OKX $46.4k vs live Coinbase/Kraken $45.1k from triggering false +2.8% spread alerts).
+  const safeLkg = (cachedVal: unknown): number | null => {
+    const v = validPx(cachedVal);
+    if (v === null) return null;
+    if (liveMedian === null) return v;
+    if (!prevIsFresh) return null;
+    if (Math.abs((v - liveMedian) / liveMedian) > 0.0075) return null;
+    return v;
+  };
+
+  const mergedCoinbase = liveCb ?? safeLkg(prevCx?.coinbase_spot_usd);
+  const mergedOkx = liveOkx ?? safeLkg(prevCx?.okx_spot_usd);
+  const mergedDeribit = liveDer ?? safeLkg(prevCx?.deribit_index_usd);
+  const mergedKraken = liveKrk ?? safeLkg(prevCx?.kraken_spot_usd);
 
   const mergedQuotes = [mergedCoinbase, mergedOkx, mergedDeribit, mergedKraken].filter(
     (v): v is number => v !== null
   );
-  const liveQuotes = [liveCb, liveOkx, liveDer, liveKrk].filter((v): v is number => v !== null);
+  const liveQuotes = liveQuotesRaw;
   const validVenuesCount = mergedQuotes.length;
   const usedAnyPerVenueLkg =
     (mergedCoinbase !== null && liveCb === null) ||
@@ -169,7 +188,13 @@ export async function fetchCrossExchangeConsistency(
     (v): v is number => v !== null
   );
   const globalCounterSpot =
-    mergedOkx ?? mergedKraken ?? mergedDeribit ?? validPx(primarySpotFallback);
+    liveOkx ??
+    liveKrk ??
+    liveDer ??
+    mergedOkx ??
+    mergedKraken ??
+    mergedDeribit ??
+    validPx(primarySpotFallback);
   const usBaseSpot = mergedCoinbase ?? mergedKraken;
 
   const crossExchangeSpreadPct =
@@ -458,10 +483,9 @@ export async function handleDataHealthEndpoint(
       update_frequency: 'Hourly / Daily',
       observed_at: null,
       reference_price_usd: null,
-      requires_env: 'GLASSNODE_API_KEY',
       note: env.GLASSNODE_API_KEY
         ? 'API credential configured.'
-        : 'Optional paid tier — live free alternative active via BGeometrics SOPR & CoinMetrics Off-Exchange Supply.',
+        : 'Optional paid tier — free live alternative active via BGeometrics & Coin Metrics Community (CC BY-NC 4.0).',
     },
     {
       id: 'cryptoquant',
@@ -472,10 +496,9 @@ export async function handleDataHealthEndpoint(
       update_frequency: 'Hourly / Daily',
       observed_at: null,
       reference_price_usd: null,
-      requires_env: 'CRYPTOQUANT_API_KEY',
       note: env.CRYPTOQUANT_API_KEY
         ? 'API credential configured.'
-        : 'Optional paid tier — live free alternative active via CoinMetrics FlowInExNtv/FlowOutExNtv & IssTotNtv.',
+        : 'Optional paid tier — free live alternative active via Coin Metrics Community (CC BY-NC 4.0).',
     },
     {
       id: 'coinglass',
@@ -486,10 +509,9 @@ export async function handleDataHealthEndpoint(
       update_frequency: '1m / 5m',
       observed_at: null,
       reference_price_usd: null,
-      requires_env: 'COINGLASS_API_KEY',
       note: env.COINGLASS_API_KEY
         ? 'API credential configured.'
-        : 'Optional paid tier — live free alternative active via OKX Public Liquidation Orders Stream.',
+        : 'Optional paid tier — free live alternative active via OKX Public Liquidation Orders & multi-venue OI.',
     },
   ];
 
@@ -520,8 +542,9 @@ export async function handleDataHealthEndpoint(
       message: `Cross-exchange spread verified at ${crossExchangeSpreadPct!.toFixed(3)}% (Coinbase/Deribit/Primary aligned).`,
     });
   }
+  const OPTIONAL_PAID_IDS = new Set(['glassnode', 'cryptoquant', 'coinglass']);
   for (const p of providers) {
-    if ((p.status === 'degraded' || p.status === 'error') && !p.requires_env) {
+    if ((p.status === 'degraded' || p.status === 'error') && !OPTIONAL_PAID_IDS.has(p.id)) {
       await recordD1DataQualityEvent(env.DB, {
         sourceName: p.id,
         checkName: 'provider_freshness',

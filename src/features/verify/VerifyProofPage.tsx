@@ -472,7 +472,11 @@ export const VerifyProofPage: React.FC = () => {
             <div className="min-w-0 space-y-1">
               <div className="flex items-center gap-2 text-[11px] font-bold text-[var(--text-muted)] uppercase tracking-wider">
                 <Hash className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
-                <span>SHA-256 Pairwise Merkle Root ({entries.length} leaves)</span>
+                <span>
+                  {isVi
+                    ? `SHA-256 Pairwise Merkle Root (${entries.length} phiên gần nhất · cửa sổ neo OTS)`
+                    : `SHA-256 Pairwise Merkle Root (${entries.length} latest leaves · OTS anchor window)`}
+                </span>
                 {localResult && (
                   <TrafficLightBadge tone={localResult.merkleMatchesServer ? 'positive' : 'negative'}>
                     {localResult.merkleMatchesServer

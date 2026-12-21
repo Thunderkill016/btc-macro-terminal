@@ -1034,3 +1034,14 @@ td,
     max-width: 100% !important;
   }
 }
+
+html.clean-capture aside,
+html.clean-capture [data-testid="overview-ai-sidebar"] {
+  display: none !important;
+}
+html.clean-capture .institutional-workspace {
+  grid-template-columns: 1fr !important;
+}
+html.clean-capture #main-content {
+  max-width: 100% !important;
+}

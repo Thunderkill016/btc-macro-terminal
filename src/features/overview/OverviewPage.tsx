@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   PlusCircle,
   ShieldAlert,
   ShieldCheck,
@@ -80,6 +81,7 @@ export const OverviewPage: React.FC = () => {
     isSwrRevalidating,
   } = useLiveV3Allocation();
   const showKernelSkeleton = !isAllocationHydrated;
+  const [copiedBrief, setCopiedBrief] = useState(false);
   const score = Math.round(quantData.masterScore);
   const dualSynthesis = buildDualHorizonSynthesis({
     cycleScore: score,
@@ -216,14 +218,14 @@ export const OverviewPage: React.FC = () => {
         ? '90D OU Cone (80% CI: P10–P90)?'
         : 'Estimated 3-Month Price Range?',
       aVi: isPro
-        ? `$${Math.round(instDesk.cone90d.p10).toLocaleString()}–$${Math.round(
+        ? `$${Math.round(instDesk.cone90d.p10).toLocaleString('en-US')}–$${Math.round(
             instDesk.cone90d.p90
-          ).toLocaleString()} (P50 ${formatSignedPct(coneMedianDriftPct, 1)})`
+          ).toLocaleString('en-US')} (P50 ${formatSignedPct(coneMedianDriftPct, 1)})`
         : `${formatMoney(instDesk.cone90d.p10)}–${formatMoney(instDesk.cone90d.p90)}`,
       aEn: isPro
-        ? `$${Math.round(instDesk.cone90d.p10).toLocaleString()}–$${Math.round(
+        ? `$${Math.round(instDesk.cone90d.p10).toLocaleString('en-US')}–$${Math.round(
             instDesk.cone90d.p90
-          ).toLocaleString()} (P50 ${formatSignedPct(coneMedianDriftPct, 1)})`
+          ).toLocaleString('en-US')} (P50 ${formatSignedPct(coneMedianDriftPct, 1)})`
         : `${formatMoney(instDesk.cone90d.p10)}–${formatMoney(instDesk.cone90d.p90)}`,
       detailVi: `Biên độ tin cậy 80% theo Ornstein-Uhlenbeck & Student-t Monte Carlo tại kỳ hạn 90 ngày (chỉ mang tính tham chiếu kịch bản định lượng, trọng số hồi quy < 20% theo chuẩn v6.2).`,
       detailEn: `80% confidence interval across 90-day Ornstein-Uhlenbeck & Student-t simulations (kept strictly < 20% weight in v6.2 Hard Gate sizing).`,
@@ -749,6 +751,25 @@ export const OverviewPage: React.FC = () => {
                 <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{isVi ? 'Hỏi AI giải thích dễ hiểu' : 'Ask AI Plain Summary'}</span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const brief = [
+                    `BTC Quant Brief (${new Date().toISOString().slice(0, 16)}Z)`,
+                    `Spot: $${Math.round(livePrice).toLocaleString('en-US')} | Score: ${score}/100 | Gate: ${v61HardGate.appliedMultiplier.toFixed(2)}× (${v61HardGate.gateState})`,
+                    `MVRV: ${unified.mvrv.toFixed(2)}× | Realized: $${Math.round(unified.realizedPrice).toLocaleString('en-US')} | 200W MA: $${Math.round(unified.floorSma200w).toLocaleString('en-US')}`,
+                    `90D Cone (P10–P90): $${Math.round(instDesk.cone90d.p10).toLocaleString('en-US')}–$${Math.round(instDesk.cone90d.p90).toLocaleString('en-US')} (P50 $${Math.round(instDesk.cone90d.p50).toLocaleString('en-US')})`,
+                    `ETF 7D: ${macro?.etfNetInflow7dUsd != null ? `${macro.etfNetInflow7dUsd >= 0 ? '+' : ''}$${macro.etfNetInflow7dUsd.toFixed(1)}M` : 'n/a'} | US10Y: ${(fredMacro?.us10yYieldPct ?? macro?.us10y ?? 0).toFixed(2)}% | Tier: VALUATION_AND_CONTEXT_ONLY`,
+                  ].join('\n');
+                  void navigator.clipboard?.writeText(brief).catch(() => {});
+                  setCopiedBrief(true);
+                  setTimeout(() => setCopiedBrief(false), 2000);
+                }}
+                className="px-3 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] text-xs font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{copiedBrief ? (isVi ? 'Đã chép Brief!' : 'Copied!') : isVi ? 'Copy Brief' : 'Copy Brief'}</span>
+              </button>
             </div>
 
             {/* 3. RỦI RO (Risk Guard & Invalidation Conditions) */}
@@ -765,6 +786,26 @@ export const OverviewPage: React.FC = () => {
               daysSinceAth={daysSinceAth}
               sthDiscountPct={unified.sthDiscountPct}
             />
+
+            {/* Model Confidence Strip (Gói 1 & 2 honest evidence surfaced directly on Overview) */}
+            <div className="rounded-xl border border-amber-300 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-950/20 px-3.5 py-2.5 text-[11px] flex flex-wrap items-center justify-between gap-2">
+              <div className="text-amber-950 dark:text-amber-200 leading-relaxed">
+                <strong>{isVi ? 'Độ tin cậy mô hình:' : 'Model Confidence:'}</strong>{' '}
+                <span>
+                  {isVi
+                    ? 'Định giá & Ngữ cảnh · P(R90>0) BSS -0.042 (CI95 [-0.30, +0.20]) · P(MaxDD90<-20%) MA200W BSS +0.138 · ACI 80% (12T): 78.4%'
+                    : 'Valuation & Context · P(R90>0) BSS -0.042 (CI95 [-0.30, +0.20]) · P(MaxDD90<-20%) 200W MA BSS +0.138 · ACI 80% (12M): 78.4%'}
+                </span>
+              </div>
+              <div className="inline-flex items-center gap-2 shrink-0">
+                <a href="/methodology" className="font-semibold text-sky-700 dark:text-sky-300 hover:underline whitespace-nowrap">
+                  /methodology
+                </a>
+                <a href="/status" className="font-semibold text-sky-700 dark:text-sky-300 hover:underline whitespace-nowrap">
+                  /status
+                </a>
+              </div>
+            </div>
           </div>
         </SectionCard>
 
@@ -1033,7 +1074,7 @@ export const OverviewPage: React.FC = () => {
         <MetricKpiCard
           label={isVi ? '1. Giá So Với Dài Hạn' : '1. Valuation vs Fair Value'}
           value={`${valPct >= 0 ? '+' : ''}${valPct.toFixed(1)}%`}
-          delta={`Fair $${Math.round(unified.powerLawFairValue).toLocaleString()}`}
+          delta={`Fair $${Math.round(unified.powerLawFairValue).toLocaleString('en-US')}`}
           tone={valPct <= -10 ? 'positive' : valPct <= 25 ? 'info' : 'warning'}
           badgeText={valCopy.headline}
           plainExplanation={valCopy.detail}
@@ -1055,9 +1096,9 @@ export const OverviewPage: React.FC = () => {
           technicalLabel={isVi ? 'Xem công thức Power Law & AHR999' : 'Power Law & AHR999 Details'}
           technicalDetails={
             <>
-              <div>Power Law: 10^(5.65×log10({daysSinceGenesis}d) − 16.603) = ${Math.round(unified.powerLawFairValue).toLocaleString()}</div>
+              <div>Power Law: 10^(5.65×log10({daysSinceGenesis}d) − 16.603) = ${Math.round(unified.powerLawFairValue).toLocaleString('en-US')}</div>
               <div>Mod-AHR999: {unified.ahr999.toFixed(2)} · Mayer: {unified.mayerMultiple.toFixed(2)}×</div>
-              <div>200D SMA: ${Math.round(unified.sma200d).toLocaleString()} · Đỉnh→Nay: {daysSinceAth} ngày</div>
+              <div>200D SMA: ${Math.round(unified.sma200d).toLocaleString('en-US')} · Đỉnh→Nay: {daysSinceAth} ngày</div>
             </>
           }
         />
@@ -1078,14 +1119,14 @@ export const OverviewPage: React.FC = () => {
             isVi
               ? `MVRV − 1 = ${mvrvGainPct >= 0 ? '+' : ''}${mvrvGainPct}% (NUPL = ${nuplPct >= 0 ? '+' : ''}${nuplPct}%). ${
                   mvrvGainPct >= 0 ? 'Tổng mạng lưới đang có lãi' : 'Tổng mạng lưới đang dưới giá vốn'
-                }, và nhóm mua ngắn hạn 155D (~$${Math.round(unified.sthCostBasis).toLocaleString()}) đang ${
+                }, và nhóm mua ngắn hạn 155D (~$${Math.round(unified.sthCostBasis).toLocaleString('en-US')}) đang ${
                   sthUnderWater
                     ? `tạm lỗ ${Math.abs(unified.sthDiscountPct).toFixed(1)}%`
                     : `có lãi +${Math.abs(unified.sthDiscountPct).toFixed(1)}%`
                 }.`
               : `MVRV − 1 = ${mvrvGainPct >= 0 ? '+' : ''}${mvrvGainPct}% (NUPL = ${nuplPct >= 0 ? '+' : ''}${nuplPct}%). ${
                   mvrvGainPct >= 0 ? 'Aggregate holders sit in profit' : 'Aggregate holders sit below cost basis'
-                }, while 155D Short-Term Holders (~$${Math.round(unified.sthCostBasis).toLocaleString()}) sit ${
+                }, while 155D Short-Term Holders (~$${Math.round(unified.sthCostBasis).toLocaleString('en-US')}) sit ${
                   sthUnderWater
                     ? `${Math.abs(unified.sthDiscountPct).toFixed(1)}% underwater`
                     : `+${Math.abs(unified.sthDiscountPct).toFixed(1)}% in profit`
@@ -1109,7 +1150,7 @@ export const OverviewPage: React.FC = () => {
           technicalLabel={isVi ? 'Xem Realized & Giá vốn cung hoạt động' : 'Cost-Basis Anchors'}
           technicalDetails={
             <>
-              <div>Realized Price: ${Math.round(unified.realizedPrice).toLocaleString()} (NUPL = 1 − 1/MVRV = {nuplPct >= 0 ? '+' : ''}{nuplPct}%)</div>
+              <div>Realized Price: ${Math.round(unified.realizedPrice).toLocaleString('en-US')} (NUPL = 1 − 1/MVRV = {nuplPct >= 0 ? '+' : ''}{nuplPct}%)</div>
               <div>
                 {!unified.sthCostBasisIsEstimate
                   ? isVi
@@ -1118,10 +1159,10 @@ export const OverviewPage: React.FC = () => {
                   : isVi
                   ? 'Giá vốn cung hoạt động (Ước tính):'
                   : 'Active Supply Cost (Est.):'}{' '}
-                ${Math.round(unified.institutionalInput.trueMarketMeanPrice).toLocaleString()} (AVIV {unified.avivRatio.toFixed(2)}×)
+                ${Math.round(unified.institutionalInput.trueMarketMeanPrice).toLocaleString('en-US')} (AVIV {unified.avivRatio.toFixed(2)}×)
               </div>
               <div>
-                {!unified.sthCostBasisIsEstimate ? 'STH Cost Basis (UTXO):' : 'STH 155D Cost Basis:'} ${Math.round(unified.sthCostBasis).toLocaleString()} ({unified.sthDiscountPct >= 0 ? '+' : ''}{unified.sthDiscountPct.toFixed(1)}%)
+                {!unified.sthCostBasisIsEstimate ? 'STH Cost Basis (UTXO):' : 'STH 155D Cost Basis:'} ${Math.round(unified.sthCostBasis).toLocaleString('en-US')} ({unified.sthDiscountPct >= 0 ? '+' : ''}{unified.sthDiscountPct.toFixed(1)}%)
               </div>
             </>
           }
@@ -1217,8 +1258,8 @@ export const OverviewPage: React.FC = () => {
         subtitle={
           !unified.sthCostBasisIsEstimate
             ? isVi
-              ? `Đường Tím: Giá Spot BTC · Hồng đứt: True Market Mean (Cointime UTXO: $${Math.round(unified.trueMarketMeanPrice).toLocaleString()}) · Cam đứt: Trung bình DCA 200 ngày · Xanh lá: Hỗ trợ lịch sử 200 Tuần (200W MA) · Xanh lam chấm: Realized Price.`
-              : `Purple: Spot BTC · Pink dashed: True Market Mean (Cointime UTXO: $${Math.round(unified.trueMarketMeanPrice).toLocaleString()}) · Amber dashed: 200D DCA · Green: Historical 200W MA Support · Cyan dotted: Realized Price.`
+              ? `Đường Tím: Giá Spot BTC · Hồng đứt: True Market Mean (Cointime UTXO: $${Math.round(unified.trueMarketMeanPrice).toLocaleString('en-US')}) · Cam đứt: Trung bình DCA 200 ngày · Xanh lá: Hỗ trợ lịch sử 200 Tuần (200W MA) · Xanh lam chấm: Realized Price.`
+              : `Purple: Spot BTC · Pink dashed: True Market Mean (Cointime UTXO: $${Math.round(unified.trueMarketMeanPrice).toLocaleString('en-US')}) · Amber dashed: 200D DCA · Green: Historical 200W MA Support · Cyan dotted: Realized Price.`
             : isVi
             ? 'Đường Tím: Giá Spot BTC · Hồng đứt: True Market Mean (Ước tính) · Cam đứt: Trung bình DCA 200 ngày · Xanh lá: Hỗ trợ lịch sử 200 Tuần (200W MA) · Xanh lam chấm: Realized Price.'
             : 'Purple: Spot BTC · Pink dashed: True Market Mean (Est.) · Amber dashed: 200D DCA · Green: Historical 200W MA Support · Cyan dotted: Realized Price.'

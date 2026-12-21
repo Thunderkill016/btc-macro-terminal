@@ -196,17 +196,18 @@ export async function fetchTakerBuyRatios(timeoutMs = 4500): Promise<TakerBuyRat
     }
   };
 
-  // Primary: Binance public vision mirror (works without 451 geo-block where permitted)
+  // Primary: OKX public taker-volume (1 single subrequest, reliable globally from Cloudflare Workers)
+  const okxJson = await fetchJson('https://www.okx.com/api/v5/rubik/stat/taker-volume?ccy=BTC&instType=CONTRACTS&period=1H');
+  if (Array.isArray(okxJson?.data) && okxJson.data.length > 0) {
+    const okxParsed = computeTakerBuyRatiosFromOkx(okxJson.data);
+    if (okxParsed.source !== 'unavailable') return okxParsed;
+  }
+
+  // Fallback: Binance public vision mirror
   const bnData = await fetchJson('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=24');
   if (Array.isArray(bnData) && bnData.length > 0) {
     const bnParsed = computeTakerBuyRatiosFromKlines(bnData);
     if (bnParsed.source !== 'unavailable') return bnParsed;
-  }
-
-  // Fallback: OKX public taker-volume (works globally from Cloudflare Workers)
-  const okxJson = await fetchJson('https://www.okx.com/api/v5/rubik/stat/taker-volume?ccy=BTC&instType=CONTRACTS&period=1H');
-  if (Array.isArray(okxJson?.data) && okxJson.data.length > 0) {
-    return computeTakerBuyRatiosFromOkx(okxJson.data);
   }
   return { pct1h: null, pct4h: null, pct24h: null, source: 'unavailable' };
 }

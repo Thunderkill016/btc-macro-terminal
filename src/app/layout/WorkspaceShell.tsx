@@ -4,6 +4,7 @@ import {
   Bell,
   BookOpen,
   Briefcase,
+  Camera,
   CandlestickChart,
   ChevronLeft,
   ChevronRight,
@@ -13,6 +14,7 @@ import {
   Menu,
   Moon,
   Orbit,
+  RefreshCw,
   Search,
   Settings,
   ShieldAlert,
@@ -205,6 +207,9 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
   const isSpotHydrated = useTerminalStore((s) => s.isSpotHydrated);
   const quantMaster = useTerminalStore((s) => s.quantMaster);
   const mempool = useTerminalStore((s) => s.mempool);
+  const fetchRealData = useTerminalStore((s) => s.fetchRealData);
+  const isLoadingRealData = useTerminalStore((s) => s.isLoadingRealData);
+  const [cleanCapture, setCleanCapture] = useState(false);
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
@@ -730,6 +735,48 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                 className="hidden sm:inline-flex h-8 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[var(--border-accent-hover)] text-[11px] font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] items-center justify-center transition-colors cursor-pointer"
               >
                 {isVi ? 'VI' : 'EN'}
+              </button>
+
+              {/* Manual Refresh & Clean Capture (Spec v4 Spot Tools) */}
+              <button
+                type="button"
+                onClick={() => void fetchRealData()}
+                disabled={isLoadingRealData}
+                title={isVi ? 'Làm mới dữ liệu ngay' : 'Force refresh data now'}
+                aria-label={isVi ? 'Làm mới dữ liệu' : 'Refresh data'}
+                className="hidden sm:inline-flex h-8 w-8 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[var(--border-accent-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingRealData ? 'animate-spin' : ''}`} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCleanCapture((prev) => {
+                    const next = !prev;
+                    if (typeof document !== 'undefined') {
+                      document.documentElement.classList.toggle('clean-capture', next);
+                    }
+                    return next;
+                  });
+                }}
+                aria-pressed={cleanCapture}
+                title={
+                  isVi
+                    ? cleanCapture
+                      ? 'Thoát chế độ chụp gọn (Clean Capture)'
+                      : 'Chế độ chụp gọn (ẩn thanh công cụ phụ)'
+                    : cleanCapture
+                    ? 'Exit Clean Capture mode'
+                    : 'Clean Capture screenshot mode'
+                }
+                aria-label={isVi ? 'Chế độ chụp gọn' : 'Clean Capture mode'}
+                className={`hidden md:inline-flex h-8 w-8 rounded-lg border items-center justify-center transition-colors cursor-pointer ${
+                  cleanCapture
+                    ? 'bg-[#2563EB] border-[#2563EB] text-white'
+                    : 'bg-[var(--bg-elevated)] border-[var(--border-card)] hover:border-[var(--border-accent-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Camera className="w-3.5 h-3.5" />
               </button>
 
               {/* Light / Dark Toggle */}

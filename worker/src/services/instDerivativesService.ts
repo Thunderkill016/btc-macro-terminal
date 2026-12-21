@@ -1124,13 +1124,26 @@ export async function handleInstitutionalDerivativesEndpoint(
         : 'Balanced Leverage Percentile',
   };
 
-  const [coinbasePremium, takerBuyRatios] =
+  const [coinbasePremiumRaw, takerBuyRatiosRaw, prevTakerLkg] =
     mode === 'live'
       ? await Promise.all([
-          safeSettled(fetchCoinbasePremiumIndex(4500, spot), null),
-          safeSettled(fetchTakerBuyRatios(4500), null),
+          safeSettled(fetchCoinbasePremiumIndex(4000, spot), null),
+          safeSettled(fetchTakerBuyRatios(4000), null),
+          readD1EdgeCache<{ pct1h: number | null; pct4h: number | null; pct24h: number | null; source: string }>(
+            env.DB,
+            'taker_buy_lkg_v1'
+          ).catch(() => null),
         ])
-      : [null, null];
+      : [null, null, null];
+  const coinbasePremium = coinbasePremiumRaw;
+  let takerBuyRatios = takerBuyRatiosRaw;
+  if (mode === 'live') {
+    if (takerBuyRatios && takerBuyRatios.pct1h != null && takerBuyRatios.source !== 'unavailable') {
+      await writeD1EdgeCache(env.DB, 'taker_buy_lkg_v1', takerBuyRatios).catch(() => {});
+    } else if (prevTakerLkg?.data && prevTakerLkg.data.pct1h != null) {
+      takerBuyRatios = prevTakerLkg.data as typeof takerBuyRatios;
+    }
+  }
   const keyLiquidationLevels = liquidationHeatmap?.bins
     ? extractKeyLiquidationLevels(liquidationHeatmap.bins, spot)
     : { shortsAbove: [], longsBelow: [] };
