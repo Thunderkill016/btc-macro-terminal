@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Layers, RefreshCw } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
+import { useLiveV3Allocation } from '../../lib/useLiveV3Allocation';
 import { calculateWilderAtr14 } from '../../domain/quant/sharedCoreMath';
 import {
   fetchExchangeSpread,
@@ -29,6 +30,7 @@ export const MarketAnalyticsPage: React.FC = () => {
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
+  const { unified } = useLiveV3Allocation();
 
   const fmtVenueUsd = (px: number | null | undefined) =>
     typeof px === 'number' && Number.isFinite(px) && px > 1000
@@ -211,7 +213,7 @@ export const MarketAnalyticsPage: React.FC = () => {
               <div>Wilder ATR(14): ${wilderAtr.atrUsd.toLocaleString('en-US')} ({wilderAtr.isWilder ? `Wilder 14D · N=${wilderAtr.samplesUsed}` : '24H Est.'})</div>
               <div>24H High−Low Range: ${Math.round(highLowRangeUsd).toLocaleString('en-US')}</div>
               <div>Confluence Score: {Math.round(quantMaster?.masterScore ?? confluenceResult?.totalScore ?? 70)}/100</div>
-              <div>200W MA ({isVi ? 'Tham chiếu dài hạn' : 'Long-term Ref'}): ${Math.round(quantMaster?.axes?.ma200w?.sma200w ?? 68033).toLocaleString('en-US')}</div>
+              <div>200W MA ({isVi ? 'Tham chiếu dài hạn' : 'Long-term Ref'}): ${Math.round(unified.floorSma200w).toLocaleString('en-US')}</div>
             </>
           }
         />

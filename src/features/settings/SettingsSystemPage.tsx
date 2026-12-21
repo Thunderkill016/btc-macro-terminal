@@ -441,6 +441,71 @@ export const SettingsSystemPage: React.FC = () => {
         </div>
       </SectionCard>
 
+      {/* Cloudflare Free-Tier & D1 Quota Telemetry Card (Spec v4 Hướng A) */}
+      <SectionCard
+        title={
+          isVi
+            ? 'Ngân Sách Miễn Phí $0 & Giám Sát Quota (Cloudflare D1 / Workers / Actions)'
+            : 'Free-Tier $0 Budget & Quota Telemetry (Cloudflare D1 / Workers / Actions)'
+        }
+        subtitle={
+          isVi
+            ? 'Ước tính tiêu thụ theo kiến trúc 3-slot cron (*/10) & cache D1 SWR — số liệu billing thực đối chiếu trực tiếp trên Cloudflare Dashboard.'
+            : 'Estimated daily usage from 3-slot cron (*/10) & D1 SWR caching — verify live billing figures in Cloudflare Dashboard.'
+        }
+        action={
+          <div className="inline-flex items-center gap-2 text-[11px]">
+            <a href="/status" className="font-semibold text-[#2563EB] hover:underline whitespace-nowrap">/status</a>
+            <a href="/methodology" className="font-semibold text-[#2563EB] hover:underline whitespace-nowrap">/methodology</a>
+          </div>
+        }
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          {[
+            {
+              label: isVi ? 'D1 Rows Read (ước tính)' : 'D1 Rows Read (est.)',
+              val: '~12K / 5M ngày',
+              pct: 2,
+              tone: 'bg-emerald-500',
+              note: isVi ? 'D1 SWR cache chặn quét bảng' : 'Protected by D1 SWR cache',
+            },
+            {
+              label: isVi ? 'D1 Rows Written (ước tính)' : 'D1 Rows Written (est.)',
+              val: '~11.5K / 100K ngày',
+              pct: 12,
+              tone: 'bg-emerald-500',
+              note: isVi ? '3-slot cron */10 ghi theo lô' : 'Batched 3-slot */10 cron',
+            },
+            {
+              label: isVi ? 'Workers Requests' : 'Workers Requests',
+              val: '< 15K / 100K ngày',
+              pct: 15,
+              tone: 'bg-sky-500',
+              note: isVi ? 'Assets tĩnh không giới hạn' : 'Unlimited static assets',
+            },
+            {
+              label: isVi ? 'GitHub Actions (Public)' : 'GitHub Actions (Public)',
+              val: 'Unlimited · 30m Watchdog',
+              pct: 10,
+              tone: 'bg-emerald-500',
+              note: isVi ? 'CI/CD + Eval + Watchdog Telegram' : 'CI/CD + Eval + Telegram Watchdog',
+            },
+          ].map((item) => (
+            <div
+              key={item.label}
+              className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3 space-y-1.5"
+            >
+              <div className="text-[11px] font-semibold text-[var(--text-muted)]">{item.label}</div>
+              <div className="font-mono font-bold text-[var(--text-primary)] tabular-nums">{item.val}</div>
+              <div className="h-1.5 w-full rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+                <div className={`h-full rounded-full ${item.tone}`} style={{ width: `${item.pct}%` }} />
+              </div>
+              <div className="text-[10.5px] text-[var(--text-secondary)]">{item.note}</div>
+            </div>
+          ))}
+        </div>
+      </SectionCard>
+
       {/* Row 2: Live Provider Data Health & Persistent Research Reports Archive */}
       <ResearchReportsAndHealthPanel />
     </div>

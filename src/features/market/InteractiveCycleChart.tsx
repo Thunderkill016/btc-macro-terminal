@@ -7,7 +7,7 @@ import {
   type ISeriesApi,
 } from 'lightweight-charts';
 import { useTerminalStore } from '../../store/useTerminalStore';
-import { useUnifiedMetrics } from '../../lib/metricsSelector';
+import { useLiveV3Allocation } from '../../lib/useLiveV3Allocation';
 import { computeCycleStudioChartHeight } from '../../domain/quant/cycleViewModel';
 import { ChartStudioToolbar } from './chart/ChartStudioToolbar';
 import type {
@@ -118,7 +118,7 @@ export const AppleCycleChart: React.FC = () => {
 
   const latestCyclePoint =
     realCyclePoints.length > 0 ? realCyclePoints[realCyclePoints.length - 1] : null;
-  const metrics = useUnifiedMetrics();
+  const { unified: metrics, institutionalInputWithHeadwind } = useLiveV3Allocation();
   const latestFloor200w = metrics.floorSma200w;
   const latestFairValue = metrics.powerLawFairValue;
   const latestRealizedPrice = metrics.realizedPrice;
@@ -337,7 +337,7 @@ export const AppleCycleChart: React.FC = () => {
       latestRealizedPrice,
       latestSthCostBasis,
       trueMarketMeanPrice: metrics.trueMarketMeanPrice,
-      institutionalInput: metrics.institutionalInput,
+      institutionalInput: institutionalInputWithHeadwind,
       showCone90D,
       showHalvingMarkers,
       isVi,
@@ -434,6 +434,9 @@ export const AppleCycleChart: React.FC = () => {
     binancePortfolio,
     transactions,
     metrics.trueMarketMeanPrice,
+    latestFloor200w,
+    institutionalInputWithHeadwind.headwindIndex,
+    institutionalInputWithHeadwind.bmaProbUpPct,
     // Intentionally exclude 1Hz livePrice & volatile object refs (handled O(1) in effect #5 via .update())
   ]);
 

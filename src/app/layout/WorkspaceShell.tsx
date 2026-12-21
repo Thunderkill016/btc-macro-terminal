@@ -181,9 +181,10 @@ const LiveSpotHeaderPill: React.FC<LiveSpotHeaderPillProps> = ({
       </span>
       <span
         data-testid="live-price-age"
+        title={isVi ? 'Tần suất thích ứng: WebSocket live · API SWR 60s–300s' : 'Adaptive cadence: live WebSocket · SWR 60s–300s'}
         className="hidden xl:inline text-[10px] font-mono text-[var(--text-muted)] border-l border-[var(--border-card)] pl-2 whitespace-nowrap tabular-nums"
       >
-        {isVi ? `Cập nhật ${ageText}` : `Updated ${ageText}`}
+        {isVi ? `Cập nhật ${ageText} · SWR` : `Updated ${ageText} · SWR`}
       </span>
     </div>
   );
