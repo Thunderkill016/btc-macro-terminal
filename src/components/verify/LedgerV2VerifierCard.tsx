@@ -133,7 +133,7 @@ export const LedgerV2VerifierCard: React.FC<{ isVi: boolean }> = ({ isVi }) => {
   };
 
   return (
-    <div className="rounded-xl border border-slate-500/25 bg-slate-900/35 p-4 text-xs">
+    <div className="rounded-xl border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-900/50 p-4 text-xs shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="text-sm font-semibold text-[var(--text-primary)]">
@@ -150,13 +150,13 @@ export const LedgerV2VerifierCard: React.FC<{ isVi: boolean }> = ({ isVi }) => {
         <div className="flex flex-wrap items-center gap-2">
           <a
             href="/status"
-            className="rounded-lg border border-slate-500/30 px-2.5 py-1.5 text-[11px] font-medium text-sky-400 hover:bg-slate-800/60 whitespace-nowrap"
+            className="rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800/70 px-2.5 py-1.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
           >
             /status
           </a>
           <a
             href="/methodology"
-            className="rounded-lg border border-slate-500/30 px-2.5 py-1.5 text-[11px] font-medium text-sky-400 hover:bg-slate-800/60 whitespace-nowrap"
+            className="rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800/70 px-2.5 py-1.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
           >
             /methodology
           </a>
@@ -186,24 +186,24 @@ export const LedgerV2VerifierCard: React.FC<{ isVi: boolean }> = ({ isVi }) => {
             ? 'Dán các dòng JSONL từ /api/v1/ledger/v2?format=jsonl hoặc bấm nút phía trên...'
             : 'Paste JSONL lines from /api/v1/ledger/v2?format=jsonl or click the button above...'
         }
-        className="mt-3 w-full rounded-lg border border-slate-600/40 bg-slate-950/60 p-2.5 font-mono text-[11px] text-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
+        className="mt-3 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/60 p-2.5 font-mono text-[11px] text-slate-900 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
       />
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
           disabled={!rawJsonl.trim()}
           onClick={() => verifyJsonlText(rawJsonl)}
-          className="rounded-lg border border-slate-500/40 px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-slate-800/50 disabled:opacity-40"
+          className="rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800/50 px-2.5 py-1 text-[11px] font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
         >
           {isVi ? 'Xác minh nội dung đã dán' : 'Verify Pasted JSONL'}
         </button>
         {result && (
           <div className="flex flex-wrap items-center gap-2 tabular-nums">
             <span
-              className={`rounded-full px-2.5 py-0.5 font-semibold ${
+              className={`rounded-full border px-2.5 py-0.5 font-semibold ${
                 result.hashChainOk
-                  ? 'bg-emerald-500/15 text-emerald-300'
-                  : 'bg-rose-500/15 text-rose-300'
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300'
+                  : 'border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300'
               }`}
             >
               {result.hashChainOk
@@ -211,12 +211,12 @@ export const LedgerV2VerifierCard: React.FC<{ isVi: boolean }> = ({ isVi }) => {
                 : `SHA-256 FAIL`}
             </span>
             <span
-              className={`rounded-full px-2.5 py-0.5 font-medium ${
+              className={`rounded-full border px-2.5 py-0.5 font-semibold ${
                 result.ed25519Ok === true
-                  ? 'bg-emerald-500/15 text-emerald-300'
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300'
                   : result.ed25519Ok === false
-                  ? 'bg-rose-500/15 text-rose-300'
-                  : 'bg-amber-500/15 text-amber-300'
+                  ? 'border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300'
+                  : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300'
               }`}
             >
               {result.ed25519Ok === true

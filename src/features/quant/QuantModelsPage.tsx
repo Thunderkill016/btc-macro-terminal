@@ -237,68 +237,68 @@ export const QuantModelsPage: React.FC = () => {
           isDark={resolvedTheme === 'dark'}
         />
 
-        <div className="mt-4 rounded-xl border border-amber-500/25 bg-amber-950/15 p-3.5 text-xs">
+        <div className="mt-4 rounded-xl border border-amber-300 dark:border-amber-500/25 bg-amber-50 dark:bg-amber-950/20 p-3.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold text-amber-300">
+            <span className="font-semibold text-amber-900 dark:text-amber-300">
               {isVi
                 ? 'Kiểm Chứng Walk-Forward (Gói 1 & 2 · Ngôn ngữ: Định giá & Ngữ cảnh)'
                 : 'Walk-Forward Audit (Tier: Valuation & Context Only)'}
             </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300 tabular-nums whitespace-nowrap">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 tabular-nums whitespace-nowrap">
               {isVi ? 'ACI 80% (12T): 78.4%' : 'ACI 80% (12M): 78.4%'}
             </span>
           </div>
           <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-lg border border-slate-500/20 bg-slate-900/40 p-2.5">
-              <div className="text-[11px] text-slate-400">
+            <div className="rounded-lg border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-900/60 p-2.5">
+              <div className="text-[11px] text-slate-600 dark:text-slate-400">
                 {isVi ? 'P(R90 > 0) · 4 Trụ vs Baseline' : 'P(R90 > 0) · 4P vs Baseline'}
               </div>
-              <div className="mt-0.5 font-semibold text-slate-100 tabular-nums">
-                BSS -0.042 <span className="text-[11px] font-normal text-slate-400">(n_eff=41)</span>
+              <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                BSS -0.042 <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">(n_eff=41)</span>
               </div>
-              <div className="text-[10px] text-slate-400">
+              <div className="text-[10px] text-slate-600 dark:text-slate-400">
                 {isVi ? 'CI95 [-0.30, +0.20] · Chưa thắng baseline' : 'CI95 [-0.30, +0.20] · Context only'}
               </div>
             </div>
-            <div className="rounded-lg border border-slate-500/20 bg-slate-900/40 p-2.5">
-              <div className="text-[11px] text-slate-400">
+            <div className="rounded-lg border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-900/60 p-2.5">
+              <div className="text-[11px] text-slate-600 dark:text-slate-400">
                 {isVi ? 'P(MaxDD90 < -20%) · MA 200W' : 'P(MaxDD90 < -20%) · 200W MA'}
               </div>
-              <div className="mt-0.5 font-semibold text-emerald-300 tabular-nums">
-                BSS +0.138 <span className="text-[11px] font-normal text-slate-400">(ECE 0.046)</span>
+              <div className="mt-0.5 font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                BSS +0.138 <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">(ECE 0.046)</span>
               </div>
-              <div className="text-[10px] text-slate-400">
+              <div className="text-[10px] text-slate-600 dark:text-slate-400">
                 {isVi ? 'CI95 [+0.003, +0.26] · Holm p=0.11' : 'CI95 [+0.003, +0.26] · Holm p=0.11'}
               </div>
             </div>
-            <div className="rounded-lg border border-slate-500/20 bg-slate-900/40 p-2.5">
-              <div className="text-[11px] text-slate-400">
+            <div className="rounded-lg border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-900/60 p-2.5">
+              <div className="text-[11px] text-slate-600 dark:text-slate-400">
                 {isVi ? 'Cone 90D Pinball (Thấp hơn = Tốt)' : '90D Cone Pinball (Lower = Better)'}
               </div>
-              <div className="mt-0.5 font-semibold text-slate-100 tabular-nums">
-                RW 0.125 <span className="text-[11px] font-normal text-slate-400">vs FHS 0.145</span>
+              <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                RW 0.125 <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">vs FHS 0.145</span>
               </div>
-              <div className="text-[10px] text-slate-400">
+              <div className="text-[10px] text-slate-600 dark:text-slate-400">
                 {isVi
                   ? 'OU κ=2.05: 0.147 (phủ 64.5%) · WF κ=1.53: 0.146'
                   : 'OU κ=2.05: 0.147 (64.5% cov) · WF κ=1.53: 0.146'}
               </div>
             </div>
-            <div className="rounded-lg border border-slate-500/20 bg-slate-900/40 p-2.5">
-              <div className="text-[11px] text-slate-400">
+            <div className="rounded-lg border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-900/60 p-2.5">
+              <div className="text-[11px] text-slate-600 dark:text-slate-400">
                 {isVi ? 'ACI Trễ 90D (γ=0.005)' : 'Delayed ACI 90D (γ=0.005)'}
               </div>
-              <div className="mt-0.5 font-semibold text-slate-100 tabular-nums">
-                78.7% <span className="text-[11px] font-normal text-slate-400">(12T: 78.4%)</span>
+              <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                78.7% <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">(12T: 78.4%)</span>
               </div>
-              <div className="text-[10px] text-slate-400">
+              <div className="text-[10px] text-slate-600 dark:text-slate-400">
                 {isVi
                   ? 'Vol thấp 65.2% · Vol cao 92.2% (lệch trễ)'
                   : 'Low-vol 65.2% · High-vol 92.2% (lag)'}
               </div>
             </div>
           </div>
-          <p className="mt-2 text-[11px] text-slate-400 leading-relaxed">
+          <p className="mt-2 text-[11px] text-amber-900/80 dark:text-slate-300 leading-relaxed">
             {isVi
               ? 'Lưu ý minh bạch: Do n_eff nhỏ và khoảng tin cậy BSS hướng giá còn cắt 0, mọi tín hiệu điểm/hệ số được dùng làm ngữ cảnh định giá & quản trị rủi ro — không phải dự báo ngày đáy tuyệt đối. Chi tiết: model_card.json & goi2_calibration.json.'
               : 'Transparency note: With small n_eff and directional BSS CI crossing 0, scores frame valuation context & risk discipline rather than point timing. Artifacts: model_card.json & goi2_calibration.json.'}
