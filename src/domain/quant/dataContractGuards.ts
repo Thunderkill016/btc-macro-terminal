@@ -39,20 +39,39 @@ export interface OiCoverageSummary {
   coverage_pct: number;
 }
 
+const CANONICAL_VENUE_ALIASES: Record<string, readonly string[]> = {
+  'Binance Futures': ['Binance Futures', 'Binance USDT-Futures', 'Binance Perp'],
+  'Bybit Linear': ['Bybit Linear', 'Bybit Futures', 'Bybit USDT-Perp'],
+  'OKX USDT-SWAP': ['OKX USDT-SWAP', 'OKX Swap', 'OKX Futures'],
+  'Bitget Futures': ['Bitget Futures', 'Bitget USDT-Futures'],
+  'Gate.io Futures': ['Gate.io Futures', 'Gate.io USDT-Futures'],
+  'Deribit Perp': ['Deribit Perp', 'Deribit Perpetual'],
+  'CME Bitcoin Futures': ['CME Bitcoin Futures', 'CME Futures'],
+};
+
+function resolveVenueValue(map: Record<string, number> | null | undefined, canonicalVenue: string): number | null {
+  if (!map) return null;
+  const aliases = CANONICAL_VENUE_ALIASES[canonicalVenue] ?? [canonicalVenue];
+  for (const key of aliases) {
+    const val = map[key];
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      return val;
+    }
+  }
+  return null;
+}
+
 export function evaluateCanonicalOiCoverage(
   currentVenueOiMap: Record<string, number>,
   baselineVenueOiMap?: Record<string, number> | null,
   canonicalVenues: readonly string[] = CANONICAL_OI_VENUES
 ): OiCoverageSummary {
-  const isHealthy = (m: Record<string, number> | null | undefined, v: string) =>
-    Boolean(m && typeof m[v] === 'number' && Number.isFinite(m[v]) && m[v] > 0);
-
   const missing: string[] = [];
   let activeCanonical = 0;
 
   for (const venue of canonicalVenues) {
-    const curOk = isHealthy(currentVenueOiMap, venue);
-    const baseOk = baselineVenueOiMap ? isHealthy(baselineVenueOiMap, venue) : true;
+    const curOk = resolveVenueValue(currentVenueOiMap, venue) !== null;
+    const baseOk = baselineVenueOiMap ? resolveVenueValue(baselineVenueOiMap, venue) !== null : true;
     if (curOk) activeCanonical++;
     if (!curOk || !baseOk) {
       missing.push(venue);

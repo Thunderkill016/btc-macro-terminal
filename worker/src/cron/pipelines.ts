@@ -544,9 +544,9 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     }
   }
 
-  // Stagger heavy institutional pre-warms across 2 alternating 10-minute slots
-  // so every cron invocation stays well within Cloudflare Workers' subrequest & wall-clock budgets
-  const cronSlot = Math.floor(new Date().getUTCMinutes() / 10) % 2;
+  // Stagger heavy institutional pre-warms across 3 dedicated 10-minute slots
+  // so every cron invocation stays well within Cloudflare Workers' subrequest, CPU & AI budgets
+  const cronSlot = Math.floor(new Date().getUTCMinutes() / 10) % 3;
 
   ctx.waitUntil(
     (async () => {
@@ -663,8 +663,8 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         } catch (e) {
           console.error('Pre-warm data_health / walk_forward failed:', e);
         }
-      } else {
-        // Slot 1 (:10, :30, :50): On-Chain Hybrid + 13-Venue Derivatives Institutional
+      } else if (cronSlot === 1) {
+        // Slot 1 (:10, :40): On-Chain Hybrid + Multi-Venue Derivatives Institutional (dedicated budget)
         try {
           const onchainRes = await handleHybridOnchainEndpoint(
             env,
@@ -790,13 +790,13 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         } catch (e) {
           console.error('Pre-warm derivatives_inst_live_v5 failed:', e);
         }
-
-        // Auto-upgrade any pending OpenTimestamps proofs to confirmed Bitcoin Block Headers (<= 2 sockets, no-op when confirmed)
+      } else {
+        // Slot 2 (:20, :50): OpenTimestamps Auto-Upgrade + Institutional News Feed (dedicated budget)
         await upgradePendingOtsAnchors(env.DB).catch(() => null);
 
         // Pre-warm multi-source Bitcoin/Macro/ThunderFeed catalyst wire (<= 4 sockets/batch)
         await refreshInstitutionalNewsFeed(env.DB, env.AI, env.THUNDERFEED).catch((e) => {
-          console.error('Pre-warm news_feed_v3 failed:', e);
+          console.error('Pre-warm news_feed_v4 failed:', e);
         });
       }
     })()

@@ -391,4 +391,20 @@ describe('Gói 0 Contracts & Invariants CI', () => {
       ).toBe(true);
     }
   });
+
+  it('matches live exchange label aliases against CANONICAL_OI_VENUES accurately', () => {
+    const cov = evaluateCanonicalOiCoverage({
+      'Binance Futures': 8e9,
+      'Bybit Futures': 4e9,
+      'OKX USDT-SWAP': 3e9,
+      'Gate.io USDT-Futures': 1.5e9,
+      'Deribit Perpetual': 1.2e9,
+      'CME Bitcoin Futures': 10e9,
+    });
+    expect(cov.active_canonical_count).toBe(6);
+    expect(cov.canonical_count).toBe(7);
+    expect(cov.missing_canonical_venues).toEqual(['Bitget Futures']);
+    expect(cov.same_venue_comparable).toBe(false);
+    expect(cov.coverage_pct).toBe(85.7);
+  });
 });

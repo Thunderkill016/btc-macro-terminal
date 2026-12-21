@@ -13,7 +13,7 @@ const uw = (body: string) =>
   new RegExp(`(?<![\\p{L}\\p{N}])(?:${body})(?![\\p{L}\\p{N}])`, 'iu');
 
 export const NOISE_DENY_REGEX = uw(
-  'động đất|earthquake|vụ cháy|cháy nhà|cháy lớn|hỏa hoạn|tai nạn|tử vong|phim|movie|dune|noel|giáng sinh|suv|ô tô|xe hơi|ra mắt xe|gìn giữ hòa bình|hội hữu nghị|quả mọng|cây chinar|kashmir|showbiz|bóng đá|thể thao|hoa hậu|ca sĩ|diễn viên|el nino|gold smuggling|buôn lậu vàng|smuggl\\w*'
+  'động đất|earthquake|vụ cháy|cháy nhà|cháy lớn|cháy dữ dội|cháy cây xăng|cây xăng|bùng cháy|dập lửa|chữa cháy|pccc|cứu nạn|cứu hộ|hỏa hoạn|tai nạn|tử vong|phim|movie|dune|noel|giáng sinh|suv|ô tô|xe hơi|ra mắt xe|gìn giữ hòa bình|hội hữu nghị|quả mọng|cây chinar|kashmir|showbiz|bóng đá|thể thao|hoa hậu|ca sĩ|diễn viên|el nino|gold smuggling|buôn lậu vàng|nhập lậu vàng|smuggl\\w*'
 );
 
 export const STRICT_TOPIC_RULES = {
@@ -671,7 +671,21 @@ async function translateItemsWithWorkersAi(
         (!item.titleVi || (!item.descriptionVi && item.description && item.description.length > 15)) &&
         !hasVietnameseChars(item.title)
     )
-    .slice(0, 28);
+    .slice(0, 8);
+
+  const runAiWithTimeout = async <T,>(promise: Promise<T>, ms = 4500): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('AI_TRANSLATE_TIMEOUT')), ms);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
 
   if (targets.length > 0) {
     const sys = [
@@ -682,7 +696,7 @@ async function translateItemsWithWorkersAi(
       'Trả về DUY NHẤT JSON: {"items":[{"idx":0,"vi":"...","descVi":"..."}]}',
     ].join('\n');
 
-    // Chunk into small batches of 4 so Llama JSON never truncates
+    // Bounded to at most 2 small chunks of 4 (<= 8 headlines/tick) so cron never hits CPU/neuron ceilings
     for (let offset = 0; offset < targets.length; offset += 4) {
       const chunk = targets.slice(offset, offset + 4);
       try {
@@ -691,14 +705,17 @@ async function translateItemsWithWorkersAi(
           const desc = (item.description || '').replace(/<[^>]*>/g, ' ').replace(/"/g, "'").replace(/\s+/g, ' ').trim().slice(0, 200);
           return `[${i}] TITLE: ${cleanTitle}${desc ? ` | DESC: ${desc}` : ''}`;
         });
-        const resp: any = await ai.run('@cf/meta/llama-3.1-8b-instruct', {
-          messages: [
-            { role: 'system', content: sys },
-            { role: 'user', content: userLines.join('\n') },
-          ],
-          max_tokens: 1300,
-          temperature: 0.1,
-        });
+        const resp: any = await runAiWithTimeout(
+          ai.run('@cf/meta/llama-3.1-8b-instruct', {
+            messages: [
+              { role: 'system', content: sys },
+              { role: 'user', content: userLines.join('\n') },
+            ],
+            max_tokens: 900,
+            temperature: 0.1,
+          }),
+          5000
+        );
 
         const rawText = String(
           typeof resp === 'string' ? resp : resp?.response || resp?.result?.response || ''
@@ -731,31 +748,23 @@ async function translateItemsWithWorkersAi(
       }
     }
 
-    // Fallback Neural MT (@cf/meta/m2m100-1.2b) for up to 20 still-untranslated headlines
-    const missing = targets.filter(({ idx }) => !next[idx].titleVi).slice(0, 20);
+    // Fallback Neural MT (@cf/meta/m2m100-1.2b) capped to 4 untranslated titles/tick with timeout
+    const missing = targets.filter(({ idx }) => !next[idx].titleVi).slice(0, 4);
     if (missing.length > 0) {
       await runInBatches(
         missing.map(({ item, idx }) => async () => {
           try {
-            const mtResp: any = await ai.run('@cf/meta/m2m100-1.2b', {
-              text: item.title,
-              source_lang: 'en',
-              target_lang: 'vi',
-            });
+            const mtResp: any = await runAiWithTimeout(
+              ai.run('@cf/meta/m2m100-1.2b', {
+                text: item.title,
+                source_lang: 'en',
+                target_lang: 'vi',
+              }),
+              4000
+            );
             const vi = String(mtResp?.translated_text || mtResp?.result?.translated_text || '').trim();
             if (vi && hasVietnameseChars(vi)) {
-              let descVi = next[idx].descriptionVi;
-              if (!descVi && item.description && item.description.length > 20) {
-                try {
-                  const dResp: any = await ai.run('@cf/meta/m2m100-1.2b', {
-                    text: item.description.slice(0, 220),
-                    source_lang: 'en',
-                    target_lang: 'vi',
-                  });
-                  const dVi = String(dResp?.translated_text || dResp?.result?.translated_text || '').trim();
-                  if (dVi && hasVietnameseChars(dVi)) descVi = dVi.slice(0, 280);
-                } catch {}
-              }
+              const descVi = next[idx].descriptionVi;
               const cleanVi = sanitizeTranslatedHeadlineVi(item.title, vi);
               if (cleanVi) {
                 next[idx] = { ...next[idx], titleVi: cleanVi, descriptionVi: descVi };
@@ -767,7 +776,7 @@ async function translateItemsWithWorkersAi(
             // Keep original English gracefully
           }
         }),
-        4
+        2
       );
     }
   }
@@ -841,9 +850,18 @@ export async function refreshInstitutionalNewsFeed(
   const rssItems = allClustered.filter((i) => i.origin === 'btc_rss').slice(0, 40 - tfItems.length);
   const balanced = [...tfItems, ...rssItems].sort((a, b) => b.timeMs - a.timeMs);
 
+  // Persist fresh RSS + ThunderFeed items to D1 FIRST so news freshness NEVER stalls if AI translation fails/times out
+  const baselineEnriched = balanced.map((item) => ({
+    ...item,
+    quantAxes: evaluateBtcCatalystAxes(item),
+  }));
+  if (db && baselineEnriched.length > 0 && !options?.skipAiTranslation) {
+    await writeD1EdgeCache(db, NEWS_CACHE_KEY, baselineEnriched).catch(() => {});
+  }
+
   const translated = options?.skipAiTranslation
     ? balanced
-    : await translateItemsWithWorkersAi(balanced, ai, db);
+    : await translateItemsWithWorkersAi(balanced, ai, db).catch(() => balanced);
   const enriched = translated.map((item) => ({
     ...item,
     quantAxes: evaluateBtcCatalystAxes(item),

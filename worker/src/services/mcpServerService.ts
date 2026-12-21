@@ -13,6 +13,7 @@ import {
 import {
   filterNewsItems,
   NEWS_CACHE_KEY,
+  passesStrictCatalystFilter,
   THUNDERFEED_BRIDGE_CACHE_KEY,
   type InstitutionalNewsItem,
 } from './newsFeed';
@@ -486,7 +487,16 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     ? {
         generatedAtUtc: bridgeRaw.generatedAtUtc ?? null,
         hero: bridgeRaw.hero ?? null,
-        eventsTop8: Array.isArray(bridgeRaw.events) ? bridgeRaw.events.slice(0, 8) : [],
+        eventsTop8: Array.isArray(bridgeRaw.events)
+          ? bridgeRaw.events
+              .filter((ev: any) =>
+                passesStrictCatalystFilter(
+                  String(ev?.title ?? ''),
+                  String(ev?.summary ?? ev?.description ?? '')
+                )
+              )
+              .slice(0, 8)
+          : [],
         upcomingCalendar: Array.isArray(bridgeRaw.economicCalendar)
           ? bridgeRaw.economicCalendar.filter((c: any) => c.status === 'upcoming' || c.actual === null).slice(0, 10)
           : [],
@@ -535,6 +545,9 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
 
   const macroFred = macro?.data?.fred ?? null;
   const stable = macro?.data?.stablecoinLiquidity ?? null;
+  const liveZqMeetingsCount = Array.isArray(macroFred?.fomcOdds?.meetings)
+    ? macroFred.fomcOdds.meetings.filter((m: any) => m && typeof m.futuresPrice === 'number' && Number.isFinite(m.futuresPrice)).length
+    : null;
   const fomcOdds = normalizePublicFomcOdds({
     nextMeeting: macroFred?.fomcOdds?.nextMeeting ?? bridgeRaw?.fomc_odds?.next_meeting ?? null,
     hike25bpPct: macroFred?.fomcOdds?.hike25bpPct ?? bridgeRaw?.fomc_odds?.hike_25bp_pct ?? null,
@@ -544,9 +557,25 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     effectiveRatePct: macroFred?.fomcOdds?.effectiveRatePct ?? bridgeRaw?.fomc_odds?.effective_rate_pct ?? bridgeRaw?.fomc_odds?.effective_rate ?? null,
     targetLowPct: macroFred?.fomcOdds?.targetLowPct ?? macroFred?.fedTargetLowerPct ?? bridgeRaw?.fomc_odds?.target_low_pct ?? null,
     targetHighPct: macroFred?.fomcOdds?.targetHighPct ?? macroFred?.fedTargetUpperPct ?? bridgeRaw?.fomc_odds?.target_high_pct ?? null,
-    contractsCount: macroFred?.fomcOdds?.contractsCount ?? bridgeRaw?.fomc_odds?.contracts_used ?? bridgeRaw?.fomc_odds?.contracts_count ?? null,
-    contractsExpected: macroFred?.fomcOdds?.contractsExpected ?? bridgeRaw?.fomc_odds?.contracts_expected ?? 6,
-    asOf: macroFred?.fomcOdds?.asOf ?? bridgeRaw?.fomc_odds?.as_of ?? macro?.data?.fetchedAtUtc ?? null,
+    contractsCount:
+      macroFred?.fomcOdds?.contractsCount ??
+      liveZqMeetingsCount ??
+      bridgeRaw?.fomc_odds?.contracts_used ??
+      bridgeRaw?.fomc_odds?.contracts_count ??
+      null,
+    contractsExpected:
+      macroFred?.fomcOdds?.contractsExpected ??
+      (Array.isArray(macroFred?.fomcOdds?.meetings) && macroFred.fomcOdds.meetings.length > 0
+        ? macroFred.fomcOdds.meetings.length
+        : null) ??
+      bridgeRaw?.fomc_odds?.contracts_expected ??
+      6,
+    asOf:
+      macroFred?.fomcOdds?.asOf ??
+      macroFred?.fomcOdds?.updatedAtUtc ??
+      bridgeRaw?.fomc_odds?.as_of ??
+      macro?.data?.fetchedAtUtc ??
+      null,
     source: macroFred?.fomcOdds?.source ?? bridgeRaw?.fomc_odds?.source ?? 'yahoo_zq_unofficial',
   });
   const creditStress = {

@@ -975,7 +975,7 @@ export default {
     }
 
     if (url.pathname === '/api/macro-live' && request.method === 'GET') {
-      return serveJsonWithSWR({
+      const rawRes = await serveJsonWithSWR({
         db: env.DB,
         ctx,
         cacheKey: 'macro_live_v9',
@@ -1077,6 +1077,25 @@ export default {
           };
         },
       });
+      // Redact ICE BofA HY OAS from public HTTP response per FRED license matrix (internal D1 cache untouched)
+      try {
+        const payload = (await rawRes.clone().json()) as Record<string, any>;
+        if (payload && payload.fred && typeof payload.fred === 'object') {
+          payload.fred = {
+            ...payload.fred,
+            hyCreditSpreadPct: null,
+            hyCreditSpread30dDeltaBps: null,
+            hyCreditSpreadDate: null,
+            hyCreditSpreadPolicy: 'internal_only_ice_bofa',
+          };
+          const headers = new Headers(rawRes.headers);
+          headers.delete('content-length');
+          return new Response(JSON.stringify(payload), { status: rawRes.status, headers });
+        }
+      } catch {
+        // Fallback to raw response if body is non-JSON
+      }
+      return rawRes;
     }
 
     if (url.pathname === '/api/forecast-ledger' && request.method === 'GET') {

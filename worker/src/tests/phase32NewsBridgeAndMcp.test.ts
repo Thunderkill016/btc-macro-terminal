@@ -159,4 +159,26 @@ describe('Phase 32: Unified Institutional News Wire, ThunderFeed Bridge & AI End
     expect(upcoming.length).toBeGreaterThanOrEqual(4);
     expect(upcoming.some((c) => c.id === 'fed-fomc-2027-01')).toBe(true);
   });
+
+  it('rejects gas-station fires and gold-smuggling noise in strict catalyst filter', async () => {
+    const { passesStrictCatalystFilter } = await import('../services/newsFeed');
+    expect(
+      passesStrictCatalystFilter(
+        'Cháy dữ dội tại cây xăng ở TP.HCM',
+        'khoảng 50 chiến sĩ được huy động dập lửa'
+      )
+    ).toBe(false);
+    expect(
+      passesStrictCatalystFilter(
+        'Triệt phá đường dây nhập lậu vàng từ Lào về Việt Nam',
+        'Cơ quan chức năng bắt giữ nhiều đối tượng'
+      )
+    ).toBe(false);
+    expect(
+      passesStrictCatalystFilter(
+        'Fed FOMC signals slower rate cuts in 2027',
+        'Treasury yields and Bitcoin ETF react'
+      )
+    ).toBe(true);
+  });
 });
