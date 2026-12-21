@@ -100,14 +100,26 @@ export function splitTelegramMessage(text: string, maxLen = 3800): string[] {
   return chunks.length > 0 ? chunks : [clean.slice(0, maxLen)];
 }
 
+function extractTelegramErrorSummary(rawBody: string): string {
+  try {
+    const parsed = JSON.parse(rawBody) as { error_code?: number; description?: string };
+    const code = parsed?.error_code ?? '';
+    const desc = String(parsed?.description ?? '').slice(0, 140);
+    return `${code} ${desc}`.trim() || 'unknown';
+  } catch {
+    return rawBody.slice(0, 140).replace(/\s+/g, ' ').trim() || 'unknown';
+  }
+}
+
 export async function sendChatAction(
   token: string | undefined,
   chatId: string,
   action: 'typing' | 'upload_photo' = 'typing'
 ): Promise<void> {
-  if (!token) return;
+  const cleanToken = token?.trim();
+  if (!cleanToken) return;
   try {
-    await fetch(`${TELEGRAM_API_BASE}${token}/sendChatAction`, {
+    await fetch(`${TELEGRAM_API_BASE}${cleanToken}/sendChatAction`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: chatId, action }),
@@ -123,7 +135,11 @@ export async function sendTelegramMessage(
   htmlText: string,
   replyMarkup?: any
 ): Promise<boolean> {
-  if (!token) return false;
+  const cleanToken = token?.trim();
+  if (!cleanToken) {
+    console.error('[Telegram] sendMessage skipped: missing TELEGRAM_BOT_TOKEN');
+    return false;
+  }
   const chunks = splitTelegramMessage(htmlText, 3800);
 
   let allOk = true;
@@ -137,16 +153,25 @@ export async function sendTelegramMessage(
     };
     if (isLast && replyMarkup) payload.reply_markup = replyMarkup;
 
-    const res = await fetch(`${TELEGRAM_API_BASE}${token}/sendMessage`, {
+    const res = await fetch(`${TELEGRAM_API_BASE}${cleanToken}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
 
     if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      console.error(
+        `[Telegram] sendMessage HTML failed status=${res.status} detail="${extractTelegramErrorSummary(errBody)}"`
+      );
+      // Auth/forbidden errors won't succeed on plain-text retry
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
+        allOk = false;
+        continue;
+      }
       // Fallback: strip HTML tags cleanly on 400 parse errors so message never drops silently
       const plainText = chunks[i].replace(/<[^>]+>/g, '');
-      const retry = await fetch(`${TELEGRAM_API_BASE}${token}/sendMessage`, {
+      const retry = await fetch(`${TELEGRAM_API_BASE}${cleanToken}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -156,7 +181,13 @@ export async function sendTelegramMessage(
           ...(isLast && replyMarkup ? { reply_markup: replyMarkup } : {}),
         }),
       });
-      if (!retry.ok) allOk = false;
+      if (!retry.ok) {
+        const retryBody = await retry.text().catch(() => '');
+        console.error(
+          `[Telegram] sendMessage plain retry failed status=${retry.status} detail="${extractTelegramErrorSummary(retryBody)}"`
+        );
+        allOk = false;
+      }
     }
   }
   return allOk;
@@ -169,9 +200,13 @@ export async function editTelegramMessage(
   htmlText: string,
   replyMarkup?: any
 ): Promise<boolean> {
-  if (!token) return false;
+  const cleanToken = token?.trim();
+  if (!cleanToken) {
+    console.error('[Telegram] editMessageText skipped: missing TELEGRAM_BOT_TOKEN');
+    return false;
+  }
   if (htmlText.length > 3950) {
-    return sendTelegramMessage(token, chatId, htmlText, replyMarkup);
+    return sendTelegramMessage(cleanToken, chatId, htmlText, replyMarkup);
   }
   const payload: any = {
     chat_id: chatId,
@@ -182,7 +217,7 @@ export async function editTelegramMessage(
   };
   if (replyMarkup) payload.reply_markup = replyMarkup;
 
-  const res = await fetch(`${TELEGRAM_API_BASE}${token}/editMessageText`, {
+  const res = await fetch(`${TELEGRAM_API_BASE}${cleanToken}/editMessageText`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -191,7 +226,10 @@ export async function editTelegramMessage(
   if (res.ok) return true;
   const errBody = await res.text().catch(() => '');
   if (errBody.includes('message is not modified')) return true;
-  return sendTelegramMessage(token, chatId, htmlText, replyMarkup);
+  console.error(
+    `[Telegram] editMessageText failed status=${res.status} detail="${extractTelegramErrorSummary(errBody)}"`
+  );
+  return sendTelegramMessage(cleanToken, chatId, htmlText, replyMarkup);
 }
 
 export async function answerCallbackQuery(
@@ -199,9 +237,10 @@ export async function answerCallbackQuery(
   callbackQueryId: string,
   text?: string
 ): Promise<void> {
-  if (!token) return;
+  const cleanToken = token?.trim();
+  if (!cleanToken) return;
   try {
-    await fetch(`${TELEGRAM_API_BASE}${token}/answerCallbackQuery`, {
+    await fetch(`${TELEGRAM_API_BASE}${cleanToken}/answerCallbackQuery`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ callback_query_id: callbackQueryId, ...(text ? { text } : {}) }),
@@ -407,10 +446,12 @@ export function getInlineDashboardKeyboard(lang: Locale) {
 }
 
 export async function registerTelegramCommands(token: string | undefined): Promise<boolean> {
-  if (!token) return false;
+  const cleanToken = token?.trim();
+  if (!cleanToken) return false;
   try {
     const commands = [
       { command: 'start', description: 'Bảng điều khiển nhanh & trạng thái thị trường' },
+      { command: 'status', description: 'Trạng thái live, Hard Gate & độ tươi dữ liệu' },
       { command: 'kehoach', description: 'Kế hoạch chia 3 tầng mua Bitcoin (Kernel v3.0)' },
       { command: 'vi', description: 'Sổ cái giá vốn Spot (WAC) & Ví lạnh tổng hợp' },
       { command: 'mua', description: 'Ghi lệnh mua Spot (/mua 200 hoặc /mua 200 58000)' },
@@ -423,26 +464,34 @@ export async function registerTelegramCommands(token: string | undefined): Promi
       { command: 'ai', description: 'Hỏi trợ lý định lượng AI bằng tiếng Việt/Anh' },
       { command: 'chatid', description: 'Lấy Chat ID số để đồng bộ cảnh báo lên Web' },
     ];
-    const res = await fetch(`${TELEGRAM_API_BASE}${token}/setMyCommands`, {
+    const res = await fetch(`${TELEGRAM_API_BASE}${cleanToken}/setMyCommands`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ commands }),
     });
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      console.error(
+        `[Telegram] setMyCommands failed status=${res.status} detail="${extractTelegramErrorSummary(errBody)}"`
+      );
+    }
     return res.ok;
-  } catch {
+  } catch (err) {
+    console.error('[Telegram] setMyCommands error:', err instanceof Error ? err.message : String(err));
     return false;
   }
 }
 
 export async function ensureTelegramCommandsV9Synced(env: Env): Promise<void> {
-  if (env.ENVIRONMENT === 'test' || !env.TELEGRAM_BOT_TOKEN) return;
+  const cleanToken = env.TELEGRAM_BOT_TOKEN?.trim();
+  if (env.ENVIRONMENT === 'test' || !cleanToken) return;
   try {
     const cached = await readD1EdgeCache<{ version: string }>(env.DB, 'tg_commands_ver_v9').catch(() => null);
-    if (cached?.data?.version === 'v9.0') return;
-    const ok = await registerTelegramCommands(env.TELEGRAM_BOT_TOKEN);
+    if (cached?.data?.version === 'v9.1') return;
+    const ok = await registerTelegramCommands(cleanToken);
     if (ok) {
       await writeD1EdgeCache(env.DB, 'tg_commands_ver_v9', {
-        version: 'v9.0',
+        version: 'v9.1',
         syncedAt: Date.now(),
       }).catch(() => {});
     }

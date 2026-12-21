@@ -9,6 +9,8 @@ import {
   type CustomAlertRule,
 } from '../cron/alerts';
 import { fetchCrossExchangeConsistency } from '../services/instDataHealthService';
+import { sendTelegramMessage } from '../telegram/telegramClient';
+import { handleTelegramWebhook } from '../telegram/webhookHandler';
 
 function createCustomAlertMockDb(initialRules: CustomAlertRule[] = []) {
   const rules = [...initialRules];
@@ -172,5 +174,161 @@ describe('Phase 27 Sprint 4 Worker Upgrades', () => {
       nowMs + 2 * 3600_000
     );
     expect(secondPass.triggered).toBe(0);
+  });
+
+  it('sendTelegramMessage trims CRLF tokens and logs status/detail without leaking token', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const seenUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        seenUrls.push(String(input));
+        return new Response(JSON.stringify({ ok: false, error_code: 401, description: 'Unauthorized' }), {
+          status: 401,
+        });
+      })
+    );
+
+    const ok = await sendTelegramMessage('secret-token-xyz\r\n', '123456789', '<b>Hello</b>');
+    expect(ok).toBe(false);
+    expect(seenUrls).toHaveLength(1);
+    expect(seenUrls[0]).toBe('https://api.telegram.org/botsecret-token-xyz/sendMessage');
+    expect(errSpy).toHaveBeenCalledTimes(1);
+    const logged = String(errSpy.mock.calls[0]?.[0] || '');
+    expect(logged).toContain('status=401');
+    expect(logged).toContain('Unauthorized');
+    expect(logged).not.toContain('secret-token-xyz');
+  });
+
+  it('handleTelegramWebhook serves /status instantly without AI and sets X-TG-Sent header', async () => {
+    const sentBodies: any[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const u = String(input);
+        if (u.includes('api.telegram.org') && u.endsWith('/sendMessage')) {
+          sentBodies.push(JSON.parse(String(init?.body || '{}')));
+          return new Response(JSON.stringify({ ok: true, result: { message_id: 900 } }), { status: 200 });
+        }
+        if (u.includes('api.telegram.org') && u.endsWith('/setMyCommands')) {
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        return new Response('not found', { status: 404 });
+      })
+    );
+
+    const terminalState = {
+      updatedAt: Date.now(),
+      live: {
+        price: 45123,
+        priceChange24h: 1.5,
+        p2pUsdtVnd: 26300,
+        officialUsdVnd: 26000,
+        mempool: { fastestFee: 4, halfHourFee: 3, economyFee: 2 },
+        fearGreed: { value: 28, labelVi: 'Sợ Hãi', labelEn: 'Fear' },
+      },
+      quant: {
+        sma200w: 68823,
+        realizedPrice: 54000,
+        trueMarketMean: 72000,
+        mvrv: 0.84,
+        ahr999: 0.65,
+        modAhr999: 0.65,
+        mayerMultiple: 0.72,
+        rsi14: 38,
+        institutional: {
+          kellyMultiplier: 1.2,
+          payoffRatio: 2.1,
+          regimeResult: {
+            regime: 'ACCUMULATION_CAPITULATION',
+            probabilityPct: 75,
+            probabilities: { DISTRIBUTION_BEAR: 18 },
+            labelVi: 'Tích Lũy',
+            labelEn: 'Accumulation',
+          },
+          cone90d: { p10: 30000, p25: 38000, p50: 55000, p75: 70000, p90: 85000 },
+        },
+        effectiveGate: {
+          gateState: 'DEEP_DISCOUNT_UNCONFIRMED',
+          appliedMultiplier: 0.8,
+          isHardGateLocked: true,
+          labelVi: 'Chiết khấu sâu',
+        },
+      },
+    };
+
+    const mockDb = {
+      prepare(sql: string) {
+        let bindings: any[] = [];
+        return {
+          bind(...args: any[]) {
+            bindings = args;
+            return this;
+          },
+          async run() {
+            return { meta: { changes: 0 } };
+          },
+          async all<T>() {
+            return { results: [] as T[] };
+          },
+          async first<T>() {
+            if (sql.includes('edge_json_cache') && bindings[0] === 'terminal_state_v4') {
+              return {
+                cache_key: 'terminal_state_v4',
+                payload_json: JSON.stringify(terminalState),
+                updated_at: terminalState.updatedAt,
+              } as unknown as T;
+            }
+            if (sql.includes('edge_json_cache') && bindings[0] === 'tg_commands_ver_v9') {
+              return {
+                cache_key: 'tg_commands_ver_v9',
+                payload_json: JSON.stringify({ version: 'v9.1' }),
+                updated_at: terminalState.updatedAt,
+              } as unknown as T;
+            }
+            if (sql.includes('FROM user_profiles')) {
+              return {
+                telegram_chat_id: '1962417775',
+                lang: 'vi',
+                mode: 'simple',
+                dca_frequency: 'weekly',
+                monthly_budget: 500,
+                min_confluence_score: 75,
+                max_mempool_fee: 10,
+                updated_at: terminalState.updatedAt,
+              } as unknown as T;
+            }
+            return null as unknown as T;
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    const aiRun = vi.fn();
+    const res = await handleTelegramWebhook(
+      new Request('https://btc-macro-edge-worker.example/api/telegram-webhook', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-telegram-bot-api-secret-token': 'wh-sec-123',
+        },
+        body: JSON.stringify({ message: { chat: { id: 1962417775 }, text: '/status' } }),
+      }),
+      {
+        DB: mockDb,
+        AI: { run: aiRun } as any,
+        ENVIRONMENT: 'production',
+        TELEGRAM_WEBHOOK_SECRET: 'wh-sec-123\r\n',
+        TELEGRAM_BOT_TOKEN: 'bot-tok-456\r\n',
+      } as any
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-TG-Sent')).toBe('1');
+    expect(aiRun).not.toHaveBeenCalled();
+    expect(sentBodies).toHaveLength(1);
+    expect(sentBodies[0].text).toContain('$45,123');
+    expect(sentBodies[0].text).toContain('0.80x');
+    expect(sentBodies[0].text).toContain('/status');
   });
 });

@@ -19,7 +19,7 @@ import type {
   UserProfileRow,
 } from '../core/types';
 import type { EdgeTelegramState } from './edgeStateReader';
-import { getFeesKeyboard } from './telegramClient';
+import { getFeesKeyboard, WEB_TERMINAL_URL } from './telegramClient';
 import type { NormalizedAlertSubscription, PortfolioSummaryResult } from './userRepo';
 import { listUserWatchWallets } from './userRepo';
 
@@ -544,6 +544,58 @@ export function renderChatIdConnectView(chatId: string, lang: Locale): string {
     `2️⃣ Open Web Terminal → <b>@AtorynBot Alerts</b>.\n` +
     `3️⃣ Paste this numeric Chat ID and pick your channels.\n\n` +
     `⚠️ <i>Note: @username handles cannot receive Telegram Bot DMs — only numeric Chat IDs work.</i>`
+  );
+}
+
+export function renderSystemStatusView(state: EdgeTelegramState, profile: UserProfileRow): string {
+  const isVi = (profile.lang || 'vi') === 'vi';
+  const { live, snap, effectiveGate, fromCache, cacheAgeMin } = state;
+  const spotStr = Math.round(live.price).toLocaleString('en-US');
+  const ma200wStr = Math.round(snap.sma200w).toLocaleString('en-US');
+  const rpStr = Math.round(snap.realizedPrice).toLocaleString('en-US');
+  const gateMult = effectiveGate.appliedMultiplier.toFixed(2);
+  const gateBadge = effectiveGate.isHardGateLocked
+    ? isVi
+      ? `🔒 Khóa an toàn (${gateMult}x)`
+      : `🔒 Hard Gate (${gateMult}x)`
+    : isVi
+      ? `🟢 Mở rộng (${gateMult}x)`
+      : `🟢 Unlocked (${gateMult}x)`;
+  const cacheLabel = fromCache
+    ? isVi
+      ? `D1 Cache (${cacheAgeMin} phút trước)`
+      : `D1 Cache (${cacheAgeMin}m old)`
+    : isVi
+      ? 'Live Fetch'
+      : 'Live Fetch';
+  const fee = live.mempool.halfHourFee;
+
+  if (isVi) {
+    return (
+      `🟢 <b>TRẠNG THÁI HỆ THỐNG BTC QUANT</b>\n` +
+      `━━━━━━━━━━━━━━━━━━\n` +
+      `• <b>Webhook & Bot:</b> Đang hoạt động (@AtorynBot)\n` +
+      `• <b>Nguồn dữ liệu:</b> ${cacheLabel}\n` +
+      `• <b>BTC Spot:</b> <code>$${spotStr}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
+      `• <b>Điểm 6 Trụ:</b> <b>${snap.conf.scoreExact.toFixed(1)}/100</b> (${snap.conf.zoneVi})\n` +
+      `• <b>Cổng Hard Gate:</b> ${gateBadge}\n` +
+      `• <b>Mốc 200W / RP:</b> <code>$${ma200wStr}</code> / <code>$${rpStr}</code>\n` +
+      `• <b>Phí Mempool 30m:</b> <code>${fee} sat/vB</code>\n\n` +
+      `• Web Status: <a href="${WEB_TERMINAL_URL}/status">/status</a> · <a href="${WEB_TERMINAL_URL}/methodology">/methodology</a>`
+    );
+  }
+
+  return (
+    `🟢 <b>BTC QUANT SYSTEM STATUS</b>\n` +
+    `━━━━━━━━━━━━━━━━━━\n` +
+    `• <b>Webhook & Bot:</b> Online (@AtorynBot)\n` +
+    `• <b>Data Source:</b> ${cacheLabel}\n` +
+    `• <b>BTC Spot:</b> <code>$${spotStr}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
+    `• <b>6-Pillar Score:</b> <b>${snap.conf.scoreExact.toFixed(1)}/100</b> (${snap.conf.zoneEn})\n` +
+    `• <b>Hard Gate:</b> ${gateBadge}\n` +
+    `• <b>200W / RP:</b> <code>$${ma200wStr}</code> / <code>$${rpStr}</code>\n` +
+    `• <b>Mempool Fee (30m):</b> <code>${fee} sat/vB</code>\n\n` +
+    `• Web Status: <a href="${WEB_TERMINAL_URL}/status">/status</a> · <a href="${WEB_TERMINAL_URL}/methodology">/methodology</a>`
   );
 }
 

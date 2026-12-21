@@ -40,6 +40,7 @@ import {
   renderMacroEtfView,
   renderMempoolFeesView,
   renderSettingsView,
+  renderSystemStatusView,
   renderUnifiedWalletView,
 } from './telegramRenderers';
 import {
@@ -86,7 +87,8 @@ async function runTelegramAiWithRateLimit(
 }
 
 function buildTelegramAiTelemetry(state: EdgeTelegramState) {
-  const { live, snap, v3Decision, etfData } = state;
+  const { live, snap, v3Decision, effectiveGate, etfData } = state;
+  const appliedMult = Number(effectiveGate.appliedMultiplier.toFixed(2));
   return {
     spotPrice: Math.round(live.price),
     priceChange24h: live.priceChange24h,
@@ -100,7 +102,15 @@ function buildTelegramAiTelemetry(state: EdgeTelegramState) {
     sma200w: Math.round(snap.sma200w),
     mempoolHalfHourFee: live.mempool.halfHourFee,
     etfFlow7dMillionsUSD: etfData?.flow7dMillionsUSD ?? etfData?.rolling7dNetFlowMillionsUSD ?? null,
-    kernelV3Multiplier: Number(v3Decision.valuationMultiplier.toFixed(2)),
+    kernelV3Multiplier: appliedMult,
+    ssotSnapshot: {
+      liveSpotUsd: Math.round(live.price),
+      heroScore: Number(snap.conf.scoreExact.toFixed(1)),
+      hardGateActive: effectiveGate.isHardGateLocked,
+      rawKellyMultiplier: snap.institutional.kellyMultiplier,
+      effectiveMultiplier: appliedMult,
+      weeklyBudgetUsd: Math.round(v3Decision.totalBudgetUsd),
+    },
     institutionalQuant: {
       markovRegime: snap.institutional.regimeResult.labelVi,
       markovRegimeEn: snap.institutional.regimeResult.labelEn,
@@ -360,20 +370,27 @@ async function renderCallbackTarget(
 }
 
 export async function handleTelegramWebhook(request: Request, env: Env): Promise<Response> {
-  if (env.ENVIRONMENT === 'production' && !env.TELEGRAM_WEBHOOK_SECRET) {
+  const webhookSecret = env.TELEGRAM_WEBHOOK_SECRET?.trim() || '';
+  if (env.ENVIRONMENT === 'production' && !webhookSecret) {
     return new Response('Webhook secret not configured', { status: 401 });
   }
-  if (env.TELEGRAM_WEBHOOK_SECRET) {
-    const secretHeader = request.headers.get('x-telegram-bot-api-secret-token') || '';
-    if (!constantTimeEqual(secretHeader, env.TELEGRAM_WEBHOOK_SECRET)) {
+  if (webhookSecret) {
+    const secretHeader = (request.headers.get('x-telegram-bot-api-secret-token') || '').trim();
+    if (!constantTimeEqual(secretHeader, webhookSecret)) {
       return new Response('Unauthorized webhook signature', { status: 401 });
     }
   }
 
+  const okRes = (sent?: boolean) =>
+    new Response('ok', {
+      status: 200,
+      headers: sent === undefined ? undefined : { 'X-TG-Sent': sent ? '1' : '0' },
+    });
+
   try {
     await ensureTelegramCommandsV9Synced(env);
     const update = (await request.json()) as any;
-    const token = env.TELEGRAM_BOT_TOKEN;
+    const token = env.TELEGRAM_BOT_TOKEN?.trim();
 
     if (update.callback_query) {
       const cb = update.callback_query;
@@ -382,7 +399,7 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
       const data = String(cb.data || 'nav:home');
 
       if (!chatId || !isValidTelegramSubscriberChatId(chatId)) {
-        return new Response('ok', { status: 200 });
+        return okRes();
       }
 
       await answerCallbackQuery(token, cb.id);
@@ -391,12 +408,11 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
       }
 
       const rendered = await renderCallbackTarget(env, chatId, data);
-      if (rendered.editInPlace && typeof messageId === 'number') {
-        await editTelegramMessage(token, chatId, messageId, rendered.text, rendered.markup);
-      } else {
-        await sendTelegramMessage(token, chatId, rendered.text, rendered.markup);
-      }
-      return new Response('ok', { status: 200 });
+      const sent =
+        rendered.editInPlace && typeof messageId === 'number'
+          ? await editTelegramMessage(token, chatId, messageId, rendered.text, rendered.markup)
+          : await sendTelegramMessage(token, chatId, rendered.text, rendered.markup);
+      return okRes(sent);
     }
 
     if (!update.message || !update.message.text) {
@@ -437,13 +453,24 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
         }
         const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
         const portfolio = await getPortfolioSummary(env, chatId, state.live.price);
-        await sendTelegramMessage(
+        const sent = await sendTelegramMessage(
           token,
           chatId,
           renderHomeDashboard(state, profile, portfolio),
           getHomeKeyboard(lang, mode)
         );
-        return new Response('ok', { status: 200 });
+        return okRes(sent);
+      }
+
+      if (cmd === '/status') {
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        const sent = await sendTelegramMessage(
+          token,
+          chatId,
+          renderSystemStatusView(state, profile),
+          getHomeKeyboard(lang, mode)
+        );
+        return okRes(sent);
       }
 
       if (cmd === '/chatid' || cmd === '/connect') {
@@ -617,13 +644,13 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
 
       if (cmd === '/radar') {
         const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
-        await sendTelegramMessage(
+        const sent = await sendTelegramMessage(
           token,
           chatId,
           renderCycleRadarView(state, profile),
           getAnalysisDetailKeyboard(lang, 'radar')
         );
-        return new Response('ok', { status: 200 });
+        return okRes(sent);
       }
 
       if (cmd === '/stress') {
@@ -735,7 +762,7 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
     await sendChatAction(token, chatId, 'typing');
     const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
     const aiRes = await runTelegramAiWithRateLimit(env, chatId, rawText, lang, state, mode);
-    await sendTelegramMessage(
+    const sent = await sendTelegramMessage(
       token,
       chatId,
       aiRes.limited
@@ -744,9 +771,9 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
             `\n\n<i>🤖 ${escapeTelegramHtml(aiRes.model)} · ${isVi ? 'Gõ /start để về bảng điều khiển' : 'Type /start for Home'}</i>`,
       getHomeKeyboard(lang, mode)
     );
-    return new Response('ok', { status: 200 });
+    return okRes(sent);
   } catch (err) {
-    console.error('Telegram webhook error:', err);
-    return new Response('ok', { status: 200 });
+    console.error('Telegram webhook error:', err instanceof Error ? err.message : String(err));
+    return okRes(false);
   }
 }
