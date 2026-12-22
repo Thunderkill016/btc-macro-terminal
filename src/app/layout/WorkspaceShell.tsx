@@ -48,12 +48,6 @@ const ROUTE_ICONS: Record<ActiveTab, React.ComponentType<{ className?: string }>
   settings: Settings,
 };
 
-const NAV_GROUPS: readonly { id: NavGroupId; labelVi: string; labelEn: string }[] = [
-  { id: 'market_action', labelVi: 'Thị Trường & Hành Động', labelEn: 'Market & Action' },
-  { id: 'quant_risk', labelVi: 'Định Lượng & Nghiên Cứu', labelEn: 'Quant & Research' },
-  { id: 'portfolio_system', labelVi: 'Tài Sản & Hệ Thống', labelEn: 'Portfolio & System' },
-];
-
 export interface SidebarNavItem {
   tab: ActiveTab;
   path: string;
@@ -214,6 +208,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
   const isLoadingRealData = useTerminalStore((s) => s.isLoadingRealData);
   const [cleanCapture, setCleanCapture] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [proAdvancedOpen, setProAdvancedOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
 
@@ -309,7 +304,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
   const change24h = Number.isFinite(ticker.change24h) ? ticker.change24h : 0;
   const isPriceUp = change24h >= 0;
   const p2pRate = ticker.p2pUsdtVndRate || 25850;
-  const floor200w = quantMaster?.axes?.ma200w?.sma200w || 68033;
+  const floor200w = quantMaster?.axes?.ma200w?.sma200w || 0;
   const mempoolFee = mempool?.halfHourFee || 2;
 
   const formattedSpot = hasValidLiveSpot
@@ -319,6 +314,10 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
     : '';
 
   const visibleRoutes = getVisibleSidebarRoutes(isPro ? 'pro' : 'simple');
+  const coreTabsSet = new Set<ActiveTab>(['valuation', 'models', 'portfolio', 'verify']);
+  const coreRoutesForNav = SIMPLE_MODE_NAV_OVERRIDES;
+  const secondaryProRoutes = visibleRoutes.filter((r) => !coreTabsSet.has(r.tab));
+  const showSecondaryPro = proAdvancedOpen || !coreTabsSet.has(activeTab);
 
   const renderNavGroups = (collapsed: boolean, isDrawer: boolean) => (
     <nav
@@ -405,17 +404,64 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
           )}
         </div>
       ) : (
-        NAV_GROUPS.map((group) => {
-          const routes = visibleRoutes.filter((r) => r.group === group.id);
-          return (
-            <div key={group.id} className="space-y-1">
-              {!collapsed && (
-                <div className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                  {isVi ? group.labelVi : group.labelEn}
-                </div>
-              )}
+        <div className="space-y-3">
+          <div className="space-y-1">
+            {!collapsed && (
+              <div className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                {isVi ? 'Chính (4 mục)' : 'Core (4 Views)'}
+              </div>
+            )}
+            <ul className="space-y-0.5">
+              {coreRoutesForNav.map((route) => {
+                const Icon = ROUTE_ICONS[route.tab];
+                const isActive = activeTab === route.tab;
+                const label = isVi ? route.labelVi : route.labelEn;
+                return (
+                  <li key={route.tab}>
+                    <a
+                      href={route.path}
+                      onClick={(e) => handleNavClick(e, route.tab, isDrawer)}
+                      aria-current={isActive ? 'page' : undefined}
+                      title={collapsed ? label : undefined}
+                      className={`group flex items-center ${
+                        collapsed ? 'justify-center px-2' : 'gap-2.5 px-2.5'
+                      } py-2.5 rounded-lg text-xs font-semibold transition-colors ${
+                        isActive
+                          ? 'bg-[#2563EB]/10 text-[#2563EB] dark:bg-blue-500/15 dark:text-blue-300 font-bold'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                      }`}
+                    >
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          isActive
+                            ? 'text-[#2563EB] dark:text-blue-400'
+                            : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
+                        }`}
+                      />
+                      {!collapsed && <span className="truncate">{label}</span>}
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+
+          <div className="space-y-1 pt-2 border-t border-[var(--border-card)]">
+            {!collapsed && (
+              <button
+                type="button"
+                data-testid={isDrawer ? 'mobile-pro-secondary-nav-toggle' : 'pro-secondary-nav-toggle'}
+                aria-expanded={showSecondaryPro}
+                onClick={() => setProAdvancedOpen((prev) => !prev)}
+                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+              >
+                <span>{isVi ? 'Chuyên sâu (5 mục)' : 'Advanced (5 Views)'}</span>
+                <span>{showSecondaryPro ? '−' : '+'}</span>
+              </button>
+            )}
+            {(collapsed || showSecondaryPro) && (
               <ul className="space-y-0.5">
-                {routes.map((route) => {
+                {secondaryProRoutes.map((route) => {
                   const Icon = ROUTE_ICONS[route.tab];
                   const isActive = activeTab === route.tab;
                   const label = isVi ? route.labelVi : route.labelEn;
@@ -447,9 +493,9 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                   );
                 })}
               </ul>
-            </div>
-          );
-        })
+            )}
+          </div>
+        </div>
       )}
     </nav>
   );
@@ -541,7 +587,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
               <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
                 <span>{isVi ? '200W MA (Tham chiếu)' : '200W MA (Reference)'}</span>
                 <span className="font-mono font-bold text-[var(--text-primary)] tabular-nums">
-                  ${Math.round(floor200w).toLocaleString('en-US')}
+                  {floor200w > 0 ? `$${Math.round(floor200w).toLocaleString('en-US')}` : '—'}
                 </span>
               </div>
               <button
