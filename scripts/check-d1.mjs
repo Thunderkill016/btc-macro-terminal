@@ -30,7 +30,9 @@ let emulator;
 async function openStaging() {
   const token = process.env.CLOUDFLARE_API_TOKEN,
     account = process.env.CLOUDFLARE_ACCOUNT_ID;
-  assert(token && /^[a-f0-9]{32}$/i.test(account), 'Staging requires Cloudflare credentials');
+  const missing = [!token && 'CF_D1_STAGING_TOKEN', !account && 'CF_D1_STAGING_ACCOUNT_ID'].filter(Boolean);
+  if (missing.length) throw Error('Missing GitHub Actions secrets '+missing.join(', '));
+  assert(/^[a-f0-9]{32}$/i.test(account), 'Invalid CF_D1_STAGING_ACCOUNT_ID');
   const endpoint = 'https://api.cloudflare.com/client/v4/accounts/' + account + '/d1/database';
   const api = async (path, body) => {
     const response = await fetch(endpoint + path, {
