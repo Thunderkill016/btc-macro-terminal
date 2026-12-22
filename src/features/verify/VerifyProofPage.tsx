@@ -33,7 +33,6 @@ import { yieldToMain } from '../../lib/modernScheduler';
 import {
   FormulaDisclosure,
   MetricKpiCard,
-  PlainGuideBanner,
   SectionCard,
   TrafficLightBadge,
 } from '../../shared/ui/InstitutionalPrimitives';
@@ -108,6 +107,8 @@ export const VerifyProofPage: React.FC = () => {
   const [upgradingOts, setUpgradingOts] = useState<boolean>(false);
   const [gateEvents, setGateEvents] = useState<StrategyGateEventClient[]>([]);
   const [gateVerifiedCount, setGateVerifiedCount] = useState<number>(0);
+  const [activeTab, setActiveTab] = useState<'track' | 'ledger' | 'gates' | 'v2'>('track');
+  const [showAllLedger, setShowAllLedger] = useState<boolean>(false);
 
   const loadProofBundle = async () => {
     setLoading(true);
@@ -300,52 +301,57 @@ export const VerifyProofPage: React.FC = () => {
   );
 
   return (
-    <div className="space-y-6" data-testid="verify-proof-page">
-      <PlainGuideBanner
-        title={
-          isVi
-            ? 'Xác Minh Công Khai Proof-of-Forecast (SHA-256 + Merkle Root)'
-            : 'Public Proof-of-Forecast Verification (Zero-Trust SHA-256 + Merkle Root)'
-        }
-        description={
-          isVi
-            ? 'Trình duyệt kiểm tra liên kết SHA-256 và so Merkle Root của lô được trả về. Cần chứng cứ riêng cho thời điểm phát hành, độ đúng của giá và hiệu quả dự báo.'
-            : 'Your browser checks SHA-256 links and the returned batch root. Publication time, price accuracy and forecast skill require separate evidence.'
-        }
-        action={
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void runZeroTrustBrowserVerification(entries)}
-              disabled={verifyingLocal || entries.length === 0}
-              className="px-3.5 py-2 rounded-lg bg-[#16865C] hover:bg-[#126D4A] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>
-                {verifyingLocal
-                  ? isVi
-                    ? 'Đang băm SHA-256...'
-                    : 'Hashing SHA-256...'
-                  : isVi
-                  ? 'Kiểm Chứng Lại Trên Trình Duyệt'
-                  : 'Re-Verify Locally (WebCrypto)'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={handleDownloadProofJson}
-              disabled={entries.length === 0}
-              className="px-3 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-card)] hover:border-[#2563EB]/40 text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              <Download className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
-              <span>{isVi ? 'Tải Gói Proof (.json)' : 'Export Proof (.json)'}</span>
-            </button>
-          </div>
-        }
-      />
+    <div className="space-y-4" data-testid="verify-proof-page">
+      {/* Unified compact header */}
+      <header className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 space-y-0.5">
+          <h2 className="text-sm font-bold text-[var(--text-primary)]">
+            {isVi
+              ? 'Xác Minh Proof-of-Forecast (SHA-256 + Merkle Root)'
+              : 'Proof-of-Forecast Verification (SHA-256 + Merkle Root)'}
+          </h2>
+          <p className="text-xs text-[var(--text-secondary)]">
+            {isVi
+              ? 'Trình duyệt tự đối chiếu SHA-256 và Merkle Root của lô trả về. Thời điểm phát hành, độ đúng giá và hiệu quả dự báo cần chứng cứ riêng.'
+              : 'Browser independently verifies SHA-256 links and the returned batch root. Publication time, price accuracy and skill need separate evidence.'}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void runZeroTrustBrowserVerification(entries)}
+            disabled={verifyingLocal || entries.length === 0}
+            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#16865C] hover:bg-[#126D4A] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>
+              {verifyingLocal
+                ? isVi ? 'Đang băm…' : 'Hashing…'
+                : isVi ? 'Kiểm chứng lại' : 'Re-Verify'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadProofJson}
+            disabled={entries.length === 0}
+            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[#2563EB]/40 text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
+            <span>{isVi ? 'Proof .json' : 'Proof .json'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadProofBundle()}
+            className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] hover:border-[#2563EB]/40 text-xs font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>{isVi ? 'Làm mới' : 'Reload'}</span>
+          </button>
+        </div>
+      </header>
 
       {/* Row 1: 4 Zero-Trust Cryptographic Audit KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
         <MetricKpiCard
           label={isVi ? 'Xác Minh Độc Lập Trên Trình Duyệt' : 'Browser WebCrypto Audit'}
           value={
@@ -641,15 +647,64 @@ export const VerifyProofPage: React.FC = () => {
         </div>
       </SectionCard>
 
-      {/* Row 2.5: Live Proof-of-Alpha Track Record Dashboard (v5.3.0) */}
-      <LiveTrackRecordPanel
-        isVi={isVi}
-        trackRecord={bundle?.trackRecord}
-        loading={loading}
-        onSelectDate={(dateUtc) => setSelectedDate(dateUtc)}
-      />
+      {/* Row 3: 4-Tab Verification Workspace */}
+      <section className="space-y-3" aria-label={isVi ? 'Chi tiết sổ cái và đối soát' : 'Ledger and audit details'}>
+        <div
+          role="tablist"
+          aria-label={isVi ? 'Các sổ xác minh' : 'Verification tabs'}
+          className="flex items-center gap-1.5 overflow-x-auto rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-1.5 shadow-[var(--shadow-card)]"
+        >
+          {(
+            [
+              ['track', isVi ? 'Đối soát thực tế' : 'Track Record', bundle?.trackRecord?.rows?.length],
+              ['ledger', isVi ? 'Sổ cái D1' : 'D1 Ledger', entries.length],
+              ['gates', isVi ? 'Khóa an toàn' : 'Hard Gate Log', gateEvents.length],
+              ['v2', isVi ? 'Kiểm tra JSONL v2' : 'JSONL v2 Verifier', undefined],
+            ] as const
+          ).map(([key, label, count]) => {
+            const active = activeTab === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setActiveTab(key)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
+                  active
+                    ? 'bg-[#2563EB] text-white shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <span>{label}</span>
+                {typeof count === 'number' && count > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums ${
+                      active ? 'bg-white/20 text-white' : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
 
-      {/* Row 3: Inspectable Sealed Ledger Entries Table */}
+        <div role="tabpanel">
+          {activeTab === 'track' && (
+            <LiveTrackRecordPanel
+              isVi={isVi}
+              trackRecord={bundle?.trackRecord}
+              loading={loading}
+              onSelectDate={(dateUtc) => {
+                setSelectedDate(dateUtc);
+                setActiveTab('ledger');
+              }}
+            />
+          )}
+
+          {activeTab === 'ledger' && (
       <SectionCard
         title={isVi ? 'Sổ Cái Dự Báo Đã Niêm Phong (Cloudflare D1 SHA-256)' : 'Sealed Daily Forecast Ledger (Cloudflare D1 SHA-256)'}
         subtitle={
@@ -699,7 +754,7 @@ export const VerifyProofPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-card)]">
-                  {entries.map((row) => {
+                  {(showAllLedger ? entries : entries.slice(0, 10)).map((row) => {
                     const rowDate = (row.timestampUtc || '').slice(0, 10);
                     const isSelected = selectedEntry?.index === row.index;
                     const isBroken = localResult?.brokenIndex === row.index;
@@ -768,6 +823,20 @@ export const VerifyProofPage: React.FC = () => {
               </table>
             </div>
 
+            {entries.length > 10 && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setShowAllLedger((v) => !v)}
+                  className="px-3.5 py-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] hover:border-[#2563EB]/40 text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
+                >
+                  {showAllLedger
+                    ? isVi ? 'Thu gọn về 10 bản ghi mới nhất' : 'Show latest 10 entries'
+                    : isVi ? `Xem toàn bộ ${entries.length} bản ghi` : `Show all ${entries.length} entries`}
+                </button>
+              </div>
+            )}
+
             {selectedEntry && (
               <div className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 text-xs font-mono space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -800,8 +869,9 @@ export const VerifyProofPage: React.FC = () => {
           </div>
         )}
       </SectionCard>
+          )}
 
-      {/* Additive Hard Gate v6.1 SHA-256 Strategy Transitions Log */}
+          {activeTab === 'gates' && (
       <SectionCard
         data-testid="strategy-gate-sha256-card"
         title={
@@ -882,8 +952,11 @@ export const VerifyProofPage: React.FC = () => {
           </div>
         )}
       </SectionCard>
+          )}
 
-      <LedgerV2VerifierCard isVi={isVi} />
+          {activeTab === 'v2' && <LedgerV2VerifierCard isVi={isVi} />}
+        </div>
+      </section>
     </div>
   );
 };

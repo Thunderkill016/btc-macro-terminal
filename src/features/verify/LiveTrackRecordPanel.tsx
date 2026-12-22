@@ -55,8 +55,18 @@ function tierMeta(tier: TrackRecordSignalTier, isVi: boolean): { label: string; 
 
 function mtmBadgeMeta(
   status: SettledTrackRecordRow['mtmStatus'],
-  isVi: boolean
+  isVi: boolean,
+  isMatured: boolean
 ): { label: string; tone: SignalTone } {
+  if (!isMatured) {
+    if (status === 'IN_CORE_BAND') {
+      return { label: isVi ? 'MTM trong P15–P85' : 'MTM in [P15–P85]', tone: 'neutral' };
+    }
+    if (status === 'IN_TAIL_BAND') {
+      return { label: isVi ? 'MTM trong P5–P95' : 'MTM in [P5–P95]', tone: 'warning' };
+    }
+    return { label: isVi ? 'MTM ngoài dải 90%' : 'MTM outside 90%', tone: 'negative' };
+  }
   if (status === 'IN_CORE_BAND') {
     return { label: isVi ? 'TRONG DẢI [P15–P85]' : 'IN [P15–P85]', tone: 'positive' };
   }
@@ -74,6 +84,7 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
 }) => {
   const [filterTab, setFilterTab] = useState<TrackFilterTab>('all');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [showAllRows, setShowAllRows] = useState(false);
 
   const summary = trackRecord?.summary ?? null;
   const rowsDesc = trackRecord?.rows ?? [];
@@ -781,9 +792,10 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-card)]">
-                      {filteredRows.map((row) => {
+                      {(showAllRows ? filteredRows : filteredRows.slice(0, 10)).map((row) => {
                         const tMeta = tierMeta(row.signalTier, isVi);
-                        const bandMeta = mtmBadgeMeta(row.mtmStatus, isVi);
+                        const isMatured = row.settled30dPrice !== null && row.return30dPct !== null;
+                        const bandMeta = mtmBadgeMeta(row.mtmStatus, isVi, isMatured);
                         return (
                           <tr
                             key={row.index}
@@ -875,7 +887,7 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
                             </td>
                             <td className="py-2.5 px-3 text-center whitespace-nowrap">
                               <TrafficLightBadge tone={bandMeta.tone} showDot={false}>
-                                {row.mtmStatus === 'IN_CORE_BAND' && (
+                                {isMatured && row.mtmStatus === 'IN_CORE_BAND' && (
                                   <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
                                 )}
                                 {bandMeta.label}
@@ -886,6 +898,21 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
                       })}
                     </tbody>
                   </table>
+                </div>
+              )}
+              {filterTab !== 'bear_trap' && filteredRows.length > 10 && (
+                <div className="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAllRows((v) => !v)}
+                    className="px-3.5 py-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] hover:border-[#2563EB]/40 text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
+                  >
+                    {showAllRows
+                      ? isVi ? 'Thu gọn về 10 phiên mới nhất' : 'Show latest 10 rows'
+                      : isVi
+                      ? `Xem toàn bộ ${filteredRows.length} phiên`
+                      : `Show all ${filteredRows.length} entries`}
+                  </button>
                 </div>
               )}
             </div>
