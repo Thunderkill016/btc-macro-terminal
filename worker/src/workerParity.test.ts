@@ -198,7 +198,7 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
           return { results: [] };
         },
         run: async () => ({ meta: { changes: 1 } }),
-        first: async () => null,
+        first: async () => (sql.includes('INTO edge_rate_limits') ? { window_start_ms: Date.now(), hit_count: 1 } : null),
       })),
     };
 
@@ -655,6 +655,7 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
 
     const mockDb = {
       prepare: (sql: string) => ({
+        run: async () => ({ success: true }),
         bind: (...args: any[]) => ({
           run: async () => {
             if (sql.includes('INSERT INTO research_reports')) {
@@ -681,7 +682,7 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
             }
             return { success: true };
           },
-          first: async () => null,
+          first: async () => (sql.includes('INTO edge_rate_limits') ? { window_start_ms: Date.now(), hit_count: 1 } : null),
           all: async () => ({ results: [] }),
         }),
         all: async () => {
@@ -689,7 +690,7 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
           if (sql.includes('FROM research_experiments')) return { results: storedExperiments };
           return { results: [] };
         },
-        first: async () => null,
+        first: async () => (sql.includes('INTO edge_rate_limits') ? { window_start_ms: Date.now(), hit_count: 1 } : null),
       }),
     } as unknown as D1Database;
 
@@ -1602,6 +1603,9 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
           bind() {
             return {
               async first() {
+                if (sql.includes('INTO edge_rate_limits')) {
+                  return { window_start_ms: Date.now(), hit_count: 1 };
+                }
                 if (sql.includes('FROM alert_subscribers')) {
                   return {
                     telegram_chat_id: '999001',

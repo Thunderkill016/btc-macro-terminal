@@ -274,11 +274,11 @@ export async function loadEdgeTelegramState(
     const fairValue = cQuant.powerLawFairValue ?? cLive.price;
     const sma200d = cQuant.sma200d ?? Math.round(fairValue * 0.808);
     const geom200d = cQuant.geom200d ?? Math.round(sma200d * 0.976);
-    const sma200w = cQuant.sma200w ?? 68033;
-    const realizedPrice = cQuant.realizedPrice ?? 53950;
-    const trueMarketMean = cQuant.trueMarketMean ?? 72000;
-    const mvrv = cQuant.mvrv ?? Number((cLive.price / Math.max(1, realizedPrice)).toFixed(2));
-    const avivRatio = cQuant.avivRatio ?? Number((cLive.price / Math.max(1, trueMarketMean)).toFixed(2));
+    const sma200w = cQuant.sma200w ?? 0;
+    const realizedPrice = cQuant.realizedPrice ?? null;
+    const trueMarketMean = cQuant.trueMarketMean ?? 0;
+    const mvrv = cQuant.mvrv ?? (realizedPrice && realizedPrice > 0 ? Number((cLive.price / realizedPrice).toFixed(2)) : null);
+    const avivRatio = cQuant.avivRatio ?? (trueMarketMean > 0 ? Number((cLive.price / trueMarketMean).toFixed(2)) : 0);
 
     const conf = computeWorkerConfluenceScore({
       currentPrice: cLive.price,
@@ -293,9 +293,9 @@ export async function loadEdgeTelegramState(
       geom200d,
       fairValue,
       sma200w,
-      realizedPrice,
-      trueMarketMean,
-      mvrv,
+      realizedPrice: realizedPrice ?? geom200d,
+      trueMarketMean: trueMarketMean || geom200d,
+      mvrv: mvrv ?? 1.0,
       avivRatio,
       timestampMs: cacheUpdatedAt || now,
     });

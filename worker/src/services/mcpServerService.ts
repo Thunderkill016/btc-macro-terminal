@@ -255,6 +255,12 @@ export interface DcaBenchmarkResult {
   score_dca_avg_entry_usd: number;
   score_dca_pnl_pct: number;
   alpha_vs_equal_dca_pct: number;
+  gate_covered_days?: number;
+  gate_avg_multiplier?: number | null;
+  gate_dca_total_invested_usd?: number | null;
+  gate_dca_avg_entry_usd?: number | null;
+  gate_dca_pnl_pct?: number | null;
+  gate_alpha_vs_equal_dca_pct?: number | null;
   verdict_vi: string;
 }
 
@@ -295,7 +301,8 @@ export function scoreMaturedForecastLedger30d(
     confluence_score: number;
     quantiles_30d_json?: string | null;
   }>,
-  currentSpotUsd?: number | null
+  currentSpotUsd?: number | null,
+  gateEvents?: ReadonlyArray<{ date_utc?: string; timestamp_utc?: string; applied_multiplier: number }>
 ): RealizedLedger30dOutcomes {
   if (!rows || rows.length < 2) {
     return {
@@ -335,6 +342,27 @@ export function scoreMaturedForecastLedger30d(
   let eqBtc = 0;
   let scInvested = 0;
   let scBtc = 0;
+  let gateInvested = 0;
+  let gateBtc = 0;
+  let gateCoveredDays = 0;
+  const sortedGates = Array.isArray(gateEvents)
+    ? [...gateEvents]
+        .filter((g) => Number.isFinite(Number(g?.applied_multiplier)))
+        .map((g) => ({
+          date: String(g.date_utc || g.timestamp_utc || '').slice(0, 10),
+          mult: Number(g.applied_multiplier),
+        }))
+        .filter((g) => /^\d{4}-\d{2}-\d{2}$/.test(g.date))
+        .sort((a, b) => a.date.localeCompare(b.date))
+    : [];
+  const resolveGateMultForDate = (dateIso: string): number | null => {
+    let matched: number | null = null;
+    for (const g of sortedGates) {
+      if (g.date <= dateIso) matched = g.mult;
+      else break;
+    }
+    return matched;
+  };
 
   for (let i = 0; i < sorted.length; i++) {
     const spot0 = Number(sorted[i].spot_price);
@@ -347,6 +375,13 @@ export function scoreMaturedForecastLedger30d(
       const alloc = 100 * mult0;
       scInvested += alloc;
       scBtc += alloc / spot0;
+    }
+    const gMult = resolveGateMultForDate(sorted[i].date_utc);
+    if (gMult != null && gMult > 0) {
+      gateCoveredDays++;
+      const gAlloc = 100 * gMult;
+      gateInvested += gAlloc;
+      gateBtc += gAlloc / spot0;
     }
 
     const t0 = parsedTs[i];
@@ -400,6 +435,12 @@ export function scoreMaturedForecastLedger30d(
     const scPnl = ((refSpot - scAvg) / scAvg) * 100;
     const alpha = scPnl - eqPnl;
     const avgMult = eqInvested > 0 ? Number((scInvested / eqInvested).toFixed(2)) : 0;
+    const gateEqInvested = gateCoveredDays * 100;
+    const hasGateDca = gateCoveredDays > 0 && gateBtc > 0;
+    const gateAvgEntry = hasGateDca ? gateInvested / gateBtc : null;
+    const gatePnl = gateAvgEntry != null ? ((refSpot - gateAvgEntry) / gateAvgEntry) * 100 : null;
+    const gateAlpha = gatePnl != null ? gatePnl - eqPnl : null;
+    const gateAvgMult = hasGateDca && gateEqInvested > 0 ? Number((gateInvested / gateEqInvested).toFixed(2)) : null;
     dcaBenchmark = {
       sample_days: sorted.length,
       current_spot_usd: Math.round(refSpot),
@@ -412,8 +453,16 @@ export function scoreMaturedForecastLedger30d(
       score_dca_avg_entry_usd: Math.round(scAvg),
       score_dca_pnl_pct: Number(scPnl.toFixed(2)),
       alpha_vs_equal_dca_pct: Number(alpha.toFixed(2)),
+      gate_covered_days: gateCoveredDays,
+      gate_avg_multiplier: gateAvgMult,
+      gate_dca_total_invested_usd: hasGateDca ? Math.round(gateInvested) : null,
+      gate_dca_avg_entry_usd: gateAvgEntry != null ? Math.round(gateAvgEntry) : null,
+      gate_dca_pnl_pct: gatePnl != null ? Number(gatePnl.toFixed(2)) : null,
+      gate_alpha_vs_equal_dca_pct: gateAlpha != null ? Number(gateAlpha.toFixed(2)) : null,
       verdict_vi:
-        alpha >= 0
+        hasGateDca && gateAlpha != null
+          ? `Hard Gate DCA (${gateCoveredDays} ngày có log, TB ${gateAvgMult}×): ${gatePnl!.toFixed(2)}% vs Equal-DCA ${eqPnl.toFixed(2)}% (chênh ${gateAlpha >= 0 ? '+' : ''}${gateAlpha.toFixed(2)}%). Raw Score-DCA (chưa áp Gate, TB ${avgMult}×) chỉ để tham chiếu.`
+          : alpha >= 0
           ? `Raw Score-DCA (chưa áp Hard Gate, TB ${avgMult}× so với DCA đều 1×) tạm chênh +${alpha.toFixed(2)}% trên ${sorted.length} phiên — không đo trực tiếp quy tắc Hard Gate hiện tại (0.8×–1.25×).`
           : `Raw Score-DCA (chưa áp Hard Gate, TB ${avgMult}×) đang KÉM Equal-DCA ${alpha.toFixed(2)}% trên ${sorted.length} phiên ledger thật.`,
     };
@@ -575,7 +624,8 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
   const ledgerRows = ledgerRowsRes?.results || [];
   const realized30d = scoreMaturedForecastLedger30d(
     ledgerRows,
-    typeof term?.data?.live?.price === 'number' ? term.data.live.price : null
+    typeof term?.data?.live?.price === 'number' ? term.data.live.price : null,
+    gateEvents
   );
   const ledgerRow = ledgerRows.length > 0
     ? {

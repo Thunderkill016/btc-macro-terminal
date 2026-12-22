@@ -98,17 +98,25 @@ export function getClientIp(request: Request): string {
 let rateLimitTableEnsured = false;
 
 /**
- * Lightweight D1-backed fixed-window rate limiter to protect public POST endpoints
- * (AI chat, D1 reports/experiments, alert subscriptions, proxy).
+ * Atomic D1-backed fixed-window rate limiter (single UPSERT ... RETURNING query)
+ * to protect public POST/AI endpoints without read-modify-write races.
+ * When `options.failClosed` is true and D1 errors, fails closed (allowed=false, unavailable=true -> 503).
  */
 export async function checkEdgeRateLimit(
   db: D1Database | undefined,
   env: Env,
   bucketKey: string,
   maxHits: number,
-  windowMs: number
-): Promise<{ allowed: boolean; remaining: number; retryAfterSec: number }> {
-  if (!db || env.ENVIRONMENT === 'test') {
+  windowMs: number,
+  options?: { failClosed?: boolean }
+): Promise<{ allowed: boolean; remaining: number; retryAfterSec: number; unavailable?: boolean }> {
+  if (!db) {
+    if (options?.failClosed && env.ENVIRONMENT !== 'test') {
+      return { allowed: false, remaining: 0, retryAfterSec: 30, unavailable: true };
+    }
+    return { allowed: true, remaining: maxHits, retryAfterSec: 0 };
+  }
+  if (env.ENVIRONMENT === 'test') {
     return { allowed: true, remaining: maxHits, retryAfterSec: 0 };
   }
   const now = Date.now();
@@ -127,44 +135,42 @@ export async function checkEdgeRateLimit(
     }
 
     const row = await db
-      .prepare('SELECT window_start_ms, hit_count FROM edge_rate_limits WHERE bucket_key = ?')
-      .bind(bucketKey)
+      .prepare(
+        `INSERT INTO edge_rate_limits (bucket_key, window_start_ms, hit_count)
+         VALUES (?, ?, 1)
+         ON CONFLICT(bucket_key) DO UPDATE SET
+           window_start_ms = CASE WHEN (? - edge_rate_limits.window_start_ms) >= ? THEN ? ELSE edge_rate_limits.window_start_ms END,
+           hit_count = CASE WHEN (? - edge_rate_limits.window_start_ms) >= ? THEN 1 ELSE edge_rate_limits.hit_count + 1 END
+         RETURNING window_start_ms, hit_count`
+      )
+      .bind(bucketKey, now, now, windowMs, now, now, windowMs)
       .first<{ window_start_ms: number; hit_count: number }>();
 
-    if (!row || now - Number(row.window_start_ms) >= windowMs) {
-      await db
-        .prepare(
-          `INSERT INTO edge_rate_limits (bucket_key, window_start_ms, hit_count)
-           VALUES (?, ?, 1)
-           ON CONFLICT(bucket_key) DO UPDATE SET
-             window_start_ms = excluded.window_start_ms,
-             hit_count = 1`
-        )
-        .bind(bucketKey, now)
-        .run();
-      return { allowed: true, remaining: Math.max(0, maxHits - 1), retryAfterSec: 0 };
+    if (!row) {
+      if (options?.failClosed) {
+        return { allowed: false, remaining: 0, retryAfterSec: 30, unavailable: true };
+      }
+      return { allowed: true, remaining: maxHits, retryAfterSec: 0 };
     }
 
-    const nextCount = Number(row.hit_count) + 1;
-    if (nextCount > maxHits) {
+    const hitCount = Number(row.hit_count);
+    if (hitCount > maxHits) {
       const retryAfterSec = Math.max(1, Math.ceil((Number(row.window_start_ms) + windowMs - now) / 1000));
       return { allowed: false, remaining: 0, retryAfterSec };
     }
 
-    await db
-      .prepare('UPDATE edge_rate_limits SET hit_count = ? WHERE bucket_key = ?')
-      .bind(nextCount, bucketKey)
-      .run();
-
-    return { allowed: true, remaining: Math.max(0, maxHits - nextCount), retryAfterSec: 0 };
+    return { allowed: true, remaining: Math.max(0, maxHits - hitCount), retryAfterSec: 0 };
   } catch {
-    // Never hard-block legitimate traffic if D1 mock/transient hiccup occurs
+    if (options?.failClosed) {
+      return { allowed: false, remaining: 0, retryAfterSec: 30, unavailable: true };
+    }
     return { allowed: true, remaining: maxHits, retryAfterSec: 0 };
   }
 }
 
 export function isAuthorizedAdminRequest(request: Request, _url: URL, env: Env): boolean {
-  const expected = (env.ADMIN_API_SECRET || env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+  // Strictly isolated from TELEGRAM_WEBHOOK_SECRET: admin endpoints accept ONLY ADMIN_API_SECRET.
+  const expected = (env.ADMIN_API_SECRET || '').trim();
   if (!expected) {
     // Fail closed in production; allow only explicit non-production test harness without secret
     return env.ENVIRONMENT === 'test';
@@ -173,10 +179,9 @@ export function isAuthorizedAdminRequest(request: Request, _url: URL, env: Env):
   const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
     ? authHeader.slice(7).trim()
     : '';
-  // Never accept secrets via URL query parameters (prevents secret leakage in logs/history)
+  // Never accept secrets via URL query parameters or Telegram webhook headers
   const candidate = (
     request.headers.get('X-Admin-Secret') ||
-    request.headers.get('X-Telegram-Bot-Api-Secret-Token') ||
     bearerToken ||
     ''
   ).trim();

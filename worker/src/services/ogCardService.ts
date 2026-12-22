@@ -92,13 +92,13 @@ export async function collectOgCardSnapshot(env: Env): Promise<OgCardSnapshot> {
   let spotUsd = cachedState?.data?.live?.price ?? 0;
   let change24hPct = cachedState?.data?.live?.priceChange24h ?? 0;
   let score = cachedState?.data?.quant?.confluenceScoreExact ?? cachedState?.data?.quant?.confluenceScore ?? 0;
-  let mvrv = cachedState?.data?.quant?.mvrv ?? 1.2;
-  let sma200wUsd = cachedState?.data?.quant?.sma200w ?? 57500;
-  let realizedPriceUsd = cachedState?.data?.quant?.realizedPrice ?? 53950;
+  let mvrv = cachedState?.data?.quant?.mvrv ?? 0;
+  let sma200wUsd = cachedState?.data?.quant?.sma200w ?? 0;
+  let realizedPriceUsd = cachedState?.data?.quant?.realizedPrice ?? 0;
   const cachedEffective = buildEffectiveGate({
     spotPrice: spotUsd,
-    mvrv,
-    realizedPrice: realizedPriceUsd,
+    mvrv: mvrv > 0 ? mvrv : null,
+    realizedPrice: realizedPriceUsd > 0 ? realizedPriceUsd : null,
     sma200w: sma200wUsd,
     rawPillarMultiplier:
       cachedState?.data?.quant?.raw_recommended_multiplier ??
@@ -111,12 +111,12 @@ export async function collectOgCardSnapshot(env: Env): Promise<OgCardSnapshot> {
     ),
   });
   let dcaMultiplier = cachedEffective.appliedMultiplier;
-  let zoneVi = cachedEffective.zoneVi || cachedState?.data?.quant?.zoneVi || 'Tích Sản Định Kỳ';
-  let zoneEn = cachedEffective.zoneEn || cachedState?.data?.quant?.zone || 'Regular DCA';
-  let trueMarketMeanUsd = cachedState?.data?.quant?.trueMarketMean ?? 72000;
-  let markovLabelVi = cachedState?.data?.quant?.institutional?.regimeResult?.labelVi || 'Tích Lũy Chu Kỳ';
-  let markovLabelEn = cachedState?.data?.quant?.institutional?.regimeResult?.labelEn || 'Cycle Accumulation';
-  let markovProbPct = cachedState?.data?.quant?.institutional?.regimeResult?.probabilityPct ?? 60;
+  let zoneVi = cachedEffective.zoneVi || cachedState?.data?.quant?.zoneVi || 'Chưa có dữ liệu';
+  let zoneEn = cachedEffective.zoneEn || cachedState?.data?.quant?.zone || 'No Data';
+  let trueMarketMeanUsd = cachedState?.data?.quant?.trueMarketMean ?? 0;
+  let markovLabelVi = cachedState?.data?.quant?.institutional?.regimeResult?.labelVi || 'Chưa có dữ liệu';
+  let markovLabelEn = cachedState?.data?.quant?.institutional?.regimeResult?.labelEn || 'No Data';
+  let markovProbPct = cachedState?.data?.quant?.institutional?.regimeResult?.probabilityPct ?? 0;
   let ouP10Usd = cachedState?.data?.quant?.institutional?.cone90d?.p10 ?? 0;
   let ouP50Usd = cachedState?.data?.quant?.institutional?.cone90d?.p50 ?? 0;
   let ouP90Usd = cachedState?.data?.quant?.institutional?.cone90d?.p90 ?? 0;

@@ -605,12 +605,15 @@ export default {
     if (url.pathname === '/api/alerts/subscribe' && request.method === 'POST') {
       try {
         const ip = getClientIp(request);
-        const rl = await checkEdgeRateLimit(env.DB, env, `alerts_sub:${ip}`, 10, 10 * 60_000);
+        const rl = await checkEdgeRateLimit(env.DB, env, `alerts_sub:${ip}`, 10, 10 * 60_000, { failClosed: true });
         if (!rl.allowed) {
-          return new Response(JSON.stringify({ error: 'Too many subscription requests. Try again later.' }), {
-            status: 429,
-            headers: { ...corsHeaders, 'Retry-After': String(rl.retryAfterSec) },
-          });
+          return new Response(
+            JSON.stringify({ error: rl.unavailable ? 'Rate limiter unavailable — please retry shortly.' : 'Too many subscription requests. Try again later.' }),
+            {
+              status: rl.unavailable ? 503 : 429,
+              headers: { ...corsHeaders, 'Retry-After': String(rl.retryAfterSec) },
+            }
+          );
         }
         const body = (await request.json()) as any;
         const chatId = body?.chatId?.toString().trim();
@@ -759,11 +762,11 @@ export default {
 
     if (url.pathname === '/api/alerts/custom' && request.method === 'POST') {
       const ip = getClientIp(request);
-      const rl = await checkEdgeRateLimit(env.DB, env, `custom_alert_create:${ip}`, 15, 10 * 60_000);
+      const rl = await checkEdgeRateLimit(env.DB, env, `custom_alert_create:${ip}`, 15, 10 * 60_000, { failClosed: true });
       if (!rl.allowed) {
         return new Response(
-          JSON.stringify({ error: 'Too many custom alert requests. Please wait a moment.' }),
-          { status: 429, headers: corsHeaders }
+          JSON.stringify({ error: rl.unavailable ? 'Rate limiter unavailable — please retry shortly.' : 'Too many custom alert requests. Please wait a moment.' }),
+          { status: rl.unavailable ? 503 : 429, headers: corsHeaders }
         );
       }
       try {
@@ -895,11 +898,11 @@ export default {
 
     if (url.pathname === '/api/alerts/custom/test' && request.method === 'POST') {
       const ip = getClientIp(request);
-      const rl = await checkEdgeRateLimit(env.DB, env, `custom_alert_test:${ip}`, 5, 5 * 60_000);
+      const rl = await checkEdgeRateLimit(env.DB, env, `custom_alert_test:${ip}`, 5, 5 * 60_000, { failClosed: true });
       if (!rl.allowed) {
         return new Response(
-          JSON.stringify({ error: 'Rate limit exceeded for Telegram test sends.' }),
-          { status: 429, headers: corsHeaders }
+          JSON.stringify({ error: rl.unavailable ? 'Rate limiter unavailable — please retry shortly.' : 'Rate limit exceeded for Telegram test sends.' }),
+          { status: rl.unavailable ? 503 : 429, headers: corsHeaders }
         );
       }
       try {
@@ -1222,11 +1225,18 @@ export default {
 
     if (url.pathname === '/api/ai/chat' && request.method === 'POST') {
       const ip = getClientIp(request);
-      const rl = await checkEdgeRateLimit(env.DB, env, `ai_chat:${ip}`, 30, 10 * 60_000);
+      const rl = await checkEdgeRateLimit(env.DB, env, `ai_chat:${ip}`, 30, 10 * 60_000, { failClosed: true });
       if (!rl.allowed) {
         return new Response(
-          JSON.stringify({ error: 'AI Copilot rate limit reached. Please retry in a few minutes.' }),
-          { status: 429, headers: { ...corsHeaders, 'Retry-After': String(rl.retryAfterSec) } }
+          JSON.stringify({
+            error: rl.unavailable
+              ? 'Rate limiter unavailable — AI Copilot temporarily paused.'
+              : 'AI Copilot rate limit reached. Please retry in a few minutes.',
+          }),
+          {
+            status: rl.unavailable ? 503 : 429,
+            headers: { ...corsHeaders, 'Retry-After': String(rl.retryAfterSec) },
+          }
         );
       }
       const contentLen = Number(request.headers.get('Content-Length') || 0);
@@ -1524,10 +1534,10 @@ export default {
           );
         }
         const ip = getClientIp(request);
-        const rl = await checkEdgeRateLimit(env.DB, env, `reports_post:${ip}`, 20, 10 * 60_000);
+        const rl = await checkEdgeRateLimit(env.DB, env, `reports_post:${ip}`, 20, 10 * 60_000, { failClosed: true });
         if (!rl.allowed) {
-          return new Response(JSON.stringify({ error: 'Rate limit exceeded for report creation.' }), {
-            status: 429,
+          return new Response(JSON.stringify({ error: rl.unavailable ? 'Rate limiter unavailable.' : 'Rate limit exceeded for report creation.' }), {
+            status: rl.unavailable ? 503 : 429,
             headers: { ...corsHeaders, 'Retry-After': String(rl.retryAfterSec) },
           });
         }
@@ -1543,10 +1553,10 @@ export default {
           );
         }
         const ip = getClientIp(request);
-        const rl = await checkEdgeRateLimit(env.DB, env, `experiments_post:${ip}`, 20, 10 * 60_000);
+        const rl = await checkEdgeRateLimit(env.DB, env, `experiments_post:${ip}`, 20, 10 * 60_000, { failClosed: true });
         if (!rl.allowed) {
-          return new Response(JSON.stringify({ error: 'Rate limit exceeded for experiment persistence.' }), {
-            status: 429,
+          return new Response(JSON.stringify({ error: rl.unavailable ? 'Rate limiter unavailable.' : 'Rate limit exceeded for experiment persistence.' }), {
+            status: rl.unavailable ? 503 : 429,
             headers: { ...corsHeaders, 'Retry-After': String(rl.retryAfterSec) },
           });
         }

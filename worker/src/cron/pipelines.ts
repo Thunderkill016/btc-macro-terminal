@@ -511,17 +511,20 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       ).catch(() => null);
       const ledgerDvol =
         cachedMacro?.data?.deribitOptions?.dvolIndex ?? activeSnap.realizedVolPct ?? 44.5;
-      const calibratedProb90D = Number(
-        Math.max(0.25, Math.min(0.84, 0.35 + (conf.score / 100) * 0.45)).toFixed(3)
-      );
+      // P1-1: Drop linear 0.35 + score*0.0045 formula; persist real Hard Gate appliedMultiplier & gateState.
       await syncAndVerifyForecastLedger(
         env.DB,
         live.price,
         ledgerDvol,
         conf.score,
-        calibratedProb90D,
-        undefined,
-        sma200w
+        0,
+        -0.042,
+        sma200w,
+        false,
+        {
+          appliedMultiplier: terminalEffectiveGate.appliedMultiplier,
+          gateState: terminalEffectiveGate.gateState,
+        }
       );
     }
   } catch (e) {
@@ -968,18 +971,25 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
     }
 
     // Priority 1: Seal today's SHA-256 Forecast Ledger immediately (trusted server write path)
+    // P1-1: Drop linear 0.35 + score*0.0045 formula; persist real Hard Gate state.
     const ledgerDvol = deribitOpt?.dvolIndex ?? realizedVolPct ?? 44.5;
-    const calibratedProb90D = Number(
-      Math.max(0.25, Math.min(0.84, 0.35 + (conf.score / 100) * 0.45)).toFixed(3)
-    );
+    const latestGateRows = await readStrategyGateEvents(env.DB, 1).catch(() => []);
+    const latestGateDaily = latestGateRows[0] ?? null;
     const ledgerSummary = await syncAndVerifyForecastLedger(
       env.DB,
       live.price,
       ledgerDvol,
       conf.score,
-      calibratedProb90D,
+      0,
       undefined,
-      sma200w
+      sma200w,
+      false,
+      latestGateDaily
+        ? {
+            appliedMultiplier: Number(latestGateDaily.applied_multiplier),
+            gateState: latestGateDaily.new_gate_state,
+          }
+        : undefined
     );
 
     // Anchor SHA-256 Merkle Root to Bitcoin Mainnet via free OpenTimestamps calendar (every Sunday or first unanchored root)

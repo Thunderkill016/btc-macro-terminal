@@ -462,6 +462,28 @@ export const OverviewPage: React.FC = () => {
                 data-testid="dual-horizon-synthesis-card"
                 className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] p-4 space-y-3"
               >
+                {/* P1-4: Single Clear Action Headline (Hard Gate is the sole decision; score 88/100 is valuation context only) */}
+                <div
+                  data-testid="overview-single-action-headline"
+                  className="rounded-lg border border-[#2563EB]/30 bg-[#2563EB]/8 dark:bg-[#2563EB]/12 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)] leading-snug">
+                      {isVi
+                        ? `Hành động kỳ này: Giải ngân ${v61HardGate.appliedMultiplier.toFixed(2)}× (${v61HardGate.isHardGateLocked ? 'Đang khóa an toàn' : 'Đã mở xác nhận'})`
+                        : `Action this period: Deploy ${v61HardGate.appliedMultiplier.toFixed(2)}× (${v61HardGate.isHardGateLocked ? 'Hard Gate Locked' : 'Confirmed'})`}
+                    </div>
+                    <div className="text-xs text-[var(--text-secondary)] mt-0.5 leading-snug">
+                      {isVi
+                        ? `Điều kiện mở khoá: dòng tiền ETF 7D quay lại dương bền vững + Coinbase Premium không âm. (Điểm ${score}/100 chỉ là ngữ cảnh định giá, không dùng đặt lệnh trực tiếp.)`
+                        : `Unlock condition: sustained positive ETF 7D flows + non-negative Coinbase Premium. (Score ${score}/100 is valuation context only.)`}
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full bg-[#2563EB] text-white font-mono text-xs font-extrabold tabular-nums shrink-0">
+                    {v61HardGate.appliedMultiplier.toFixed(2)}×
+                  </span>
+                </div>
+
                 {!isPro && (
                   <div
                     data-testid="overview-long-term-vs-short-term-badge"

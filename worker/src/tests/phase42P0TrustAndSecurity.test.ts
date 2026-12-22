@@ -35,6 +35,9 @@ function createInMemoryTokenDb() {
           return { success: true };
         },
         async first() {
+          if (sql.includes('INTO edge_rate_limits')) {
+            return { window_start_ms: Date.now(), hit_count: 1 };
+          }
           if (sql.includes('FROM telegram_link_tokens')) {
             return tokens.get(String(args[0])) ?? null;
           }

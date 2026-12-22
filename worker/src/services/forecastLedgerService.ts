@@ -12,7 +12,11 @@ export interface QuantileBand {
 export interface ForecastEventsPayload {
   pCloseBelow200w30D: number;
   pDrawdownOver15Pct30D: number;
-  pReturnOver20Pct90D: number;
+  pReturnOver20Pct90D: number | null;
+  appliedMultiplier?: number | null;
+  gateState?: string | null;
+  calibrationStatus?: 'uncalibrated_omitted';
+  forwardBandModel?: 'rw_student_t_calibrated';
 }
 
 export interface EdgeForecastLedgerEntry {
@@ -34,7 +38,7 @@ export interface EdgeForecastLedgerEntry {
 }
 
 export const GENESIS_HASH_HEX = '0'.repeat(64);
-export const CANONICAL_MODEL_VER = 'v4.2-student-t-conformal-sha256';
+export const CANONICAL_MODEL_VER = 'v6.7-rw-hardgate-sha256';
 
 /**
  * Genuine WebCrypto SHA-256 digest (64-char lowercase hex).
@@ -617,7 +621,8 @@ export async function syncAndVerifyForecastLedger(
   calibratedProb90D: number,
   brierSkillScoreOverride?: number,
   sma200wFloor?: number,
-  readOnly = false
+  readOnly = false,
+  gateMeta?: { appliedMultiplier?: number | null; gateState?: string | null }
 ): Promise<{
   entries: EdgeForecastLedgerEntry[];
   chainVerified: boolean;
@@ -723,11 +728,8 @@ export async function syncAndVerifyForecastLedger(
     const price = Math.round(currentPrice);
     const q30 = buildQuantilesForSpot(price, dvol, 30);
     const q90 = buildQuantilesForSpot(price, dvol, 90);
-    // Log-normal 30D probability of finishing below 200W floor
+    // Log-normal 30D probability of finishing below 200W floor (only when real 200W MA is available)
     const sigma30 = Math.max(0.05, (dvol / 100) * Math.sqrt(30 / 365));
-    const approxFloor =
-      sma200wFloor && sma200wFloor > 10000 ? sma200wFloor : Math.min(price * 0.92, 68033);
-    const zFloor = (Math.log(approxFloor / Math.max(1000, price)) + 0.5 * sigma30 * sigma30) / sigma30;
     const erfApprox = (x: number) => {
       const sign = x >= 0 ? 1 : -1;
       const ax = Math.abs(x);
@@ -735,11 +737,26 @@ export async function syncAndVerifyForecastLedger(
       return sign * (1 - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t) * Math.exp(-ax * ax));
     };
     const normCdf = (z: number) => 0.5 * (1 + erfApprox(z / Math.SQRT2));
-    const pBelow200w = Number(Math.max(0.01, Math.min(0.95, normCdf(zFloor))).toFixed(3));
+    const pBelow200w =
+      sma200wFloor && sma200wFloor > 10000
+        ? Number(
+            Math.max(
+              0.01,
+              Math.min(0.95, normCdf((Math.log(sma200wFloor / Math.max(1000, price)) + 0.5 * sigma30 * sigma30) / sigma30))
+            ).toFixed(3)
+          )
+        : 0;
+    const recordedProb90D = Number.isFinite(calibratedProb90D) && calibratedProb90D > 0 ? calibratedProb90D : 0;
+    // P1-1: Drop synthetic linear formulas for calibratedProb90D & pReturnOver20Pct90D on new v6.7 entries;
+    // persist real Hard Gate appliedMultiplier & gateState + canonical RW quantiles.
     const events: ForecastEventsPayload = {
       pCloseBelow200w30D: pBelow200w,
       pDrawdownOver15Pct30D: Number(Math.max(0.04, Math.min(0.65, normCdf((Math.log(0.85) + 0.5 * sigma30 * sigma30) / sigma30))).toFixed(3)),
-      pReturnOver20Pct90D: Number(Math.max(0.10, Math.min(0.75, calibratedProb90D * 0.56)).toFixed(3)),
+      pReturnOver20Pct90D: null,
+      appliedMultiplier: gateMeta?.appliedMultiplier ?? null,
+      gateState: gateMeta?.gateState ?? null,
+      calibrationStatus: 'uncalibrated_omitted',
+      forwardBandModel: 'rw_student_t_calibrated',
     };
     const canonical = buildCanonicalLedgerPayload({
       index: nextIdx,
@@ -749,7 +766,7 @@ export async function syncAndVerifyForecastLedger(
       currentPrice: price,
       dvol,
       confluenceScore,
-      calibratedProb90D,
+      calibratedProb90D: recordedProb90D,
       brierSkillScore,
       quantiles30D: q30,
       quantiles90D: q90,
@@ -775,7 +792,7 @@ export async function syncAndVerifyForecastLedger(
         price,
         Number(dvol.toFixed(2)),
         Number(confluenceScore.toFixed(1)),
-        Number(calibratedProb90D.toFixed(3)),
+        Number(recordedProb90D.toFixed(3)),
         Number(brierSkillScore.toFixed(3)),
         JSON.stringify(q30),
         JSON.stringify(q90),
