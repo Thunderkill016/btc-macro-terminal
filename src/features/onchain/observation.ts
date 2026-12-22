@@ -14,8 +14,8 @@ function current(date: string | undefined | null, now: number, maxAge?: number) 
 }
 function describe(date: string | null | undefined, now: number, vi: boolean) {
   const age = utcAge(date, now);
-  if (age == null) return vi ? 'Thiếu ngày hợp lệ' : 'No valid date';
-  return date + (age < 0 ? (vi ? ' · Tương lai' : ' · Future') : ' · ' + Math.floor(age / DAY) + (vi ? ' ngày' : 'd'));
+  if (age == null || !date) return vi ? 'Thiếu ngày hợp lệ' : 'No valid date';
+  return date.slice(0, 10) + (age < 0 ? (vi ? ' · Tương lai' : ' · Future') : ' · ' + Math.floor(age / DAY) + (vi ? ' ngày' : 'd'));
 }
 function usable(data: Hybrid | null, now: number) {
   const age = utcAge(data?.ingested_at, now);
