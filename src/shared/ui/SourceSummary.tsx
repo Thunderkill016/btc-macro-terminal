@@ -49,13 +49,14 @@ function subscribeClock(listener: () => void) {
 }
 
 const getFineClockSnapshot = () => sharedClockMs;
-const getCoarseClockSnapshot = () => Math.floor(sharedClockMs / COARSE_CLOCK_MS) * COARSE_CLOCK_MS;
+// Coarse bucket triggers once per minute; consumers needing exact age should compare with Date.now().
+const getCoarseClockBucket = () => Math.floor(sharedClockMs / COARSE_CLOCK_MS);
 const getServerClockSnapshot = () => Date.now();
 
 export function useObservationClock(intervalMs: 5_000 | 60_000 = FINE_CLOCK_MS) {
   return useSyncExternalStore(
     subscribeClock,
-    intervalMs === COARSE_CLOCK_MS ? getCoarseClockSnapshot : getFineClockSnapshot,
+    intervalMs === COARSE_CLOCK_MS ? getCoarseClockBucket : getFineClockSnapshot,
     getServerClockSnapshot
   );
 }

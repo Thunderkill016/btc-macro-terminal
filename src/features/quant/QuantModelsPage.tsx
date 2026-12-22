@@ -48,7 +48,7 @@ export const QuantModelsPage: React.FC = () => {
   const cone = instDesk.cone90d;
   const copy = quantileCopy(isVi);
   const ticker = useTerminalStore(s => s.ticker);
-  const quote = spotStatus(ticker, useObservationClock(60_000), isVi);
+  const quote = spotStatus(ticker, useObservationClock(), isVi);
   const validQuantiles =
     livePrice > 0 &&
     [cone.p10, cone.p50, cone.p90].every(n => Number.isFinite(n) && n > 0) &&

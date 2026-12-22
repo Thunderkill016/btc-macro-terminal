@@ -248,7 +248,9 @@ export function PendingAction({ vi, sources }: Pick<Props, 'vi' | 'sources'>) {
       <CircleAlert className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
       <div className="space-y-1 min-w-0">
         <strong className="font-bold text-[var(--text-primary)]">
-          {vi ? 'Cần bổ sung dữ liệu trực tiếp' : 'Waiting for live quote'}
+          {sources.spot.price != null
+            ? vi ? 'Đang đồng bộ dữ liệu mô hình' : 'Synchronizing model inputs'
+            : vi ? 'Cần bổ sung dữ liệu trực tiếp' : 'Waiting for live quote'}
         </strong>
         <p>
           {sthDate && sthExpired && (

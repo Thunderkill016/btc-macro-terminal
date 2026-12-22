@@ -76,8 +76,10 @@ export function useLiveV3Allocation() {
   );
 
   const livePrice = unified.livePrice;
-  // Coarse 60s clock avoids recomputing quant pipelines every 5s (ETF/STH/OI TTLs are 30m–72h).
-  const now = useObservationClock(60_000);
+  // Re-evaluate freshness once per minute (and on store updates) using the real wall clock,
+  // avoiding lagged timestamps that falsely mark newly ingested OI/ETF data as "future".
+  const freshnessTick = useObservationClock(60_000);
+  const now = useMemo(() => Date.now(), [freshnessTick, macro?.etfObservation, liveCoinMetrics, institutionalDerivatives?.ingested_at]);
   const etf = etfGateObservation(macro?.etfObservation, now);
   const sthStale = unified.sthCostBasisIsEstimate || staleSthBasis(liveCoinMetrics, now);
   const oiTime = Date.parse(institutionalDerivatives?.ingested_at ?? '');

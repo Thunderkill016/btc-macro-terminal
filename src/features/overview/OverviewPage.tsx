@@ -84,6 +84,18 @@ export const OverviewPage: React.FC = () => {
     isSwrRevalidating,
   } = useLiveV3Allocation();
 
+  const formatStaleMetricLabel = (key: string) =>
+    (
+      {
+        sth_realized_price: isVi ? 'Giá vốn STH' : 'STH Cost Basis',
+        etf_flows_7d: isVi ? 'Dòng tiền ETF 7D' : 'ETF 7D Flows',
+        oi_aggregated: isVi ? 'OI phái sinh' : 'Derivatives OI',
+        coinbase_premium: 'Coinbase Premium',
+        fed_net_liquidity: isVi ? 'Thanh khoản Fed' : 'Fed Net Liquidity',
+        true_market_mean: isVi ? 'True Market Mean' : 'True Market Mean',
+      } as Record<string, string>
+    )[key] ?? key;
+
   const hasUsableQuote = isSpotHydrated && spot.price != null && spot.price > 0 && livePrice > 0;
   // Show real model & allocation views whenever we have a genuine quote and hydrated kernel.
   // Stale secondary feeds (e.g. weekend ETF, free-tier STH lag) degrade gracefully via Hard Gate
@@ -214,6 +226,10 @@ export const OverviewPage: React.FC = () => {
                   </button>
                 </span>
               )
+            ) : hasUsableQuote ? (
+              <span className="text-[#B45309] dark:text-amber-300 font-medium">
+                {isVi ? 'Đang đồng bộ dữ liệu mô hình…' : 'Synchronizing model inputs…'}
+              </span>
             ) : (
               <span className="text-[#B45309] dark:text-amber-300 font-medium">
                 {isVi ? 'Chưa có báo giá hợp lệ để mô phỏng' : 'Waiting for a valid quote to simulate'}
@@ -454,7 +470,7 @@ export const OverviewPage: React.FC = () => {
                             ? isVi
                               ? v61HardGate.indicatorHealth.alertTextVi
                               : v61HardGate.indicatorHealth.alertTextEn
-                            : (v61HardGate.excludedStaleMetrics ?? []).join(', ')}
+                            : (v61HardGate.excludedStaleMetrics ?? []).map(formatStaleMetricLabel).join(', ')}
                         </div>
                       )}
                     </div>
