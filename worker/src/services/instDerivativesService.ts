@@ -1026,12 +1026,19 @@ export async function handleInstitutionalDerivativesEndpoint(
     basisValues.length > 0
       ? Number((basisValues.reduce((a, b) => a + b, 0) / basisValues.length).toFixed(2))
       : 0;
-  const lsRatio =
-    Number.isFinite(okxLsRatio) && okxLsRatio > 0
-      ? Number(okxLsRatio.toFixed(3))
-      : Number.isFinite(gateLsRatio) && gateLsRatio > 0
-      ? Number(gateLsRatio.toFixed(3))
-      : null;
+  const okxLsValid = Number.isFinite(okxLsRatio) && okxLsRatio > 0;
+  const gateLsValid = Number.isFinite(gateLsRatio) && gateLsRatio > 0;
+  const lsRatio = okxLsValid
+    ? Number(okxLsRatio.toFixed(3))
+    : gateLsValid
+    ? Number(gateLsRatio.toFixed(3))
+    : null;
+  const lsRatioSource = okxLsValid
+    ? 'okx_rubik_1h'
+    : gateLsValid
+    ? 'gate_account_lsr_fallback'
+    : 'unavailable';
+  const lsRatioIsFallback = !okxLsValid;
 
   // Price vs OI & Funding Divergence Scanner (4 Institutional Regimes)
   const {
@@ -1212,12 +1219,16 @@ export async function handleInstitutionalDerivativesEndpoint(
         annualized_funding_pct: annualizedFundingPct,
         futures_basis_bps: avgBasisBps,
         long_short_ratio: lsRatio,
+        long_short_ratio_source: lsRatioSource,
+        long_short_ratio_is_fallback: lsRatioIsFallback,
         derivatives_pillar_z: fundingZ,
         oi_change_3d_pct: oiChange3dPct,
         post_cascade_oi_reset: postCascadeOiReset,
       },
       options_surface: {
         source: deribitOptions.source,
+        is_fallback:
+          deribitOptions.source !== 'deribit_public_v2' && deribitOptions.source !== 'okx_options_v5',
         freshness_status:
           deribitOptions.source === 'deribit_public_v2' || deribitOptions.source === 'okx_options_v5'
             ? 'live'

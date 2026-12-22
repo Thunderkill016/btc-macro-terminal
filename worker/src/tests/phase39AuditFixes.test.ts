@@ -88,13 +88,14 @@ describe('Phase 39 Audit Fixes: Liquidity Parity, Fixed OI Venue IDs, True as_of
     expect(unavail.history52W).toEqual([]);
 
     // Reconciling H.4.1 history against Wednesday WTREGEN headline keeps final point within <= $0.05T
+    // AND computes 4W RoC strictly from the final published history endpoints ($5.881T -> $5.900T).
     const rec = reconcileNetLiquidityHistoryAndHeadline({
       history52W: [
-        { date: '2026-11-18', netLiqTrillions: 5.881, walclTrillions: 6.762, tgaBillions: 880.8, rrpBillions: 0.2, bankReservesTrillions: 2.9 },
-        { date: '2026-11-25', netLiqTrillions: 5.865, walclTrillions: 6.755, tgaBillions: 889.0, rrpBillions: 1.0, bankReservesTrillions: 2.9 },
-        { date: '2026-12-02', netLiqTrillions: 5.85, walclTrillions: 6.75, tgaBillions: 899.0, rrpBillions: 1.0, bankReservesTrillions: 2.9 },
-        { date: '2026-12-09', netLiqTrillions: 5.835, walclTrillions: 6.75, tgaBillions: 912.0, rrpBillions: 3.0, bankReservesTrillions: 2.9 },
-        { date: '2026-12-16', netLiqTrillions: 5.815, walclTrillions: 6.75, tgaBillions: 924.4, rrpBillions: 9.9, bankReservesTrillions: 2.9 },
+        { date: '2026-11-18', netLiqTrillions: 5.849, walclTrillions: 6.741, tgaBillions: 892.3, rrpBillions: 0.3, bankReservesTrillions: 3.002 },
+        { date: '2026-11-25', netLiqTrillions: 5.808, walclTrillions: 6.732, tgaBillions: 923.6, rrpBillions: 0.3, bankReservesTrillions: 2.929 },
+        { date: '2026-12-02', netLiqTrillions: 5.792, walclTrillions: 6.738, tgaBillions: 944.7, rrpBillions: 0.9, bankReservesTrillions: 2.911 },
+        { date: '2026-12-09', netLiqTrillions: 5.92, walclTrillions: 6.743, tgaBillions: 823.0, rrpBillions: 0.3, bankReservesTrillions: 3.043 },
+        { date: '2026-12-16', netLiqTrillions: 5.815, walclTrillions: 6.75, tgaBillions: 924.4, rrpBillions: 9.9, bankReservesTrillions: 2.919 },
       ],
       headlineNetLiqTrillions: 5.9,
       headlineWalclTrillions: 6.75,
@@ -104,7 +105,7 @@ describe('Phase 39 Audit Fixes: Liquidity Parity, Fixed OI Venue IDs, True as_of
     });
     const lastPt = rec.history52W[rec.history52W.length - 1];
     expect(Math.abs(lastPt.netLiqTrillions - 5.9)).toBeLessThanOrEqual(0.05);
-    expect(rec.roc4wPct).toBeCloseTo(((5.815 - 5.881) / 5.881) * 100, 1);
+    expect(rec.roc4wPct).toBeCloseTo(((5.9 - 5.849) / 5.849) * 100, 2);
   });
 
   it('normalizes canonical OI venue IDs and excludes stale (>30m) OI from Hard Gate', () => {
@@ -246,6 +247,22 @@ describe('Phase 39 Audit Fixes: Liquidity Parity, Fixed OI Venue IDs, True as_of
         source: 'U.S. BEA',
       },
       {
+        id: 'ff_cad_gdp_m_m_2026-12-23',
+        title: 'GDP m/m (CAD)',
+        region: 'GLOBAL',
+        releaseAt: '2026-12-23T13:30:00.000Z',
+        period: 'T12/2026',
+        source: 'FF · CAD',
+      },
+      {
+        id: 'ff_gbp_gdp_m_m_2026-12-23',
+        title: 'GDP m/m (GBP)',
+        region: 'GLOBAL',
+        releaseAt: '2026-12-23T07:00:00.000Z',
+        period: 'T12/2026',
+        source: 'FF · GBP',
+      },
+      {
         id: 'sched-us-pce-2027-01',
         title: 'Lạm phát lõi Mỹ Core PCE (Thước đo Fed)',
         region: 'US',
@@ -254,8 +271,17 @@ describe('Phase 39 Audit Fixes: Liquidity Parity, Fixed OI Venue IDs, True as_of
         source: 'U.S. BEA',
       },
     ]);
-    expect(deduped).toHaveLength(2);
-    expect(deduped[0].expected).toBe(0.2);
+    // Live Dec 23 Core PCE (MoM 0.2 / 0.3) overrides static Dec 28 placeholder (never mixes YoY 3.26!),
+    // AND Canada GDP (CAD) and UK GDP (GBP) stay completely separate!
+    expect(deduped).toHaveLength(4);
+    const decPce = deduped.find((e) => e.id === 'ff_usd_core_pce_price_index_m_m_2026-12-23');
+    expect(decPce).toBeDefined();
+    expect(decPce?.releaseAt).toBe('2026-12-23T13:30:00.000Z');
+    expect(decPce?.expected).toBe(0.2);
+    expect(decPce?.prior).toBe(0.3);
+    expect(deduped.some((e) => e.id === 'sched-us-pce-2026-12')).toBe(false);
+    expect(deduped.some((e) => e.id === 'ff_cad_gdp_m_m_2026-12-23')).toBe(true);
+    expect(deduped.some((e) => e.id === 'ff_gbp_gdp_m_m_2026-12-23')).toBe(true);
 
     // Venezuela EU tariff preference should NEVER be BEARISH and is filtered out as bilateral GSP noise
     const venTitle = 'Venezuela tái gia nhập Hệ thống ưu đãi thuế quan phổ cập của EU từ năm 2027';

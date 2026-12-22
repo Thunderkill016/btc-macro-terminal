@@ -158,10 +158,23 @@ export function reconcileNetLiquidityHistoryAndHeadline(params: {
     }
   }
 
+  // Compute 4W RoC strictly from the FINAL published nextHistory series so the percentage ALWAYS matches
+  // the chart's visible 4-week endpoints (e.g. $5.849T -> $5.900T = +0.87%).
+  let publishedRoc4wPct: number | null = homogeneousRocPct;
+  if (nextHistory.length >= 5) {
+    const latestPublished = nextHistory[nextHistory.length - 1];
+    const prev4wPublished = nextHistory[nextHistory.length - 5];
+    if (prev4wPublished.netLiqTrillions > 1) {
+      publishedRoc4wPct = Number(
+        (((latestPublished.netLiqTrillions - prev4wPublished.netLiqTrillions) / prev4wPublished.netLiqTrillions) * 100).toFixed(2)
+      );
+    }
+  }
+
   return {
     history52W: nextHistory,
     netLiqTrillions: headlineNetLiqTrillions,
-    roc4wPct: homogeneousRocPct,
+    roc4wPct: publishedRoc4wPct,
   };
 }
 

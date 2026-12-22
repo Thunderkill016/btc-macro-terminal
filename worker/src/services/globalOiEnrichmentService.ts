@@ -474,11 +474,14 @@ export async function computeOi24hChanges(
   const baseMap = baseline
     ? { ...(baseline.venues || {}), ...(baseline.venueIds || {}) }
     : null;
-  const coverage = evaluateCanonicalOiCoverage(
-    { ...venueOiMap, ...currentById },
-    baseMap,
-    CANONICAL_OI_VENUES
-  );
+  const coverage: OiCoverageSummary = {
+    ...evaluateCanonicalOiCoverage(
+      { ...venueOiMap, ...currentById },
+      baseMap,
+      CANONICAL_OI_VENUES
+    ),
+    baseline_timestamp_utc: baseline ? new Date(baseline.ts).toISOString() : null,
+  };
 
   if (baseline && baseline.totalUsd > 0) {
     // Only compute aggregate 24h OI change across the EXACT same canonical venue IDs.

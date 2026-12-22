@@ -22,6 +22,8 @@ export interface EdgeMempoolNetworkPayload {
   hashRibbonsStatusVi: string;
   hashRibbonsDiffPct: number;
   hasDifficultyLive?: boolean;
+  hashrateSource?: 'mempool_3d_live' | 'd1_lkg' | 'fallback_model';
+  is_fallback?: boolean;
   source: 'mempool_edge_live' | 'fallback_model';
   fetchedAtUtc: string;
 }
@@ -147,9 +149,18 @@ export async function fetchLiveMempoolNetworkSnapshot(
 
   const hasDifficultyLive =
     typeof diff?.difficultyChange === 'number' && Number.isFinite(diff.difficultyChange);
-  const anyLive = Boolean(fees?.fastestFee || hasDifficultyLive || hr3d?.currentHashrate);
-  const hashrateRaw = Number(hr3d?.currentHashrate) || 9.95e20;
-  const hashrateEh = Number((hashrateRaw / 1e18).toFixed(1));
+  const hasLiveHashrate = Number.isFinite(Number(hr3d?.currentHashrate)) && Number(hr3d?.currentHashrate) > 0;
+  const anyLive = Boolean(fees?.fastestFee || hasDifficultyLive || hasLiveHashrate);
+  const prevHashrateEh = previous?.hashrateEh && previous.hashrateEh > 0 ? previous.hashrateEh : null;
+  const hashrateEh = hasLiveHashrate
+    ? Number((Number(hr3d.currentHashrate) / 1e18).toFixed(1))
+    : prevHashrateEh ?? 0;
+  const hashrateSource: EdgeMempoolNetworkPayload['hashrateSource'] = hasLiveHashrate
+    ? 'mempool_3d_live'
+    : prevHashrateEh != null
+    ? 'd1_lkg'
+    : 'fallback_model';
+  const isFallback = !anyLive || !hasLiveHashrate || !hasDifficultyLive;
 
   const hashrates = Array.isArray(hr1y?.hashrates) ? hr1y.hashrates : [];
   const hrVals: number[] = hashrates
@@ -159,12 +170,15 @@ export async function fetchLiveMempoolNetworkSnapshot(
     resolveHashRibbonsWithHysteresis({ hrVals, fallbackHashrateEh: hashrateEh, previous });
 
   return {
-    fastestFee: Number(fees?.fastestFee) || 3,
-    halfHourFee: Number(fees?.halfHourFee) || 2,
-    economyFee: Number(fees?.economyFee) || 1.5,
-    minimumFee: Number(fees?.minimumFee) || 1,
-    difficultyChange: hasDifficultyLive ? Number(diff.difficultyChange.toFixed(2)) : 0,
-    estimatedRetargetDate: Number(diff?.estimatedRetargetDate) || Date.now() + 5 * 86400_000,
+    fastestFee: Number(fees?.fastestFee) || previous?.fastestFee || 3,
+    halfHourFee: Number(fees?.halfHourFee) || previous?.halfHourFee || 2,
+    economyFee: Number(fees?.economyFee) || previous?.economyFee || 1.5,
+    minimumFee: Number(fees?.minimumFee) || previous?.minimumFee || 1,
+    difficultyChange: hasDifficultyLive
+      ? Number(diff.difficultyChange.toFixed(2))
+      : previous?.difficultyChange ?? 0,
+    estimatedRetargetDate:
+      Number(diff?.estimatedRetargetDate) || previous?.estimatedRetargetDate || Date.now() + 5 * 86400_000,
     hashrateEh,
     hashSma30D,
     hashSma60D,
@@ -172,6 +186,8 @@ export async function fetchLiveMempoolNetworkSnapshot(
     hashRibbonsStatusVi,
     hashRibbonsDiffPct,
     hasDifficultyLive,
+    hashrateSource,
+    is_fallback: isFallback,
     source: anyLive ? 'mempool_edge_live' : 'fallback_model',
     fetchedAtUtc: nowIso,
   };

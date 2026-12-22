@@ -670,7 +670,8 @@ export function sanitizeTranslatedHeadlineVi(origEn: string, translatedVi: strin
 async function translateItemsWithWorkersAi(
   items: InstitutionalNewsItem[],
   ai?: Ai,
-  db?: D1Database
+  db?: D1Database,
+  options?: { skipAiCall?: boolean }
 ): Promise<InstitutionalNewsItem[]> {
   if (items.length === 0) return items;
 
@@ -701,7 +702,7 @@ async function translateItemsWithWorkersAi(
     return item;
   });
 
-  if (!ai) return next;
+  if (!ai || options?.skipAiCall) return next;
 
   const targets = next
     .map((item, idx) => ({ item, idx }))
@@ -899,9 +900,11 @@ export async function refreshInstitutionalNewsFeed(
     await writeD1EdgeCache(db, NEWS_CACHE_KEY, baselineEnriched).catch(() => {});
   }
 
-  const translated = options?.skipAiTranslation
-    ? balanced
-    : await translateItemsWithWorkersAi(balanced, ai, db).catch(() => balanced);
+  // Always hydrate cached Vietnamese translations from D1 dictionary (0ms, zero AI neurons),
+  // skipping only the Workers AI call itself on cold HTTP misses.
+  const translated = await translateItemsWithWorkersAi(balanced, ai, db, {
+    skipAiCall: options?.skipAiTranslation,
+  }).catch(() => balanced);
   const enriched = translated.map((item) => ({
     ...item,
     quantAxes: evaluateBtcCatalystAxes(item),

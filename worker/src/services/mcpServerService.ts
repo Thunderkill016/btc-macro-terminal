@@ -428,44 +428,94 @@ export function scoreMaturedForecastLedger30d(
 
 export function deduplicateEconomicCalendar<T extends Record<string, any>>(items: T[]): T[] {
   if (!Array.isArray(items) || items.length === 0) return [];
-  const familyOf = (c: Record<string, any>): string => {
+
+  const detectCountry = (c: Record<string, any>): string => {
+    const id = String(c?.id || '').toLowerCase();
+    const title = String(c?.title || '').toLowerCase();
+    const reg = String(c?.region || '').toUpperCase();
+    if (id.startsWith('ff_usd_') || id.startsWith('sched-us-') || /\(usd\)|\bmỹ\b|\bu\.s\./i.test(title) || reg === 'US') return 'US';
+    if (id.startsWith('ff_cad_') || id.startsWith('sched-ca-') || /\(cad\)|\bcanada\b/i.test(title) || reg === 'CA') return 'CA';
+    if (id.startsWith('ff_gbp_') || id.startsWith('sched-uk-') || /\(gbp\)|\banh\b|\buk\b|\bbritish\b/i.test(title) || reg === 'UK' || reg === 'GB') return 'UK';
+    if (id.startsWith('ff_eur_') || id.startsWith('sched-eu-') || /\(eur\)|\becb\b|\beurozone\b/i.test(title) || reg === 'EU' || reg === 'EZ') return 'EU';
+    if (id.startsWith('ff_jpy_') || id.startsWith('sched-jp-') || id.startsWith('sched-boj-') || /\(jpy\)|\bboj\b|\bnhật\b/i.test(title) || reg === 'JP') return 'JP';
+    if (id.startsWith('ff_cny_') || /\(cny\)|\bpboc\b|trung quốc/i.test(title) || reg === 'CN') return 'CN';
+    if (id.startsWith('ff_aud_') || /\(aud\)|\búc\b/i.test(title) || reg === 'AU') return 'AU';
+    if (id.startsWith('ff_chf_') || /\(chf\)|thụy sĩ/i.test(title) || reg === 'CH') return 'CH';
+    if (id.startsWith('ff_nzd_') || /\(nzd\)|new zealand/i.test(title) || reg === 'NZ') return 'NZ';
+    if (id.startsWith('sched-vn-') || /việt nam|\bvn\b/i.test(title) || reg === 'VN') return 'VN';
+    // Never merge unrecognized countries into a shared GLB bucket
+    return `ID:${id || title}`;
+  };
+
+  const detectMetricFamily = (c: Record<string, any>): string => {
     const text = `${String(c?.id || '')} ${String(c?.title || '')}`.toLowerCase();
-    const regionRaw = String(c?.region || '').toUpperCase();
-    const region =
-      regionRaw ||
-      (/\b(us|u\.s\.|usd|mỹ|fed)\b/i.test(text)
-        ? 'US'
-        : /\b(vn|việt nam)\b/i.test(text)
-        ? 'VN'
-        : /\b(jp|jpy|boj|nhật)\b/i.test(text)
-        ? 'JP'
-        : /\b(cad|ca)\b/i.test(text)
-        ? 'CA'
-        : 'GLB');
-    if (/(?:core\s*pce|us-pce|\bpce\b)/i.test(text)) return `${region}:core_pce`;
-    if (/(?:\bcpi\b|giá tiêu dùng)/i.test(text)) return `${region}:cpi`;
-    if (/(?:\bnfp\b|việc làm|thất nghiệp|payroll)/i.test(text)) return `${region}:nfp`;
-    if (/(?:\bgdp\b|tăng trưởng)/i.test(text)) return `${region}:gdp`;
-    if (/(?:\bfomc\b|lãi suất điều hành)/i.test(text)) return `${region}:fomc`;
-    const slug = String(c?.title || c?.id || '')
+    if (/(?:core\s*pce|us-pce|\bpce\b)/i.test(text)) return 'core_pce';
+    if (/(?:\bcpi\b|giá tiêu dùng)/i.test(text)) return 'cpi';
+    if (/(?:\bppi\b|giá sản xuất)/i.test(text)) return 'ppi';
+    if (/(?:\bnfp\b|non-?farm|việc làm|payroll)/i.test(text)) return 'nfp';
+    if (/(?:unemployment\s*rate|tỷ lệ thất nghiệp)/i.test(text)) return 'unemployment';
+    if (/(?:\bgdp\b|tăng trưởng)/i.test(text)) return 'gdp';
+    if (/(?:\bfomc\b|lãi suất.*fed)/i.test(text)) return 'fomc';
+    return String(c?.title || c?.id || '')
       .toLowerCase()
       .replace(/[^\p{L}\p{N}]+/gu, '_')
       .replace(/^_|_$/g, '');
-    return `${region}:${slug}`;
   };
+
+  const detectCadence = (c: Record<string, any>): string => {
+    const text = `${String(c?.id || '')} ${String(c?.title || '')}`.toLowerCase();
+    if (/(?:m_m|m\/m|\bmom\b|hàng tháng)/i.test(text)) return 'mom';
+    if (/(?:q_q|q\/q|\bqoq\b|theo quý)/i.test(text)) return 'qoq';
+    if (/(?:y_y|y\/y|\byoy\b|cùng kỳ)/i.test(text)) return 'yoy';
+    if (Number.isFinite(Number(c?.prior)) && Number(c.prior) > 1.5 && /pce|cpi/i.test(text)) return 'yoy';
+    return 'headline';
+  };
+
+  const isLiveFeed = (c: Record<string, any>): boolean =>
+    String(c?.id || '').startsWith('ff_') || /^FF\s*·/i.test(String(c?.source || ''));
+  const isStaticSched = (c: Record<string, any>): boolean =>
+    String(c?.id || '').startsWith('sched-');
+
+  // Collect months where a live official calendar feed already reports US Core PCE (overrides static placeholder dates like Dec 28)
+  const liveMonthsByCountryFamily = new Set<string>();
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object' || !isLiveFeed(raw)) continue;
+    const relMonth = String(raw.releaseAt || '').slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(relMonth)) {
+      const country = detectCountry(raw);
+      const fam = detectMetricFamily(raw);
+      if (country === 'US' && (fam === 'core_pce' || fam === 'cpi' || fam === 'nfp')) {
+        liveMonthsByCountryFamily.add(`${country}:${fam}:${relMonth}`);
+      }
+    }
+  }
 
   const kept: T[] = [];
   for (const raw of items) {
     if (!raw || typeof raw !== 'object') continue;
-    const fam = familyOf(raw);
-    const ts = Date.parse(String(raw.releaseAt || ''));
+    const country = detectCountry(raw);
+    const fam = detectMetricFamily(raw);
+    const cadence = detectCadence(raw);
+    const relMonth = String(raw.releaseAt || '').slice(0, 7);
+    const periodKey = String(raw.period || relMonth || '');
+
+    // Let live official calendar release date override stale static placeholder (e.g. BEA Core PCE Dec 23 overrides static Dec 28)
+    if (
+      isStaticSched(raw) &&
+      /^\d{4}-\d{2}$/.test(relMonth) &&
+      liveMonthsByCountryFamily.has(`${country}:${fam}:${relMonth}`)
+    ) {
+      continue;
+    }
+
+    // Only merge events when country, metric name/family, cadence/measure (MoM vs YoY vs QoQ), AND period match!
+    const exactKey = `${country}|${fam}|${cadence}|${periodKey}`;
     const existingIdx = kept.findIndex((k) => {
-      if (familyOf(k) !== fam) return false;
-      const kTs = Date.parse(String(k.releaseAt || ''));
-      if (Number.isFinite(ts) && Number.isFinite(kTs)) {
-        return Math.abs(ts - kTs) <= 10 * 86400_000;
-      }
-      return String(k.period || '') === String(raw.period || '');
+      const kCountry = detectCountry(k);
+      const kFam = detectMetricFamily(k);
+      const kCadence = detectCadence(k);
+      const kPeriod = String(k.period || String(k.releaseAt || '').slice(0, 7) || '');
+      return `${kCountry}|${kFam}|${kCadence}|${kPeriod}` === exactKey;
     });
 
     if (existingIdx < 0) {
@@ -474,10 +524,9 @@ export function deduplicateEconomicCalendar<T extends Record<string, any>>(items
     }
 
     const cur = kept[existingIdx] as Record<string, any>;
-    const preferIncomingOfficial =
-      /BEA|BLS|Fed/i.test(String(raw.source || '')) && !/BEA|BLS|Fed/i.test(String(cur.source || ''));
-    const primary = preferIncomingOfficial ? { ...raw } : { ...cur };
-    const secondary = preferIncomingOfficial ? cur : raw;
+    const preferIncoming = isLiveFeed(raw) && !isLiveFeed(cur);
+    const primary = preferIncoming ? { ...raw } : { ...cur };
+    const secondary = preferIncoming ? cur : raw;
     if (primary.expected == null && secondary.expected != null) primary.expected = secondary.expected;
     if (primary.prior == null && secondary.prior != null) primary.prior = secondary.prior;
     if (!primary.unit && secondary.unit) primary.unit = secondary.unit;
@@ -486,7 +535,10 @@ export function deduplicateEconomicCalendar<T extends Record<string, any>>(items
     }
     kept[existingIdx] = primary as T;
   }
-  return kept;
+
+  return kept.sort((a, b) =>
+    String(a?.releaseAt || '').localeCompare(String(b?.releaseAt || ''))
+  );
 }
 
 export async function buildPublicSnapshotData(env: Env): Promise<Record<string, unknown>> {

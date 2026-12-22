@@ -65,7 +65,7 @@ const LIMIT_TIER_COOLDOWN_MS = 12 * 3600 * 1000;
 export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<void> {
   ctx.waitUntil(ensureTelegramCommandsV9Synced(env));
   const live = await getLiveMarketSnapshot();
-  const [cointime, cachedMacro, cachedEtf] = await Promise.all([
+  const [cointime, cachedMacro, cachedEtf, cachedDerivOpts] = await Promise.all([
     env.ENVIRONMENT !== 'test'
       ? getOrRefreshCointimeUtxo({
           db: env.DB,
@@ -73,15 +73,32 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
           bgeometricsApiKey: env.BGEOMETRICS_API_KEY,
         }).catch(() => null)
       : Promise.resolve(null),
-    readD1EdgeCache<{ fred?: { usM2YoYPct?: number; dxy30dChangePct?: number } }>(
-      env.DB,
-      'macro_live_v9'
-    ).catch(() => null),
+    readD1EdgeCache<{
+      fred?: { usM2YoYPct?: number; dxy30dChangePct?: number };
+      deribitOptions?: {
+        dvolIndex?: number | null;
+        putCall25DeltaSkewPct?: number | null;
+        ivTermSlope7d30dPct?: number | null;
+        butterfly25dPct?: number | null;
+        source?: string | null;
+      } | null;
+    }>(env.DB, 'macro_live_v9').catch(() => null),
     readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
       env.DB,
       'etf_flows_live_v4'
     ).catch(() => null),
+    readD1EdgeCache<{
+      options_surface?: {
+        dvol_index?: number | null;
+        put_call_25d_skew_pct?: number | null;
+        iv_term_slope_7d_30d_pct?: number | null;
+        butterfly_25d_pct?: number | null;
+        source?: string | null;
+      } | null;
+    }>(env.DB, 'derivatives_inst_live_v9').catch(() => null),
   ]);
+  const liveOptSurface = cachedDerivOpts?.data?.options_surface ?? null;
+  const macroDeribitOpt = cachedMacro?.data?.deribitOptions ?? null;
   const ctOverrides = {
     trueMarketMeanUsd: cointime?.trueMarketMeanUtxoUsd,
     sthRealizedPriceUsd: cointime?.sthRealizedPriceUtxoUsd,
@@ -92,6 +109,11 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       cachedEtf?.data?.flow7dMillionsUSD ??
       cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
       null,
+    impliedVolDvol: liveOptSurface?.dvol_index ?? macroDeribitOpt?.dvolIndex ?? null,
+    deribitSkew25d: liveOptSurface?.put_call_25d_skew_pct ?? macroDeribitOpt?.putCall25DeltaSkewPct ?? null,
+    ivTermSlope7d30dPct: liveOptSurface?.iv_term_slope_7d_30d_pct ?? macroDeribitOpt?.ivTermSlope7d30dPct ?? null,
+    butterfly25dPct: liveOptSurface?.butterfly_25d_pct ?? macroDeribitOpt?.butterfly25dPct ?? null,
+    optionsSource: liveOptSurface?.source ?? macroDeribitOpt?.source ?? null,
   };
   const baseQuant = buildEdgeQuantSnapshot(live, false, ctOverrides);
 

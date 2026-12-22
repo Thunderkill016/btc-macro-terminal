@@ -58,6 +58,11 @@ export interface CointimeSnapshotOverrides {
   dxyChangePct?: number | null;
   m2MomentumYoYPct?: number | null;
   etfNetFlow7dUsdM?: number | null;
+  impliedVolDvol?: number | null;
+  deribitSkew25d?: number | null;
+  ivTermSlope7d30dPct?: number | null;
+  butterfly25dPct?: number | null;
+  optionsSource?: string | null;
 }
 
 /**
@@ -158,6 +163,12 @@ export function buildEdgeQuantSnapshot(
 
   const annualizedVol = live.realizedVol30d ?? 0.45;
   const realizedVolPct = Number((annualizedVol * 100).toFixed(1));
+  const rawDvol = cointimeOverrides?.impliedVolDvol;
+  const hasLiveDvol = typeof rawDvol === 'number' && Number.isFinite(rawDvol) && rawDvol > 0;
+  const normalizedDvol = hasLiveDvol ? (rawDvol > 2.5 ? rawDvol / 100 : rawDvol) : undefined;
+  const rawSkew = cointimeOverrides?.deribitSkew25d;
+  const hasLiveSkew = typeof rawSkew === 'number' && Number.isFinite(rawSkew);
+
   const instInput = buildDefaultInstitutionalInput({
     spotPrice: live.price,
     realizedPrice,
@@ -167,6 +178,10 @@ export function buildEdgeQuantSnapshot(
     mvrv,
     avivRatio,
     annualizedVol,
+    impliedVolDvol: normalizedDvol,
+    deribitSkew25d: hasLiveSkew ? rawSkew : undefined,
+    ivTermSlope7d30dPct: cointimeOverrides?.ivTermSlope7d30dPct ?? null,
+    butterfly25dPct: cointimeOverrides?.butterfly25dPct ?? null,
     fundingRateAprPct,
     oiZScore,
     m2MomentumYoYPct: liveM2YoY,
@@ -176,7 +191,16 @@ export function buildEdgeQuantSnapshot(
     horizonDays: 90,
   });
 
-  const institutional = calculateInstitutionalCommandDesk(instInput);
+  const institutional = {
+    ...calculateInstitutionalCommandDesk(instInput),
+    dataProvenance: {
+      options_source: cointimeOverrides?.optionsSource ?? (hasLiveDvol || hasLiveSkew ? 'deribit_live' : 'default_model'),
+      dvol_is_fallback: !hasLiveDvol,
+      skew_is_fallback: !hasLiveSkew,
+      vrp_is_fallback: !hasLiveDvol || live.realizedVol30d == null,
+      regime_is_fallback: !hasLiveDvol || !hasLiveSkew,
+    },
+  };
   const startIsoDate = new Date(timestampMs).toISOString().slice(0, 10);
   const ouSeries = generateOrnsteinUhlenbeckConeSeries(instInput, startIsoDate, [0, 30, 60, 90]);
   const tearsheet = computeInstitutionalStrategyTearsheet();

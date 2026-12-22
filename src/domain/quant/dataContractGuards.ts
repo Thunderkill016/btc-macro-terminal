@@ -106,6 +106,12 @@ export interface OiCoverageSummary {
   active_total_count: number;
   missing_canonical_venues: string[];
   missing_canonical_venue_ids?: string[];
+  missing_current_canonical_venues?: string[];
+  missing_current_canonical_venue_ids?: string[];
+  missing_baseline_canonical_venues?: string[];
+  missing_baseline_canonical_venue_ids?: string[];
+  baseline_timestamp_utc?: string | null;
+  baseline_note?: string | null;
   same_venue_comparable: boolean;
   coverage_pct: number;
 }
@@ -139,6 +145,10 @@ export function evaluateCanonicalOiCoverage(
 ): OiCoverageSummary {
   const missing: string[] = [];
   const missingIds: string[] = [];
+  const missingCur: string[] = [];
+  const missingCurIds: string[] = [];
+  const missingBase: string[] = [];
+  const missingBaseIds: string[] = [];
   let activeCanonical = 0;
 
   for (const venue of canonicalVenues) {
@@ -146,6 +156,14 @@ export function evaluateCanonicalOiCoverage(
     const curOk = resolveVenueValueById(currentVenueOiMap, venue) !== null;
     const baseOk = baselineVenueOiMap ? resolveVenueValueById(baselineVenueOiMap, venue) !== null : true;
     if (curOk) activeCanonical++;
+    if (!curOk) {
+      missingCur.push(venue);
+      if (venueId) missingCurIds.push(venueId);
+    }
+    if (!baseOk) {
+      missingBase.push(venue);
+      if (venueId) missingBaseIds.push(venueId);
+    }
     if (!curOk || !baseOk) {
       missing.push(venue);
       if (venueId) missingIds.push(venueId);
@@ -166,6 +184,11 @@ export function evaluateCanonicalOiCoverage(
       ? Number(((activeCanonical / canonicalVenues.length) * 100).toFixed(1))
       : 0;
 
+  const baselineNote =
+    missingCur.length === 0 && missingBase.length > 0
+      ? `All ${canonicalVenues.length}/${canonicalVenues.length} canonical venues live now; 24h baseline missing [${missingBaseIds.join(', ')}] — oi_change_24h_pct withheld until 24h baseline covers full canonical set.`
+      : null;
+
   return {
     canonical_venues: [...canonicalVenues],
     canonical_venue_ids: canonicalVenues.map((v) => normalizeOiVenueId(v)),
@@ -174,6 +197,11 @@ export function evaluateCanonicalOiCoverage(
     active_total_count: activeTotalCount,
     missing_canonical_venues: missing,
     missing_canonical_venue_ids: missingIds,
+    missing_current_canonical_venues: missingCur,
+    missing_current_canonical_venue_ids: missingCurIds,
+    missing_baseline_canonical_venues: missingBase,
+    missing_baseline_canonical_venue_ids: missingBaseIds,
+    baseline_note: baselineNote,
     same_venue_comparable: sameVenueComparable,
     coverage_pct: coveragePct,
   };
