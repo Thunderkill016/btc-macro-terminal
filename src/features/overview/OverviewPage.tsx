@@ -306,9 +306,9 @@ export const OverviewPage: React.FC = () => {
                 >
                   <div
                     data-testid="overview-single-action-headline"
-                    className="rounded-lg border border-[#2563EB]/30 bg-[#2563EB]/8 dark:bg-[#2563EB]/12 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                    className="rounded-lg border border-[#2563EB]/30 bg-[#2563EB]/8 dark:bg-[#2563EB]/12 px-3.5 py-2.5 flex items-start justify-between gap-3"
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)] leading-snug">
                         {isVi
                           ? `Hệ số kỳ này: ${v61HardGate.appliedMultiplier.toFixed(2)}× (${v61HardGate.isHardGateLocked ? 'Khóa an toàn đang bật' : 'Mở'})`

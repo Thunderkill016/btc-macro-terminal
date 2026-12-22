@@ -356,7 +356,13 @@ export const PortfolioCustodyPage: React.FC = () => {
         <p>{isVi ? 'Ví theo dõi hiển thị riêng. Các bảng kế hoạch chỉ mô phỏng, không gửi lệnh. P/L chưa trừ phí thoát vị thế, thuế hay trượt giá.' : 'Watch-only balances are separate. Scenarios never submit orders. P/L excludes exit fees, taxes and slippage.'}</p>
         {combined.unpricedBtc > 0 && <p>{isVi ? 'Đã biết giá vốn' : 'Known basis'} · {(totalBtc - combined.unpricedBtc).toFixed(8)} BTC
           {' · '}{isVi ? 'Thiếu giá vốn' : 'Missing basis'} · {combined.unpricedBtc.toFixed(8)} BTC</p>}
-        {!priced && <span>{isVi ? 'Chưa đủ giá vốn hoặc báo giá hợp lệ để tính P/L.' : 'Missing cost basis or valid quote for P/L.'}</span>}
+        {!priced && (
+          <span>
+            {totalBtc <= 0
+              ? isVi ? 'Chưa có giao dịch để tính P/L.' : 'No transactions recorded yet for P/L.'
+              : isVi ? 'Chưa đủ giá vốn hoặc báo giá hợp lệ để tính P/L.' : 'Missing cost basis or valid quote for P/L.'}
+          </span>
+        )}
         {priced && !sources.spot.fresh && (
           <span className="text-[#B45309] dark:text-amber-300">
             {isVi ? `P/L tạm tính theo ${sources.spot.source}.` : `P/L estimated using ${sources.spot.source}.`}
