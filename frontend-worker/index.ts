@@ -1,6 +1,7 @@
+import { pricePairs30d } from '../src/domain/quant/ledgerMaturity';
 import { buildEffectiveGate } from '../src/domain/quant/effectiveGateBuilder';
 import { computeCanonicalForwardBand } from '../src/domain/quant/canonicalForwardBand';
-import { DEFAULT_MAX_AGE_MS, normalizePublicFomcOdds } from '../src/domain/quant/dataContractGuards';
+import { DEFAULT_MAX_AGE_MS, normalizePublicFomcOdds, etfGateObservation, selectEtfObservation, type EtfObservation, staleSthBasis } from '../src/domain/quant/dataContractGuards';
 
 interface FrontendWorkerEnv {
   ASSETS: Fetcher;
@@ -26,6 +27,13 @@ export interface EdgeSsrBootstrapSnapshot {
   usM2YoY: number | null;
   us10y: number | null;
   etf7dUsdM: number | null;
+  valuationRealizedPrice?: number | null;
+  valuationRealizedDate?: string | null;
+  valuationSthDate?: string | null;
+  valuationSthStale?: boolean;
+  powerLawFairValue?: number | null;
+  etfObservation?: EtfObservation;
+  p2pSource?: string;
   sma200w: number | null;
   score: number | null;
   zoneVi: string | null;
@@ -47,12 +55,17 @@ function safeJsonForHtmlScript(obj: unknown): string {
     .replace(/\u2029/g, '\\u2029');
 }
 
-function buildSnapshotFromTerminalPayload(
+function numberOrNull(value: unknown): number | null {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function buildSnapshotFromTerminalPayload(
   term: any,
   macro: any,
   cointime: any,
   etf: any,
-  fallbackTs: number,
   source: 'edge_ssr_d1' | 'edge_ssr_api'
 ): EdgeSsrBootstrapSnapshot | null {
   const price = Number(term?.live?.price);
@@ -79,8 +92,13 @@ function buildSnapshotFromTerminalPayload(
       ? Number(term.quant.sth155dVwap)
       : null;
 
-  const etf7dRaw = etf?.flow7dMillionsUSD ?? etf?.rolling7dNetFlowMillionsUSD ?? null;
-
+  const valuationRealizedPrice = numberOrNull(term?.quant?.realizedPrice);
+  const captured = term?.live?.timestamp;
+  const score = numberOrNull(term?.quant?.confluenceScore);
+  const etfObservation = selectEtfObservation(undefined, etf);
+  const p2p = numberOrNull(term?.live?.p2pUsdtVnd);
+  const official = numberOrNull(term?.live?.officialUsdVnd);
+  const lastUpdated = Number.isFinite(captured) && captured > 0 && captured <= Date.now() ? captured : 0;
   return {
     price,
     change24h: Number.isFinite(Number(term?.live?.priceChange24h))
@@ -89,33 +107,36 @@ function buildSnapshotFromTerminalPayload(
     high24h: Number(term?.live?.high24h) > 1000 ? Number(term.live.high24h) : price,
     low24h: Number(term?.live?.low24h) > 1000 ? Number(term.live.low24h) : price,
     volume24h: Number.isFinite(Number(term?.live?.volume24h)) ? Number(term.live.volume24h) : 0,
-    p2pUsdtVndRate: Number(term?.live?.p2pUsdtVnd) > 20000 ? Number(term.live.p2pUsdtVnd) : 25603,
-    officialUsdVndRate:
-      Number(term?.live?.officialUsdVnd) > 20000 ? Number(term.live.officialUsdVnd) : 25450,
-    lastUpdated: Number(term?.updatedAt) > 0 ? Number(term.updatedAt) : fallbackTs,
+    p2pUsdtVndRate: p2p != null && p2p > 20000 ? p2p : 25603,
+    p2pSource: p2p != null && p2p > 20000
+      ? (typeof term.live.p2pSource === 'string' ? term.live.p2pSource : 'snapshot')
+      : 'fallback_model',
+    officialUsdVndRate: official != null && official > 20000 ? official : 25450,
+    lastUpdated,
     realizedPrice,
     trueMarketMean,
     sthCostBasis,
-    mvrv: Number.isFinite(Number(term?.quant?.mvrv)) ? Number(term.quant.mvrv) : null,
-    fngValue: Number.isFinite(Number(term?.live?.fearGreed?.value))
-      ? Number(term.live.fearGreed.value)
-      : null,
+    // The terminal and UTXO caches refresh independently. Preserve the model's own denominator.
+    valuationRealizedPrice,
+    valuationSthDate: typeof cointime?.sthRealizedPriceDate === 'string' ? cointime.sthRealizedPriceDate : null,
+    valuationSthStale: staleSthBasis(cointime),
+    valuationRealizedDate: valuationRealizedPrice != null &&
+      valuationRealizedPrice === cointime?.realizedPriceUtxoUsd && typeof cointime.realizedPriceDate === 'string'
+      ? cointime.realizedPriceDate : null,
+    powerLawFairValue: numberOrNull(term?.quant?.powerLawFairValue),
+    mvrv: numberOrNull(term?.quant?.mvrv),
+    fngValue: numberOrNull(term?.live?.fearGreed?.value),
     fngLabel:
       typeof term?.live?.fearGreed?.labelEn === 'string' ? term.live.fearGreed.labelEn : null,
-    usM2YoY: Number.isFinite(Number(macro?.fred?.usM2YoYPct))
-      ? Number(macro.fred.usM2YoYPct)
-      : null,
-    us10y: Number.isFinite(Number(macro?.fred?.us10yYieldPct))
-      ? Number(macro.fred.us10yYieldPct)
-      : null,
-    etf7dUsdM: Number.isFinite(Number(etf7dRaw)) ? Number(etf7dRaw) : null,
-    sma200w: Number.isFinite(Number(term?.quant?.sma200w)) ? Number(term.quant.sma200w) : null,
-    score: Number.isFinite(Number(term?.quant?.confluenceScore))
-      ? Math.round(Number(term.quant.confluenceScore))
-      : null,
+    usM2YoY: numberOrNull(macro?.fred?.usM2YoYPct),
+    us10y: numberOrNull(macro?.fred?.us10yYieldPct),
+    etfObservation,
+    etf7dUsdM: etfGateObservation(etfObservation).flow7d,
+    sma200w: numberOrNull(term?.quant?.sma200w),
+    score: score == null ? null : Math.round(score),
     zoneVi: typeof term?.quant?.zoneVi === 'string' ? term.quant.zoneVi : null,
     zoneEn: typeof term?.quant?.zone === 'string' ? term.quant.zone : null,
-    spotSources: Array.isArray(term?.live?.spotSources) ? term.live.spotSources : [],
+    spotSources: Array.isArray(term?.live?.spotSources) ? term.live.spotSources.filter((v: unknown) => typeof v === 'string') : [],
     source,
   };
 }
@@ -249,9 +270,11 @@ export function renderCrawlerDigestHtml(
   const trackedVenues = derivSum?.tracked_venues_count ?? null;
   const totalVenues = derivSum?.total_venues_count ?? null;
 
-  const etfDay = ext.etf?.dayNetInflowMillionsUSD ?? ext.etf?.latestNetFlowMillionsUSD ?? null;
-  const etf7d = snap.etf7dUsdM ?? ext.etf?.flow7dMillionsUSD ?? null;
-  const etf30d = ext.etf?.flow30dMillionsUSD ?? null;
+  const etf = etfGateObservation(ext.etf);
+  const etf7d = etf.flow7d;
+  const etfDay = etf7d == null ? null : ext.etf?.dayNetInflowMillionsUSD ?? ext.etf?.latestNetFlowMillionsUSD ?? null;
+  const etf30d = etf.flow30d;
+  const sthStale = staleSthBasis(ext.cointime);
 
   const fomcRaw = fred?.fomcOdds ?? bridge?.fomc_odds ?? {};
   const fomcMeetingsCount = Array.isArray(fomcRaw?.meetings)
@@ -324,7 +347,7 @@ export function renderCrawlerDigestHtml(
     spotPrice: snap.price,
     sma200w: snap.sma200w,
     realizedPrice: snap.realizedPrice,
-    sthCostBasis: snap.sthCostBasis,
+    sthCostBasis: sthStale ? null : snap.sthCostBasis,
     hyOasPct: hyOas != null && Number.isFinite(Number(hyOas)) ? Number(hyOas) : null,
     nfci: nfciVal != null && Number.isFinite(Number(nfciVal)) ? Number(nfciVal) : null,
     fedNetLiquidityT: fedNetLiqT,
@@ -342,8 +365,7 @@ export function renderCrawlerDigestHtml(
     ? computeCanonicalForwardBand({ spotUsd: snap.price, annualVolPct: scenarioVol, horizonDays: 90 })
     : null;
   const oiIngestedMs = ext.deriv?.ingested_at ? Date.parse(ext.deriv.ingested_at) : NaN;
-  const oiStale = !Number.isFinite(oiIngestedMs) || Date.now() - oiIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
-  const sthStale = Boolean(ext.cointime?.sthStale);
+  const oiStale = !Number.isFinite(oiIngestedMs) || oiIngestedMs > Date.now() || Date.now() - oiIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
   const unifiedGate = buildEffectiveGate({
     spotPrice: snap.price,
     mvrv: snap.mvrv,
@@ -353,7 +375,9 @@ export function renderCrawlerDigestHtml(
     sthStale,
     oiStale,
     sma200w: snap.sma200w,
-    etfNetFlow7dUsdM: snap.etf7dUsdM,
+    etfStale: etf7d == null,
+    etfNetFlow7dUsdM: etf7d,
+    etfNetFlow30dUsdM: etf30d,
     coinbasePremiumPct: !oiStale ? ext.deriv?.coinbase_premium?.coinbasePremiumPct ?? null : null,
     fedNetLiquidity4wRocPct: ext.macro?.fred?.fedNetLiquidity4wRocPct ?? null,
     vixIndex: ext.macro?.fred?.vixIndex ?? ext.macro?.fred?.vix ?? null,
@@ -402,29 +426,32 @@ export function renderCrawlerDigestHtml(
     ? `1H: ${fmtNum(taker?.pct1h ?? taker?.ratio_1h_pct ?? taker?.h1Pct, 1, '%')} · 4H: ${fmtNum(taker?.pct4h ?? taker?.ratio_4h_pct ?? taker?.h4Pct, 1, '%')} · 24H: ${fmtNum(taker?.pct24h ?? taker?.ratio_24h_pct ?? taker?.h24Pct, 1, '%')}`
     : '—';
 
-  const updatedUtc = new Date(snap.lastUpdated || Date.now()).toISOString();
+  const updatedUtc = snap.lastUpdated > 0 && snap.lastUpdated <= Date.now()
+    ? new Date(snap.lastUpdated).toISOString() + (Date.now() - snap.lastUpdated > DEFAULT_MAX_AGE_MS.spot ? ' · cũ' : '')
+    : 'chưa rõ thời điểm';
+
 
   return [
     '<noscript id="btc-ssr-digest">',
     '<main style="max-width:960px;margin:0 auto;padding:24px;font-family:Inter,system-ui,sans-serif;line-height:1.55;">',
-    `<h1>BTC Quant Analytics — Tóm tắt dữ liệu thời gian thực (${escapeHtml(updatedUtc)})</h1>`,
+    `<h1>BTC Quant Analytics — Ảnh chụp dữ liệu (${escapeHtml(updatedUtc)})</h1>`,
     '<p>Bản kết xuất HTML không cần JavaScript từ Cloudflare D1 (<code>btc-macro-db</code>) đồng bộ với hệ sinh thái ThunderFeed SSOT.</p>',
     '<section><h2>1. Giá Spot &amp; Định giá Chu kỳ (Valuation)</h2><ul>',
-    `<li><strong>BTC Spot:</strong> ${escapeHtml(fmtUsdInt(snap.price))} (24h: ${escapeHtml(fmtNum(snap.change24h, 2, '%'))}) · Quy đổi VND (USDT P2P ${escapeHtml(Math.round(snap.p2pUsdtVndRate).toLocaleString('vi-VN'))} ₫): ${escapeHtml(Math.round(snap.price * snap.p2pUsdtVndRate).toLocaleString('vi-VN'))} ₫</li>`,
+    `<li><strong>BTC Spot (${escapeHtml(snap.spotSources?.join(', ') || 'chưa rõ nguồn')}):</strong> ${escapeHtml(fmtUsdInt(snap.price))} (24h: ${escapeHtml(fmtNum(snap.change24h, 2, '%'))}) · Quy đổi VND tham khảo (${escapeHtml(snap.p2pSource ?? 'snapshot')} · USDT/VND ${escapeHtml(Math.round(snap.p2pUsdtVndRate).toLocaleString('vi-VN'))} ₫): ${escapeHtml(Math.round(snap.price * snap.p2pUsdtVndRate).toLocaleString('vi-VN'))} ₫</li>`,
     `<li><strong>MVRV:</strong> ${escapeHtml(fmtNum(snap.mvrv, 2, '×'))} · <strong>Realized Price:</strong> ${escapeHtml(fmtUsdInt(snap.realizedPrice))} · <strong>True Market Mean:</strong> ${escapeHtml(fmtUsdInt(snap.trueMarketMean))}</li>`,
-    `<li><strong>STH Cost Basis (155D):</strong> ${escapeHtml(fmtUsdInt(snap.sthCostBasis))} · <strong>200W MA:</strong> ${escapeHtml(fmtUsdInt(snap.sma200w))} · <strong>Mayer Multiple:</strong> ${escapeHtml(fmtNum(termQuant?.mayerMultiple, 2, '×'))} · <strong>Ahr999:</strong> ${escapeHtml(fmtNum(termQuant?.ahr999, 2))}</li>`,
+    `<li><strong>STH Cost Basis (155D):</strong> ${escapeHtml(ext.cointime?.sthRealizedPriceDate ?? '—')}${sthStale ? ' (chưa xác nhận)' : ''} ${escapeHtml(fmtUsdInt(snap.sthCostBasis))} · <strong>200W MA:</strong> ${escapeHtml(fmtUsdInt(snap.sma200w))} · <strong>Mayer Multiple:</strong> ${escapeHtml(fmtNum(termQuant?.mayerMultiple, 2, '×'))} · <strong>Ahr999:</strong> ${escapeHtml(fmtNum(termQuant?.ahr999, 2))}</li>`,
     `<li><strong>Fear &amp; Greed:</strong> ${escapeHtml(snap.fngValue ?? '—')}/100 (${escapeHtml(snap.fngLabel ?? '—')})</li>`,
     '</ul></section>',
     '<section><h2>2. Điểm Tích sản, Kiểm định Out-of-Sample &amp; Sổ SHA-256</h2><ul>',
     `<li><strong>Điểm hội tụ 6 trụ cột:</strong> ${escapeHtml(snap.score ?? '—')}/100 (${escapeHtml(snap.zoneVi || snap.zoneEn || '—')}) — ${escapeHtml(scoreMeaning)}</li>`,
-    `<li><strong>Hard Gate v6.1 hiệu lực:</strong> ${escapeHtml(hardGateText)} · Hệ số thô (raw_pillar_multiplier, chỉ tham chiếu): ${escapeHtml(fmtNum(unifiedGate.rawPillarMultiplier, 2, '×'))}</li>`,
+    `<li><strong>Mô phỏng Hard Gate v6.1:</strong> ${escapeHtml(hardGateText)} · Hệ số thô (raw_pillar_multiplier, chỉ tham chiếu): ${escapeHtml(fmtNum(unifiedGate.rawPillarMultiplier, 2, '×'))}</li>`,
     canonicalBand90
       ? `<li><strong>Kịch bản 90 ngày</strong> · P10 ${escapeHtml(fmtUsdInt(canonicalBand90.p10))} · P50 (trung vị) ${escapeHtml(fmtUsdInt(canonicalBand90.p50))} · P90 ${escapeHtml(fmtUsdInt(canonicalBand90.p90))} · Biến động năm ${escapeHtml(fmtNum(canonicalBand90.annualVolPct, 1, '%'))}. Khoảng danh nghĩa 80%, chưa xác minh độ phủ thực tế.</li>`
       : '<li>Chưa đủ dữ liệu giá hoặc biến động cho kịch bản 90 ngày.</li>',
     wf
-      ? `<li><strong>Kiểm định Walk-Forward (Zero-Lookahead 30D):</strong> ${escapeHtml(wf.evaluatedWindows)} cửa sổ chồng lấn (~${escapeHtml(wf.effectiveIndependentSamples ?? Math.max(1, Math.floor((wf.evaluatedWindows || 0) / 30)))} mẫu độc lập, ${escapeHtml(wf.dateRangeStart)} → ${escapeHtml(wf.dateRangeEnd)}) · Brier Mô hình ${escapeHtml(fmtNum(wf.modelBrierScore, 4))} vs Climatology ${escapeHtml(fmtNum(wf.climatologyBrierScore, 4))} (BSS ${escapeHtml(fmtNum(wf.brierSkillScore, 3))}${wf.bssCi95Low != null ? `, 95% Block-Bootstrap CI [${escapeHtml(fmtNum(wf.bssCi95Low, 3))}, ${escapeHtml(fmtNum(wf.bssCi95High, 3))}]` : ''}) · Độ phủ 80%: ${escapeHtml(fmtNum(wf.empiricalCoverage80Pct, 1, '%'))}.</li>`
+      ? `<li><strong>Kiểm định lịch sử Walk-Forward 30D:</strong> ${escapeHtml(wf.evaluatedWindows)} cửa sổ chồng lấn (~${escapeHtml(wf.effectiveIndependentSamples ?? Math.max(1, Math.floor((wf.evaluatedWindows || 0) / 30)))} mẫu độc lập, ${escapeHtml(wf.dateRangeStart)} → ${escapeHtml(wf.dateRangeEnd)}) · Brier Mô hình ${escapeHtml(fmtNum(wf.modelBrierScore, 4))} vs Climatology ${escapeHtml(fmtNum(wf.climatologyBrierScore, 4))} (BSS ${escapeHtml(fmtNum(wf.brierSkillScore, 3))}${wf.bssCi95Low != null ? `, 95% Block-Bootstrap CI [${escapeHtml(fmtNum(wf.bssCi95Low, 3))}, ${escapeHtml(fmtNum(wf.bssCi95High, 3))}]` : ''}) · Độ phủ 80%: ${escapeHtml(fmtNum(wf.empiricalCoverage80Pct, 1, '%'))}.</li>`
       : '<li><strong>Kiểm định Walk-Forward:</strong> Đang đồng bộ từ D1.</li>',
-    `<li><strong>Sổ dự báo bất biến SHA-256 &amp; OpenTimestamps:</strong> ${escapeHtml(ledgerInfo.totalEntries)} bản ghi đã băm chuỗi (${escapeHtml(ledgerInfo.firstDate || '—')} → ${escapeHtml(ledgerInfo.lastDate || '—')}) · ${escapeHtml(ledgerInfo.otsAnchors)} mốc neo Bitcoin Mainnet${ledgerInfo.matured30d ? ` · Đã chấm ${escapeHtml(ledgerInfo.matured30d)} ca ngày (~${escapeHtml(ledgerInfo.weeklyMatured ?? 1)} tuần độc lập, lợi suất TB ${escapeHtml(fmtNum(ledgerInfo.avgRet30dPct, 2, '%'))}${ledgerInfo.bullishWinPct != null ? `, win-rate chiều mua ${escapeHtml(fmtNum(ledgerInfo.bullishWinPct, 1, '%'))}` : ''}${ledgerInfo.hit80Pct != null ? `, hit biên 80% ${escapeHtml(fmtNum(ledgerInfo.hit80Pct, 1, '%'))}` : ''})` : ''}. Xác minh độc lập tại <a href="https://btc.thunderkill016.workers.dev/verify">/verify</a>.</li>`,
+    `<li><strong>Sổ dự báo SHA-256 &amp; OpenTimestamps:</strong> ${escapeHtml(ledgerInfo.totalEntries)} bản ghi đã băm chuỗi (${escapeHtml(ledgerInfo.firstDate || '—')} → ${escapeHtml(ledgerInfo.lastDate || '—')}) · ${escapeHtml(ledgerInfo.otsAnchors)} mốc neo Bitcoin Mainnet${ledgerInfo.matured30d ? ` · ${escapeHtml(ledgerInfo.matured30d)} cặp giá đủ 30 ngày thuộc ${escapeHtml(ledgerInfo.weeklyMatured)} tuần ISO, biến động trung bình ${escapeHtml(fmtNum(ledgerInfo.avgRet30dPct, 2, "%"))}. Chưa chấm chất lượng dự báo.` : ""} Xác minh độc lập tại <a href="https://btc.thunderkill016.workers.dev/verify">/verify</a>.</li>`,
     ledgerInfo.dcaVerdictVi ? `<li><strong>So sánh Equal-DCA vs Score-DCA:</strong> ${escapeHtml(ledgerInfo.dcaVerdictVi)}</li>` : '',
     '</ul></section>',
     '<section><h2>3. Điều kiện vô hiệu hóa tín hiệu đáy (Invalidation Rules)</h2><ul>',
@@ -439,7 +466,7 @@ export function renderCrawlerDigestHtml(
     '<section><h2>5. On-Chain, Khai thác &amp; Dòng tiền Tổ chức</h2><ul>',
     `<li><strong>STH-SOPR:</strong> ${escapeHtml(fmtNum(sthSopr, 4))} · <strong>NUPL:</strong> ${escapeHtml(fmtNum(nuplVal, 4))} · <strong>Sell-Side Risk Ratio:</strong> ${escapeHtml(ssrr != null ? Number(ssrr).toFixed(6) : '—')}</li>`,
     `<li><strong>Hashrate:</strong> ${escapeHtml(mp?.hashrateEh != null ? `${Math.round(Number(mp.hashrateEh))} EH/s` : '—')} · <strong>Difficulty Change:</strong> ${escapeHtml(fmtNum(mp?.difficultyChange, 2, '%'))} · <strong>Hash Ribbons:</strong> ${escapeHtml(mp?.hashRibbonsStatusVi || mp?.hashRibbonsStatus || '—')}</li>`,
-    `<li><strong>US Spot BTC ETF:</strong> 1D ${escapeHtml(fmtNum(etfDay, 1, 'M USD'))} · 7D ${escapeHtml(fmtNum(etf7d, 1, 'M USD'))} · 30D ${escapeHtml(fmtNum(etf30d, 1, 'M USD'))}</li>`,
+    `<li><strong>US Spot BTC ETF:</strong> ${escapeHtml(etf.freshness.source)}${etf7d == null ? ' (thiếu hoặc cũ)' : ''} 1D ${escapeHtml(fmtNum(etfDay, 1, 'M USD'))} · 7D ${escapeHtml(fmtNum(etf7d, 1, 'M USD'))} · 30D ${escapeHtml(fmtNum(etf30d, 1, 'M USD'))}</li>`,
     `<li><strong>Stablecoins:</strong> ${escapeHtml(stable?.totalSupplyBillionsUsd != null ? `$${Number(stable.totalSupplyBillionsUsd).toFixed(1)}B` : '—')} (7D: ${escapeHtml(fmtNum(stable?.change7dPct, 2, '%'))})</li>`,
     '</ul></section>',
     '<section><h2>6. Bối cảnh Vĩ mô Đồng bộ (ThunderFeed SSOT)</h2><ul>',
@@ -447,7 +474,7 @@ export function renderCrawlerDigestHtml(
     `<li><strong>Lãi suất Fed:</strong> ${escapeHtml(fedFunds)}${fomc.effective_rate_valid ? '' : ` · <em>Cảnh báo EFFR: ${escapeHtml(fomc.effective_rate_warning || 'ngoài dải mục tiêu')}</em>`} · <strong>FOMC kế tiếp (${escapeHtml(fomc.next_meeting ?? '—')}):</strong> +25bp ${escapeHtml(fmtNum(fomc.hike_25bp_pct, 1, '%'))} · Giữ nguyên ${escapeHtml(fmtNum(fomc.hold_pct, 1, '%'))} · Cắt 25bp ${escapeHtml(fmtNum(fomc.cut_25bp_pct, 1, '%'))} · Đỉnh ${escapeHtml(fomc.terminal_rate != null ? `${fomc.terminal_rate.toFixed(2)}%` : `ẩn (thiếu hợp đồng ${fomc.contracts_used ?? '?'}/${fomc.contracts_expected})`)} (${escapeHtml(fomc.contracts_used ?? '?')}/${escapeHtml(fomc.contracts_expected)} hợp đồng) [${escapeHtml(fomc.source)}]</li>`,
     `<li><strong>TPCP Mỹ 10Y:</strong> ${escapeHtml(fmtNum(snap.us10y, 2, '%'))} · <strong>Real Yield 10Y:</strong> ${escapeHtml(fmtNum(real10y, 2, '%'))} · <strong>Chicago Fed NFCI:</strong> ${escapeHtml(fmtNum(nfciVal, 2))}</li>`,
     `<li><strong>ICE DXY (Spot 6 cặp):</strong> ${escapeHtml(fmtNum(iceDxy, 2))} · <strong>FRED Broad USD (DTWEXBGS):</strong> ${escapeHtml(fmtNum(broadDxy, 2))} · <strong>VIX:</strong> ${escapeHtml(fmtNum(vixVal, 2))} · <strong>Brent:</strong> ${escapeHtml(brentVal != null ? `$${Number(brentVal).toFixed(2)}` : '—')}</li>`,
-    `<li><strong>As-of từng chỉ báo:</strong> Spot ${escapeHtml(updatedUtc)} · OI ${escapeHtml(ext.deriv?.ingested_at ?? '—')}${oiStale ? ' (STALE >30m — loại khỏi Gate)' : ''} · ETF ${escapeHtml(ext.etf?.latestDateIso ?? '—')} · FedLiq ${escapeHtml(fred?.fedNetLiquidityUpdatedAt ?? fred?.fedWalclDate ?? '—')} · VIX ${escapeHtml(fred?.vixDate ?? '—')} · Hash Ribbons ${escapeHtml(mp?.fetchedAtUtc ?? '—')} · NUPL ${escapeHtml(nuplMetric?.observed_at ?? '—')} · Gate ${escapeHtml(ledgerInfo.latestGateUtc ?? '—')}</li>`,
+    `<li><strong>As-of từng chỉ báo:</strong> Spot ${escapeHtml(updatedUtc)} · OI ${escapeHtml(ext.deriv?.ingested_at ?? '—')}${oiStale ? ' (thiếu, cũ hoặc sai giờ)' : ''} · ETF ${escapeHtml(ext.etf?.latestDateIso ?? '—')} · FedLiq ${escapeHtml(fred?.fedNetLiquidityUpdatedAt ?? fred?.fedWalclDate ?? '—')} · VIX ${escapeHtml(fred?.vixDate ?? '—')} · Hash Ribbons ${escapeHtml(mp?.fetchedAtUtc ?? '—')} · NUPL ${escapeHtml(nuplMetric?.observed_at ?? '—')} · Gate ${escapeHtml(ledgerInfo.latestGateUtc ?? '—')}</li>`,
     '</ul></section>',
     '<section><h2>7. Nguồn dữ liệu máy đọc (AI / API / MCP)</h2><ul>',
     '<li><a href="https://btc.thunderkill016.workers.dev/api/v1/brief?format=markdown">BTC Quant Brief (Markdown)</a></li>',
@@ -497,9 +524,9 @@ async function readEdgeSsrBundle(
           `SELECT cache_key, payload_json, updated_at FROM edge_json_cache WHERE cache_key IN ('terminal_state_v4', 'macro_live_v9', 'cointime_utxo_v3', 'etf_flows_live_v4', 'derivatives_inst_live_v9', 'onchain_hybrid_live_v7', 'bottom_exhaustion_lkg_v1', 'network_mempool_v2', 'walk_forward_brier_v3', 'thunderfeed_macro_bridge_v1')`
         ).all<{ cache_key: string; payload_json: string; updated_at: number }>(),
         env.DB.prepare(
-          `SELECT date_utc, spot_price, confluence_score, quantiles_30d_json FROM forecast_ledger ORDER BY date_utc ASC`
+          `SELECT date_utc, timestamp_utc, created_at, spot_price, confluence_score FROM forecast_ledger ORDER BY date_utc ASC`
         )
-          .all<{ date_utc: string; spot_price: number; confluence_score: number; quantiles_30d_json: string | null }>()
+          .all<{ date_utc: string; timestamp_utc: string; created_at: number; spot_price: number; confluence_score: number }>()
           .catch(() => ({ results: [] })),
         env.DB.prepare(`SELECT COUNT(*) AS ots_cnt FROM ots_anchors`)
           .first<{ ots_cnt: number }>()
@@ -550,18 +577,11 @@ async function readEdgeSsrBundle(
         }
       }
       const lRows = ledgerRowsRes?.results || [];
-      let matured30d = 0;
-      const maturedWeeks = new Set<string>();
-      let sumRet = 0;
-      let bullCalls = 0;
-      let bullWins = 0;
-      let bandTotal = 0;
-      let bandHits = 0;
+      const pairs = pricePairs30d(lRows);
       let eqInv = 0;
       let eqBtc = 0;
       let scInv = 0;
       let scBtc = 0;
-      const tsList = lRows.map((r) => Date.parse(`${r.date_utc}T00:00:00Z`));
       for (let i = 0; i < lRows.length; i++) {
         const s0 = Number(lRows[i].spot_price);
         const sc0 = Number(lRows[i].confluence_score);
@@ -573,37 +593,6 @@ async function readEdgeSsrBundle(
             scInv += 100 * m;
             scBtc += (100 * m) / s0;
           }
-        }
-        const target = tsList[i] + 30 * 86_400_000;
-        let bestIdx = -1;
-        let bestDiff = Infinity;
-        for (let j = i + 1; j < lRows.length; j++) {
-          const d = tsList[j] - target;
-          if (d >= 0 && d <= 3 * 86_400_000 && d < bestDiff) {
-            bestDiff = d;
-            bestIdx = j;
-          }
-        }
-        if (bestIdx < 0) continue;
-        const s30 = Number(lRows[bestIdx].spot_price);
-        if (!(s0 > 0 && s30 > 0)) continue;
-        matured30d++;
-        maturedWeeks.add(lRows[i].date_utc.slice(0, 7) + '-w' + Math.ceil(Number(lRows[i].date_utc.slice(8, 10)) / 7));
-        sumRet += ((s30 - s0) / s0) * 100;
-        if (sc0 >= 65) {
-          bullCalls++;
-          if (s30 > s0) bullWins++;
-        }
-        if (lRows[i].quantiles_30d_json) {
-          try {
-            const q = JSON.parse(String(lRows[i].quantiles_30d_json));
-            const p10 = Number(q?.p10 ?? q?.P10);
-            const p90 = Number(q?.p90 ?? q?.P90);
-            if (Number.isFinite(p10) && Number.isFinite(p90) && p90 > p10) {
-              bandTotal++;
-              if (s30 >= p10 && s30 <= p90) bandHits++;
-            }
-          } catch {}
         }
       }
       const spotForDca = Number(term?.live?.price) > 1000 ? Number(term.live.price) : lRows.length > 0 ? Number(lRows[lRows.length - 1].spot_price) : 0;
@@ -622,11 +611,11 @@ async function readEdgeSsrBundle(
         firstDate: lRows.length > 0 ? lRows[0].date_utc : null,
         lastDate: lRows.length > 0 ? lRows[lRows.length - 1].date_utc : null,
         otsAnchors: Number(otsRes?.ots_cnt || 0),
-        matured30d,
-        weeklyMatured: maturedWeeks.size,
-        avgRet30dPct: matured30d > 0 ? Number((sumRet / matured30d).toFixed(2)) : null,
-        hit80Pct: bandTotal > 0 ? Number(((bandHits / bandTotal) * 100).toFixed(1)) : null,
-        bullishWinPct: bullCalls > 0 ? Number(((bullWins / bullCalls) * 100).toFixed(1)) : null,
+        matured30d: pairs.dates.length,
+        weeklyMatured: pairs.weeks,
+        avgRet30dPct: pairs.averageReturn,
+        hit80Pct: null,
+        bullishWinPct: null,
         dcaVerdictVi,
         latestGateLabel: gateRes?.gate_label_vi ?? null,
         latestGateMult: gateRes?.applied_multiplier != null ? Number(gateRes.applied_multiplier) : null,
@@ -651,14 +640,13 @@ async function readEdgeSsrBundle(
     ledger,
   };
 
-  const isTermFresh = Boolean(term?.live?.price > 1000 && now - termUpdatedAt <= 10 * 60_000);
+  const isTermFresh = Boolean(term?.live?.price > 1000 && termUpdatedAt <= now && now - termUpdatedAt <= DEFAULT_MAX_AGE_MS.spot);
   if (isTermFresh) {
     const snap = buildSnapshotFromTerminalPayload(
       term,
       macro,
       cointime,
       etf,
-      termUpdatedAt || now,
       'edge_ssr_d1'
     );
     if (snap) return { snapshot: snap, ext };
@@ -684,7 +672,6 @@ async function readEdgeSsrBundle(
           macro,
           cointime,
           etf,
-          now,
           'edge_ssr_api'
         );
         if (snap) return { snapshot: snap, ext: { ...ext, term: apiJson } };
@@ -702,7 +689,6 @@ async function readEdgeSsrBundle(
       macro,
       cointime,
       etf,
-      termUpdatedAt || now,
       'edge_ssr_d1'
     ),
     ext,
@@ -856,7 +842,7 @@ export default {
     }
 
     if (request.method === 'GET' && reqUrl.pathname === '/methodology') {
-      const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BTC Quant — Methodology, Limitations &amp; Licenses</title><style>body{font-family:system-ui,sans-serif;background:#020617;color:#e2e8f0;max-width:960px;margin:0 auto;padding:24px;line-height:1.6}a{color:#38bdf8}h2{margin-top:28px;border-bottom:1px solid #1e293b;padding-bottom:6px}table{width:100%;border-collapse:collapse;margin-top:12px;font-size:14px}th,td{border:1px solid #1e293b;padding:8px 10px;text-align:left}th{background:#0f172a;color:#94a3b8}.box{background:#0f172a;border:1px solid #334155;border-radius:12px;padding:16px;margin-top:14px}</style></head><body><h1>Phương Pháp Luận, Hạn Chế &amp; Giấy Phép Dữ Liệu</h1><p><a href="/">← Trang chính</a> · <a href="/status">Trạng thái (/status)</a> · <a href="/verify">Xác minh SHA-256</a></p><div class="box"><strong>Định giá và ngữ cảnh</strong><p>Các báo cáo cũ trộn nến ngày và tuần. Tạm ẩn điểm Brier và độ phủ từ các báo cáo đó. Xem <a href="/market">kiểm định trên nến ngày</a> để đối chiếu cùng kỳ với dự báo cơ sở.</p></div><h2>1. Kiểm định lịch sử</h2><p>Kết quả ngoài mẫu phụ thuộc dữ liệu, thời gian và mô hình. Điểm Brier thấp hơn chưa đủ để kết luận xác suất được hiệu chuẩn tốt hơn.</p><h2>2. Kịch bản và sổ dự báo</h2><p>P50 là trung vị. P10–P90 là khoảng danh nghĩa 80%. Các hệ số và đầu vào biến động khác thí nghiệm EWMA. Chưa xác minh độ phủ thực tế. Chỉ đối soát các phân vị đã lưu trước kết quả với giá cùng kỳ. Kiểm tra hash đánh giá tính toàn vẹn của bản ghi.</p><h2>3. Ma Trận Giấy Phép &amp; Nguồn Dữ Liệu</h2><table><thead><tr><th>Nguồn</th><th>Điều khoản / Rủi ro</th><th>Chính sách sử dụng</th></tr></thead><tbody><tr><td>FRED: ICE BofA HY OAS</td><td>Chỉ nội bộ, cấm phân phối lại (Cao)</td><td>Ẩn trên mọi API &amp; UI công khai; thay bằng Chicago Fed NFCI</td></tr><tr><td>Coin Metrics Community</td><td>CC BY-NC 4.0, ghi công (Cao nếu công khai)</td><td>Đánh dấu benchmark nghiên cứu nội bộ; đang chuẩn bị nguồn thay thế Gói 3</td></tr><tr><td>BGeometrics Free CDN</td><td>8 req/h, 15 req/ngày (Trung bình)</td><td>Độ trễ ~7D ở STH → gắn STALE và tự động loại khỏi Hard Gate</td></tr><tr><td>FRED (Fed, BLS, Treasury, NFCI)</td><td>Công khai, ghi nguồn (Thấp)</td><td>Ghi nguồn &amp; ngày as_of</td></tr><tr><td>Binance Vision / Deribit / OKX / Coinbase</td><td>API công khai, cache (Trung bình)</td><td>Không phát lại tick thô; alias chuẩn tập sàn OI</td></tr><tr><td>Farside ETF / Yahoo ZQ</td><td>Chưa xác minh ToS / không chính thức</td><td>Ẩn terminal FOMC khi thiếu hợp đồng (&lt;6)</td></tr></tbody></table><h2>4. Miễn Trừ Trách Nhiệm &amp; Quyền Riêng Tư</h2><p>Đây là công cụ nghiên cứu định lượng cá nhân mã nguồn mở nội bộ, <strong>không phải tư vấn đầu tư tài chính</strong>. Hệ thống không lưu dữ liệu danh mục người dùng lên máy chủ. Xác minh độc lập chuỗi băm và chữ ký Ed25519 (Ledger v2) thực thi phía client qua WebCrypto.</p></body></html>`;
+      const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BTC Quant — Methodology, Limitations &amp; Licenses</title><style>body{font-family:system-ui,sans-serif;background:#020617;color:#e2e8f0;max-width:960px;margin:0 auto;padding:24px;line-height:1.6}a{color:#38bdf8}h2{margin-top:28px;border-bottom:1px solid #1e293b;padding-bottom:6px}table{width:100%;border-collapse:collapse;margin-top:12px;font-size:14px}th,td{border:1px solid #1e293b;padding:8px 10px;text-align:left}th{background:#0f172a;color:#94a3b8}.box{background:#0f172a;border:1px solid #334155;border-radius:12px;padding:16px;margin-top:14px}</style></head><body><h1>Phương Pháp Luận, Hạn Chế &amp; Giấy Phép Dữ Liệu</h1><p><a href="/">← Trang chính</a> · <a href="/status">Trạng thái (/status)</a> · <a href="/verify">Xác minh SHA-256</a></p><div class="box"><strong>Định giá và ngữ cảnh</strong><p>Các báo cáo cũ trộn nến ngày và tuần. Tạm ẩn điểm Brier và độ phủ từ các báo cáo đó. Xem <a href="/market">kiểm định trên nến ngày</a> để đối chiếu cùng kỳ với dự báo cơ sở.</p></div><h2>1. Kiểm định lịch sử</h2><p>Kết quả ngoài mẫu phụ thuộc dữ liệu, thời gian và mô hình. Điểm Brier thấp hơn chưa đủ để kết luận xác suất được hiệu chuẩn tốt hơn.</p><h2>2. Kịch bản và sổ dự báo</h2><p>P50 là trung vị. P10–P90 là khoảng danh nghĩa 80%. Các hệ số và đầu vào biến động khác thí nghiệm EWMA. Chưa xác minh độ phủ thực tế. Chỉ đối soát các phân vị đã lưu trước kết quả với giá cùng kỳ. Kiểm tra hash đánh giá tính toàn vẹn của bản ghi.</p><h2>3. Ma Trận Giấy Phép &amp; Nguồn Dữ Liệu</h2><table><thead><tr><th>Nguồn</th><th>Điều khoản / Rủi ro</th><th>Chính sách sử dụng</th></tr></thead><tbody><tr><td>FRED: ICE BofA HY OAS</td><td>Chỉ nội bộ, cấm phân phối lại (Cao)</td><td>Ẩn trên mọi API &amp; UI công khai; thay bằng Chicago Fed NFCI</td></tr><tr><td>Coin Metrics Community</td><td>CC BY-NC 4.0, ghi công (Cao nếu công khai)</td><td>Đánh dấu benchmark nghiên cứu nội bộ; đang chuẩn bị nguồn thay thế Gói 3</td></tr><tr><td>BGeometrics</td><td>Chưa xác minh gói truy cập</td><td>Loại giá vốn STH thiếu ngày, quá hạn hoặc bị báo trễ khỏi Hard Gate</td></tr><tr><td>FRED (Fed, BLS, Treasury, NFCI)</td><td>Công khai, ghi nguồn (Thấp)</td><td>Ghi nguồn &amp; ngày as_of</td></tr><tr><td>Binance Vision / Deribit / OKX / Coinbase</td><td>API công khai, cache (Trung bình)</td><td>Không phát lại tick thô; alias chuẩn tập sàn OI</td></tr><tr><td>Farside ETF / Yahoo ZQ</td><td>Chưa xác minh ToS / không chính thức</td><td>Ẩn terminal FOMC khi thiếu hợp đồng (&lt;6)</td></tr></tbody></table><h2>4. Miễn Trừ Trách Nhiệm &amp; Quyền Riêng Tư</h2><p>Đây là công cụ nghiên cứu định lượng cá nhân mã nguồn mở nội bộ, <strong>không phải tư vấn đầu tư tài chính</strong>. Hệ thống không lưu dữ liệu danh mục người dùng lên máy chủ. Xác minh độc lập chuỗi băm và chữ ký Ed25519 (Ledger v2) thực thi phía client qua WebCrypto.</p></body></html>`;
       return new Response(html, {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=3600' },
@@ -947,14 +933,15 @@ export default {
     const liveSpotText = `$${Math.round(ssrSnapshot.price).toLocaleString('en-US')}`;
     const mvrvText = ssrSnapshot.mvrv != null ? ` · MVRV ${ssrSnapshot.mvrv.toFixed(2)}×` : '';
     const ogOiIngestedMs = ssrExt.deriv?.ingested_at ? Date.parse(ssrExt.deriv.ingested_at) : NaN;
-    const ogOiStale = !Number.isFinite(ogOiIngestedMs) || Date.now() - ogOiIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
+    const ogOiStale = !Number.isFinite(ogOiIngestedMs) || ogOiIngestedMs > Date.now() || Date.now() - ogOiIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
     const ogGate = buildEffectiveGate({
       spotPrice: ssrSnapshot.price,
       mvrv: ssrSnapshot.mvrv,
       realizedPrice: ssrSnapshot.realizedPrice,
       trueMarketMean: ssrSnapshot.trueMarketMean,
       sthCostBasis: ssrSnapshot.sthCostBasis,
-      sthStale: Boolean(ssrExt.cointime?.sthStale),
+      sthStale: staleSthBasis(ssrExt.cointime),
+      etfStale: ssrSnapshot.etf7dUsdM == null,
       oiStale: ogOiStale,
       sma200w: ssrSnapshot.sma200w,
       etfNetFlow7dUsdM: ssrSnapshot.etf7dUsdM,
@@ -970,10 +957,10 @@ export default {
             }
           : null,
     });
-    const gateQual = ` (Gate ${ogGate.appliedMultiplier.toFixed(2)}× · ${ogGate.isHardGateLocked ? 'Chưa xác nhận' : 'Đã xác nhận'})`;
+    const gateQual = ' (Mô phỏng ' + ogGate.appliedMultiplier.toFixed(2) + '×)';
     const scoreText = ssrSnapshot.score != null ? ` · Điểm ${ssrSnapshot.score}/100${gateQual}` : '';
     const dynamicOgTitle = `BTC ${liveSpotText}${scoreText} | ${routeMeta.title}`;
-    const dynamicOgDesc = `${routeMeta.desc} Spot ${liveSpotText}${mvrvText}${gateQual} (${ssrSnapshot.spotSources?.join(', ') || 'Composite'}).`;
+    const dynamicOgDesc = `${routeMeta.desc} Spot ${liveSpotText}${mvrvText}${gateQual} (${ssrSnapshot.spotSources?.join(', ') || 'Chưa rõ nguồn'}).`;
     const canonicalUrl = `${reqUrl.origin}${reqUrl.pathname}`;
 
     const jsonLd = {
@@ -982,7 +969,7 @@ export default {
       name: 'BTC Quant Analytics — Live Bitcoin Cycle, On-Chain & Macro Snapshot',
       description: dynamicOgDesc,
       url: canonicalUrl,
-      temporalCoverage: new Date(ssrSnapshot.lastUpdated || Date.now()).toISOString(),
+      temporalCoverage: ssrSnapshot.lastUpdated ? new Date(ssrSnapshot.lastUpdated).toISOString() : undefined,
       distribution: [
         {
           '@type': 'DataDownload',

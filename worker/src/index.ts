@@ -18,6 +18,7 @@ import {
   fetchLiveDeribitOptionsSurface,
   fetchLiveFredMacroSeries,
   fetchLiveVietnamP2PQuote,
+  selectVietnamRate,
   fetchLiveWalkForwardBrierAudit,
   syncAndVerifyForecastLedger,
   type WalkForwardBrierAudit,
@@ -288,10 +289,9 @@ export default {
               ).catch(() => null),
             ]);
             const ssotUsdtP2p = cachedMacro?.data?.fred?.usdtP2pVnd;
-            const unifiedP2pUsdtVnd =
-              typeof ssotUsdtP2p === 'number' && Number.isFinite(ssotUsdtP2p) && ssotUsdtP2p > 20000
-                ? Math.round(ssotUsdtP2p)
-                : live.p2pUsdtVnd;
+            const { rate: unifiedP2pUsdtVnd, source: p2pSource } = selectVietnamRate(ssotUsdtP2p, {
+              rate: live.p2pUsdtVnd, source: live.p2pSource,
+            });
             const unifiedP2pPremiumPct = Number(
               (((unifiedP2pUsdtVnd - live.officialUsdVnd) / Math.max(1, live.officialUsdVnd)) * 100).toFixed(2)
             );
@@ -333,12 +333,14 @@ export default {
                 : null,
             });
             return {
-              updatedAt: Date.now(),
+              updatedAt: live.timestamp,
               hasRealDailyKlines: live.dailyCloses.filter((c) => Number.isFinite(c) && c > 0).length >= 30,
               live: {
+                timestamp: live.timestamp,
                 price: live.price,
                 priceVnd: Math.round(live.price * unifiedP2pUsdtVnd),
                 p2pUsdtVnd: unifiedP2pUsdtVnd,
+                p2pSource,
                 officialUsdVnd: live.officialUsdVnd,
                 p2pPremiumPercent: unifiedP2pPremiumPct,
                 priceChange24h: live.priceChange24h,
@@ -1098,10 +1100,9 @@ export default {
             });
           }
           const officialUsdVnd = Number.isFinite(fxVnd) && fxVnd > 20000 ? Math.round(fxVnd) : 25450;
-          const p2pUsdtVnd =
-            typeof fred.usdtP2pVnd === 'number' && Number.isFinite(fred.usdtP2pVnd) && fred.usdtP2pVnd > 20000
-              ? Math.round(fred.usdtP2pVnd)
-              : p2pQuote?.rate || Math.round(officialUsdVnd * 1.007);
+          const { rate: p2pUsdtVnd, source } = selectVietnamRate(fred.usdtP2pVnd,
+            p2pQuote ?? { rate: Math.round(officialUsdVnd * 1.007), source: 'fallback_model' }
+          );
           const p2pSpreadPercent = Number(
             (((p2pUsdtVnd - officialUsdVnd) / Math.max(1, officialUsdVnd)) * 100).toFixed(2)
           );
@@ -1113,7 +1114,7 @@ export default {
               p2pUsdtVnd,
               officialUsdVnd,
               p2pSpreadPercent,
-              source: p2pQuote ? p2pQuote.source : 'fallback_model',
+              source,
             },
             cachedAtUtc: new Date().toISOString(),
           };

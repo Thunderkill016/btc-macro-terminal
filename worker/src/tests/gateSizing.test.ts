@@ -76,7 +76,7 @@ describe('strategy gate sizing within the same state', () => {
 
 it('uses the source date and existing ETF age policy, preserving real zero flows', () => {
   const now = Date.parse('2026-12-04T00:00:00Z');
-  const input = { latestDateIso: '2026-12-01', flow7dMillionsUSD: 0, flow30dMillionsUSD: 100 };
+  const input = { source: 'farside_etf_live', latestDateIso: '2026-12-01', flow7dMillionsUSD: 0, flow30dMillionsUSD: 100 };
   expect(etfGateObservation(input, now).flow7d).toBe(0);
   expect(etfGateObservation(input, now).freshness.age_ms).toBe(DEFAULT_MAX_AGE_MS.etf_flows);
   expect(etfGateObservation(input, now + 1).flow7d).toBeNull();

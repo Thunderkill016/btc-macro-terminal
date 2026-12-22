@@ -3,6 +3,10 @@ import { fetchJsonSafe } from './edgeHttpHelpers';
 
 export interface LiveDeribitOptionsSnapshot {
   dvolIndex: number;
+  dvolObserved?: boolean;
+  dvolBarStartMs?: number;
+  atmObserved?: boolean;
+  skewObserved?: boolean;
   totalContracts: number;
   totalOpenInterestBtc: number;
   totalOpenInterestUsd: number;
@@ -379,6 +383,8 @@ export function parseDeribitOptionBooks(
 
   return {
     dvolIndex: Number(dvolIndex.toFixed(2)),
+    atmObserved: skewBand.atmIvs.length > 0 && skewTenorLabel === '30D_CM_25D',
+    skewObserved: skewBand.putIvs.length > 0 && skewBand.callIvs.length > 0 && skewTenorLabel === '30D_CM_25D',
     totalContracts: books.length,
     totalOpenInterestBtc,
     totalOpenInterestUsd: Math.round(totalOpenInterestBtc * refSpot),
@@ -417,11 +423,16 @@ export async function fetchLiveDeribitOptionsSurface(
     ),
   ]);
 
+  // Used inside the option parser only. An observed DVOL requires a dated API bar.
   let dvolIndex = 40.5;
+  let dvolBarStartMs: number | undefined;
   const dvolData = dvolRes?.result?.data;
   if (Array.isArray(dvolData) && dvolData.length > 0) {
     const close = Number(dvolData[dvolData.length - 1]?.[4]);
-    if (Number.isFinite(close) && close > 5 && close < 200) {
+    const start = dvolData[dvolData.length - 1]?.[0];
+    if (Number.isFinite(close) && close > 5 && close < 200 &&
+        Number.isFinite(start) && start >= startTs && start <= endTs) {
+      dvolBarStartMs = start;
       dvolIndex = close;
     }
   }
@@ -433,6 +444,8 @@ export async function fetchLiveDeribitOptionsSurface(
       const liveSnap: LiveDeribitOptionsSnapshot = {
         ...parsed,
         source: 'deribit_public_v2',
+        dvolObserved: dvolBarStartMs != null,
+        dvolBarStartMs,
         fetchedAtUtc: new Date().toISOString(),
       };
       if (db) {

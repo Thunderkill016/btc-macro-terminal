@@ -143,6 +143,7 @@ export interface LiveMarketSnapshot {
     labelEn: string;
   };
   p2pUsdtVnd: number;
+  p2pSource?: import('../services/vietnamFxService').LiveVietnamFxSnapshot['source'];
   officialUsdVnd: number;
   p2pPremiumPercent: number;
   dailyCloses: number[];

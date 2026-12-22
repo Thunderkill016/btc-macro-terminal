@@ -444,7 +444,7 @@ export function useQuantTerminalData(baseBudgetUSD = 500): QuantTerminalData {
       latestFlowIsPositive: Boolean(latestFlow?.isPositive),
       usM2Trillions: fredMacro ? fredMacro.usM2Billions / 1000 : undefined,
       usM2YoYPct: fredMacro?.usM2YoYPct ?? macro?.globalM2YoY,
-      etfFlow7dMillions: macro?.etfNetInflow7dUsd,
+      etfFlow7dMillions: macro?.etfNetInflow7dUsd ?? undefined,
     });
 
     const last30Daily = effectiveDaily.slice(-30);

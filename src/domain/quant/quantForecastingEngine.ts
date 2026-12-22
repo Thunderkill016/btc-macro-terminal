@@ -35,6 +35,7 @@ export interface HorizonForecast {
 }
 
 export interface ProbabilityEvents {
+  volatilitySource?: 'deribit_dvol' | 'realized_daily';
   pCloseBelow200w30D: number;    // Probability BTC closes below 200WMA in 30 days
   pDrawdownOver15Pct30D: number; // Probability max drawdown > 15% in 30 days
   pReturnOver20Pct90D: number;   // Probability 90-day return > +20%

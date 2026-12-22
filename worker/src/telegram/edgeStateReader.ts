@@ -399,7 +399,7 @@ export async function loadEdgeTelegramState(
     sma200w: snap.sma200w,
     powerLawFairValue: snap.fairValue,
     etfNetFlow7dUsdM: etf7dUsdM,
-    etfStale: etfObservation.freshness.stale,
+    etfStale: etfObservation.flow7d == null,
     etfNetFlow30dUsdM: etfObservation.flow30d,
     coinbasePremiumPct: usSpotPremiumPct,
     fedNetLiquidity4wRocPct: macroData?.fred?.fedNetLiquidity4wRocPct ?? null,

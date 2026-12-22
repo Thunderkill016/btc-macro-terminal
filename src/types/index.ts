@@ -66,6 +66,9 @@ export interface CandlestickData {
 
 export interface TickerData {
   spotSource?: 'binance_ws' | 'binance_rest' | 'ssr' | 'local_cache' | 'scenario';
+  spotVenues?: string[];
+  p2pSource?: string;
+  cachedFeed?: 'binance_ws' | 'binance_rest';
   spotEventAt?: number; // Exchange timestamp, distinct from local receipt (lastUpdated).
   price: number;
   priceVnd: number;
@@ -182,7 +185,8 @@ export interface MacroData {
   us10y: number;
   us10yChange30d: number;
   globalM2YoY: number;
-  etfNetInflow7dUsd: number; // In millions USD
+  etfNetInflow7dUsd: number | null; // In millions USD
+  etfObservation?: import('../domain/quant/dataContractGuards').EtfObservation;
   fearGreedIndex: number;
   fearGreedLabel: 'Extreme Fear' | 'Fear' | 'Neutral' | 'Greed' | 'Extreme Greed';
   btcGoldRatio?: number; // Spot BTC/Gold ratio (BTC vs Binance PAXG)
@@ -364,6 +368,7 @@ export interface TacticalKellyExecution {
   bootstrapConfidenceInterval90?: [number, number]; // [0.15%, 0.95%]
   eventProbabilities?: {
     pCloseBelow200w30D: number;
+    volatilitySource?: 'deribit_dvol' | 'realized_daily';
     pDrawdownOver15Pct30D: number;
     pReturnOver20Pct90D: number;
     pPositiveReturn90D: number;
@@ -896,6 +901,13 @@ export interface EdgeSsrBootstrapSnapshot {
   usM2YoY: number | null;
   us10y: number | null;
   etf7dUsdM: number | null;
+  valuationRealizedPrice?: number | null;
+  valuationRealizedDate?: string | null;
+  valuationSthDate?: string | null;
+  valuationSthStale?: boolean;
+  powerLawFairValue?: number | null;
+  etfObservation?: MacroData['etfObservation'];
+  p2pSource?: string;
   sma200w: number | null;
   score: number | null;
   zoneVi: string | null;

@@ -42,7 +42,7 @@ import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from '../services/marke
 import { evaluateCustomAlertsCron } from './alerts';
 import { recordStrategyGateTransition, readStrategyGateEvents } from '../services/strategyGateLedgerService';
 import { buildEffectiveGate } from '../../../src/domain/quant/effectiveGateBuilder';
-import { DEFAULT_MAX_AGE_MS, etfGateObservation, type EtfGatePayload } from '../../../src/domain/quant/dataContractGuards';
+import { DEFAULT_MAX_AGE_MS, etfGateObservation, staleSthBasis, type EtfGatePayload } from '../../../src/domain/quant/dataContractGuards';
 import { getUserProfile } from '../telegram/userRepo';
 import {
   buildDailyLimitAnchor,
@@ -62,6 +62,17 @@ const BEAR_TRAP_COOLDOWN_MS = 12 * 3600 * 1000;
 const FEE_SNIPER_D1_COOLDOWN_MS = 24 * 3600 * 1000;
 const LIMIT_TIER_COOLDOWN_MS = 12 * 3600 * 1000;
 
+// Keep a genuine realized-vol input distinct from a measured Deribit index.
+// Without either input the caller may read the ledger but must not seal a forecast.
+export function ledgerVolatility(opt: { source?: string | null; dvolIndex?: number | null; dvolObserved?: boolean } | null | undefined, rv?: number) {
+  if (opt?.source === 'deribit_public_v2' && opt.dvolObserved && opt.dvolIndex != null &&
+      Number.isFinite(opt.dvolIndex) && opt.dvolIndex > 0) {
+    return { pct: opt.dvolIndex, source: 'deribit_dvol' as const };
+  }
+  return rv != null && Number.isFinite(rv) && rv > 0
+    ? { pct: Number((rv * 100).toFixed(1)), source: 'realized_daily' as const } : null;
+}
+
 export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<void> {
   ctx.waitUntil(ensureTelegramCommandsV9Synced(env));
   const live = await getLiveMarketSnapshot();
@@ -77,6 +88,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       fred?: { usM2YoYPct?: number; dxy30dChangePct?: number };
       deribitOptions?: {
         dvolIndex?: number | null;
+        dvolObserved?: boolean;
         putCall25DeltaSkewPct?: number | null;
         ivTermSlope7d30dPct?: number | null;
         butterfly25dPct?: number | null;
@@ -90,6 +102,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     readD1EdgeCache<{
       options_surface?: {
         dvol_index?: number | null;
+        dvol_observed?: boolean;
         put_call_25d_skew_pct?: number | null;
         iv_term_slope_7d_30d_pct?: number | null;
         butterfly_25d_pct?: number | null;
@@ -106,7 +119,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     m2MomentumYoYPct: cachedMacro?.data?.fred?.usM2YoYPct ?? null,
     dxyChangePct: cachedMacro?.data?.fred?.dxy30dChangePct ?? null,
     etfNetFlow7dUsdM: etfGateObservation(cachedEtf?.data).flow7d,
-    impliedVolDvol: liveOptSurface?.dvol_index ?? macroDeribitOpt?.dvolIndex ?? null,
+    impliedVolDvol: liveOptSurface?.dvol_observed ? liveOptSurface.dvol_index : ledgerVolatility(macroDeribitOpt)?.pct ?? null,
     deribitSkew25d: liveOptSurface?.put_call_25d_skew_pct ?? macroDeribitOpt?.putCall25DeltaSkewPct ?? null,
     ivTermSlope7d30dPct: liveOptSurface?.iv_term_slope_7d_30d_pct ?? macroDeribitOpt?.ivTermSlope7d30dPct ?? null,
     butterfly25dPct: liveOptSurface?.butterfly_25d_pct ?? macroDeribitOpt?.butterfly25dPct ?? null,
@@ -355,9 +368,9 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     : NaN;
   const oiStale =
     !cachedDerivForGate?.data ||
-    !Number.isFinite(derivIngestedMs) ||
+    !Number.isFinite(derivIngestedMs) || derivIngestedMs > Date.now() ||
     Date.now() - derivIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
-  const sthStale = Boolean(cachedCointimeForGate?.data?.sthStale);
+  const sthStale = staleSthBasis(cachedCointimeForGate?.data);
   const cbPremForGate = !oiStale
     ? cachedDerivForGate?.data?.coinbase_premium?.coinbasePremiumPct ?? null
     : null;
@@ -374,7 +387,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     sthCostBasis: activeSnap.sth155dVwap,
     sthStale,
     oiStale,
-    etfStale: etfForGate.freshness.stale,
+    etfStale: etfForGate.flow7d == null,
     sma200w,
     powerLawFairValue: fairValue,
     etfNetFlow7dUsdM: etfForGate.flow7d,
@@ -408,6 +421,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       price: live.price,
       priceVnd: Math.round(live.price * live.p2pUsdtVnd),
       p2pUsdtVnd: live.p2pUsdtVnd,
+      p2pSource: live.p2pSource,
       officialUsdVnd: live.officialUsdVnd,
       p2pPremiumPercent: live.p2pPremiumPercent,
       priceChange24h: live.priceChange24h,
@@ -498,23 +512,19 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     const latestSealedDate =
       latestLedgerRow?.date_utc || latestLedgerRow?.timestamp_utc?.slice(0, 10) || '';
     if (latestSealedDate !== todayIso && live.price > 1000) {
-      const cachedMacro = await readD1EdgeCache<{ deribitOptions?: { dvolIndex?: number } }>(
-        env.DB,
-        'macro_live_v9'
-      ).catch(() => null);
-      const ledgerDvol =
-        cachedMacro?.data?.deribitOptions?.dvolIndex ?? activeSnap.realizedVolPct ?? 44.5;
+      const vol = ledgerVolatility(macroDeribitOpt, live.realizedVol30d);
       // P1-1: Drop linear 0.35 + score*0.0045 formula; persist real Hard Gate appliedMultiplier & gateState.
       await syncAndVerifyForecastLedger(
         env.DB,
         live.price,
-        ledgerDvol,
+        vol?.pct ?? 0,
         conf.score,
         0,
-        -0.042,
+        undefined,
         sma200w,
-        false,
+        !vol,
         {
+          volatilitySource: vol?.source,
           appliedMultiplier: terminalEffectiveGate.appliedMultiplier,
           gateState: terminalEffectiveGate.gateState,
         }
@@ -527,19 +537,12 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   // Record Hard Gate v6.1 transition state into additive strategy_gate_events SHA-256 log (0 outbound sockets)
   try {
     if (live.price > 1000) {
-      const [cachedEtf, cachedDeriv] = await Promise.all([
-        readD1EdgeCache<EtfGatePayload>(
-          env.DB,
-          'etf_flows_live_v4'
-        ).catch(() => null),
-        readD1EdgeCache<{ coinbase_premium?: { coinbasePremiumPct?: number | null } }>(
-          env.DB,
-          'derivatives_inst_live_v9'
-        ).catch(() => null),
-      ]);
+      // Use the same observations and cutoffs as the decision above.
+      const cachedEtf = cachedEtfForGate;
+      const cachedDeriv = cachedDerivForGate;
       const cbPrem = cachedDeriv?.data?.coinbase_premium?.coinbasePremiumPct ?? null;
       // Keep the original observed values in the event payload, even if excluded from sizing.
-      const etfStale = etfGateObservation(cachedEtf?.data).freshness.stale;
+      const etf = etfGateObservation(cachedEtf?.data);
       await recordStrategyGateTransition(env.DB, {
         spotPrice: live.price,
         mvrv: activeSnap.mvrv,
@@ -548,9 +551,11 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         sthCostBasis: activeSnap.sth155dVwap,
         sma200w,
         powerLawFairValue: fairValue,
-        etfNetFlow7dUsdM: cachedEtf?.data?.flow7dMillionsUSD ?? cachedEtf?.data?.rolling7dNetFlowMillionsUSD ?? null,
-        etfNetFlow30dUsdM: cachedEtf?.data?.flow30dMillionsUSD ?? null,
-        etfStale,
+        etfNetFlow7dUsdM: etf.flow7d,
+        etfNetFlow30dUsdM: etf.flow30d,
+        etfStale: etf.flow7d == null,
+        sthStale,
+        oiStale,
         coinbasePremiumPct: typeof cbPrem === 'number' && Number.isFinite(cbPrem) ? cbPrem : null,
         vixIndex: cachedMacroForGate?.data?.fred?.vixIndex ?? null,
         fedNetLiquidity4wRocPct: cachedMacroForGate?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
@@ -906,7 +911,7 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
       dxyChangePct: fred?.dxy30dChangePct ?? null,
       etfNetFlow7dUsdM: etfGateObservation(cachedEtf?.data).flow7d,
     });
-    const { sma200d, geom200d, sma200w, rsi14, ahr999, mayer, conf, institutional, realizedVolPct } =
+    const { sma200d, geom200d, sma200w, rsi14, ahr999, mayer, conf, institutional } =
       dailySnap;
     const dailyGateEvents = await readStrategyGateEvents(env.DB, 1).catch(() => []);
     const latestDailyGate = dailyGateEvents[0] ?? null;
@@ -916,6 +921,8 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
       realizedPrice: dailySnap.realizedPrice,
       trueMarketMean: dailySnap.trueMarketMean,
       sthCostBasis: dailySnap.sth155dVwap,
+      sthStale: staleSthBasis(cointime),
+      etfStale: etfGateObservation(cachedEtf?.data).flow7d == null,
       sma200w,
       powerLawFairValue: dailySnap.fairValue,
       etfNetFlow7dUsdM: etfGateObservation(cachedEtf?.data).flow7d,
@@ -952,24 +959,23 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
 
     // Priority 1: Seal today's SHA-256 Forecast Ledger immediately (trusted server write path)
     // P1-1: Drop linear 0.35 + score*0.0045 formula; persist real Hard Gate state.
-    const ledgerDvol = deribitOpt?.dvolIndex ?? realizedVolPct ?? 44.5;
+    const vol = ledgerVolatility(deribitOpt, live.realizedVol30d);
     const latestGateRows = await readStrategyGateEvents(env.DB, 1).catch(() => []);
     const latestGateDaily = latestGateRows[0] ?? null;
     const ledgerSummary = await syncAndVerifyForecastLedger(
       env.DB,
       live.price,
-      ledgerDvol,
+      vol?.pct ?? 0,
       conf.score,
       0,
       undefined,
       sma200w,
-      false,
-      latestGateDaily
-        ? {
-            appliedMultiplier: Number(latestGateDaily.applied_multiplier),
-            gateState: latestGateDaily.new_gate_state,
-          }
-        : undefined
+      !vol,
+      {
+        volatilitySource: vol?.source,
+        appliedMultiplier: latestGateDaily ? Number(latestGateDaily.applied_multiplier) : null,
+        gateState: latestGateDaily?.new_gate_state ?? null,
+      }
     );
 
     // Anchor SHA-256 Merkle Root to Bitcoin Mainnet via free OpenTimestamps calendar (every Sunday or first unanchored root)

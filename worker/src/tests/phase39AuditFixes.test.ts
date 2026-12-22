@@ -174,7 +174,7 @@ describe('Phase 39 Audit Fixes: Liquidity Parity, Fixed OI Venue IDs, True as_of
       terminal_state_v4: {
         updatedAt: Date.now(),
         data: {
-          live: { price: 45020, priceChange24h: -2.0, timestamp: Date.parse('2026-12-22T01:55:00Z') },
+          live: { price: 45020, spotSources: ['Coinbase', 'Kraken'], priceChange24h: -2.0, timestamp: Date.parse('2026-12-22T01:55:00Z') },
           quant: { mvrv: 0.9, sma200w: 68777, confluenceScore: 88, recommendedMultiplier: 0.8 },
         },
       },
@@ -216,6 +216,9 @@ describe('Phase 39 Audit Fixes: Liquidity Parity, Fixed OI Venue IDs, True as_of
     const snap: any = await buildPublicSnapshotData({ DB: db } as any);
     expect(snap.as_of.etf_date).toBe('2026-12-21');
     expect(snap.as_of.oi_utc).toBe(stale10hIso);
+    expect(snap.freshness_registry.find((r: any) => r.metric === 'spot_usd').source).toBe('snapshot: Coinbase, Kraken');
+    expect(snap.plain_summary_vi.actionGuidanceVi).toContain('Chưa đủ dữ liệu');
+    expect(snap.plain_summary_vi.flowAndLeverageVi).not.toContain('Funding');
     expect(snap.as_of.fed_liquidity_date).toBe('2026-12-16');
 
     const oiEntry = snap.freshness_registry.find((f: any) => f.metric === 'oi_aggregated');
@@ -408,8 +411,8 @@ describe('Phase 39 Audit Fixes: Liquidity Parity, Fixed OI Venue IDs, True as_of
   it('Phase 40 Audit: enforces full 30D elapsed scoring, labels raw Score-DCA basis, redacts Kelly/76% & FOMC 4.69%, and fixes news clustering', async () => {
     // 2026-11-24 -> 2026-12-22 is only 28 days, MUST NOT be scored as 30D yet!
     const notMatured = scoreMaturedForecastLedger30d([
-      { date_utc: '2026-11-24', spot_price: 55000, confluence_score: 80 },
-      { date_utc: '2026-12-22', spot_price: 45000, confluence_score: 88 },
+      { date_utc: '2026-11-24', timestamp_utc: '2026-11-24T00:00:00Z', created_at: Date.parse('2026-11-24T00:00:00Z'), spot_price: 55000, confluence_score: 80 },
+      { date_utc: '2026-12-22', timestamp_utc: '2026-12-22T00:00:00Z', created_at: Date.parse('2026-12-22T00:00:00Z'), spot_price: 45000, confluence_score: 88 },
     ], 45000);
     expect(notMatured.matured_30d_count).toBe(0);
     expect(notMatured.dca_benchmark?.sizing_basis).toBe('raw_score_tier_not_hard_gate');
@@ -417,8 +420,8 @@ describe('Phase 39 Audit Fixes: Liquidity Parity, Fixed OI Venue IDs, True as_of
 
     // Exactly 30 days elapsed SHOULD be scored
     const matured = scoreMaturedForecastLedger30d([
-      { date_utc: '2026-11-22', spot_price: 55000, confluence_score: 80 },
-      { date_utc: '2026-12-22', spot_price: 45000, confluence_score: 88 },
+      { date_utc: '2026-11-22', timestamp_utc: '2026-11-22T00:00:00Z', created_at: Date.parse('2026-11-22T00:00:00Z'), spot_price: 55000, confluence_score: 80 },
+      { date_utc: '2026-12-22', timestamp_utc: '2026-12-22T00:00:00Z', created_at: Date.parse('2026-12-22T00:00:00Z'), spot_price: 45000, confluence_score: 88 },
     ], 45000);
     expect(matured.matured_30d_count).toBe(1);
 

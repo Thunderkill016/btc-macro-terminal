@@ -79,6 +79,28 @@ describe('Worker SQL in an isolated in-memory database', () => {
     } finally { sqlite.close(); }
   });
 
+  it('scores only verified pairs with a baseline known at issuance and does not update the tail on read', async () => {
+    const { db, sqlite } = fixture();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const sync = (spot: number, readOnly: boolean) => syncAndVerifyForecastLedger(
+      db, spot, 55, 70, 0, undefined, undefined, readOnly, {volatilitySource:'realized_daily'});
+    try {
+      for (const day of [0, 30, 31, 61]) {
+        vi.setSystemTime(Date.UTC(2026, 0, 1 + day, 5));
+        await sync(day === 61 ? 40000 : 50000, false);
+      }
+      sqlite.exec('PRAGMA query_only = ON');
+      const result = await sync(40000, true);
+      expect(result.entries).toHaveLength(4);
+      expect(result.chainVerified).toBe(true);
+      expect(result.verifiedOutcomeCount).toBe(2);
+      expect(result.pairedBrier.origins).toEqual(['2026-02-01']);
+      expect(result.pairedBrier.baselineBrier).toBe(1);
+      expect(result.liveBrierSkillScore).toBeNull();
+      expect(await computeCanonicalForecastSha256(result.entries[0])).toBe(result.entries[0].entryHash);
+    } finally { sqlite.close(); }
+  });
+
   it('preserves the first daily forecast and links same-state tightening to the gate and forecast tails', async () => {
     const { db, sqlite } = fixture();
     vi.useFakeTimers({ toFake: ['Date'] });

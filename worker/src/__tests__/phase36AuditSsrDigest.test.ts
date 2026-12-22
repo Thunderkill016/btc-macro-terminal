@@ -273,24 +273,24 @@ describe('BTC Quant Non-JS SSR Crawler Digest (Audit Fix)', () => {
     expect(cone.p75).toBeLessThan(cone.p90);
   });
 
-  it('Round 2: scores matured 30D forecast_ledger outcomes and adds block-bootstrap CI', () => {
+  it('Round 2: reports timestamp-matched D1 price movement without scoring unverified forecasts and adds block-bootstrap CI', () => {
     const outcomes = scoreMaturedForecastLedger30d([
       {
-        date_utc: '2026-11-09',
+        date_utc: '2026-11-09', timestamp_utc: '2026-11-09T00:00:00Z', created_at: Date.parse('2026-11-09T00:00:00Z'),
         spot_price: 50000,
         confluence_score: 72,
         quantiles_30d_json: JSON.stringify({ p10: 42000, p90: 60000 }),
       },
       {
-        date_utc: '2026-12-09',
+        date_utc: '2026-12-09', timestamp_utc: '2026-12-09T00:00:00Z', created_at: Date.parse('2026-12-09T00:00:00Z'),
         spot_price: 52500,
         confluence_score: 70,
         quantiles_30d_json: JSON.stringify({ p10: 44000, p90: 62000 }),
       },
     ]);
     expect(outcomes.matured_30d_count).toBe(1);
-    expect(outcomes.hit_80_band_pct).toBe(100);
-    expect(outcomes.bullish_positive_30d_pct).toBe(100);
+    expect(outcomes.hit_80_band_pct).toBeNull();
+    expect(outcomes.bullish_positive_30d_pct).toBeNull();
     expect(outcomes.avg_return_30d_pct).toBeCloseTo(5, 1);
 
     const closes = Array.from({ length: 240 }, (_, i) => ({
@@ -344,10 +344,10 @@ describe('BTC Quant Non-JS SSR Crawler Digest (Audit Fix)', () => {
   it('Round 3: ledger scoring produces weekly_matured_count and Equal-DCA vs Score-DCA benchmark', () => {
     const res = scoreMaturedForecastLedger30d(
       [
-        { date_utc: '2026-11-09', spot_price: 65000, confluence_score: 70, quantiles_30d_json: null },
-        { date_utc: '2026-11-10', spot_price: 64000, confluence_score: 72, quantiles_30d_json: null },
-        { date_utc: '2026-12-09', spot_price: 47000, confluence_score: 88, quantiles_30d_json: null },
-        { date_utc: '2026-12-10', spot_price: 46500, confluence_score: 88, quantiles_30d_json: null },
+        { date_utc: '2026-11-09', timestamp_utc: '2026-11-09T00:00:00Z', created_at: Date.parse('2026-11-09T00:00:00Z'), spot_price: 65000, confluence_score: 70, quantiles_30d_json: null },
+        { date_utc: '2026-11-10', timestamp_utc: '2026-11-10T00:00:00Z', created_at: Date.parse('2026-11-10T00:00:00Z'), spot_price: 64000, confluence_score: 72, quantiles_30d_json: null },
+        { date_utc: '2026-12-09', timestamp_utc: '2026-12-09T00:00:00Z', created_at: Date.parse('2026-12-09T00:00:00Z'), spot_price: 47000, confluence_score: 88, quantiles_30d_json: null },
+        { date_utc: '2026-12-10', timestamp_utc: '2026-12-10T00:00:00Z', created_at: Date.parse('2026-12-10T00:00:00Z'), spot_price: 46500, confluence_score: 88, quantiles_30d_json: null },
       ],
       46500
     );

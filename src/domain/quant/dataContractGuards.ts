@@ -354,8 +354,11 @@ export function evaluateFreshnessRecord(params: {
     }
   }
 
-  // A future observation has no usable age yet.
-  const ageMs = Number.isFinite(asOfMs) && asOfMs <= nowMs ? nowMs - asOfMs : null;
+  // Allow minor clock drift (<=10s); reject timestamps meaningfully in the future.
+  const ageMs =
+    Number.isFinite(asOfMs) && asOfMs <= nowMs + 10_000
+      ? Math.max(0, nowMs - asOfMs)
+      : null;
   const stale = ageMs == null || ageMs > params.maxAgeMs;
   return {
     metric: params.metric,
@@ -369,6 +372,13 @@ export function evaluateFreshnessRecord(params: {
   };
 }
 
+export function staleSthBasis(data?: { sthStale?: boolean; sthRealizedPriceDate?: string | null } | null, now = Date.now()) {
+  const date = data?.sthRealizedPriceDate;
+  const ms = date ? Date.parse(date) : NaN;
+  return !!data?.sthStale || !Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== date ||
+    ms > now || now - ms > DEFAULT_MAX_AGE_MS.sth_realized_price;
+}
+
 /** ETF cache timestamps describe receipt. Only the source observation dates the flow. */
 export interface EtfGatePayload {
   latestDateIso?: string | null;
@@ -380,19 +390,49 @@ export interface EtfGatePayload {
 }
 
 export function etfGateObservation(data?: EtfGatePayload | null, nowMs = Date.now()) {
+  const source = typeof data?.source === 'string' && data.source.trim() ? data.source.trim() : 'unknown';
   const date = data?.latestDateIso ?? data?.latestDate;
   const parsed = typeof date === 'string' ? Date.parse(date) : NaN;
   const validDate = Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === date;
   const freshness = evaluateFreshnessRecord({
     metric: 'etf_flows_7d', asOf: validDate ? date : null, nowMs,
-    maxAgeMs: DEFAULT_MAX_AGE_MS.etf_flows, source: data?.source ?? 'unknown',
+    maxAgeMs: DEFAULT_MAX_AGE_MS.etf_flows, source,
     license: 'attribution_required_verify_tos', excludedWhenStale: true,
   });
   const flow = data?.flow7dMillionsUSD ?? data?.rolling7dNetFlowMillionsUSD;
-  const usable = !freshness.stale && typeof flow === 'number' && Number.isFinite(flow);
+  // BGeometrics BTC rows are converted using a single reference spot, not observed USD flows.
+  const usable = !['unknown', 'unavailable', 'bgeometrics_btc_live'].includes(source) &&
+    !freshness.stale && typeof flow === 'number' && Number.isFinite(flow);
   return {
     freshness: { ...freshness, excluded_from_gate: !usable },
     flow7d: usable ? flow : null,
     flow30d: usable && Number.isFinite(data?.flow30dMillionsUSD) ? data?.flow30dMillionsUSD ?? null : null,
   };
+}
+
+export interface EtfObservation {
+  latestDateIso: string;
+  source: string;
+  flow7dMillionsUSD: number;
+  fromSnapshot?: boolean;
+}
+
+// Select whole observations. Retain dated old data for attribution only.
+// A failed or out-of-order refresh cannot silently replace a better observation.
+export function selectEtfObservation(
+  current: EtfObservation | undefined,
+  next?: EtfGatePayload | null,
+  nowMs = Date.now()
+): EtfObservation | undefined {
+  const { freshness, flow7d } = etfGateObservation(next, nowMs);
+  const date = freshness.as_of;
+  const flow = next?.flow7dMillionsUSD ?? next?.rolling7dNetFlowMillionsUSD;
+  if (!date || freshness.age_ms == null || typeof flow !== 'number' || !Number.isFinite(flow) ||
+      ['unknown', 'unavailable'].includes(freshness.source)) return current;
+  if (current) {
+    const prior = etfGateObservation(current, nowMs);
+    if (prior.flow7d != null && flow7d == null) return current;
+    if (current.latestDateIso > date && (prior.flow7d != null || flow7d == null)) return current;
+  }
+  return { latestDateIso: date, source: freshness.source, flow7dMillionsUSD: flow };
 }

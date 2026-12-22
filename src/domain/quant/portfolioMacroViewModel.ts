@@ -172,6 +172,15 @@ export function buildUnifiedExitPlan(input: BuildUnifiedExitPlanInput): UnifiedE
   } = input;
 
   const p2pRate = resolveSsotVndRate(ssotP2pRate);
+  if (preset === 'my_portfolio' && ![realTotalBtc,realAvgBuyPriceUsd,livePriceUsd,realizedPriceUsd]
+    .every(n => Number.isFinite(n) && n > 0)) {
+    return {
+      preset, filter, p2pRate, activeBtc: 0, activeSats: 0, activeAvgBuyPriceUsd: 0,
+      initialCapitalUsd: 0, initialCapitalVnd: 0, totalCashOutUsd: 0, totalCashOutVnd: 0,
+      weightedAvgExitUsd: 0, netProfitUsd: 0, roiPct: 0, coldBagBtc: 0, coldBagSats: 0,
+      allRungs: [], visibleRungs: [],
+    };
+  }
   const safeLivePrice = livePriceUsd > 0 ? livePriceUsd : 75925;
   const safeRealized = realizedPriceUsd > 1000 ? realizedPriceUsd : 53950;
   const safeTmm =
@@ -452,6 +461,7 @@ export function buildUnifiedExitPlan(input: BuildUnifiedExitPlanInput): UnifiedE
 }
 
 export interface ReconciledPortfolioPosition {
+  unpricedBtc: number;
   hasBinanceData: boolean;
   exchangeBtc: number;
   coldWalletBtc: number;
@@ -492,6 +502,7 @@ export function reconcileCombinedPortfolioPosition(params: {
       coldWalletBtc: 0,
       totalBtc,
       totalSats: Math.round(totalBtc * 100_000_000),
+      unpricedBtc: params.manualSummary.averageBuyPriceUsd > 0 && params.manualSummary.totalInvestedUsd > 0 ? 0 : totalBtc,
       avgBuyPriceUsd: params.manualSummary.averageBuyPriceUsd || 0,
       totalInvestedUsd: Math.max(0, params.manualSummary.totalInvestedUsd || 0),
       dryPowderUsd: Math.max(0, params.manualDryPowderUsd || 0),
@@ -507,25 +518,33 @@ export function reconcileCombinedPortfolioPosition(params: {
 
   let coldWalletBtc = 0;
   let coldInvestedUsd = 0;
+  let unknownColdBtc = 0;
   for (const tx of [...params.transactions].sort((a, b) => Date.parse(a.date) - Date.parse(b.date))) {
     if (tx.storageLocation !== 'cold_wallet') continue;
     if (tx.type === 'BUY') {
       coldWalletBtc += tx.amountBtc;
-      coldInvestedUsd += tx.amountBtc * tx.priceUsd + (tx.feeUsd || 0);
+      if (Number.isFinite(tx.priceUsd) && tx.priceUsd > 0) {
+        coldInvestedUsd += tx.amountBtc * tx.priceUsd + (tx.feeUsd || 0);
+      } else {
+        unknownColdBtc += tx.amountBtc;
+      }
     } else if (tx.type === 'SELL') {
       // Selling removes the same fraction of remaining weighted cost, including buy fees.
       const remaining = Math.max(0, coldWalletBtc - tx.amountBtc);
       coldInvestedUsd = coldWalletBtc > 0 ? coldInvestedUsd * remaining / coldWalletBtc : 0;
+      unknownColdBtc = coldWalletBtc > 0 ? unknownColdBtc * remaining / coldWalletBtc : 0;
       coldWalletBtc = remaining;
     }
   }
 
   const totalBtc = exchangeBtc + coldWalletBtc;
   const totalInvestedUsd = exchangeInvested + coldInvestedUsd;
-  const avgBuyPriceUsd = totalBtc > 0 ? totalInvestedUsd / totalBtc : exchangeAvg;
+  const unpricedBtc = unknownColdBtc + (Number.isFinite(exchangeInvested) && exchangeInvested > 0 ? 0 : exchangeBtc);
+  const avgBuyPriceUsd = totalBtc > 0 && !unpricedBtc ? totalInvestedUsd / totalBtc : 0;
 
   return {
     hasBinanceData: true,
+    unpricedBtc,
     exchangeBtc,
     coldWalletBtc,
     totalBtc,

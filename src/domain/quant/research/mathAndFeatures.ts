@@ -588,7 +588,9 @@ export function runDataQualityAudit(params: {
       ? (Math.abs(primarySpotPrice - secondarySpotPrice) / primarySpotPrice) * 100
       : null;
 
-  const ageSec = lastUpdatedMs ? Math.max(0, Math.round((Date.now() - lastUpdatedMs) / 1000)) : 0;
+  const now = Date.now();
+  const ageSec = lastUpdatedMs && lastUpdatedMs > 0 && lastUpdatedMs <= now
+    ? Math.floor((now - lastUpdatedMs) / 1000) : null;
   const checks: DataQualityCheckSummary[] = [
     {
       checkType: 'completeness',
@@ -633,16 +635,16 @@ export function runDataQualityAudit(params: {
     },
     {
       checkType: 'freshness',
-      status: ageSec <= 180 ? 'pass' : 'warning',
-      detailVi: `Độ trễ bản tin hiện tại: ${ageSec}s`,
-      detailEn: `Current telemetry age: ${ageSec}s`,
+      status: ageSec !== null && ageSec <= 180 ? 'pass' : 'warning',
+      detailVi: ageSec == null ? 'Chưa có thời điểm báo giá hợp lệ' : `Tuổi báo giá: ${ageSec}s`,
+      detailEn: ageSec == null ? 'Quote time unknown' : `Quote age: ${ageSec}s`,
       quarantinedCount: 0,
     },
   ];
 
   const quarantinedBars = missingFields + invalidOhlc + duplicates;
   return {
-    overallHealth: checks.some((c) => c.status === 'error') ? 'degraded' : 'healthy',
+    overallHealth: !candles.length || checks.some((c) => c.status === 'error' || (c.checkType === 'freshness' && c.status !== 'pass')) ? 'degraded' : 'healthy',
     checks,
     validBars: Math.max(0, candles.length - quarantinedBars),
     quarantinedBars,

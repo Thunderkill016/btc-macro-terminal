@@ -21,7 +21,7 @@ export interface EdgeMacroAndOptionsPayload {
     p2pUsdtVnd: number;
     officialUsdVnd: number;
     p2pSpreadPercent: number;
-    source: 'okx_p2p_live' | 'binance_p2p_live' | 'coingecko_vnd_live' | 'fallback_model';
+    source: 'okx_p2p_live' | 'binance_p2p_live' | 'coingecko_vnd_live' | 'thunderfeed' | 'fallback_model';
   };
   cachedAtUtc: string;
 }
@@ -59,6 +59,8 @@ export interface EdgeForecastLedgerResponse {
   minRequiredForBss?: number;
   liveBrierSkillScore?: number | null;
   settlementPolicy?: string;
+  verifiedOutcomeCount?: number;
+  pairedBrier?: { origins: string[]; modelBrier: number | null; baselineBrier: number | null; skill: number | null };
   walkForwardAudit?: WalkForwardBrierAudit | null;
 }
 

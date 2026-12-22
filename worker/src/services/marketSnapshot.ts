@@ -1,3 +1,4 @@
+import { DEFAULT_MAX_AGE_MS } from '../../../src/domain/quant/dataContractGuards';
 
 import {
   BITCOIN_GENESIS_EPOCH,
@@ -17,7 +18,7 @@ import {
   computeInstitutionalStrategyTearsheet,
   generateOrnsteinUhlenbeckConeSeries,
 } from '../../../src/domain/quant/institutionalQuantEngine';
-import { fetchLiveVietnamP2PUsdtVnd } from '../forecastQuantEdge';
+import { fetchLiveVietnamP2PQuote } from '../forecastQuantEdge';
 import type { ConfluenceResult, EdgeQuantSnapshot, LiveMarketSnapshot } from '../core/types';
 
 export { BITCOIN_GENESIS_EPOCH, calculatePowerLawFairValue, getDaysSinceGenesis };
@@ -305,7 +306,7 @@ async function fetchJsonTimed(
 
 export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
   const now = Date.now();
-  if (cachedSnapshot && now - lastSnapshotFetchTime < 30000) {
+  if (cachedSnapshot && now >= lastSnapshotFetchTime && now - lastSnapshotFetchTime < 30000) {
     return cachedSnapshot;
   }
 
@@ -371,7 +372,6 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     ]);
 
     // Parse Composite Median Spot Price across Binance Vision, OKX, Coinbase, Kraken & Deribit
-    let price = prevGood?.price ?? 0;
     let priceChange24h = prevGood?.priceChange24h ?? 0;
     let hasTicker24hChange = false;
     let high24h = prevGood?.high24h ?? 0;
@@ -476,9 +476,9 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     }
 
     const composite = computeCompositeMedianSpotPrice(spotQuotes);
-    if (composite.medianPrice !== null) {
-      price = composite.medianPrice;
-    }
+    // A candle close and a cached tick cannot acquire a new observation time.
+    const price = composite.medianPrice;
+    if (price === null) throw new Error('No spot quote from any venue');
     if (high24h <= 0 && price > 0) high24h = price;
     if (low24h <= 0 && price > 0) low24h = price;
 
@@ -559,9 +559,6 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         : prevGood && prevGood.dailyCloses.length >= 30
           ? prevGood.dailyCloses
           : parsedDailyCloses;
-    if (price <= 0 && dailyCloses.length > 0) {
-      price = dailyCloses[dailyCloses.length - 1];
-    }
     if (!hasTicker24hChange) {
       if (dailyCloses.length >= 2) {
         const prevClose = dailyCloses[dailyCloses.length - 2];
@@ -591,8 +588,8 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     const sth155dVwap =
       sthVolSum > 0 ? Math.round(sthVolPriceSum / sthVolSum) : prevGood?.sth155dVwap;
 
-    let realizedVol30d: number | undefined = prevGood?.realizedVol30d;
-    if (dailyCloses.length >= 30) {
+    let realizedVol30d: number | undefined;
+    if (parsedDailyCloses.length >= 30) {
       const last30 = dailyCloses.slice(-30);
       const rets: number[] = [];
       for (let i = 1; i < last30.length; i++) {
@@ -649,9 +646,9 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       fxVal?.rates?.VND && Number(fxVal.rates.VND) > 20000
         ? Math.round(Number(fxVal.rates.VND))
         : defaultOfficial;
-    const liveP2P = await fetchLiveVietnamP2PUsdtVnd(officialUsdVnd);
+    const liveP2P = await fetchLiveVietnamP2PQuote(officialUsdVnd);
     const p2pUsdtVnd =
-      liveP2P ||
+      liveP2P?.rate ||
       (officialUsdVnd === defaultVnd ? defaultVnd : Math.round(officialUsdVnd * 1.006));
     const p2pPremiumPercent = parseFloat(
       (((p2pUsdtVnd - officialUsdVnd) / Math.max(1, officialUsdVnd)) * 100).toFixed(2)
@@ -695,6 +692,7 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         labelEn,
       },
       p2pUsdtVnd,
+      p2pSource: liveP2P?.source ?? 'fallback_model',
       officialUsdVnd,
       p2pPremiumPercent,
       dailyCloses,
@@ -710,26 +708,10 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     cachedSnapshot = snapshot;
     lastSnapshotFetchTime = now;
     return snapshot;
-  } catch {
-    if (cachedSnapshot) return cachedSnapshot;
-    return {
-      price: 75925,
-      priceChange24h: 1.85,
-      pctChange1h: 0,
-      high24h: 76800,
-      low24h: 74500,
-      volume24h: 32500,
-      fundingRate: 0.00005,
-      mempool: { fastestFee: 3.5, halfHourFee: 2.8, economyFee: 1.9 },
-      fearGreed: { value: 28, labelVi: 'Sợ Hãi', labelEn: 'Fear' },
-      p2pUsdtVnd: defaultVnd,
-      officialUsdVnd: defaultOfficial,
-      p2pPremiumPercent: 0,
-      dailyCloses: [],
-      weeklyCloses: [],
-      coinMetricsRealizedPrice: undefined,
-      realizedVol30d: 0.45,
-      timestamp: now,
-    };
+  } catch (error) {
+    // Leave the original time and venues intact. Never manufacture a cold-start tick.
+    if (cachedSnapshot && now >= cachedSnapshot.timestamp &&
+        now - cachedSnapshot.timestamp <= DEFAULT_MAX_AGE_MS.spot) return cachedSnapshot;
+    throw error;
   }
 }

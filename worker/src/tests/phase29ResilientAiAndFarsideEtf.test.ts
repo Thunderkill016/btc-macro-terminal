@@ -201,6 +201,10 @@ describe('Phase 29: 3-Tier AI Timeout Resilience & Farside US Spot ETF Parser', 
         if (String(url).includes('farside.co.uk')) {
           return new Response(farsideHtml, { status: 200 });
         }
+        // A later BTC-only series must not move the USD anchor or fill a blank session.
+        if (String(url).includes('etf-flow-btc')) {
+          return Response.json([{ d: '2026-12-05', etfFlow: 10000 }]);
+        }
         return new Response('[]', { status: 200 });
       })
     );
@@ -218,6 +222,7 @@ describe('Phase 29: 3-Tier AI Timeout Resilience & Farside US Spot ETF Parser', 
     const unifiedPayload = await fetchLiveUsSpotEtfFlows(47250);
     expect(unifiedPayload.source).toBe('farside_etf_live');
     expect(unifiedPayload.latestDateIso).toBe('2026-12-04');
+    expect(unifiedPayload.dailyHistory.at(-1)?.dateIso).toBe('2026-12-04');
     expect(unifiedPayload.flow7dMillionsUSD).toBeCloseTo(111.1, 1);
     expect(unifiedPayload.flow30dMillionsUSD).toBeCloseTo(251.1, 1);
 

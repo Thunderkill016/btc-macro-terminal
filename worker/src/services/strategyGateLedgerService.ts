@@ -152,6 +152,8 @@ export async function recordStrategyGateTransition(
     etfNetFlow7dUsdM: number | null;
     etfNetFlow30dUsdM: number | null;
     etfStale?: boolean;
+    sthStale?: boolean;
+    oiStale?: boolean;
     coinbasePremiumPct: number | null;
     vixIndex?: number | null;
     fedNetLiquidity4wRocPct?: number | null;
@@ -166,13 +168,13 @@ export async function recordStrategyGateTransition(
     mvrv: params.mvrv,
     realizedPrice: params.realizedPrice,
     trueMarketMean: params.trueMarketMean,
-    sthCostBasis: params.sthCostBasis,
+    sthCostBasis: params.sthStale ? null : params.sthCostBasis,
     sma200w: params.sma200w,
     powerLawFairValue: params.powerLawFairValue,
     etfNetFlow7dUsdM: params.etfNetFlow7dUsdM,
     etfNetFlow30dUsdM: params.etfNetFlow30dUsdM,
     etfStale: params.etfStale,
-    coinbasePremiumPct: params.coinbasePremiumPct,
+    coinbasePremiumPct: params.oiStale ? null : params.coinbasePremiumPct,
     vixIndex: params.vixIndex ?? null,
     fedNetLiquidity4wRocPct: params.fedNetLiquidity4wRocPct ?? null,
     bmaProbUpPct: params.bmaProbUpPct,

@@ -1,3 +1,5 @@
+import { issuedBeforeTarget, compareLedgerBrier, type VerifiedOutcome } from '../../../src/domain/quant/ledgerMaturity';
+export { issuedBeforeTarget } from '../../../src/domain/quant/ledgerMaturity';
 import { fetchJsonSafe } from './edgeHttpHelpers';
 import { computeCanonicalForwardBand } from '../../../src/domain/quant/canonicalForwardBand';
 
@@ -19,6 +21,7 @@ export interface ForecastEventsPayload {
   appliedMultiplier?: number | null;
   gateState?: string | null;
   calibrationStatus?: 'uncalibrated_omitted';
+  volatilitySource?: 'deribit_dvol' | 'realized_daily';
   forwardBandModel?: 'rw_student_t_calibrated';
 }
 
@@ -123,20 +126,6 @@ function buildQuantilesForSpot(spot: number, dvol: number, horizonDays: number):
     p85: b.p85,
     p95: b.p95,
   };
-}
-
-// Match a D1 snapshot only on its UTC target date and after the full horizon.
-// created_at is a database timestamp, not independent proof of publication.
-export function issuedBeforeTarget(row: { timestamp_utc: string; date_utc: string; created_at?: number },
-    target: { timestamp_utc: string; date_utc: string; created_at?: number }, now: number, h: number) {
-  const issued = Date.parse(row.timestamp_utc);
-  const due = issued + h * 86400000;
-  const observed = Date.parse(target.timestamp_utc);
-  if (!Number.isFinite(due) || !Number.isFinite(observed) || !row.created_at || !target.created_at) return false;
-  const day = (ms: number) => new Date(ms).toISOString().slice(0,10);
-  return day(issued) === row.date_utc && day(due) === target.date_utc && day(observed) === target.date_utc &&
-    issued <= row.created_at && day(row.created_at) === row.date_utc && row.created_at < due &&
-    observed >= due && observed <= target.created_at && target.created_at <= now;
 }
 
 async function recordMatchesHash(r: ForecastLedgerDbRow) {
@@ -653,7 +642,7 @@ export async function syncAndVerifyForecastLedger(
   brierSkillScoreOverride?: number,
   sma200wFloor?: number,
   readOnly = false,
-  gateMeta?: { appliedMultiplier?: number | null; gateState?: string | null }
+  gateMeta?: { appliedMultiplier?: number | null; gateState?: string | null; volatilitySource?: ForecastEventsPayload['volatilitySource'] }
 ): Promise<{
   entries: EdgeForecastLedgerEntry[];
   chainVerified: boolean;
@@ -665,7 +654,9 @@ export async function syncAndVerifyForecastLedger(
   settledEntriesCount: number;
   minRequiredForBss: number;
   liveBrierSkillScore: number | null;
-  settlementPolicy: 'd1_same_day_after_horizon_v1';
+  settlementPolicy: 'd1_prior_frequency_30d_v2';
+  pairedBrier: ReturnType<typeof compareLedgerBrier>;
+  verifiedOutcomeCount: number;
 }> {
   // Ensure table exists at most once per D1 binding instance on write paths (never DDL on read-only GETs)
   if (!readOnly && !ensuredForecastLedgerDbs.has(db as unknown as object)) {
@@ -705,13 +696,12 @@ export async function syncAndVerifyForecastLedger(
   const todayMs = Date.parse(`${todayDate}T00:00:00Z`);
   const existingDates = new Set(existingRows.map((r: ForecastLedgerDbRow) => r.date_utc));
 
-  // Score matured >= 30D entries on the 30D -15% drawdown binary event (realized outcome vs forecast prob)
+  // Endpoint loss at T+30, not the path minimum. Do not pool forecasts across model versions.
   const MIN_REQUIRED_FOR_BSS = 5;
-  const settledModelSqErrors: number[] = [];
-  const settledOutcomes: number[] = [];
+  const verified: VerifiedOutcome[] = [];
   for (const row of existingRows) {
     const rowMs = Date.parse(`${row.date_utc}T00:00:00Z`);
-    if (!Number.isFinite(rowMs) || todayMs - rowMs < 30 * 86400_000) continue;
+    if (row.model_ver_hash !== CANONICAL_MODEL_VER || !Number.isFinite(rowMs) || todayMs - rowMs < 30 * 86400_000) continue;
     const targetMs = rowMs + 30 * 86400_000;
     const settlementRow = existingRows.find(cand => cand.date_utc === new Date(targetMs).toISOString().slice(0, 10));
     if (!settlementRow || !issuedBeforeTarget(row, settlementRow, Date.parse(nowIso), 30)) continue;
@@ -723,21 +713,18 @@ export async function syncAndVerifyForecastLedger(
       if (typeof pForecast !== 'number' || !Number.isFinite(pForecast) || pForecast < 0 || pForecast > 1 ||
           !await recordMatchesHash(row) || !await recordMatchesHash(settlementRow)) continue;
       const realizedDd15 = settledSpot <= row.spot_price * 0.85 ? 1 : 0;
-      settledModelSqErrors.push((pForecast - realizedDd15) ** 2);
-      settledOutcomes.push(realizedDd15);
+      verified.push({
+        issued: Date.parse(row.timestamp_utc), available: settlementRow.created_at!,
+        probability: pForecast, loss: realizedDd15,
+      });
     } catch {
       // Skip malformed historical event JSON
     }
   }
 
-  const settledEntriesCount = settledModelSqErrors.length;
-  let liveBrierSkillScore: number | null = null;
-  if (settledEntriesCount >= MIN_REQUIRED_FOR_BSS) {
-    const baseRate = settledOutcomes.reduce((a, b) => a + b, 0) / settledEntriesCount;
-    const climBrier = Math.max(0.04, baseRate * (1 - baseRate));
-    const modelBrier = settledModelSqErrors.reduce((a, b) => a + b, 0) / settledEntriesCount;
-    liveBrierSkillScore = Number(Math.max(-1, Math.min(1, 1 - modelBrier / climBrier)).toFixed(3));
-  }
+  const pairedBrier = compareLedgerBrier(verified, MIN_REQUIRED_FOR_BSS);
+  const settledEntriesCount = pairedBrier.origins.length;
+  const liveBrierSkillScore = pairedBrier.skill;
   const calibrationStatus: 'settled_out_of_sample' | 'pending_30d_settlement' =
     liveBrierSkillScore !== null ? 'settled_out_of_sample' : 'pending_30d_settlement';
   const brierSkillScore =
@@ -788,6 +775,7 @@ export async function syncAndVerifyForecastLedger(
       pReturnOver20Pct90D: null,
       appliedMultiplier: gateMeta?.appliedMultiplier ?? null,
       gateState: gateMeta?.gateState ?? null,
+      volatilitySource: gateMeta?.volatilitySource,
       calibrationStatus: 'uncalibrated_omitted',
       forwardBandModel: 'rw_student_t_calibrated',
     };
@@ -885,7 +873,9 @@ export async function syncAndVerifyForecastLedger(
     settledEntriesCount,
     minRequiredForBss: MIN_REQUIRED_FOR_BSS,
     liveBrierSkillScore,
-    settlementPolicy: 'd1_same_day_after_horizon_v1',
+    settlementPolicy: 'd1_prior_frequency_30d_v2',
+    pairedBrier,
+    verifiedOutcomeCount: verified.length,
   };
 }
 

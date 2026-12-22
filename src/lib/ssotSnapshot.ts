@@ -1,3 +1,4 @@
+import { DEFAULT_MAX_AGE_MS, etfGateObservation, staleSthBasis } from '../domain/quant/dataContractGuards';
 import { calculateInstitutionalCommandDesk } from '../domain/quant/institutionalQuantEngine';
 import { computeSharedAllocation } from '../domain/quant/v3/sharedAllocationKernel';
 import { buildEffectiveGate } from '../domain/quant/effectiveGateBuilder';
@@ -200,7 +201,9 @@ export function buildSsotAiSnapshotFromState(
           ? Math.max(25, Math.round(state.userBaseBudget / 4.33))
           : Math.max(50, Math.round(state.userBaseBudget));
 
-  const etf7dUsdM = state.macro?.etfNetInflow7dUsd ?? null;
+  const etf7dUsdM = etfGateObservation(state.macro?.etfObservation).flow7d;
+  const oiMs = Date.parse(state.institutionalDerivatives?.ingested_at ?? '');
+  const oiStale = !Number.isFinite(oiMs) || oiMs > Date.now() || Date.now() - oiMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
   const etfAbsorb7dRatio =
     etf7dUsdM !== null && liveSpotUsd > 1000
       ? Number(((etf7dUsdM * 1_000_000) / liveSpotUsd / (7 * 450)).toFixed(2))
@@ -228,7 +231,7 @@ export function buildSsotAiSnapshotFromState(
     null;
   const oiChange3dPct = state.institutionalDerivatives?.summary?.oi_change_3d_pct ?? null;
   const funding8hPct = state.institutionalDerivatives?.summary?.avg_funding_8h_pct ?? null;
-  const usSpotPremiumPct = state.onchainFlows?.coinbasePremium?.currentPct ?? null;
+  const usSpotPremiumPct = oiStale ? null : state.onchainFlows?.coinbasePremium?.currentPct ?? null;
 
   const mvrvHistory = (state.realCyclePoints || [])
     .map((p) => p.mvrv)
@@ -291,6 +294,9 @@ export function buildSsotAiSnapshotFromState(
     powerLawFairValue:
       unified.powerLawFairValue ||
       Math.round(calculatePowerLawFairValue(getDaysSinceGenesis(Date.now()))),
+    etfStale: etf7dUsdM == null,
+    sthStale: unified.sthCostBasisIsEstimate || staleSthBasis(state.liveCoinMetrics),
+    oiStale,
     etfNetFlow7dUsdM: etf7dUsdM,
     etfNetFlow30dUsdM: null,
     coinbasePremiumPct: usSpotPremiumPct,
@@ -322,10 +328,8 @@ export function buildSsotAiSnapshotFromState(
       : Math.round(state.confluenceResult?.totalScore ?? 50);
 
   const us10yYieldPct = state.fredMacro?.us10yYieldPct ?? state.macro?.us10y ?? null;
-  const rawDvol =
-    state.deribitOptions?.dvolIndex ??
-    state.institutionalDerivatives?.options_surface?.dvol_index ??
-    unified.institutionalInput.impliedVolDvol;
+  const surface = state.institutionalDerivatives?.options_surface;
+  const rawDvol = surface?.dvol_observed && surface.freshness_status === 'live' ? surface.dvol_index : null;
   const dvolPct =
     rawDvol != null && Number.isFinite(rawDvol)
       ? Number((rawDvol <= 2.5 ? rawDvol * 100 : rawDvol).toFixed(1))

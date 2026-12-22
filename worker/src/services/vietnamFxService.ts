@@ -4,12 +4,22 @@ export interface LiveVietnamFxSnapshot {
   p2pUsdtVnd: number;
   officialUsdVnd: number;
   p2pSpreadPercent: number;
-  source: 'okx_p2p_live' | 'binance_p2p_live' | 'coingecko_vnd_live' | 'coingecko_fallback' | 'fallback_model';
+  source: 'okx_p2p_live' | 'binance_p2p_live' | 'coingecko_vnd_live' | 'coingecko_fallback' | 'thunderfeed' | 'fallback_model';
 }
 
 export interface LiveVietnamP2PQuote {
   rate: number;
   source: 'okx_p2p_live' | 'binance_p2p_live' | 'coingecko_vnd_live';
+}
+
+/** Keep the override and its source together. Cached quotes may predate source metadata. */
+export function selectVietnamRate(
+  thunderfeed: number | null | undefined,
+  fallback: { rate: number; source?: LiveVietnamFxSnapshot['source'] }
+) {
+  return typeof thunderfeed === 'number' && Number.isFinite(thunderfeed) && thunderfeed > 20000
+    ? { rate: Math.round(thunderfeed), source: 'thunderfeed' as const }
+    : fallback;
 }
 
 /**
