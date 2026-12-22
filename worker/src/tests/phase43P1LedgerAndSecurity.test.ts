@@ -85,21 +85,27 @@ describe('Phase 43 (P1 Đợt 2): Atomic Rate Limit, Secret Separation, Ledger v
     expect(CANONICAL_MODEL_VER).toBe('v6.7-rw-hardgate-sha256');
   });
 
-  it('P1-2: computes real Hard Gate DCA benchmark matched from strategy_gate_events', () => {
+  it('P1-2: computes apples-to-apples Hard Gate DCA benchmark sorted by full ISO timestamp', () => {
     const out = scoreMaturedForecastLedger30d(
       [
-        { date_utc: '2026-12-05', spot_price: 50000, confluence_score: 85 },
+        { date_utc: '2026-12-05', spot_price: 60000, confluence_score: 85 },
         { date_utc: '2026-12-06', spot_price: 48000, confluence_score: 88 },
         { date_utc: '2026-12-10', spot_price: 44000, confluence_score: 88 },
       ],
       46000,
-      [{ date_utc: '2026-12-06', applied_multiplier: 0.8 }]
+      // Out-of-order DESC rows on the same day (1.25 glitch before 0.8 settled)
+      [
+        { date_utc: '2026-12-07', timestamp_utc: '2026-12-07T13:00:00Z', applied_multiplier: 0.8 },
+        { date_utc: '2026-12-07', timestamp_utc: '2026-12-07T12:50:00Z', applied_multiplier: 1.25 },
+        { date_utc: '2026-12-06', timestamp_utc: '2026-12-06T07:00:00Z', applied_multiplier: 0.8 },
+      ]
     );
     expect(out.dca_benchmark?.gate_covered_days).toBe(2);
     expect(out.dca_benchmark?.gate_avg_multiplier).toBe(0.8);
     expect(out.dca_benchmark?.gate_dca_total_invested_usd).toBe(160);
-    expect(typeof out.dca_benchmark?.gate_alpha_vs_equal_dca_pct).toBe('number');
-    expect(out.dca_benchmark?.verdict_vi).toContain('Hard Gate DCA');
+    // Constant 0.8x over the exact same 2-day window has 0.00% alpha vs Equal-DCA 1.0x!
+    expect(out.dca_benchmark?.gate_alpha_vs_equal_dca_pct).toBe(0);
+    expect(out.dca_benchmark?.verdict_vi).toContain('cùng cửa sổ');
   });
 
   it('P1-3: removes hardcoded 53950/68033/72000 fallbacks from live ogCardService and edgeStateReader', () => {
