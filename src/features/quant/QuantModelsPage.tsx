@@ -48,10 +48,14 @@ export const QuantModelsPage: React.FC = () => {
   const cone = instDesk.cone90d;
   const copy = quantileCopy(isVi);
   const ticker = useTerminalStore(s => s.ticker);
-  const quote = spotStatus(ticker, useObservationClock(), isVi);
-  const canShowCone = quote.fresh && quote.price === livePrice && livePrice > 0 &&
+  const quote = spotStatus(ticker, useObservationClock(60_000), isVi);
+  const validQuantiles =
+    livePrice > 0 &&
     [cone.p10, cone.p50, cone.p90].every(n => Number.isFinite(n) && n > 0) &&
-    cone.p10 <= cone.p50 && cone.p50 <= cone.p90;
+    cone.p10 <= cone.p50 &&
+    cone.p50 <= cone.p90;
+  const canShowCone = quote.price != null && quote.price === livePrice && validQuantiles;
+  const isConeUsingSnapshot = canShowCone && !quote.fresh;
   const priceText = (price: number) => canShowCone ? '$' + Math.round(price).toLocaleString('en-US') : '—';
   const deltaText = (price: number) => {
     if (!canShowCone) return undefined;
@@ -151,10 +155,20 @@ export const QuantModelsPage: React.FC = () => {
         }
         askAiLabel={isVi ? 'Hỏi AI' : 'Ask AI'}
       >
-        {!canShowCone && <p className="mb-3 text-sm text-[var(--text-secondary)]">
-          {isVi ? 'Chưa có báo giá mới kèm giờ sàn hoặc phân vị hợp lệ. Tạm ẩn giá kịch bản.'
-            : 'No recent venue-timestamped price or valid quantiles. Scenario prices hidden.'}
-        </p>}
+        {!canShowCone && (
+          <p className="mb-3 text-sm text-[var(--text-secondary)]">
+            {isVi
+              ? 'Chưa có báo giá hoặc phân vị hợp lệ. Tạm ẩn giá kịch bản.'
+              : 'No valid quote or quantiles yet. Scenario prices hidden.'}
+          </p>
+        )}
+        {isConeUsingSnapshot && (
+          <p className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-[#92400E] dark:text-amber-200">
+            {isVi
+              ? `Đang hiển thị kịch bản theo giá lưu/cũ (${quote.source}). Các con số sẽ tự cập nhật khi kết nối WS trực tiếp.`
+              : `Showing scenarios using snapshot/stale quote (${quote.source}). Values refresh automatically when the live feed resumes.`}
+          </p>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <MetricKpiCard
             label={isVi ? '1. Kịch Bản Thận Trọng (P10 — Rung Lắc)' : '1. Conservative Scenario (P10)'}
@@ -585,7 +599,7 @@ export const QuantModelsPage: React.FC = () => {
       {/* Block 2.5: Dual-Track Probabilistic Calibration Audit (Live SHA-256 D1 + Causal 30D Walk-Forward) */}
       {ledgerAudit && (() => {
         const wf = ledgerAudit.walkForwardAudit;
-        const settledCount = ledgerAudit.settledEntriesCount ?? 0;
+        const settledCount = ledgerAudit.pairedBrier?.origins.length ?? 0;
         const minReq = ledgerAudit.minRequiredForBss ?? 5;
         const latestEntry = ledgerAudit.entries[0];
 
@@ -650,7 +664,7 @@ export const QuantModelsPage: React.FC = () => {
                       {isVi ? 'Live BSS (30D)' : 'Live BSS (30D)'}
                     </div>
                     <div className="text-lg font-extrabold font-mono text-[#2563EB] tabular-nums mt-0.5">
-                      {ledgerAudit.settlementPolicy === 'd1_same_day_after_horizon_v1' && ledgerAudit.liveBrierSkillScore != null
+                      {ledgerAudit.settlementPolicy === 'd1_prior_frequency_30d_v2' && ledgerAudit.liveBrierSkillScore != null
                         ? ledgerAudit.liveBrierSkillScore.toFixed(3)
                         : isVi ? 'Chưa kiểm chứng' : 'Unverified'}
                     </div>
@@ -659,8 +673,8 @@ export const QuantModelsPage: React.FC = () => {
 
                 <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
                   {isVi
-                    ? 'Biến cố giảm ≥15% sau 30 ngày. Chỉ hiển thị BSS khi có timestamp lưu trước hạn, hash khớp và snapshot đúng ngày sau đủ 30 ngày. Baseline dùng tần suất mẫu, sàn Brier 0,04. BSS giới hạn [−1, 1].'
-                    : 'Endpoint loss ≥15% at 30 days. Requires prior recording, matching hashes and a same-day snapshot after maturity. Sample frequency baseline, Brier floor 0.04. BSS clipped to [−1, 1].'}
+                    ? 'Giảm ≥15% cuối kỳ 30 ngày. Khớp hash và ngày UTC sau đủ kỳ. So cùng mẫu với tần suất kết quả đã biết trước từng dự báo. Ẩn nếu dưới 5 cặp hoặc Brier cơ sở bằng 0. Các kỳ chồng lấn.'
+            : '30-day endpoint loss ≥15%. Same UTC target day after maturity, matching hashes. Paired against prior known outcomes. Hidden below 5 pairs or zero baseline Brier. Windows overlap.'}
                   {latestEntry && <span> · {latestEntry.timestampUtc.slice(0, 10)} UTC</span>}
                 </p>
               </div>

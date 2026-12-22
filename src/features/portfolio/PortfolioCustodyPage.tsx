@@ -235,11 +235,11 @@ export const PortfolioCustodyPage: React.FC = () => {
   );
 
   const totalBtc = combined.totalBtc;
-  const avgCostUsd = combined.avgBuyPriceUsd > 0 ? combined.avgBuyPriceUsd : livePrice;
+  const avgCostUsd = combined.avgBuyPriceUsd;
   const currentValUsd = totalBtc * livePrice;
   const sources = useSourceSummary(isVi);
-  const knownBasis = totalBtc > 0 && combined.avgBuyPriceUsd > 0 && combined.totalInvestedUsd > 0;
-  const priced = knownBasis && sources.spot.fresh && sources.spot.price === livePrice;
+  const knownBasis = !combined.unpricedBtc && totalBtc > 0 && combined.avgBuyPriceUsd > 0 && combined.totalInvestedUsd > 0;
+  const priced = knownBasis && sources.spot.price != null && sources.spot.price === livePrice;
   const investedUsd = combined.totalInvestedUsd;
   const pnlUsd = currentValUsd - investedUsd;
   const pnlPct = investedUsd > 0 ? (pnlUsd / investedUsd) * 100 : 0;
@@ -248,14 +248,14 @@ export const PortfolioCustodyPage: React.FC = () => {
     () =>
       buildUnifiedExitPlan({
         realTotalBtc: totalBtc,
-        realAvgBuyPriceUsd: avgCostUsd,
+        realAvgBuyPriceUsd: priced ? avgCostUsd : 0,
         livePriceUsd: livePrice,
         realizedPriceUsd: unified.realizedPrice,
         ssotP2pRate: p2pRate,
         preset: exitPreset,
         filter: 'all',
       }),
-    [totalBtc, avgCostUsd, livePrice, unified.realizedPrice, p2pRate, exitPreset]
+    [totalBtc, avgCostUsd, priced, livePrice, unified.realizedPrice, p2pRate, exitPreset]
   );
 
   const filteredTxs = useMemo(
@@ -278,7 +278,7 @@ export const PortfolioCustodyPage: React.FC = () => {
         mvrvRatio: unified.mvrv,
         riskProfile: vnRiskProfile,
         holdingsUsd: {
-          btcUsd: currentValUsd + watchOnlyTotalBtc * livePrice,
+          btcUsd: currentValUsd,
           sjcGoldUsd: sjcGoldInputUsd,
           vndSavingsUsd: vndSavingsInputUsd,
           usdDryPowderUsd: combined.dryPowderUsd,
@@ -289,7 +289,6 @@ export const PortfolioCustodyPage: React.FC = () => {
       unified.mvrv,
       vnRiskProfile,
       currentValUsd,
-      watchOnlyTotalBtc,
       livePrice,
       sjcGoldInputUsd,
       vndSavingsInputUsd,
@@ -355,7 +354,14 @@ export const PortfolioCustodyPage: React.FC = () => {
       <div className="audit-note" data-testid="portfolio-basis">
         <strong>{combined.hasBinanceData ? (isVi ? 'Số dư sàn và sổ ví lạnh' : 'Exchange and cold wallet ledger') : (isVi ? 'Sổ giao dịch nhập tay' : 'Manual transaction ledger')}</strong>
         <p>{isVi ? 'Ví theo dõi hiển thị riêng. Các bảng kế hoạch chỉ mô phỏng, không gửi lệnh. P/L chưa trừ phí thoát vị thế, thuế hay trượt giá.' : 'Watch-only balances are separate. Scenarios never submit orders. P/L excludes exit fees, taxes and slippage.'}</p>
-        {!priced && <span>{isVi ? 'Chưa đủ giá vốn hoặc giá mới để tính P/L.' : 'Missing basis or current price for P/L.'}</span>}
+        {combined.unpricedBtc > 0 && <p>{isVi ? 'Đã biết giá vốn' : 'Known basis'} · {(totalBtc - combined.unpricedBtc).toFixed(8)} BTC
+          {' · '}{isVi ? 'Thiếu giá vốn' : 'Missing basis'} · {combined.unpricedBtc.toFixed(8)} BTC</p>}
+        {!priced && <span>{isVi ? 'Chưa đủ giá vốn hoặc báo giá hợp lệ để tính P/L.' : 'Missing cost basis or valid quote for P/L.'}</span>}
+        {priced && !sources.spot.fresh && (
+          <span className="text-[#B45309] dark:text-amber-300">
+            {isVi ? `P/L tạm tính theo ${sources.spot.source}.` : `P/L estimated using ${sources.spot.source}.`}
+          </span>
+        )}
       </div>
       <PlainGuideBanner
         title={isVi ? 'Quản Lý Giá Vốn, Kế Hoạch Chốt Lời & Rút Ví Lạnh' : 'Cost-Basis Ledger, 5-Tier Exit Plan & Cold Storage'}
@@ -705,6 +711,9 @@ export const PortfolioCustodyPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-card)]">
+                  {!exitPlan.allRungs.length && <tr><td colSpan={5} className="p-3">
+                    {isVi ? 'Chưa đủ số dư, giá vốn hoặc giá mới để mô phỏng theo sổ.' : 'Missing balance, cost basis or fresh price.'}
+                  </td></tr>}
                   {exitPlan.allRungs.map((rung) => (
                     <tr key={rung.id} className="hover:bg-[var(--bg-elevated)]/60">
                       <th className="py-2.5 px-3 font-semibold text-[var(--text-primary)]">
@@ -749,8 +758,8 @@ export const PortfolioCustodyPage: React.FC = () => {
             }
             subtitle={
               isVi
-                ? `${vnMultiAssetPlan.regimeLabelVi} — ${vnMultiAssetPlan.rationaleVi}`
-                : `${vnMultiAssetPlan.regimeLabelEn} — ${vnMultiAssetPlan.rationaleEn}`
+                ? `Mô phỏng, không cộng ví theo dõi. ${vnMultiAssetPlan.regimeLabelVi} — ${vnMultiAssetPlan.rationaleVi}`
+                : `Scenario excluding watch-only wallets. ${vnMultiAssetPlan.regimeLabelEn} — ${vnMultiAssetPlan.rationaleEn}`
             }
             action={
               <div className="inline-flex rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-0.5 text-[11px]">

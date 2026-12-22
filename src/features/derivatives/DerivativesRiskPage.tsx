@@ -151,7 +151,10 @@ export const DerivativesRiskPage: React.FC = () => {
     derivData?.summary?.aggregated_oi_usd != null
       ? derivData.summary.aggregated_oi_usd / 1e9
       : null;
-  const atmIv = derivData?.options_surface?.atm_iv_pct ?? baseDvolPct;
+  const surface = derivData?.options_surface?.freshness_status === 'live' ? derivData.options_surface : null;
+  const atmIv = surface?.atm_observed && surface.atm_iv_pct != null && Number.isFinite(surface.atm_iv_pct) && surface.atm_iv_pct > 0 ? surface.atm_iv_pct : null;
+  const skew = surface?.skew_observed ? surface.put_call_25d_skew_pct : null;
+  const skewLabel = Number.isFinite(skew) ? skew!.toFixed(1) + '%' : '—';
   const putCall = derivData?.options_surface?.put_call_oi_ratio ?? deribitOptions?.putCallOiRatio ?? null;
   const maxPain = derivData?.options_surface?.max_pain_usd ?? deribitOptions?.maxPainStrikeUsd ?? 0;
   const ivTermSlope =
@@ -164,7 +167,10 @@ export const DerivativesRiskPage: React.FC = () => {
     derivData?.options_surface?.term_structure_regime ??
     deribitOptions?.termStructureRegime ??
     'UNAVAILABLE';
-  const dvolIndex = derivData?.options_surface?.dvol_index ?? baseDvolPct;
+  const dvolIndex = surface?.source === 'deribit_public_v2' && surface.dvol_observed && surface.dvol_index != null && Number.isFinite(surface.dvol_index) &&
+    surface.dvol_index > 0 ? surface.dvol_index : null;
+  const ivLabel = atmIv == null ? '—' : atmIv.toFixed(1) + '%';
+  const dvolLabel = dvolIndex == null ? '—' : dvolIndex.toFixed(1) + '%';
   const longShortRatio = derivData?.summary?.long_short_ratio ?? null;
   const crowdedLongEval = useMemo(
     () =>
@@ -337,11 +343,12 @@ export const DerivativesRiskPage: React.FC = () => {
 
         <MetricKpiCard
           label={isVi ? 'ATM IV 30D Quyền Chọn (vs DVOL)' : 'Options 30D ATM IV (vs DVOL)'}
-          value={`${atmIv.toFixed(1)}%`}
-          delta={`Deribit DVOL Index: ${dvolIndex.toFixed(1)}% · 25Δ Skew ${(derivData?.options_surface?.put_call_25d_skew_pct ?? 0).toFixed(1)}%`}
-          tone={termRegime === 'INVERTED_STRESS' ? 'negative' : atmIv > 70 ? 'warning' : 'info'}
+          value={ivLabel}
+          delta={`DVOL ${dvolLabel} · 25Δ Skew ${skewLabel}`}
+          tone={atmIv == null ? 'neutral' : termRegime === 'INVERTED_STRESS' ? 'negative' : atmIv > 70 ? 'warning' : 'info'}
           observedAtUtc={derivData?.options_surface?.fetched_at_utc ?? derivData?.ingested_at ?? null}
           badgeText={
+            atmIv == null ? (isVi ? 'Thiếu dữ liệu' : 'Unavailable') :
             termRegime === 'INVERTED_STRESS'
               ? isVi
                 ? 'Đảo ngược IV (Stress)'
@@ -355,19 +362,17 @@ export const DerivativesRiskPage: React.FC = () => {
               : 'Normal IV'
           }
           plainExplanation={
-            isVi
-              ? `ATM IV 30D (${atmIv.toFixed(1)}%) đo quyền chọn ngang giá tại Spot (biên độ 30D ~±${(atmIv / Math.sqrt(12)).toFixed(1)}%), còn Deribit DVOL (${dvolIndex.toFixed(1)}%) phản ánh toàn bề mặt biến động 30 ngày.`
-              : `30D ATM IV (${atmIv.toFixed(1)}%) prices at-the-money strikes (~±${(atmIv / Math.sqrt(12)).toFixed(1)}% 30D range), while Deribit DVOL (${dvolIndex.toFixed(1)}%) captures the full volatility surface.`
+            atmIv == null || dvolIndex == null
+              ? (isVi ? 'Chưa đủ IV và DVOL để so sánh.' : 'Missing IV or DVOL for comparison.') : isVi
+              ? `ATM IV 30D (${ivLabel}) đo quyền chọn ngang giá tại Spot (biên độ 30D ~±${(atmIv / Math.sqrt(12)).toFixed(1)}%), còn Deribit DVOL (${dvolLabel}) phản ánh toàn bề mặt biến động 30 ngày.`
+              : `30D ATM IV (${ivLabel}) prices at-the-money strikes (~±${(atmIv / Math.sqrt(12)).toFixed(1)}% 30D range), while Deribit DVOL (${dvolLabel}) captures the full volatility surface.`
           }
           defaultOpenTechnical={isPro}
           technicalDetails={
             <>
-              <div>
-                Deribit DVOL Index (SSOT): {dvolIndex.toFixed(1)}% (
-                {isVi ? 'Chênh ATM−DVOL' : 'ATM−DVOL spread'}: {(atmIv - dvolIndex) >= 0 ? '+' : ''}
-                {(atmIv - dvolIndex).toFixed(1)}%)
-              </div>
-              <div>25Δ Skew: {(derivData?.options_surface?.put_call_25d_skew_pct ?? 0).toFixed(1)}%</div>
+              <div>{surface?.source ?? '—'} · DVOL {dvolLabel} · 25Δ Skew {skewLabel}</div>
+              {dvolIndex != null && surface?.dvol_bar_start_ms && <div>DVOL · 1h UTC · {new Date(surface.dvol_bar_start_ms).toISOString()}</div>}
+              {atmIv != null && dvolIndex != null && <div>ATM−DVOL {(atmIv - dvolIndex).toFixed(1)}%</div>}
               {ivTermSlope != null && (
                 <div>
                   7D−30D Term Slope: {ivTermSlope >= 0 ? '+' : ''}
@@ -433,8 +438,8 @@ export const DerivativesRiskPage: React.FC = () => {
             openAiWithContext(
               isVi ? 'Bộ Quét Phân Kỳ & Đòn Bẩy Đa Sàn' : 'Price–OI–Funding Divergence & Multi-Venue OI',
               isVi
-                ? `Đánh giá trạng thái ${derivData.divergence_scanner.label_vi} (${derivData.divergence_scanner.code}) với Tracked OI ${oiBillions != null ? `$${oiBillions.toFixed(2)}B` : '--'}, Funding 8h ${funding8h == null ? '—' : funding8h.toFixed(4) + '%'}, L/S 1H ${longShortRatio != null ? `${longShortRatio.toFixed(2)}x` : '--'} và IV/DVOL ${Math.max(atmIv, dvolIndex).toFixed(1)}%. Có rủi ro bẫy Crowded Long / quét hai đầu không?`
-                : `Evaluate ${derivData.divergence_scanner.label_en} (${derivData.divergence_scanner.code}) given Tracked OI ${oiBillions != null ? `$${oiBillions.toFixed(2)}B` : '--'}, 8H Funding ${funding8h == null ? '—' : funding8h.toFixed(4) + '%'}, 1H L/S ${longShortRatio != null ? `${longShortRatio.toFixed(2)}x` : '--'}, and IV/DVOL ${Math.max(atmIv, dvolIndex).toFixed(1)}%. Assess two-way sweep or crowded-long trap risk.`,
+                ? `Đánh giá trạng thái ${derivData.divergence_scanner.label_vi} (${derivData.divergence_scanner.code}) với Tracked OI ${oiBillions != null ? `$${oiBillions.toFixed(2)}B` : '--'}, Funding 8h ${funding8h == null ? '—' : funding8h.toFixed(4) + '%'}, L/S 1H ${longShortRatio != null ? `${longShortRatio.toFixed(2)}x` : '--'} và IV/DVOL ${ivLabel}/${dvolLabel}. Có rủi ro bẫy Crowded Long / quét hai đầu không?`
+                : `Evaluate ${derivData.divergence_scanner.label_en} (${derivData.divergence_scanner.code}) given Tracked OI ${oiBillions != null ? `$${oiBillions.toFixed(2)}B` : '--'}, 8H Funding ${funding8h == null ? '—' : funding8h.toFixed(4) + '%'}, 1H L/S ${longShortRatio != null ? `${longShortRatio.toFixed(2)}x` : '--'}, and IV/DVOL ${ivLabel}/${dvolLabel}. Assess two-way sweep or crowded-long trap risk.`,
               isVi
                 ? [
                     'Giải thích vì sao L/S cao hoặc IV >= 75% dễ gây quét thanh lý hai đầu dù Funding âm?',
@@ -1742,8 +1747,8 @@ export const DerivativesRiskPage: React.FC = () => {
           openAiWithContext(
             isVi ? 'Đo Lường Rủi Ro Đuôi VaR / CVaR & Drawdown' : 'Statistical Tail Risk (VaR/CVaR & Drawdowns)',
             isVi
-              ? `Phân tích rủi ro đuôi danh mục quanh BTC $${Math.round(unified.livePrice).toLocaleString('en-US')} (IV ${atmIv.toFixed(1)}%, DVOL ${dvolIndex.toFixed(1)}%, Put/Call ${putCall?.toFixed(2) ?? "—"}). Giải thích ý nghĩa Cornish-Fisher VaR 99% & CVaR so với Normal VaR và cách phòng hộ khi Underwater Drawdown sâu.`
-              : `Analyze tail risk at BTC $${Math.round(unified.livePrice).toLocaleString('en-US')} (IV ${atmIv.toFixed(1)}%, DVOL ${dvolIndex.toFixed(1)}%, Put/Call ${putCall?.toFixed(2) ?? "—"}). Compare Cornish-Fisher 99% VaR & CVaR against Normal VaR and discuss hedging under deep Underwater Drawdown.`,
+              ? `Phân tích rủi ro đuôi danh mục quanh BTC $${Math.round(unified.livePrice).toLocaleString('en-US')} (IV ${ivLabel}, DVOL ${dvolLabel}, Put/Call ${putCall?.toFixed(2) ?? "—"}). Giải thích ý nghĩa Cornish-Fisher VaR 99% & CVaR so với Normal VaR và cách phòng hộ khi Underwater Drawdown sâu.`
+              : `Analyze tail risk at BTC $${Math.round(unified.livePrice).toLocaleString('en-US')} (IV ${ivLabel}, DVOL ${dvolLabel}, Put/Call ${putCall?.toFixed(2) ?? "—"}). Compare Cornish-Fisher 99% VaR & CVaR against Normal VaR and discuss hedging under deep Underwater Drawdown.`,
             isVi
               ? [
                   'Vì sao Cornish-Fisher VaR lại lớn hơn Parametric Normal VaR ở BTC?',
@@ -1759,7 +1764,7 @@ export const DerivativesRiskPage: React.FC = () => {
               route: '/derivatives',
               chartTitle: isVi ? 'Rủi Ro Đuôi VaR / CVaR & Drawdown' : 'Tail Risk VaR / CVaR',
               metricName: 'Deribit DVOL / Put-Call',
-              metricValue: `DVOL ${dvolIndex.toFixed(1)}% · P/C ${putCall?.toFixed(2) ?? "—"}`,
+              metricValue: `DVOL ${dvolLabel} · P/C ${putCall?.toFixed(2) ?? "—"}`,
               timeframe: '30D',
             }
           )

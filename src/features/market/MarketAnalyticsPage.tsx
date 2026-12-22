@@ -4,7 +4,7 @@ import './market.css';
 import { Layers, RefreshCw, Sparkles } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { ForecastAudit } from './ForecastAudit';
-import { ageAt, describeAge, spotStatus } from '../../lib/spotStatus';
+import { ageAt, describeAge, quoteText, spotStatus } from '../../lib/spotStatus';
 import { venueSnapshot } from './freshness';
 import { calculateWilderAtr14 } from '../../domain/quant/sharedCoreMath';
 import { useExchangeSnapshot } from './useExchangeSnapshot';
@@ -37,9 +37,9 @@ export const MarketAnalyticsPage: React.FC = () => {
   const spot = spotStatus(ticker, at, isVi);
   const fmtSpot = (price: number | null | undefined) => {
     if (!price || !Number.isFinite(price) || price <= 0) return '—';
-    if (currency === 'VND' && Number.isFinite(ticker.p2pUsdtVndRate) && ticker.p2pUsdtVndRate > 0)
+    if (currency === 'VND' && spot.unit && Number.isFinite(ticker.p2pUsdtVndRate) && ticker.p2pUsdtVndRate > 0)
       return `≈ ${((price * ticker.p2pUsdtVndRate) / 1e9).toFixed(2)} tỷ ₫`;
-    return price.toLocaleString('en-US', { maximumFractionDigits: 2 }) + (spot.feed ? ' USDT' : ' USD');
+    return quoteText(spot);
   };
   const change = spot.feed && Number.isFinite(ticker.change24h) ? ticker.change24h : null;
   const { crossTime, coinbaseTime, cx, spread, crossLabel } = venueSnapshot(crossEx, at, isVi);

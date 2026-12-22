@@ -33,7 +33,10 @@ export function aggregateWeeks(days: CandlestickData[], cutoff = Date.now()) {
     const expected = forming ? (today - start) / DAY_MS + 1 : 7;
     if (group.length !== expected || (first.time === '2017-08-14' && !first.venue && !first.receivedAt) ||
         group.some((d, i) => Date.parse(d.time) !== start + i * DAY_MS || candleSeries(d) !== venue ||
-          (d.receivedAt != null && (d.receivedAt > cutoff || d.receivedAt < Date.parse(d.time))) ||
+          // A calendar rollover does not confirm a cached candle's final trade.
+          (Date.parse(d.time) < today && (d.periodStatus === 'forming' ||
+            (d.receivedAt != null && d.receivedAt < Date.parse(d.time) + DAY_MS))) ||
+          (d.receivedAt != null && (!Number.isFinite(d.receivedAt) || d.receivedAt > cutoff || d.receivedAt < Date.parse(d.time))) ||
           ![d.open, d.high, d.low, d.close].every(Number.isFinite) ||
           d.low <= 0 || d.low > Math.min(d.open, d.close) || d.high < Math.max(d.open, d.close))) continue;
     weeks.push({

@@ -426,14 +426,14 @@ export const VerifyProofPage: React.FC = () => {
 
         <MetricKpiCard
           label={isVi ? 'Sổ D1 · BSS 30 ngày' : 'D1 ledger · 30-day BSS'}
-          value={bundle?.settlementPolicy === 'd1_same_day_after_horizon_v1' && bundle.liveBrierSkillScore != null
+          value={bundle?.settlementPolicy === 'd1_prior_frequency_30d_v2' && bundle.liveBrierSkillScore != null
             ? bundle.liveBrierSkillScore.toFixed(3) : '—'}
-          delta={'n (API) ' + (bundle?.settledEntriesCount ?? '—')}
+          delta={'n = ' + (bundle?.pairedBrier?.origins.length ?? '—') + ' / ' + (bundle?.verifiedOutcomeCount ?? '—') + ' D1'}
           tone="info"
-          badgeText={bundle?.settlementPolicy === 'd1_same_day_after_horizon_v1' ? 'D1 snapshot' : isVi ? 'Chưa kiểm chứng' : 'Unverified'}
+          badgeText={bundle?.settlementPolicy === 'd1_prior_frequency_30d_v2' && bundle.liveBrierSkillScore != null ? 'D1 snapshot' : isVi ? 'Chưa kiểm chứng' : 'Unverified'}
           plainExplanation={isVi
-            ? 'Giảm ≥15% tại 30 ngày. Chỉ hiện điểm khi lưu trước hạn, hash khớp và giá D1 đúng ngày sau đủ kỳ. Baseline tần suất mẫu, sàn Brier 0,04, BSS giới hạn [−1, 1].'
-            : 'Loss ≥15% at 30 days. Requires prior recording, valid hashes and a same-day D1 snapshot after maturity. Sample frequency baseline, Brier floor 0.04, BSS clipped to [−1, 1].'}
+            ? 'Giảm ≥15% cuối kỳ 30 ngày. Khớp hash và ngày UTC sau đủ kỳ. So cùng mẫu với tần suất kết quả đã biết trước từng dự báo. Ẩn nếu dưới 5 cặp hoặc Brier cơ sở bằng 0. Các kỳ chồng lấn.'
+            : '30-day endpoint loss ≥15%. Same UTC target day after maturity, matching hashes. Paired against prior known outcomes. Hidden below 5 pairs or zero baseline Brier. Windows overlap.'}
         />
       </div>
 
@@ -690,7 +690,7 @@ export const VerifyProofPage: React.FC = () => {
                     <th className="py-2.5 px-3">#</th>
                     <th className="py-2.5 px-3">{isVi ? 'Ngày UTC' : 'UTC Date'}</th>
                     <th className="py-2.5 px-3 text-right">Spot ($)</th>
-                    <th className="py-2.5 px-3 text-right">DVOL</th>
+                    <th className="py-2.5 px-3 text-right">{isVi ? 'Biến động đầu vào' : 'Volatility input'}</th>
                     <th className="py-2.5 px-3 text-right">{isVi ? 'Điểm' : 'Score'}</th>
                     <th className="py-2.5 px-3 text-right">30D P15–P85</th>
                     <th className="py-2.5 px-3 text-right">P(R30 ≤ −15%)</th>
@@ -721,7 +721,7 @@ export const VerifyProofPage: React.FC = () => {
                           ${Math.round(row.currentPrice).toLocaleString('en-US')}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                          {row.dvol.toFixed(1)}%
+                          {row.dvol.toFixed(1)}% · {row.events.volatilitySource ?? (isVi ? 'chưa rõ nguồn' : 'source unknown')}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-[#2563EB]">
                           {row.confluenceScore.toFixed(1)}

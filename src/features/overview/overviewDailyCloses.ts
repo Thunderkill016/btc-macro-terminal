@@ -4,7 +4,7 @@ import { candleSeries } from '../market/chart/marketBars';
 // The last archive row has no closing confirmation. Use the market audit cutoff.
 const ARCHIVE_CUTOFF = '2026-11-07';
 
-export function overviewDailyCloses(bars: CandlestickData[], cutoff: number) {
+export function overviewDailyCloses(bars: CandlestickData[], cutoff: number, limit = 30) {
   const today = new Date(cutoff).toISOString().slice(0, 10);
   const dates = new Map<string, CandlestickData | null>();
   for (const bar of bars) {
@@ -30,7 +30,7 @@ export function overviewDailyCloses(bars: CandlestickData[], cutoff: number) {
     source = series;
     newer = time;
     points.push(bar);
-    if (points.length === 30) break;
+    if (points.length === limit) break;
   }
   return { source, points: points.reverse() };
 }

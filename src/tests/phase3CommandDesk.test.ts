@@ -144,14 +144,12 @@ describe('Phase 3: Command Desk 1:1 Radar Parity & TradingView Layers', () => {
     expect(s1000).toHaveLength(1000);
 
     const lastPoint = s1000[s1000.length - 1];
-    expect(lastPoint.price).toBe(72150);
-    expect(lastPoint.realizedPrice).toBe(54000);
-    expect(lastPoint.floor200w).toBe(67766);
-
-    const earlierPoint = s1y[0];
-    expect(earlierPoint.floor200w).toBe(Math.round(get200WFloorAtDate(earlierPoint.time)));
-    expect(lastPoint.trueMarketMean).toBeGreaterThan(lastPoint.realizedPrice);
-    expect(Number.isFinite(s90[0].trueMarketMean)).toBe(true);
+    expect(lastPoint.price).toBe(daily[999].close);
+    expect(lastPoint.realizedPrice).toBe(Math.round(72000 / 1.333));
+    expect(lastPoint.floor200w).toBe(Math.round(get200WFloorAtDate(lastPoint.time)));
+    expect(s1y[0].realizedPrice).toBeNull();
+    expect(s90[0].trueMarketMean).toBeNull();
+    expect(lastPoint.trueMarketMean).toBeGreaterThan(lastPoint.realizedPrice!);
   });
 
   it('computes 6-pillar Mod-AHR999 Bottom Confluence with Capitulation Gate at $67,694 vs deep capitulation', () => {
