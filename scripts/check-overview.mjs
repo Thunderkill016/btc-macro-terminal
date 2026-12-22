@@ -175,13 +175,12 @@ try {
     const panel = home(page).getByTestId('source-summary');
     assert.match(await panel.innerText(), /ETF 7D · Farside · snapshot/i);
     assert.equal(await panel.getByText(/ETF 7D · Farside/i).locator('..').innerText().then(t => t.includes('Chưa xác nhận')), false);
-    await home(page).locator('summary').filter({ hasText: 'Tỷ giá, vàng' }).press('Enter');
+    await page.getByRole('tab', { name: /Vĩ mô & FX/i }).click();
     assert.match(await home(page).innerText(), /26\.411/);
     assert.match(await home(page).innerText(), /ThunderFeed/);
   });
 
   await check('Daily close is separate from the quote in both time ranges', { width: 390 }, async page => {
-    await page.getByTestId('overview-secondary-toggle').press('Enter');
     const label = page.getByTestId('overview-daily-close-label');
     await label.waitFor();
     const chart = label.locator('xpath=ancestor::section[1]');
@@ -193,10 +192,9 @@ try {
   });
 
   await check('Failed chart keeps v238 controls and navigation available', { block: 'TradingViewAccumulationSplineChart-', width: 390 }, async page => {
-    await page.getByTestId('overview-secondary-toggle').press('Enter');
     await page.getByTestId('module-recovery').waitFor();
     assert.ok(await page.getByTestId('overview-3tier-plan-card').isVisible());
-    assert.ok(await page.getByTestId('overview-ai-sidebar').isVisible());
+    assert.ok(await page.getByTestId('overview-decision-rail').isVisible());
   });
 
   await check('Unavailable route leaves navigation usable', { block: 'VerifyProofPage-', path: '/verify' }, async page => {
