@@ -183,7 +183,8 @@ describe('Phase 42 (P0 Đợt 1): Trust, Auth Locks & Single Canonical Forward B
   it('P0-4: canonical forward band defaults to zero-drift Random Walk and demotes OU cone to scenario-only', async () => {
     const band = computeCanonicalForwardBand({ spotUsd: 45420, annualVolPct: 55, horizonDays: 90 });
     expect(band.modelId).toBe('rw_student_t_calibrated');
-    expect(band.isBacktested).toBe(true);
+    expect(band.isBacktested).toBe(false);
+    expect(band.calibrationNote).toContain('differ from the Gaussian EWMA backtest');
     expect(band.p50).toBe(45420);
     expect(band.p5).toBeLessThan(band.p10);
     expect(band.p10).toBeLessThan(band.p50);

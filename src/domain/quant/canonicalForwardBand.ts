@@ -2,9 +2,9 @@
  * Single Canonical Forward Price-Band Function (P0-4).
  * Shared across UI, SSR digest, SHA-256 Forecast Ledger, and Walk-Forward checks.
  *
- * Default model: Zero-drift Random Walk with Student-t heavy tails (df=4.5)
- * using EWMA / DVOL annualized volatility — empirically calibrated to ~80.6%
- * coverage on 80% bands in goi2_calibration.json (rw_ewma_vol).
+ * Empirical z multipliers on a live volatility input. Keep the legacy modelId
+ * for existing clients and immutable ledger records. The offline Gaussian EWMA
+ * experiment has different quantiles and volatility inputs.
  *
  * Ornstein-Uhlenbeck (OU) mean-reversion cones are NOT backtested for the live
  * equilibrium anchor (65% Power Law + 35% TMM) and MUST be labeled scenario-only.
@@ -27,7 +27,7 @@ export interface CanonicalForwardBand {
   p85: number;
   p90: number;
   p95: number;
-  isBacktested: true;
+  isBacktested: false;
   calibrationNote: string;
 }
 
@@ -46,8 +46,8 @@ export function computeCanonicalForwardBand(params: {
   const q = (z: number) => Math.round(spot * Math.exp(z * sigma));
   return {
     modelId: 'rw_student_t_calibrated',
-    modelLabelVi: 'Random Walk (không xu hướng, Student-t df=4.5)',
-    modelLabelEn: 'Random Walk (zero drift, Student-t df=4.5)',
+    modelLabelVi: 'Kịch bản biến động · Chưa kiểm định riêng',
+    modelLabelEn: 'Volatility scenario · No matching backtest',
     horizonDays: horizon,
     spotUsd: Math.round(spot),
     annualVolPct: Number(clampedVolPct.toFixed(2)),
@@ -61,7 +61,7 @@ export function computeCanonicalForwardBand(params: {
     p85: q(1.12),
     p90: q(1.31),
     p95: q(1.81),
-    isBacktested: true,
-    calibrationNote: 'rw_ewma_vol 80% coverage 80.6% (goi2_calibration.json); OU equilibrium cone is scenario-only.',
+    isBacktested: false,
+    calibrationNote: 'Scenario only. The live volatility input and fixed multipliers differ from the Gaussian EWMA backtest.',
   };
 }

@@ -1,3 +1,4 @@
+import { research } from '../../domain/quant/researchResults';
 import { getTrancheWeightPcts } from '../../domain/quant/v3/sharedAllocationKernel';
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Cpu, Radar, ShieldAlert, ShieldCheck, Sparkles, TrendingUp } from 'lucide-react';
@@ -238,73 +239,24 @@ export const QuantModelsPage: React.FC = () => {
           isDark={resolvedTheme === 'dark'}
         />
 
-        <div className="mt-4 rounded-xl border border-amber-300 dark:border-amber-500/25 bg-amber-50 dark:bg-amber-950/20 p-3.5 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold text-amber-900 dark:text-amber-300">
-              {isVi
-                ? 'Kiểm Chứng Walk-Forward (Gói 1 & 2 · Ngôn ngữ: Định giá & Ngữ cảnh)'
-                : 'Walk-Forward Audit (Tier: Valuation & Context Only)'}
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 tabular-nums whitespace-nowrap">
-              {isVi ? 'ACI 80% (12T): 78.4%' : 'ACI 80% (12M): 78.4%'}
-            </span>
+        <section className="mt-5 rounded-xl border border-[var(--border-card)] p-4 text-sm">
+          <h3 className="font-bold">{isVi ? 'Kiểm định ngoài mẫu' : 'Out-of-sample evaluation'}</h3>
+          <p className="my-2 text-[var(--text-secondary)]">{research.daily} {isVi ? 'nến ngày' : 'daily candles'} · {research.from} — {research.to}</p>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {([['30D ↑ · 4P', research.up30], ['90D ↑ · 4P', research.up90],
+              ['90D ↑ · MVRV', research.mvrv], ['90D ↑ · 7F', research.seven]] as const).map(([name, m]) => (
+              <div key={name} className="bg-[var(--bg-subtle)] rounded-lg p-3 tabular-nums">
+                <p>{name}</p><strong>BSS {m.bss}</strong>
+                <p className="text-xs">95% [{m.low}, {m.high}] · n ≈ {m.n}</p>
+              </div>
+            ))}
           </div>
-          <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-lg border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-900/60 p-2.5">
-              <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                {isVi ? 'P(R90 > 0) · 4 Trụ vs Baseline' : 'P(R90 > 0) · 4P vs Baseline'}
-              </div>
-              <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                BSS -0.042 <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">(n_eff=41)</span>
-              </div>
-              <div className="text-[10px] text-slate-600 dark:text-slate-400">
-                {isVi ? 'CI95 [-0.30, +0.20] · Chưa thắng baseline' : 'CI95 [-0.30, +0.20] · Context only'}
-              </div>
-            </div>
-            <div className="rounded-lg border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-900/60 p-2.5">
-              <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                {isVi ? 'P(MaxDD90 < -20%) · MA 200W' : 'P(MaxDD90 < -20%) · 200W MA'}
-              </div>
-              <div className="mt-0.5 font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
-                BSS +0.138 <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">(ECE 0.046)</span>
-              </div>
-              <div className="text-[10px] text-slate-600 dark:text-slate-400">
-                {isVi ? 'CI95 [+0.003, +0.26] · Holm p=0.11' : 'CI95 [+0.003, +0.26] · Holm p=0.11'}
-              </div>
-            </div>
-            <div className="rounded-lg border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-900/60 p-2.5">
-              <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                {isVi ? 'Cone 90D Pinball (Thấp hơn = Tốt)' : '90D Cone Pinball (Lower = Better)'}
-              </div>
-              <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                RW 0.125 <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">vs FHS 0.145</span>
-              </div>
-              <div className="text-[10px] text-slate-600 dark:text-slate-400">
-                {isVi
-                  ? 'OU κ=2.05: 0.147 (phủ 64.5%) · WF κ=1.53: 0.146'
-                  : 'OU κ=2.05: 0.147 (64.5% cov) · WF κ=1.53: 0.146'}
-              </div>
-            </div>
-            <div className="rounded-lg border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-900/60 p-2.5">
-              <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                {isVi ? 'ACI Trễ 90D (γ=0.005)' : 'Delayed ACI 90D (γ=0.005)'}
-              </div>
-              <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                78.7% <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">(12T: 78.4%)</span>
-              </div>
-              <div className="text-[10px] text-slate-600 dark:text-slate-400">
-                {isVi
-                  ? 'Vol thấp 65.2% · Vol cao 92.2% (lệch trễ)'
-                  : 'Low-vol 65.2% · High-vol 92.2% (lag)'}
-              </div>
-            </div>
-          </div>
-          <p className="mt-2 text-[11px] text-amber-900/80 dark:text-slate-300 leading-relaxed">
-            {isVi
-              ? 'Lưu ý minh bạch: Do n_eff nhỏ và khoảng tin cậy BSS hướng giá còn cắt 0, mọi tín hiệu điểm/hệ số được dùng làm ngữ cảnh định giá & quản trị rủi ro — không phải dự báo ngày đáy tuyệt đối. Chi tiết: model_card.json & goi2_calibration.json.'
-              : 'Transparency note: With small n_eff and directional BSS CI crossing 0, scores frame valuation context & risk discipline rather than point timing. Artifacts: model_card.json & goi2_calibration.json.'}
-          </p>
-        </div>
+          <p className="mt-3">{isVi ? 'Độ phủ dải 80% trong 90 ngày' : '90-day coverage, 80% target'} · Gaussian EWMA {(research.models.rw_ewma_vol.coverage_80pct*100).toFixed(2)}% · ACI {(research.aci*100).toFixed(2)}% · ACI (365D) {(research.last365*100).toFixed(2)}%</p>
+          <p className="mt-2 text-[var(--text-secondary)]">{isVi
+            ? 'Điểm âm cho thấy sai số Brier cao hơn mốc tần suất lịch sử. Hai mô hình 4 yếu tố dùng chuỗi giá dài hơn nhóm MVRV và 7 yếu tố. Kịch bản trên biểu đồ dùng công thức khác.'
+            : 'Negative skill means more Brier error than the historical frequency baseline. The 4-factor series covers a longer period than MVRV and 7F. The chart uses a different scenario model.'}</p>
+          <a className="underline" href="/methodology">{isVi ? 'Đọc phương pháp' : 'Methodology'}</a>
+        </section>
       </SectionCard>
 
       {/* Block 1.5: Counter-Thesis & Zero-Leverage Invalidation Guard */}
