@@ -383,10 +383,8 @@ export async function handleInstitutionalDerivativesEndpoint(
   const okxLsRatio = Number(okxLsRes?.data?.[0]?.[1]);
 
   const deribitBook = deribitPerpRes?.result;
-  // Prefer BTC-PERPETUAL direct OI (~$0.8B) cleanly without silently jumping to CoinGecko multi-contract sum (~$1.7B);
-  // per-venue LKG cache below bridges transient direct hiccups on consistent contract scope.
   const deribitCg = cgMap['Deribit'];
-  const deribitOiUsd = Number(deribitBook?.open_interest) || 0;
+  const deribitOiUsd = Number(deribitBook?.open_interest) || deribitCg?.openInterestUsd || 0;
   const deribitFunding = Number.isFinite(Number(deribitBook?.funding_8h))
     ? Number(deribitBook?.funding_8h)
     : deribitCg?.funding8hPct != null
@@ -487,10 +485,10 @@ export async function handleInstitutionalDerivativesEndpoint(
   const bybitRow = bybitTickerRes?.result?.list?.[0];
   const bybitInvRow = bybitInverseRetry.data?.result?.list?.[0];
   const bybitInverseUsd = Number(bybitInvRow?.openInterestValue) || 0;
-  const bybitDirectUsd = (Number(bybitRow?.openInterestValue) || 0) + bybitInverseUsd;
+  const bybitLinearDirectUsd = Number(bybitRow?.openInterestValue) || 0;
   const bybitOiUsd =
-    bybitDirectUsd > 0
-      ? bybitDirectUsd
+    bybitLinearDirectUsd > 0
+      ? bybitLinearDirectUsd
       : Number(relayRes?.bybit?.openInterestUsd) || cgMap['Bybit (Futures)']?.openInterestUsd || 0;
   const bybitFunding = Number.isFinite(Number(bybitRow?.fundingRate))
     ? Number(bybitRow?.fundingRate)
@@ -791,6 +789,22 @@ export async function handleInstitutionalDerivativesEndpoint(
           : null,
       long_short_ratio: null,
     })),
+    ...(bybitInverseUsd > 0
+      ? [
+          {
+            exchange: 'Bybit Coin-M Inverse',
+            venue_category: 'cex' as const,
+            status: 'live',
+            open_interest_usd: Math.round(bybitInverseUsd),
+            open_interest_btc: Math.round(bybitInverseUsd / spot),
+            oi_change_24h_pct: null,
+            funding_8h_pct: null,
+            annualized_funding_pct: null,
+            basis_bps: null,
+            long_short_ratio: null,
+          },
+        ]
+      : []),
     isolateVenue('Binance Futures', 'cex', () => ({
       exchange: 'Binance Futures',
       venue_category: 'cex',
@@ -927,19 +941,6 @@ export async function handleInstitutionalDerivativesEndpoint(
     const freshCache =
       cachedVenues && Date.now() - cachedVenues.updatedAt <= 900_000 ? cachedVenues.data : null;
     const nextCacheMap: Record<string, CachedEx> = { ...(freshCache || {}) };
-
-    // Keep Bybit contract-scope consistent if Bybit Inverse leg had a single-request timeout
-    const bybitEx = exchanges.find((e) => e.exchange === 'Bybit Futures');
-    const cachedBybitUsd = freshCache?.['Bybit Futures']?.open_interest_usd ?? 0;
-    if (
-      bybitEx &&
-      bybitInverseUsd === 0 &&
-      bybitEx.open_interest_usd != null &&
-      cachedBybitUsd > bybitEx.open_interest_usd * 1.25
-    ) {
-      bybitEx.open_interest_usd = cachedBybitUsd;
-      bybitEx.open_interest_btc = Math.round(cachedBybitUsd / spot);
-    }
 
     for (let i = 0; i < exchanges.length; i++) {
       const ex = exchanges[i];
