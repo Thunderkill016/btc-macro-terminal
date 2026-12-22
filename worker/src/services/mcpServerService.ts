@@ -684,7 +684,11 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     powerLawFairValue: termQuant?.powerLawFairValue ?? null,
     etfNetFlow7dUsdM: etf?.data?.flow7dMillionsUSD ?? null,
     etfNetFlow30dUsdM: etf?.data?.flow30dMillionsUSD ?? null,
-    coinbasePremiumPct: !oiFreshness.stale ? onchainCached?.data?.coinbasePremium?.currentPct ?? null : null,
+    coinbasePremiumPct: !oiFreshness.stale
+      ? deriv?.data?.coinbase_premium?.coinbasePremiumPct ??
+        onchainCached?.data?.coinbasePremium?.currentPct ??
+        null
+      : null,
     fedNetLiquidity4wRocPct: macro?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
     vixIndex: macro?.data?.fred?.vixIndex ?? null,
     yieldCurve10y2y: macro?.data?.fred?.yieldCurve10y2yBps ?? null,

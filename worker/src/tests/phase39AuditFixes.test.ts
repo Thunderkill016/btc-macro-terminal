@@ -15,6 +15,7 @@ import { buildPublicSnapshotData, deduplicateEconomicCalendar, scoreMaturedForec
 import { evaluateV61HardGate } from '../../../src/domain/quant/v61HardGateEngine';
 import { recordStrategyGateTransition, shouldTransitionStrategyGate } from '../services/strategyGateLedgerService';
 import { buildEdgeQuantSnapshot } from '../services/marketSnapshot';
+import { fetchCoinbasePremiumIndex } from '../services/coinbasePremiumService';
 import {
   classifyCatalystCategory,
   classifyNewsSentiment,
@@ -699,5 +700,35 @@ describe('Phase 39 Audit Fixes: Liquidity Parity, Fixed OI Venue IDs, True as_of
     expect(gateNoMvrv.isHardGateLocked).toBe(true);
     expect(gateNoMvrv.appliedMultiplier).toBeLessThanOrEqual(0.8);
     expect(gateNoMvrv.excludedStaleMetrics).toContain('realized_price_mvrv');
+  });
+
+  it('Coinbase Premium uses api.exchange.coinbase.com ticker as primary with v2 fallback', async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      const seen: string[] = [];
+      globalThis.fetch = (async (input: any) => {
+        const url = String(input);
+        seen.push(url);
+        if (url.includes('api.exchange.coinbase.com/products/BTC-USD/ticker')) {
+          return new Response(JSON.stringify({ price: '45420.50' }), { status: 200 });
+        }
+        if (url.includes('data-api.binance.vision/api/v3/ticker/price')) {
+          return new Response(JSON.stringify({ price: '45470.00' }), { status: 200 });
+        }
+        return new Response('{}', { status: 404 });
+      }) as typeof fetch;
+
+      const cb = await fetchCoinbasePremiumIndex(2000, 45450);
+      expect(seen.some((u) => u.includes('api.exchange.coinbase.com/products/BTC-USD/ticker'))).toBe(true);
+      expect(cb.coinbaseUsd).toBe(45420.5);
+      expect(cb.referenceUsd).toBe(45470);
+      expect(cb.referenceVenue).toBe('binance');
+      expect(cb.coinbasePremiumPct).toBeCloseTo(-0.1089, 3);
+      expect(cb.regime).toBe('US_SELL');
+      expect(cb.coinbaseSource).toBe('coinbase_exchange_ticker');
+      expect(cb.isFallback).toBe(false);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

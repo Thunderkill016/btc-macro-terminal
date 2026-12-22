@@ -1167,7 +1167,7 @@ export async function handleInstitutionalDerivativesEndpoint(
         : 'Balanced Leverage Percentile',
   };
 
-  const [coinbasePremiumRaw, takerBuyRatiosRaw, prevTakerLkg] =
+  const [coinbasePremiumRaw, takerBuyRatiosRaw, prevTakerLkg, prevCbLkg] =
     mode === 'live'
       ? await Promise.all([
           safeSettled(fetchCoinbasePremiumIndex(4000, spot), null),
@@ -1176,9 +1176,24 @@ export async function handleInstitutionalDerivativesEndpoint(
             env.DB,
             'taker_buy_lkg_v1'
           ).catch(() => null),
+          readD1EdgeCache<Awaited<ReturnType<typeof fetchCoinbasePremiumIndex>>>(
+            env.DB,
+            'coinbase_premium_lkg_v1'
+          ).catch(() => null),
         ])
-      : [null, null, null];
-  const coinbasePremium = coinbasePremiumRaw;
+      : [null, null, null, null];
+  let coinbasePremium = coinbasePremiumRaw;
+  if (mode === 'live') {
+    if (coinbasePremium && coinbasePremium.coinbasePremiumPct != null) {
+      await writeD1EdgeCache(env.DB, 'coinbase_premium_lkg_v1', coinbasePremium).catch(() => {});
+    } else if (prevCbLkg?.data && prevCbLkg.data.coinbasePremiumPct != null) {
+      coinbasePremium = {
+        ...prevCbLkg.data,
+        coinbaseSource: 'd1_lkg',
+        isFallback: true,
+      };
+    }
+  }
   let takerBuyRatios = takerBuyRatiosRaw;
   if (mode === 'live') {
     if (takerBuyRatios && takerBuyRatios.pct1h != null && takerBuyRatios.source !== 'unavailable') {

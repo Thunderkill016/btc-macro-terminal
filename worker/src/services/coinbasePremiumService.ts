@@ -14,6 +14,8 @@ export interface CoinbasePremiumSnapshot {
   regime: 'US_BID' | 'NEUTRAL' | 'US_SELL' | 'UNAVAILABLE';
   labelVi: string;
   updatedAtUtc: string;
+  coinbaseSource?: 'coinbase_exchange_ticker' | 'coinbase_v2_spot' | 'd1_lkg' | 'unavailable';
+  isFallback?: boolean;
 }
 
 export interface TakerBuyRatiosSnapshot {
@@ -88,13 +90,26 @@ export async function fetchCoinbasePremiumIndex(
     }
   };
 
-  // Use data-api.binance.vision to avoid HTTP 451 geo-blocks on Cloudflare Workers US egress
-  const [cbJson, bnJson] = await Promise.all([
-    fetchJson('https://api.coinbase.com/v2/prices/BTC-USD/spot'),
+  // Primary: api.exchange.coinbase.com/products/BTC-USD/ticker (reliable on CF Workers egress)
+  // Reference: data-api.binance.vision to avoid HTTP 451 geo-blocks on US egress
+  const [cbExJson, bnJson] = await Promise.all([
+    fetchJson('https://api.exchange.coinbase.com/products/BTC-USD/ticker'),
     fetchJson('https://data-api.binance.vision/api/v3/ticker/price?symbol=BTCUSDT'),
   ]);
 
-  const cbPx = Number(cbJson?.data?.amount);
+  let cbPx = Number(cbExJson?.price);
+  let coinbaseSource: CoinbasePremiumSnapshot['coinbaseSource'] =
+    Number.isFinite(cbPx) && cbPx > 1000 ? 'coinbase_exchange_ticker' : 'unavailable';
+
+  // Fallback: Coinbase v2 spot endpoint
+  if (!Number.isFinite(cbPx) || cbPx <= 1000) {
+    const cbV2Json = await fetchJson('https://api.coinbase.com/v2/prices/BTC-USD/spot');
+    cbPx = Number(cbV2Json?.data?.amount);
+    if (Number.isFinite(cbPx) && cbPx > 1000) {
+      coinbaseSource = 'coinbase_v2_spot';
+    }
+  }
+
   let refPx = Number(bnJson?.price);
   let refVenue: CoinbasePremiumSnapshot['referenceVenue'] = 'binance';
 
@@ -108,11 +123,16 @@ export async function fetchCoinbasePremiumIndex(
     refVenue = 'composite';
   }
 
-  return computeCoinbasePremium(
+  const snap = computeCoinbasePremium(
     Number.isFinite(cbPx) && cbPx > 1000 ? cbPx : null,
     Number.isFinite(refPx) && refPx > 1000 ? refPx : null,
     refVenue,
   );
+  return {
+    ...snap,
+    coinbaseSource: snap.coinbasePremiumPct != null ? coinbaseSource : 'unavailable',
+    isFallback: coinbaseSource === 'coinbase_v2_spot' || refVenue === 'composite',
+  };
 }
 
 export function computeTakerBuyRatiosFromKlines(klines: unknown[]): TakerBuyRatiosSnapshot {
