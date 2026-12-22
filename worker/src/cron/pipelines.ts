@@ -521,7 +521,12 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   try {
     if (live.price > 1000) {
       const [cachedEtf, cachedDeriv] = await Promise.all([
-        readD1EdgeCache<{ flow7dMillionsUSD?: number | null; flow30dMillionsUSD?: number | null }>(
+        readD1EdgeCache<{
+          flow7dMillionsUSD?: number | null;
+          flow30dMillionsUSD?: number | null;
+          latestDateIso?: string | null;
+          latestDate?: string | null;
+        }>(
           env.DB,
           'etf_flows_live_v4'
         ).catch(() => null),
@@ -531,6 +536,10 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         ).catch(() => null),
       ]);
       const cbPrem = cachedDeriv?.data?.coinbase_premium?.coinbasePremiumPct ?? null;
+      const etfAsOfStr = cachedEtf?.data?.latestDateIso ?? cachedEtf?.data?.latestDate ?? null;
+      const etfAsOfMs = etfAsOfStr ? Date.parse(String(etfAsOfStr)) : NaN;
+      const etfStale =
+        !Number.isFinite(etfAsOfMs) || Date.now() - etfAsOfMs > DEFAULT_MAX_AGE_MS.etf_flows;
       await recordStrategyGateTransition(env.DB, {
         spotPrice: live.price,
         mvrv: activeSnap.mvrv,
@@ -541,6 +550,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         powerLawFairValue: fairValue,
         etfNetFlow7dUsdM: cachedEtf?.data?.flow7dMillionsUSD ?? null,
         etfNetFlow30dUsdM: cachedEtf?.data?.flow30dMillionsUSD ?? null,
+        etfStale,
         coinbasePremiumPct: typeof cbPrem === 'number' && Number.isFinite(cbPrem) ? cbPrem : null,
         bmaProbUpPct: null,
         rawKellyMultiplier: activeSnap.institutional?.kellyMultiplier ?? conf.multiplier,

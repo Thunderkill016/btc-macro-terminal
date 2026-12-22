@@ -207,7 +207,8 @@ export default {
     }
     if (url.pathname === '/api/v1/public/snapshot' && request.method === 'GET') {
       const { handlePublicSnapshotEndpoint } = await import('./services/mcpServerService');
-      return handlePublicSnapshotEndpoint(env, corsHeaders);
+      const slim = url.searchParams.get('slim') === '1';
+      return handlePublicSnapshotEndpoint(env, corsHeaders, { slim });
     }
     if (url.pathname === '/api/v1/brief' && request.method === 'GET') {
       const { handleBtcBriefEndpoint } = await import('./services/mcpServerService');

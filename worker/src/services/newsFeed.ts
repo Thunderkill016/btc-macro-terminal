@@ -116,6 +116,9 @@ export function classifyNewsSentiment(rawText: string): 'BULLISH' | 'BEARISH' | 
     ) ||
     /\b(rally|gains?|surge|bounce|rebound)\b.{0,24}\b(fades?|faded|fading|vanishes?|vanished|evaporat\w*|fizzl\w*|revers\w*|erased|wiped|biến mất|hụt hơi)\b/i.test(
       sanitizedForBearish
+    ) ||
+    /\b(?:is\s+done|done|stops?|stopped|halts?|halted|ends?|ended|pauses?|paused|quits?|finished)\s+(?:buying|purchasing|accumulating)\b|ngừng mua|dừng mua|kết thúc mua/i.test(
+      sanitizedForBearish
     )
   ) {
     sentimentScore -= 3;
@@ -147,6 +150,11 @@ export function classifyNewsSentiment(rawText: string): 'BULLISH' | 'BEARISH' | 
 export function classifyCatalystCategory(rawText: string, sourceName = ''): CatalystCategory {
   const t = String(rawText || '').toLowerCase();
   const s = sourceName.toLowerCase();
+  // Strip corporate crypto balance-sheet "treasury" phrases so they don't falsely match U.S. Treasury / FED_MACRO.
+  const tMacroClean = t.replace(
+    /\b(?:bitcoin|btc|ether|eth|crypto|digital\s+asset)\s+treasury\b|\btreasury\s+(?:holdings?|compan(?:y|ies)|strateg(?:y|ies)|firms?|reserves?)\b/gi,
+    ' '
+  );
   if (
     s.includes('sec') ||
     /\b(sec\b|cftc|lawsuit|enforcement|subpoena|mica|regulation|regulatory|stablecoin bill|congress|senate|ban\b|pháp lý|quản lý|khởi kiện)\b/i.test(
@@ -158,7 +166,7 @@ export function classifyCatalystCategory(rawText: string, sourceName = ''): Cata
   if (
     s.includes('federal reserve') ||
     /\b(fed\b|federal reserve|fomc|powell|cpi\b|pce\b|inflation|rate cut|rate hike|interest rate|yield|treasury|macro|dollar|dxy|recession|liquidity|boj\b|ecb\b|tariff|tariffs|ieepa|customs|trade war|lãi suất|lạm phát|vĩ mô|ngân hàng trung ương|trái phiếu|thuế quan|hoàn thuế)\b/i.test(
-      t
+      tMacroClean
     )
   ) {
     return 'FED_MACRO';
@@ -326,10 +334,21 @@ const TITLE_STOP_WORDS = new Set([
 function titleTokens(text: string): Set<string> {
   const words = text
     .toLowerCase()
+    .replace(/(\d)[.,](\d{3})\b/g, '$1$2')
     .replace(/[^a-z0-9\p{L}\s]/gu, ' ')
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !TITLE_STOP_WORDS.has(w));
   return new Set(words);
+}
+
+function buildCorporateBuyFingerprint(text: string): string | null {
+  const norm = text.toLowerCase().replace(/(\d)[.,](\d{3})\b/g, '$1$2');
+  const entityMatch = norm.match(/\b(strategy|microstrategy|mstr|metaplanet|bitmine|strive|marathondigital|mara)\b/);
+  const qtyMatch = norm.match(/\b(\d{2,7})\s*(btc|bitcoin|eth|ether)\b/);
+  if (!entityMatch || !qtyMatch) return null;
+  const entity = ['strategy', 'microstrategy', 'mstr'].includes(entityMatch[1]) ? 'strategy' : entityMatch[1];
+  const asset = qtyMatch[2].startsWith('eth') ? 'eth' : 'btc';
+  return `${entity}:${qtyMatch[1]}:${asset}`;
 }
 
 /**
@@ -340,11 +359,18 @@ export function clusterCatalystNewsItems(
   rawItems: InstitutionalNewsItem[]
 ): InstitutionalNewsItem[] {
   const sorted = [...rawItems].sort((a, b) => b.timeMs - a.timeMs);
-  const clusters: Array<{ item: InstitutionalNewsItem; tokens: Set<string>; urlKey: string }> = [];
+  const clusters: Array<{
+    item: InstitutionalNewsItem;
+    tokens: Set<string>;
+    urlKey: string;
+    buyFp: string | null;
+  }> = [];
 
   for (const cand of sorted) {
     const urlKey = cand.link.toLowerCase().replace(/[?#].*$/, '').replace(/\/+$/, '');
-    const tokens = titleTokens(cand.titleVi || cand.title);
+    const canonTitle = cand.title || cand.titleVi || '';
+    const tokens = titleTokens(canonTitle);
+    const buyFp = buildCorporateBuyFingerprint(canonTitle);
     let matched: (typeof clusters)[number] | undefined;
 
     for (const existing of clusters) {
@@ -353,6 +379,11 @@ export function clusterCatalystNewsItems(
         break;
       }
       if (existing.item.origin !== cand.origin) continue;
+      if (Math.abs(existing.item.timeMs - cand.timeMs) > 48 * 3600_000) continue;
+      if (buyFp && existing.buyFp && buyFp === existing.buyFp) {
+        matched = existing;
+        break;
+      }
       if (Math.abs(existing.item.timeMs - cand.timeMs) > 36 * 3600_000) continue;
       if (tokens.size >= 3 && existing.tokens.size >= 3) {
         let overlap = 0;
@@ -387,6 +418,7 @@ export function clusterCatalystNewsItems(
         item: { ...cand, sources: [...cand.sources] },
         tokens,
         urlKey,
+        buyFp,
       });
     }
   }
@@ -920,6 +952,10 @@ export function normalizeInstitutionalNewsItem(item: InstitutionalNewsItem): Ins
   const nextSentiment = classifyNewsSentiment(
     `${item.title || ''} ${item.description || ''} ${item.titleVi || ''}`
   );
+  const nextCategory = classifyCatalystCategory(
+    `${item.title || ''} ${item.description || ''}`,
+    item.source || ''
+  );
   const nextTitleVi = item.titleVi
     ? sanitizeTranslatedHeadlineVi(item.title, item.titleVi) || item.titleVi
     : item.titleVi;
@@ -928,6 +964,7 @@ export function normalizeInstitutionalNewsItem(item: InstitutionalNewsItem): Ins
     : item.descriptionVi;
   if (
     nextSentiment === item.sentiment &&
+    nextCategory === item.category &&
     nextTitleVi === item.titleVi &&
     nextDescVi === item.descriptionVi
   ) {
@@ -936,17 +973,18 @@ export function normalizeInstitutionalNewsItem(item: InstitutionalNewsItem): Ins
   const patched: InstitutionalNewsItem = {
     ...item,
     sentiment: nextSentiment,
+    category: nextCategory,
     titleVi: nextTitleVi,
     descriptionVi: nextDescVi,
   };
-  return nextSentiment !== item.sentiment
+  return nextSentiment !== item.sentiment || nextCategory !== item.category
     ? { ...patched, quantAxes: evaluateBtcCatalystAxes(patched) }
     : patched;
 }
 
 export function normalizeInstitutionalNewsList(items: InstitutionalNewsItem[]): InstitutionalNewsItem[] {
   if (!Array.isArray(items)) return [];
-  return items
+  const filtered = items
     .map(normalizeInstitutionalNewsItem)
     .filter((item) =>
       passesStrictCatalystFilter(
@@ -954,6 +992,7 @@ export function normalizeInstitutionalNewsList(items: InstitutionalNewsItem[]): 
         `${item.description || ''} ${item.descriptionVi || ''}`
       )
     );
+  return clusterCatalystNewsItems(filtered);
 }
 
 export function filterNewsItems(

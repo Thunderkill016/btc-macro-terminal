@@ -96,20 +96,24 @@ export function shouldTransitionStrategyGate(params: {
   } | null;
   candidateState: V61GateState;
   etfNetFlow7dUsdM: number | null;
+  etfStale?: boolean;
   coinbasePremiumPct: number | null;
   nowMs?: number;
 }): { allow: boolean; reason: 'initial' | 'same_state' | 'missing_data_freeze' | 'hysteresis_hold' | 'safety_override' | 'transition' } {
-  const { latest, candidateState, etfNetFlow7dUsdM, coinbasePremiumPct } = params;
+  const { latest, candidateState, etfNetFlow7dUsdM, etfStale, coinbasePremiumPct } = params;
   const nowMs = params.nowMs ?? Date.now();
   if (!latest) return { allow: true, reason: 'initial' };
   if (latest.new_gate_state === candidateState) return { allow: false, reason: 'same_state' };
-  // Missing-Data Freeze: never flip gate state when both flow sensors transiently report null
-  if (etfNetFlow7dUsdM === null && coinbasePremiumPct === null) {
-    return { allow: false, reason: 'missing_data_freeze' };
-  }
   // Safety override: allow immediate move to take-profit / distribution when valuation overheats
   if (candidateState === 'DISTRIBUTION_TAKE_PROFIT') {
     return { allow: true, reason: 'safety_override' };
+  }
+  // Missing/Stale-Data Freeze (fail-closed): NEVER flip/loosen gate state when ETF 7D flow is null/stale
+  // OR when both flow sensors transiently report null.
+  const etfMissingOrStale =
+    etfNetFlow7dUsdM === null || !Number.isFinite(etfNetFlow7dUsdM) || Boolean(etfStale);
+  if (etfMissingOrStale || (etfNetFlow7dUsdM === null && coinbasePremiumPct === null)) {
+    return { allow: false, reason: 'missing_data_freeze' };
   }
   // Hysteresis Dwell Guard: require >= 6 hours since last transition before flipping again
   const lastMs = Date.parse(latest.timestamp_utc || '');
@@ -131,6 +135,7 @@ export async function recordStrategyGateTransition(
     powerLawFairValue: number;
     etfNetFlow7dUsdM: number | null;
     etfNetFlow30dUsdM: number | null;
+    etfStale?: boolean;
     coinbasePremiumPct: number | null;
     bmaProbUpPct: number | null;
     rawKellyMultiplier: number;
@@ -147,6 +152,7 @@ export async function recordStrategyGateTransition(
     powerLawFairValue: params.powerLawFairValue,
     etfNetFlow7dUsdM: params.etfNetFlow7dUsdM,
     etfNetFlow30dUsdM: params.etfNetFlow30dUsdM,
+    etfStale: params.etfStale,
     coinbasePremiumPct: params.coinbasePremiumPct,
     bmaProbUpPct: params.bmaProbUpPct,
     rawKellyMultiplier: params.rawKellyMultiplier,
@@ -187,6 +193,7 @@ export async function recordStrategyGateTransition(
     latest,
     candidateState: decision.gateState,
     etfNetFlow7dUsdM: params.etfNetFlow7dUsdM,
+    etfStale: params.etfStale,
     coinbasePremiumPct: params.coinbasePremiumPct,
   });
 

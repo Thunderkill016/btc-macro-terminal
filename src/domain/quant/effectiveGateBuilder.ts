@@ -43,6 +43,7 @@ export interface EffectiveGateBuilderInput {
   rawZoneEn?: string | null;
   sthStale?: boolean;
   oiStale?: boolean;
+  etfStale?: boolean;
   persistedGate?: PersistedStrategyGateSnapshot | null;
   isVi?: boolean;
 }
@@ -156,6 +157,14 @@ export function buildEffectiveGate(input: EffectiveGateBuilderInput): EffectiveG
   if (input.oiStale) {
     excludedStaleMetrics.push('oi_aggregated');
   }
+  const etfMissingOrStale =
+    Boolean(input.etfStale) ||
+    input.etfNetFlow7dUsdM === null ||
+    input.etfNetFlow7dUsdM === undefined ||
+    !Number.isFinite(input.etfNetFlow7dUsdM);
+  if (etfMissingOrStale && input.etfStale) {
+    excludedStaleMetrics.push('etf_flows_7d');
+  }
 
   const v61Input: V61HardGateInput = {
     spotPrice: safeSpot,
@@ -170,6 +179,7 @@ export function buildEffectiveGate(input: EffectiveGateBuilderInput): EffectiveG
         : safeSpot,
     etfNetFlow7dUsdM: input.etfNetFlow7dUsdM ?? null,
     etfNetFlow30dUsdM: input.etfNetFlow30dUsdM ?? null,
+    etfStale: Boolean(input.etfStale),
     coinbasePremiumPct: input.coinbasePremiumPct ?? null,
     fedNetLiquidity4wRocPct: input.fedNetLiquidity4wRocPct ?? null,
     vixIndex: input.vixIndex ?? null,

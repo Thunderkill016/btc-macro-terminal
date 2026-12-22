@@ -1667,6 +1667,34 @@ export async function fetchLiveFredMacroSeries(
     usdJpy30dChangePct,
   });
 
+  // Reconcile 10Y-2Y and 10Y-3M spreads strictly from displayed legs so math always matches card numbers
+  // (e.g., 4.98 - 4.86 = 12 bps, never stale separate T10Y2Y series at 16 bps).
+  if (
+    us10yYieldPct != null &&
+    Number.isFinite(us10yYieldPct) &&
+    us2yYieldPct != null &&
+    Number.isFinite(us2yYieldPct)
+  ) {
+    yieldCurve10y2yBps = Math.round((us10yYieldPct - us2yYieldPct) * 100);
+  }
+  if (
+    us10yYieldPct != null &&
+    Number.isFinite(us10yYieldPct) &&
+    us3mYieldPct != null &&
+    Number.isFinite(us3mYieldPct)
+  ) {
+    yieldCurve10y3mBps = Math.round((us10yYieldPct - us3mYieldPct) * 100);
+  }
+
+  // Reconcile headline SJC sell price with live vietnamLiquidity.goldTable[SJC].sellVnd (avoids stale 134.5M vs live 135.5M).
+  const goldTableRows = Array.isArray((vietnamLiquidity as any)?.goldTable)
+    ? (vietnamLiquidity as any).goldTable
+    : [];
+  const liveSjcRow = goldTableRows.find((g: any) => String(g?.code || '').toUpperCase() === 'SJC');
+  if (liveSjcRow && Number.isFinite(Number(liveSjcRow.sellVnd)) && Number(liveSjcRow.sellVnd) > 50_000_000) {
+    sjcVndPerLuong = Math.round(Number(liveSjcRow.sellVnd));
+  }
+
   return {
     usM2Billions,
     usM2YoYPct,

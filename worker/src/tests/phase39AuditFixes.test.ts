@@ -11,9 +11,13 @@ import {
 } from '../../../src/domain/quant/dataContractGuards';
 import { buildEffectiveGate } from '../../../src/domain/quant/effectiveGateBuilder';
 import { assertCanonicalOiInvariant } from '../../../contracts/invariants';
-import { buildPublicSnapshotData, deduplicateEconomicCalendar } from '../services/mcpServerService';
+import { buildPublicSnapshotData, deduplicateEconomicCalendar, scoreMaturedForecastLedger30d } from '../services/mcpServerService';
+import { evaluateV61HardGate } from '../../../src/domain/quant/v61HardGateEngine';
+import { shouldTransitionStrategyGate } from '../services/strategyGateLedgerService';
 import {
+  classifyCatalystCategory,
   classifyNewsSentiment,
+  clusterCatalystNewsItems,
   normalizeInstitutionalNewsList,
   passesStrictCatalystFilter,
   sanitizeTranslatedHeadlineVi,
@@ -339,5 +343,189 @@ describe('Phase 39 Audit Fixes: Liquidity Parity, Fixed OI Venue IDs, True as_of
     ]);
     expect(normalized).toHaveLength(1);
     expect(normalized[0].titleVi).toContain('cuộc chơi quyền lực');
+  });
+
+  it('Phase 40 Audit: keeps Hard Gate fail-closed when ETF 7D is null or stale (never loosens 0.8x -> 1.25x)', () => {
+    const latest = {
+      new_gate_state: 'DEEP_DISCOUNT_UNCONFIRMED',
+      timestamp_utc: '2026-12-06T07:00:34.997Z',
+      applied_multiplier: 0.8,
+    };
+    // Exact Dec 20 bug: ETF=null while cb is slightly positive -> MUST freeze!
+    const freezeOnNullEtf = shouldTransitionStrategyGate({
+      latest,
+      candidateState: 'ACCUMULATION_STABILIZING',
+      etfNetFlow7dUsdM: null,
+      coinbasePremiumPct: 0.01,
+      nowMs: Date.parse('2026-12-20T03:30:34.512Z'),
+    });
+    expect(freezeOnNullEtf.allow).toBe(false);
+    expect(freezeOnNullEtf.reason).toBe('missing_data_freeze');
+
+    // Stale ETF must also freeze non-safety transitions
+    const freezeOnStaleEtf = shouldTransitionStrategyGate({
+      latest,
+      candidateState: 'ACCUMULATION_STABILIZING',
+      etfNetFlow7dUsdM: 120,
+      etfStale: true,
+      coinbasePremiumPct: 0.05,
+      nowMs: Date.parse('2026-12-22T03:30:00Z'),
+    });
+    expect(freezeOnStaleEtf.allow).toBe(false);
+    expect(freezeOnStaleEtf.reason).toBe('missing_data_freeze');
+
+    // Defense-in-depth inside evaluateV61HardGate itself
+    const liveNull = evaluateV61HardGate({
+      spotPrice: 45100,
+      mvrv: 0.9,
+      sma200w: 68800,
+      powerLawFairValue: 92000,
+      etfNetFlow7dUsdM: null,
+      coinbasePremiumPct: null,
+      bmaProbUpPct: 42,
+      rawKellyMultiplier: 1.43,
+      rawPillarMultiplier: 2.1,
+      isVi: true,
+    });
+    expect(liveNull.layer2Flow).toBe('NEGATIVE_FLOW');
+    expect(liveNull.gateState).toBe('DEEP_DISCOUNT_UNCONFIRMED');
+    expect(liveNull.appliedMultiplier).toBeLessThanOrEqual(0.8);
+
+    // Safety override to DISTRIBUTION_TAKE_PROFIT still allowed even if ETF is null
+    const override = shouldTransitionStrategyGate({
+      latest,
+      candidateState: 'DISTRIBUTION_TAKE_PROFIT',
+      etfNetFlow7dUsdM: null,
+      coinbasePremiumPct: null,
+      nowMs: Date.parse('2026-12-20T03:30:34.512Z'),
+    });
+    expect(override.allow).toBe(true);
+    expect(override.reason).toBe('safety_override');
+  });
+
+  it('Phase 40 Audit: enforces full 30D elapsed scoring, labels raw Score-DCA basis, redacts Kelly/76% & FOMC 4.69%, and fixes news clustering', async () => {
+    // 2026-11-24 -> 2026-12-22 is only 28 days, MUST NOT be scored as 30D yet!
+    const notMatured = scoreMaturedForecastLedger30d([
+      { date_utc: '2026-11-24', spot_price: 55000, confluence_score: 80 },
+      { date_utc: '2026-12-22', spot_price: 45000, confluence_score: 88 },
+    ], 45000);
+    expect(notMatured.matured_30d_count).toBe(0);
+    expect(notMatured.dca_benchmark?.sizing_basis).toBe('raw_score_tier_not_hard_gate');
+    expect(notMatured.dca_benchmark?.avg_multiplier).toBe(1.85);
+
+    // Exactly 30 days elapsed SHOULD be scored
+    const matured = scoreMaturedForecastLedger30d([
+      { date_utc: '2026-11-22', spot_price: 55000, confluence_score: 80 },
+      { date_utc: '2026-12-22', spot_price: 45000, confluence_score: 88 },
+    ], 45000);
+    expect(matured.matured_30d_count).toBe(1);
+
+    // Snapshot redacts terminalRatePct=4.69 inside macro_fred.fomcOdds when contracts < 6,
+    // strips fullKellyPct=70.67 / winProbPct=76, reconciles P2P & flags stale HOSE foreign flow
+    const db = createMockDb({
+      terminal_state_v4: {
+        updatedAt: Date.now(),
+        data: {
+          live: { price: 45100, p2pUsdtVnd: 26238, timestamp: Date.now() },
+          quant: {
+            mvrv: 0.9,
+            sma200w: 68800,
+            confluenceScore: 88,
+            recommendedMultiplier: 2.1,
+            institutional: {
+              kellyMultiplier: 1.39,
+              cone90d: { p10: 27000, p50: 50000, p90: 87000, winProbPct: 76, fullKellyPct: 70.67, fractionalKellyPct: 26.18, kellyMultiplier: 1.39 },
+            },
+          },
+        },
+      },
+      macro_live_v9: {
+        data: {
+          fred: {
+            usdtP2pVnd: 26309,
+            fomcOdds: {
+              nextMeeting: '2027-01-27',
+              hike25bpPct: 88,
+              holdPct: 12,
+              cut25bpPct: 0,
+              terminalRatePct: 4.69,
+              currentEffectivePct: 4.14,
+              currentTargetLowerPct: 4.0,
+              currentTargetUpperPct: 4.25,
+              meetings: [1, 2, 3, 4].map((i) => ({ futuresPrice: 95 + i * 0.05 })),
+              updatedAtUtc: '2026-12-22T02:25:48Z',
+            },
+            vietnamLiquidity: {
+              foreignFlow: { latestDate: '17/12/2026', net1dVndB: -746.9, source: 'cafef_live' },
+            },
+          },
+        },
+      },
+    });
+    const snap: any = await buildPublicSnapshotData({ DB: db } as any);
+    expect(snap.fomc_odds.terminal_rate).toBeNull();
+    expect(snap.macro_fred.fomcOdds.terminalRatePct).toBeNull();
+    expect(snap.ou_90d_cone.fullKellyPct).toBeUndefined();
+    expect(snap.ou_90d_cone.winProbPct).toBeUndefined();
+    expect(snap.quant.institutional.kellyMultiplier).toBeUndefined();
+    expect(snap.macro_fred.usdtP2pVnd).toBe(26238);
+    expect(snap.vietnam_liquidity.hose_foreign_date).toBe('2026-12-17');
+    expect(snap.vietnam_liquidity.hose_foreign_stale).toBe(true);
+    expect(snap.primary_conclusion.action_multiplier).toBe(snap.applied_multiplier);
+
+    // News fixes: Bitmine done buying ether != FED_MACRO and != BULLISH; Strategy 1,500 BTC clusters to 1
+    const bitmineTitle = 'Tom Lee says Bitmine is done buying ether after amassing 5% of its supply';
+    expect(classifyCatalystCategory(bitmineTitle, 'CoinDesk')).not.toBe('FED_MACRO');
+    expect(classifyNewsSentiment(bitmineTitle)).not.toBe('BULLISH');
+    const stratTitle = 'Strategy buys 1,500 BTC, lifting bitcoin treasury holdings to 855,000';
+    expect(classifyCatalystCategory(stratTitle, 'The Block')).toBe('ETF_INSTITUTIONAL');
+
+    const nowMs = Date.now();
+    const clustered = clusterCatalystNewsItems([
+      {
+        id: '1',
+        title: 'Strategy buys 1,500 BTC, lifting bitcoin treasury holdings to 855,000 as Strive adds 40 more',
+        link: 'https://theblock.co/a',
+        pubDate: new Date(nowMs).toISOString(),
+        timeMs: nowMs,
+        source: 'The Block',
+        sources: ['The Block'],
+        sourcesCount: 1,
+        category: 'ETF_INSTITUTIONAL',
+        sentiment: 'NEUTRAL',
+        impactLevel: 'MEDIUM',
+        origin: 'btc_rss',
+      },
+      {
+        id: '2',
+        title: 'Strategy (MSTR) Buys 1,500 Bitcoin at $45,551, Tripling Last Week’s Purchase',
+        link: 'https://bitcoinmagazine.com/b',
+        pubDate: new Date(nowMs - 3600_000).toISOString(),
+        timeMs: nowMs - 3600_000,
+        source: 'Bitcoin Magazine',
+        sources: ['Bitcoin Magazine'],
+        sourcesCount: 1,
+        category: 'ETF_INSTITUTIONAL',
+        sentiment: 'NEUTRAL',
+        impactLevel: 'MEDIUM',
+        origin: 'btc_rss',
+      },
+      {
+        id: '3',
+        title: 'Strategy triples Bitcoin buying to 1,500 BTC as stock sales raise $630M',
+        link: 'https://cointelegraph.com/c',
+        pubDate: new Date(nowMs - 7200_000).toISOString(),
+        timeMs: nowMs - 7200_000,
+        source: 'Cointelegraph',
+        sources: ['Cointelegraph'],
+        sourcesCount: 1,
+        category: 'ETF_INSTITUTIONAL',
+        sentiment: 'NEUTRAL',
+        impactLevel: 'MEDIUM',
+        origin: 'btc_rss',
+      },
+    ]);
+    expect(clustered).toHaveLength(1);
+    expect(clustered[0].sourcesCount).toBe(3);
   });
 });

@@ -568,8 +568,8 @@ async function readEdgeSsrBundle(
         let bestIdx = -1;
         let bestDiff = Infinity;
         for (let j = i + 1; j < lRows.length; j++) {
-          const d = Math.abs(tsList[j] - target);
-          if (d <= 2 * 86_400_000 && d < bestDiff) {
+          const d = tsList[j] - target;
+          if (d >= 0 && d <= 3 * 86_400_000 && d < bestDiff) {
             bestDiff = d;
             bestIdx = j;
           }
@@ -604,7 +604,8 @@ async function readEdgeSsrBundle(
         const eqPnl = ((spotForDca - eqAvg) / eqAvg) * 100;
         const scPnl = ((spotForDca - scAvg) / scAvg) * 100;
         const alpha = scPnl - eqPnl;
-        dcaVerdictVi = `Equal-DCA giá TB ${fmtUsdInt(eqAvg)} (${eqPnl.toFixed(2)}%) vs Score-DCA giá TB ${fmtUsdInt(scAvg)} (${scPnl.toFixed(2)}%) · Alpha ${alpha >= 0 ? '+' : ''}${alpha.toFixed(2)}%`;
+        const avgRawMult = eqInv > 0 ? Number((scInv / eqInv).toFixed(2)) : 0;
+        dcaVerdictVi = `Equal-DCA giá TB ${fmtUsdInt(eqAvg)} (${eqPnl.toFixed(2)}%) vs Raw Score-DCA (chưa áp Hard Gate, TB ${avgRawMult}×) giá TB ${fmtUsdInt(scAvg)} (${scPnl.toFixed(2)}%) · Chênh ${alpha >= 0 ? '+' : ''}${alpha.toFixed(2)}%`;
       }
       ledger = {
         totalEntries: lRows.length,

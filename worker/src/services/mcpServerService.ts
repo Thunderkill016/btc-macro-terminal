@@ -245,6 +245,8 @@ export function buildCanonicalValuation(params: {
 export interface DcaBenchmarkResult {
   sample_days: number;
   current_spot_usd: number;
+  sizing_basis: 'raw_score_tier_not_hard_gate';
+  avg_multiplier: number;
   equal_dca_total_invested_usd: number;
   equal_dca_avg_entry_usd: number;
   equal_dca_pnl_pct: number;
@@ -352,8 +354,9 @@ export function scoreMaturedForecastLedger30d(
     let bestIdx = -1;
     let bestDiff = Infinity;
     for (let j = i + 1; j < sorted.length; j++) {
-      const diff = Math.abs(parsedTs[j] - targetMs);
-      if (diff <= 2 * 86_400_000 && diff < bestDiff) {
+      // Strictly require at least 30 full calendar days elapsed (never score 28–29D early!)
+      const diff = parsedTs[j] - targetMs;
+      if (diff >= 0 && diff <= 3 * 86_400_000 && diff < bestDiff) {
         bestDiff = diff;
         bestIdx = j;
       }
@@ -395,9 +398,12 @@ export function scoreMaturedForecastLedger30d(
     const scAvg = scInvested / scBtc;
     const scPnl = ((refSpot - scAvg) / scAvg) * 100;
     const alpha = scPnl - eqPnl;
+    const avgMult = eqInvested > 0 ? Number((scInvested / eqInvested).toFixed(2)) : 0;
     dcaBenchmark = {
       sample_days: sorted.length,
       current_spot_usd: Math.round(refSpot),
+      sizing_basis: 'raw_score_tier_not_hard_gate',
+      avg_multiplier: avgMult,
       equal_dca_total_invested_usd: Math.round(eqInvested),
       equal_dca_avg_entry_usd: Math.round(eqAvg),
       equal_dca_pnl_pct: Number(eqPnl.toFixed(2)),
@@ -407,8 +413,8 @@ export function scoreMaturedForecastLedger30d(
       alpha_vs_equal_dca_pct: Number(alpha.toFixed(2)),
       verdict_vi:
         alpha >= 0
-          ? `Score-DCA tạm vượt Equal-DCA +${alpha.toFixed(2)}% trên ${sorted.length} phiên ledger thật.`
-          : `Score-DCA đang KÉM Equal-DCA ${alpha.toFixed(2)}% trên ${sorted.length} phiên ledger thật — chưa chứng minh thêm giá trị so với DCA đều.`,
+          ? `Raw Score-DCA (chưa áp Hard Gate, TB ${avgMult}× so với DCA đều 1×) tạm chênh +${alpha.toFixed(2)}% trên ${sorted.length} phiên — không đo trực tiếp quy tắc Hard Gate hiện tại (0.8×–1.25×).`
+          : `Raw Score-DCA (chưa áp Hard Gate, TB ${avgMult}×) đang KÉM Equal-DCA ${alpha.toFixed(2)}% trên ${sorted.length} phiên ledger thật.`,
     };
   }
 
@@ -657,6 +663,14 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     license: 'public_api_cached',
     excludedWhenStale: true,
   });
+  const etfAsOf = etf?.data?.latestDateIso ?? etf?.data?.latestDate ?? null;
+  const etfFreshness = evaluateFreshnessRecord({
+    metric: 'etf_flows_7d',
+    asOf: etfAsOf,
+    maxAgeMs: DEFAULT_MAX_AGE_MS.etf_flows,
+    source: etf?.data?.source ?? 'farside_investors',
+    license: 'attribution_required_verify_tos',
+  });
   const unifiedGate = buildEffectiveGate({
     spotPrice: term?.data?.live?.price ?? null,
     mvrv: termQuant?.mvrv ?? null,
@@ -665,6 +679,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     sthCostBasis: cointime?.data?.sthRealizedPriceUtxoUsd ?? termQuant?.sth155dVwap ?? null,
     sthStale: Boolean(cointime?.data?.sthStale),
     oiStale: oiFreshness.stale,
+    etfStale: etfFreshness.stale,
     sma200w: termQuant?.sma200w ?? null,
     powerLawFairValue: termQuant?.powerLawFairValue ?? null,
     etfNetFlow7dUsdM: etf?.data?.flow7dMillionsUSD ?? null,
@@ -735,11 +750,10 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
       null,
     contractsExpected:
       macroFred?.fomcOdds?.contractsExpected ??
-      (Array.isArray(macroFred?.fomcOdds?.meetings) && macroFred.fomcOdds.meetings.length > 0
-        ? macroFred.fomcOdds.meetings.length
-        : null) ??
-      bridgeRaw?.fomc_odds?.contracts_expected ??
-      6,
+      Math.max(
+        6,
+        Array.isArray(macroFred?.fomcOdds?.meetings) ? macroFred.fomcOdds.meetings.length : 0
+      ),
     asOf:
       macroFred?.fomcOdds?.asOf ??
       macroFred?.fomcOdds?.updatedAtUtc ??
@@ -762,13 +776,44 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
         delete copy.hyCreditSpreadPct;
         delete copy.hyCreditSpread30dDeltaBps;
         delete copy.hyCreditSpreadDate;
+        // Never leak terminalRatePct (e.g. 4.69%) inside nested macro_fred.fomcOdds when hidden by insufficient contracts
+        if (copy.fomcOdds && typeof copy.fomcOdds === 'object') {
+          copy.fomcOdds = {
+            ...(copy.fomcOdds as Record<string, unknown>),
+            terminalRatePct: fomcOdds.terminal_rate,
+            contractsUsed: fomcOdds.contracts_used,
+            contractsExpected: fomcOdds.contracts_expected,
+            terminalHiddenReason: fomcOdds.terminal_hidden_reason,
+          };
+        }
+        // Keep USDT P2P synchronized with terminal-state live spot FX inside one snapshot response
+        const liveP2p = Number(term?.data?.live?.p2pUsdtVnd);
+        if (Number.isFinite(liveP2p) && liveP2p > 20000) {
+          copy.usdtP2pVnd = Math.round(liveP2p);
+        }
         return copy;
       })()
     : null;
+  const rawForeignDate = String(macroFred?.vietnamLiquidity?.foreignFlow?.latestDate ?? '').trim();
+  const foreignDateMatch = rawForeignDate.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  const hoseForeignIsoDate = foreignDateMatch
+    ? `${foreignDateMatch[3]}-${foreignDateMatch[2]}-${foreignDateMatch[1]}`
+    : /^\d{4}-\d{2}-\d{2}/.test(rawForeignDate)
+    ? rawForeignDate.slice(0, 10)
+    : null;
+  const hoseForeignFreshness = evaluateFreshnessRecord({
+    metric: 'hose_foreign_flow',
+    asOf: hoseForeignIsoDate,
+    maxAgeMs: 4 * 86_400_000,
+    source: macroFred?.vietnamLiquidity?.foreignFlow?.source ?? 'cafef_live',
+    license: 'public_news_attribution',
+  });
   const vietnamLiquidity = {
     omo_net_weekly_vnd_b: macroFred?.vietnamLiquidity?.omoNetWeeklyVndB ?? bridgeRaw?.vietnam_liquidity?.omo_net_weekly_vnd_b ?? null,
     interbank_on_pct: macroFred?.vietnamLiquidity?.interbankOnPct ?? bridgeRaw?.vietnam_liquidity?.interbank_on_pct ?? null,
     hose_foreign_net_vnd_b: macroFred?.vietnamLiquidity?.foreignFlow?.net1dVndB ?? bridgeRaw?.vietnam_liquidity?.hose_foreign_net_vnd_b ?? null,
+    hose_foreign_date: hoseForeignIsoDate,
+    hose_foreign_stale: hoseForeignFreshness.stale,
     sjc_premium_pct: macroFred?.vietnamLiquidity?.sjcPremiumPct ?? bridgeRaw?.vietnam_liquidity?.sjc_premium_pct ?? null,
     gold_ring_9999_vnd: macroFred?.vietnamLiquidity?.goldRing9999SellVnd ?? bridgeRaw?.vietnam_liquidity?.gold_ring_9999_vnd ?? null,
   };
@@ -875,7 +920,6 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
       : term?.data?.updatedAt
       ? new Date(term.data.updatedAt).toISOString()
       : null;
-  const etfAsOf = etf?.data?.latestDateIso ?? etf?.data?.latestDate ?? null;
   const fedLiqAsOf = macroFred?.fedNetLiquidityUpdatedAt ?? macroFred?.fedWalclDate ?? null;
   const asOf = {
     spot_utc: spotAsOf,
@@ -892,15 +936,65 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     gate_utc: latestGate?.timestamp_utc ?? null,
   };
 
+  // Strip uncalibrated Kelly % & winProbPct (e.g., 70.67% / 76%) from public API until BSS CI > 0.
+  const sanitizePublicCone = (cone: any) => {
+    if (!cone || typeof cone !== 'object') return null;
+    const copy = { ...cone };
+    delete copy.winProbPct;
+    delete copy.fullKellyPct;
+    delete copy.fractionalKellyPct;
+    delete copy.kellyMultiplier;
+    copy.calibration_status = 'uncalibrated_context_only_hidden_until_bss_significant';
+    return copy;
+  };
+  const publicInstitutional = termQuant?.institutional
+    ? (() => {
+        const copy: Record<string, unknown> = { ...termQuant.institutional };
+        delete copy.winProbPct;
+        delete copy.fullKellyPct;
+        delete copy.fractionalKellyPct;
+        delete copy.kellyMultiplier;
+        if (copy.cone90d) copy.cone90d = sanitizePublicCone(copy.cone90d);
+        if (copy.kellySizing && typeof copy.kellySizing === 'object') {
+          copy.kellySizing = {
+            calibration_status: 'hidden_until_bss_significant',
+            note: 'Uncalibrated Kelly sizing hidden from public API while walk-forward BSS CI overlaps zero.',
+          };
+        }
+        return copy;
+      })()
+    : null;
+  const publicCointime = cointime?.data
+    ? (() => {
+        const copy: Record<string, any> = { ...cointime.data };
+        const hybridSopr = onchainCached?.data?.bottom_exhaustion?.sth_sopr;
+        const hybridDate = typeof hybridSopr?.date === 'string' ? hybridSopr.date.slice(0, 10) : null;
+        const ctDate = typeof copy.sthSoprDate === 'string' ? copy.sthSoprDate.slice(0, 10) : null;
+        if (hybridSopr?.value != null && hybridDate && (!ctDate || hybridDate > ctDate)) {
+          copy.sthSopr = hybridSopr.value;
+          copy.sthSoprDate = hybridDate;
+          copy.sthSoprSource = 'bitcoin-data.com_reconciled_newer';
+        }
+        return copy;
+      })()
+    : null;
+  const primaryConclusion = {
+    action_multiplier: unifiedGate.appliedMultiplier,
+    gate_state: unifiedGate.gateState,
+    is_hard_gate_locked: unifiedGate.isHardGateLocked,
+    confidence_status: 'VALUATION_AND_CONTEXT_ONLY',
+    headline_vi: `Quyết định chính duy nhất: ${unifiedGate.appliedMultiplier.toFixed(2)}× (${unifiedGate.labelVi}) — điểm chu kỳ ${termQuant?.confluenceScore ?? '—'}/100 & hệ số thô ${unifiedGate.rawPillarMultiplier ?? '—'}× chỉ là ngữ cảnh định giá, không dùng để đặt lệnh trực tiếp.`,
+    headline_en: `Single primary decision: ${unifiedGate.appliedMultiplier.toFixed(2)}x (${unifiedGate.labelEn}) — raw cycle score ${termQuant?.confluenceScore ?? '—'}/100 and raw multiplier ${unifiedGate.rawPillarMultiplier ?? '—'}x are valuation context only.`,
+  };
   const unifiedQuant = {
     ...(termQuant || {}),
+    ...(publicInstitutional ? { institutional: publicInstitutional } : {}),
     applied_multiplier: unifiedGate.appliedMultiplier,
     recommendedMultiplier: unifiedGate.appliedMultiplier,
     dcaMultiplier: unifiedGate.appliedMultiplier,
     hardGateLocked: unifiedGate.isHardGateLocked,
     capitulationUnlocked: unifiedGate.effectiveCapitulationUnlocked,
     raw_recommended_multiplier: unifiedGate.rawPillarMultiplier,
-    raw_kelly_multiplier: unifiedGate.rawKellyMultiplier,
     raw_capitulation_unlocked: unifiedGate.rawCapitulationUnlocked,
     zoneVi: unifiedGate.zoneVi,
     zone: unifiedGate.zoneEn,
@@ -915,10 +1009,11 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     as_of: asOf,
     spot_usd: valuation.spotPriceUsd,
     applied_multiplier: unifiedGate.appliedMultiplier,
+    primary_conclusion: primaryConclusion,
     plain_summary_vi: plainSummaryVi,
     valuation,
     effective_gate: effectiveGate,
-    ou_90d_cone: termQuant?.institutional?.cone90d ?? null,
+    ou_90d_cone: sanitizePublicCone(termQuant?.institutional?.cone90d ?? null),
     dxy_disambiguation: dxyDisambiguation,
     score_calibration_note: scoreCalibrationNote,
     invalidation_rules: invalidationRules,
@@ -930,7 +1025,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     crypto_liquidity: cryptoLiquidity,
     spot: term?.data?.live ?? null,
     quant: unifiedQuant,
-    cointime_utxo: cointime?.data ?? null,
+    cointime_utxo: publicCointime,
     macro_fred: publicMacroFred,
     freshness_registry: [
       evaluateFreshnessRecord({
@@ -955,13 +1050,8 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
         source: 'bgeometrics_open_cdn',
         license: 'personal_research_free_tier',
       }),
-      evaluateFreshnessRecord({
-        metric: 'etf_flows_7d',
-        asOf: etfAsOf,
-        maxAgeMs: DEFAULT_MAX_AGE_MS.etf_flows,
-        source: etf?.data?.source ?? 'farside_investors',
-        license: 'attribution_required_verify_tos',
-      }),
+      etfFreshness,
+      hoseForeignFreshness,
       evaluateFreshnessRecord({
         metric: 'fed_net_liquidity',
         asOf: fedLiqAsOf,
@@ -1221,9 +1311,25 @@ export function renderBtcRssXml(items: InstitutionalNewsItem[]): string {
 
 export async function handlePublicSnapshotEndpoint(
   env: Env,
-  corsHeaders: Record<string, string>
+  corsHeaders: Record<string, string>,
+  options?: { slim?: boolean }
 ): Promise<Response> {
-  const payload = await buildPublicSnapshotData(env);
+  const payload: Record<string, any> = await buildPublicSnapshotData(env);
+  if (options?.slim) {
+    const slimMacro =
+      payload.macro_fred && typeof payload.macro_fred === 'object'
+        ? (() => {
+            const copy = { ...payload.macro_fred };
+            delete copy.vixHistory90D;
+            delete copy.netLiquidityHistory52W;
+            delete copy.m2History24M;
+            delete copy.sofrHistory30D;
+            return copy;
+          })()
+        : null;
+    payload.macro_fred = slimMacro;
+    delete payload.news_catalysts;
+  }
   return new Response(JSON.stringify(payload), {
     headers: {
       ...corsHeaders,
