@@ -5,6 +5,7 @@ import {
   PUBLIC_SNAPSHOT_SCHEMA_VERSION,
   type EffectiveGateSnapshot,
 } from '../../../src/domain/quant/effectiveGateBuilder';
+import { computeCanonicalForwardBand } from '../../../src/domain/quant/canonicalForwardBand';
 import {
   DEFAULT_MAX_AGE_MS,
   evaluateFreshnessRecord,
@@ -940,6 +941,24 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     gate_utc: latestGate?.timestamp_utc ?? null,
   };
 
+  // P0-4: Single canonical 90D forward band (zero-drift Random Walk Student-t df=4.5, backtested 80.6% cov).
+  // OU equilibrium cone (65% Power Law + 35% TMM) is demoted to scenario-only (unbacktested).
+  const canonicalAnnualVol =
+    typeof termQuant?.institutional?.cone90d?.effectiveVol === 'number' &&
+    Number.isFinite(termQuant.institutional.cone90d.effectiveVol)
+      ? termQuant.institutional.cone90d.effectiveVol
+      : typeof termQuant?.realizedVolPct === 'number' && Number.isFinite(termQuant.realizedVolPct)
+      ? termQuant.realizedVolPct
+      : 55;
+  const forwardBand90d =
+    spotNum != null && spotNum > 1000
+      ? computeCanonicalForwardBand({
+          spotUsd: spotNum,
+          annualVolPct: canonicalAnnualVol,
+          horizonDays: 90,
+        })
+      : null;
+
   // Strip uncalibrated Kelly % & winProbPct (e.g., 70.67% / 76%) from public API until BSS CI > 0.
   const sanitizePublicCone = (cone: any) => {
     if (!cone || typeof cone !== 'object') return null;
@@ -948,7 +967,11 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     delete copy.fullKellyPct;
     delete copy.fractionalKellyPct;
     delete copy.kellyMultiplier;
-    copy.calibration_status = 'uncalibrated_context_only_hidden_until_bss_significant';
+    copy.scenario_only = true;
+    copy.isBacktested = false;
+    copy.warning =
+      'OU equilibrium scenario (65% Power Law + 35% TMM) is NOT backtested; use forward_band_90d (Random Walk) for the canonical ledger/walk-forward band.';
+    copy.calibration_status = 'unbacktested_scenario_only';
     return copy;
   };
   const publicInstitutional = termQuant?.institutional
@@ -1017,6 +1040,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     plain_summary_vi: plainSummaryVi,
     valuation,
     effective_gate: effectiveGate,
+    forward_band_90d: forwardBand90d,
     ou_90d_cone: sanitizePublicCone(termQuant?.institutional?.cone90d ?? null),
     dxy_disambiguation: dxyDisambiguation,
     score_calibration_note: scoreCalibrationNote,

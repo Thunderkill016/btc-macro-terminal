@@ -8,12 +8,10 @@ import {
 } from 'lightweight-charts';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import {
-  INITIAL_PUBLIC_FORECAST_LEDGER,
   WALK_FORWARD_BENCHMARK_RESULTS,
   ForecastLedgerEntry,
 } from '../../domain/quant/quantForecastingEngine';
 import {
-  buildVerifiedClientForecastChain,
   verifyForecastLedgerChain,
 } from '../../domain/quant/modernForecastModels';
 import {
@@ -63,9 +61,9 @@ export const PublicForecastLedgerSection: React.FC = () => {
   const benchmarkCaptionId = useId();
   const ledgerCaptionId = useId();
 
-  const [clientVerifiedChain, setClientVerifiedChain] = useState<ForecastLedgerEntry[] | null>(null);
   const [liveD1Entries, setLiveD1Entries] = useState<ForecastLedgerEntry[] | null>(null);
   const [liveD1Verified, setLiveD1Verified] = useState<boolean>(false);
+  const [ledgerLoadFailed, setLedgerLoadFailed] = useState<boolean>(false);
   const [trackRecordRows, setTrackRecordRows] = useState<SettledTrackRecordRow[]>([]);
   const [horizon, setHorizon] = useState<ForecastHorizon>('30D');
   const [statusFilter, setStatusFilter] = useState<ForecastStatusFilter>('ALL');
@@ -141,43 +139,32 @@ export const PublicForecastLedgerSection: React.FC = () => {
     const dvol = rawDvol <= 2.5 ? rawDvol * 100 : rawDvol;
     const score = confluenceScoreExact ?? 68;
 
-    // Fetch live D1 SHA-256 Forecast Ledger directly if store hasn't hydrated it yet
+    // Fetch live D1 SHA-256 Forecast Ledger directly if store hasn't hydrated it yet.
+    // P0-1: NEVER fabricate synthetic client-side ledger rows when the D1 API is unreachable.
+    setLedgerLoadFailed(false);
     fetchEdgeForecastLedger({ spotPrice: spot, dvol, confluenceScore: score })
       .then((res) => {
-        if (!cancelled && res && Array.isArray(res.entries) && res.entries.length > 0) {
+        if (cancelled) return;
+        if (res && Array.isArray(res.entries) && res.entries.length > 0) {
           setLiveD1Entries(res.entries);
           setLiveD1Verified(Boolean(res.chainVerified));
-        }
-      })
-      .catch(() => {});
-
-    if (!liveMc || tickerPrice <= 0) {
-      return;
-    }
-    const calibratedProb90D = Number(Math.max(0.25, Math.min(0.85, 0.42 + score / 240)).toFixed(3));
-    const bss = liveCal?.brierSkillScore ?? WALK_FORWARD_BENCHMARK_RESULTS.brierSkillScore;
-
-    buildVerifiedClientForecastChain({
-      spotPrice: spot,
-      dvol,
-      confluenceScore: score,
-      calibratedProb90D,
-      brierSkillScore: bss,
-      mcResult: liveMc,
-    })
-      .then((chain) => {
-        if (!cancelled && chain.length > 0) {
-          setClientVerifiedChain(chain);
+          setLedgerLoadFailed(false);
+        } else {
+          setLiveD1Entries([]);
+          setLedgerLoadFailed(true);
         }
       })
       .catch(() => {
-        // Ignore WebCrypto fallback errors
+        if (!cancelled) {
+          setLiveD1Entries([]);
+          setLedgerLoadFailed(true);
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [edgeForecastLedger, liveMc, liveCal, tickerPrice, derivativesDvol, confluenceScoreExact]);
+  }, [edgeForecastLedger, tickerPrice, derivativesDvol, confluenceScoreExact]);
 
   const activeD1Ledger =
     edgeForecastLedger && edgeForecastLedger.length > 0
@@ -186,19 +173,10 @@ export const PublicForecastLedgerSection: React.FC = () => {
         ? liveD1Entries
         : null;
 
-  const ledgerEntries: ForecastLedgerEntry[] =
-    activeD1Ledger
-      ? activeD1Ledger
-      : clientVerifiedChain && clientVerifiedChain.length > 0
-        ? clientVerifiedChain
-        : INITIAL_PUBLIC_FORECAST_LEDGER;
+  const ledgerEntries: ForecastLedgerEntry[] = activeD1Ledger ?? [];
 
-  const ledgerSourceMode =
-    activeD1Ledger
-      ? 'D1_EDGE'
-      : clientVerifiedChain && clientVerifiedChain.length > 0
-        ? 'CLIENT_WEBCRYPTO'
-        : 'SNAPSHOT_GENESIS';
+  const ledgerSourceMode: 'D1_EDGE' | 'UNAVAILABLE' =
+    activeD1Ledger ? 'D1_EDGE' : 'UNAVAILABLE';
 
   const handleRunCryptoVerify = async () => {
     setIsVerifying(true);
@@ -453,24 +431,22 @@ export const PublicForecastLedgerSection: React.FC = () => {
           <span className={`px-2.5 py-1 rounded-full text-[11px] font-mono font-bold border flex items-center gap-1.5 ${
             ledgerSourceMode === 'D1_EDGE'
               ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
-              : ledgerSourceMode === 'CLIENT_WEBCRYPTO'
-                ? 'bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 border-cyan-500/25'
-                : 'bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/25'
+              : 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25'
           }`}>
             <Lock className="w-3 h-3" aria-hidden="true" />
             <span>
               {ledgerSourceMode === 'D1_EDGE'
                 ? `D1 SHA-256 ${edgeLedgerVerified || liveD1Verified ? '✓' : ''}`
-                : ledgerSourceMode === 'CLIENT_WEBCRYPTO'
-                  ? 'WebCrypto SHA-256 Live'
-                  : 'Genesis Snapshot'}
+                : isVi
+                  ? 'Chưa tải được sổ D1'
+                  : 'D1 Ledger Unavailable'}
             </span>
           </span>
           <button
             type="button"
             data-testid="verify-sha256-chain-btn"
             onClick={handleRunCryptoVerify}
-            disabled={isVerifying}
+            disabled={isVerifying || ledgerEntries.length === 0}
             className="px-3 py-1 rounded-full text-[11px] font-mono font-bold bg-purple-500/12 hover:bg-purple-500/20 text-[#7C3AED] dark:text-[#C4B5FD] border border-purple-500/25 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
           >
             <RefreshCw className={`w-3 h-3 ${isVerifying ? 'animate-spin' : ''}`} aria-hidden="true" />
@@ -483,12 +459,19 @@ export const PublicForecastLedgerSection: React.FC = () => {
         </div>
       </div>
 
-      {/* Offline Genesis Snapshot Transparency Banner */}
-      {ledgerSourceMode === 'SNAPSHOT_GENESIS' && !verifyReport && (
-        <div className="px-4 py-2.5 rounded-xl border bg-amber-500/10 border-amber-500/25 text-xs text-amber-800 dark:text-amber-300 font-mono">
-          {isVi
-            ? 'ℹ Đang hiển thị Snapshot hạt giống cục bộ (chưa kết nối D1 / WebCrypto live) — bấm "Kiểm chứng SHA-256" hoặc cập nhật dữ liệu.'
-            : 'ℹ Displaying local genesis snapshot seed (offline from Edge D1) — click "Verify SHA-256 Chain" or sync worker.'}
+      {/* Honest Unavailable State Banner (never shows fabricated client-side rows) */}
+      {ledgerSourceMode === 'UNAVAILABLE' && (
+        <div
+          data-testid="ledger-unavailable-banner"
+          className="px-4 py-3 rounded-xl border bg-rose-500/10 border-rose-500/30 text-xs text-rose-800 dark:text-rose-200 font-mono"
+        >
+          {ledgerLoadFailed
+            ? isVi
+              ? '⚠ Chưa tải được sổ dự báo từ máy chủ D1. Hệ thống không tự tạo bản ghi giả trên trình duyệt (0 dòng hiển thị).'
+              : '⚠ Unable to load the server D1 forecast ledger. Synthetic browser-generated rows are disabled (0 rows shown).'
+            : isVi
+              ? 'Đang tải sổ dự báo đã ký SHA-256 từ máy chủ D1…'
+              : 'Loading SHA-256 forecast ledger from server D1…'}
         </div>
       )}
 

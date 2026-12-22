@@ -37,6 +37,7 @@ const BOT_V9_COMMANDS: TelegramCommandSpec[] = [
 ];
 
 const CHAT_ID_STORAGE_KEY = 'btc_telegram_chat_id_v9';
+const LINK_TOKEN_STORAGE_KEY = 'btc_telegram_link_token_v1';
 const CHANNELS_STORAGE_KEY = 'btc_telegram_channels_v9';
 
 interface ChannelPrefs {
@@ -136,6 +137,7 @@ export const TelegramAlertModal: React.FC = () => {
   const isPro = experienceMode === 'pro';
 
   const [chatIdInput, setChatIdInput] = useState('');
+  const [linkTokenInput, setLinkTokenInput] = useState('');
   const [channels, setChannels] = useState<ChannelPrefs>(DEFAULT_CHANNELS);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -156,14 +158,34 @@ export const TelegramAlertModal: React.FC = () => {
     setValidationError(null);
     setServerError(null);
     try {
-      const savedId =
-        window.localStorage.getItem(CHAT_ID_STORAGE_KEY) ||
-        window.localStorage.getItem('btc_telegram_handle') ||
-        '';
-      if (savedId && isNumericChatId(savedId)) {
-        setChatIdInput(savedId.trim());
+      const params = new URLSearchParams(window.location.search);
+      const urlChat = params.get('tg_chat')?.trim() || '';
+      const urlToken = params.get('tg_token')?.trim() || '';
+      if (urlToken && urlToken.length >= 16) {
+        window.localStorage.setItem(LINK_TOKEN_STORAGE_KEY, urlToken);
+        setLinkTokenInput(urlToken);
       } else {
-        setChatIdInput('');
+        setLinkTokenInput(window.localStorage.getItem(LINK_TOKEN_STORAGE_KEY) || '');
+      }
+      if (urlChat && isNumericChatId(urlChat)) {
+        window.localStorage.setItem(CHAT_ID_STORAGE_KEY, urlChat);
+        setChatIdInput(urlChat);
+      } else {
+        const savedId =
+          window.localStorage.getItem(CHAT_ID_STORAGE_KEY) ||
+          window.localStorage.getItem('btc_telegram_handle') ||
+          '';
+        if (savedId && isNumericChatId(savedId)) {
+          setChatIdInput(savedId.trim());
+        } else {
+          setChatIdInput('');
+        }
+      }
+      if (urlChat || urlToken) {
+        params.delete('tg_chat');
+        params.delete('tg_token');
+        const nextQuery = params.toString();
+        window.history.replaceState({}, '', `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`);
       }
       const rawPrefs = window.localStorage.getItem(CHANNELS_STORAGE_KEY);
       let baseChannels = DEFAULT_CHANNELS;
@@ -206,18 +228,26 @@ export const TelegramAlertModal: React.FC = () => {
   }, [isOpen, setIsOpen]);
 
   const trimmedChatId = chatIdInput.trim();
+  const trimmedLinkToken = linkTokenInput.trim();
+  const buildAlertHeaders = (includeJson = false): Record<string, string> => ({
+    ...(includeJson ? { 'Content-Type': 'application/json' } : {}),
+    ...(trimmedLinkToken ? { 'X-Telegram-Link-Token': trimmedLinkToken } : {}),
+  });
   const isHandleUsername = trimmedChatId.startsWith('@');
   const feeSat = mempool?.halfHourFee ?? 2;
   const scoreExact = quantData.masterScore;
   const [t1, t2, t3] = v3Allocation.tranches;
 
   const loadCustomRules = async (cid: string) => {
-    if (!isNumericChatId(cid)) {
+    if (!isNumericChatId(cid) || !trimmedLinkToken) {
       setCustomRules([]);
       return;
     }
     try {
-      const resp = await fetch(`${EDGE_WORKER_BASE}/api/alerts/custom?chatId=${encodeURIComponent(cid)}`);
+      const resp = await fetch(
+        `${EDGE_WORKER_BASE}/api/alerts/custom?chatId=${encodeURIComponent(cid)}`,
+        { headers: buildAlertHeaders(false) }
+      );
       if (!resp.ok) return;
       const json = (await resp.json()) as { rules?: CustomAlertRuleItem[] };
       if (Array.isArray(json.rules)) {
@@ -231,12 +261,12 @@ export const TelegramAlertModal: React.FC = () => {
   useEffect(() => {
     if (!isOpen) return;
     setCustomFeedback(null);
-    if (isNumericChatId(trimmedChatId)) {
+    if (isNumericChatId(trimmedChatId) && trimmedLinkToken) {
       void loadCustomRules(trimmedChatId);
     } else {
       setCustomRules([]);
     }
-  }, [isOpen, trimmedChatId]);
+  }, [isOpen, trimmedChatId, trimmedLinkToken]);
 
   if (!isOpen) return null;
 
@@ -263,7 +293,7 @@ export const TelegramAlertModal: React.FC = () => {
     try {
       const resp = await fetch(`${EDGE_WORKER_BASE}/api/alerts/custom`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildAlertHeaders(true),
         body: JSON.stringify({
           chatId: trimmedChatId,
           metricKey: customMetric,
@@ -305,7 +335,7 @@ export const TelegramAlertModal: React.FC = () => {
     try {
       await fetch(`${EDGE_WORKER_BASE}/api/alerts/custom`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildAlertHeaders(true),
         body: JSON.stringify({ id: rule.id, chatId: trimmedChatId, enabled: nextEnabled }),
       });
     } catch {}
@@ -317,7 +347,7 @@ export const TelegramAlertModal: React.FC = () => {
     try {
       await fetch(`${EDGE_WORKER_BASE}/api/alerts/custom`, {
         method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildAlertHeaders(true),
         body: JSON.stringify({ id: ruleId, chatId: trimmedChatId }),
       });
       setCustomFeedback({
@@ -334,7 +364,7 @@ export const TelegramAlertModal: React.FC = () => {
     try {
       const resp = await fetch(`${EDGE_WORKER_BASE}/api/alerts/custom/test`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildAlertHeaders(true),
         body: JSON.stringify({ chatId: trimmedChatId, ruleId, lang: locale }),
       });
       const json = await resp.json().catch(() => null);
@@ -389,6 +419,9 @@ export const TelegramAlertModal: React.FC = () => {
 
     try {
       window.localStorage.setItem(CHAT_ID_STORAGE_KEY, trimmedChatId);
+      if (trimmedLinkToken) {
+        window.localStorage.setItem(LINK_TOKEN_STORAGE_KEY, trimmedLinkToken);
+      }
       window.localStorage.setItem(CHANNELS_STORAGE_KEY, JSON.stringify(channels));
     } catch {}
 
@@ -396,7 +429,7 @@ export const TelegramAlertModal: React.FC = () => {
     try {
       const resp = await fetch(`${EDGE_WORKER_BASE}/api/alerts/subscribe`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildAlertHeaders(true),
         body: JSON.stringify({
           chatId: trimmedChatId,
           minConfluenceScore: channels.minConfluenceScore,
@@ -603,6 +636,31 @@ export const TelegramAlertModal: React.FC = () => {
               </button>
             </div>
 
+            <div className="mt-2">
+              <label
+                htmlFor="telegram-link-token-input"
+                className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1"
+              >
+                {isVi
+                  ? 'Mã xác thực chủ chat (gõ /xacthuc trên @AtorynBot, hạn 24h)'
+                  : 'Chat-owner token (run /xacthuc on @AtorynBot, 24h TTL)'}
+              </label>
+              <input
+                id="telegram-link-token-input"
+                type="password"
+                value={linkTokenInput}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLinkTokenInput(val);
+                  try {
+                    window.localStorage.setItem(LINK_TOKEN_STORAGE_KEY, val.trim());
+                  } catch {}
+                }}
+                placeholder={isVi ? 'Dán mã 48 ký tự từ @AtorynBot' : 'Paste 48-char token from @AtorynBot'}
+                className="w-full bg-[var(--bg-elevated)] border border-[var(--border-card)] focus:border-sky-500 rounded-xl px-3 py-2 text-xs font-mono text-[var(--text-primary)] focus:outline-none"
+              />
+            </div>
+
             {validationError && (
               <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
                 <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
@@ -755,6 +813,31 @@ export const TelegramAlertModal: React.FC = () => {
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{isVi ? 'Thêm' : 'Add'}</span>
               </button>
+            </div>
+
+            <div className="mt-2">
+              <label
+                htmlFor="telegram-link-token-input"
+                className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1"
+              >
+                {isVi
+                  ? 'Mã xác thực chủ chat (gõ /xacthuc trên @AtorynBot, hạn 24h)'
+                  : 'Chat-owner token (run /xacthuc on @AtorynBot, 24h TTL)'}
+              </label>
+              <input
+                id="telegram-link-token-input"
+                type="password"
+                value={linkTokenInput}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLinkTokenInput(val);
+                  try {
+                    window.localStorage.setItem(LINK_TOKEN_STORAGE_KEY, val.trim());
+                  } catch {}
+                }}
+                placeholder={isVi ? 'Dán mã 48 ký tự từ @AtorynBot' : 'Paste 48-char token from @AtorynBot'}
+                className="w-full bg-[var(--bg-elevated)] border border-[var(--border-card)] focus:border-sky-500 rounded-xl px-3 py-2 text-xs font-mono text-[var(--text-primary)] focus:outline-none"
+              />
             </div>
 
             {customFeedback && (

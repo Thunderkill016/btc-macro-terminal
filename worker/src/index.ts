@@ -130,6 +130,7 @@ import {
   registerTelegramCommands,
   sendTelegramMessage,
 } from './telegram/botService';
+import { verifyTelegramChatOwnerToken } from './telegram/chatAuthToken';
 import {
   getAlertSubscription,
   scrubLegacyBinanceKeys,
@@ -633,6 +634,16 @@ export default {
           );
         }
 
+        if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+          return new Response(
+            JSON.stringify({
+              error:
+                'Unauthorized: cần mã xác thực chủ chat từ @AtorynBot (/xacthuc hoặc /chatid) trong header X-Telegram-Link-Token.',
+            }),
+            { status: 401, headers: corsHeaders }
+          );
+        }
+
         const chatRl = await checkEdgeRateLimit(env.DB, env, `alerts_chat:${chatId}`, 3, 5 * 60_000);
         if (!chatRl.allowed) {
           return new Response(
@@ -736,6 +747,12 @@ export default {
           { status: 400, headers: corsHeaders }
         );
       }
+      if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+        return new Response(
+          JSON.stringify({ error: 'Unauthorized: valid X-Telegram-Link-Token for this chatId is required.' }),
+          { status: 401, headers: corsHeaders }
+        );
+      }
       const rules = await listCustomAlerts(env.DB, chatId);
       return new Response(JSON.stringify({ chatId, rules }), { headers: corsHeaders });
     }
@@ -765,6 +782,12 @@ export default {
               error: 'Telegram Chat ID phải là dãy số hợp lệ (5–20 chữ số).',
             }),
             { status: 400, headers: corsHeaders }
+          );
+        }
+        if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+          return new Response(
+            JSON.stringify({ error: 'Unauthorized: valid X-Telegram-Link-Token for this chatId is required.' }),
+            { status: 401, headers: corsHeaders }
           );
         }
         if (!isValidCustomMetricKey(body?.metricKey) || !isValidCustomOperator(body?.operator)) {
@@ -818,6 +841,12 @@ export default {
             { status: 400, headers: corsHeaders }
           );
         }
+        if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+          return new Response(
+            JSON.stringify({ error: 'Unauthorized: valid X-Telegram-Link-Token for this chatId is required.' }),
+            { status: 401, headers: corsHeaders }
+          );
+        }
         const updated = await toggleCustomAlert(env.DB, id, chatId, body.enabled);
         return new Response(JSON.stringify({ success: updated }), {
           status: updated ? 200 : 404,
@@ -843,6 +872,12 @@ export default {
           return new Response(
             JSON.stringify({ error: 'Invalid id or chatId.' }),
             { status: 400, headers: corsHeaders }
+          );
+        }
+        if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+          return new Response(
+            JSON.stringify({ error: 'Unauthorized: valid X-Telegram-Link-Token for this chatId is required.' }),
+            { status: 401, headers: corsHeaders }
           );
         }
         const deleted = await deleteCustomAlert(env.DB, id, chatId);
@@ -878,6 +913,12 @@ export default {
           return new Response(
             JSON.stringify({ error: 'Numeric Telegram Chat ID is required.' }),
             { status: 400, headers: corsHeaders }
+          );
+        }
+        if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+          return new Response(
+            JSON.stringify({ error: 'Unauthorized: valid X-Telegram-Link-Token for this chatId is required.' }),
+            { status: 401, headers: corsHeaders }
           );
         }
         const rules = await listCustomAlerts(env.DB, chatId);
@@ -1475,7 +1516,13 @@ export default {
       });
     }
     if (url.pathname === '/api/v1/reports') {
-      if (request.method === 'POST') {
+      if (request.method !== 'GET') {
+        if (!isAdminReq) {
+          return new Response(
+            JSON.stringify({ error: 'Unauthorized: admin secret required to publish research reports.' }),
+            { status: 401, headers: corsHeaders }
+          );
+        }
         const ip = getClientIp(request);
         const rl = await checkEdgeRateLimit(env.DB, env, `reports_post:${ip}`, 20, 10 * 60_000);
         if (!rl.allowed) {
@@ -1488,7 +1535,13 @@ export default {
       return handleReportsEndpoint(request, env, corsHeaders);
     }
     if (url.pathname === '/api/v1/experiments') {
-      if (request.method === 'POST') {
+      if (request.method !== 'GET') {
+        if (!isAdminReq) {
+          return new Response(
+            JSON.stringify({ error: 'Unauthorized: admin secret required to persist research experiments.' }),
+            { status: 401, headers: corsHeaders }
+          );
+        }
         const ip = getClientIp(request);
         const rl = await checkEdgeRateLimit(env.DB, env, `experiments_post:${ip}`, 20, 10 * 60_000);
         if (!rl.allowed) {

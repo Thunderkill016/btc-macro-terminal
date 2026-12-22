@@ -1,4 +1,5 @@
 import { fetchJsonSafe } from './edgeHttpHelpers';
+import { computeCanonicalForwardBand } from '../../../src/domain/quant/canonicalForwardBand';
 
 export interface QuantileBand {
   p5: number;
@@ -101,14 +102,17 @@ export function buildCanonicalLedgerPayload(params: {
 }
 
 function buildQuantilesForSpot(spot: number, dvol: number, horizonDays: number): QuantileBand {
-  const sigma = (Math.max(18, dvol) / 100) * Math.sqrt(horizonDays / 365);
-  // Student-t df=4.5 wider 5%/95% tail quantiles (~1.72x / ~1.09x vs normal z)
+  const b = computeCanonicalForwardBand({
+    spotUsd: spot,
+    annualVolPct: dvol,
+    horizonDays,
+  });
   return {
-    p5: Math.round(spot * Math.exp(-1.72 * sigma)),
-    p15: Math.round(spot * Math.exp(-1.08 * sigma)),
-    p50: Math.round(spot),
-    p85: Math.round(spot * Math.exp(1.12 * sigma)),
-    p95: Math.round(spot * Math.exp(1.81 * sigma)),
+    p5: b.p5,
+    p15: b.p15,
+    p50: b.p50,
+    p85: b.p85,
+    p95: b.p95,
   };
 }
 

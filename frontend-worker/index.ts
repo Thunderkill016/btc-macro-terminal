@@ -1,4 +1,5 @@
 import { buildEffectiveGate } from '../src/domain/quant/effectiveGateBuilder';
+import { computeCanonicalForwardBand } from '../src/domain/quant/canonicalForwardBand';
 import { DEFAULT_MAX_AGE_MS, normalizePublicFomcOdds } from '../src/domain/quant/dataContractGuards';
 
 interface FrontendWorkerEnv {
@@ -331,6 +332,16 @@ export function renderCrawlerDigestHtml(
 
   const ledgerInfo = ext.ledger ?? { totalEntries: 0, firstDate: null, lastDate: null, otsAnchors: 0 };
   const cone90 = termQuant?.institutional?.cone90d ?? null;
+  const canonicalBand90 = computeCanonicalForwardBand({
+    spotUsd: snap.price,
+    annualVolPct:
+      typeof cone90?.effectiveVol === 'number' && Number.isFinite(cone90.effectiveVol)
+        ? cone90.effectiveVol
+        : typeof termQuant?.realizedVolPct === 'number' && Number.isFinite(termQuant.realizedVolPct)
+        ? termQuant.realizedVolPct
+        : 55,
+    horizonDays: 90,
+  });
   const oiIngestedMs = ext.deriv?.ingested_at ? Date.parse(ext.deriv.ingested_at) : NaN;
   const oiStale = !Number.isFinite(oiIngestedMs) || Date.now() - oiIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
   const sthStale = Boolean(ext.cointime?.sthStale);
@@ -408,9 +419,7 @@ export function renderCrawlerDigestHtml(
     '<section><h2>2. Điểm Tích sản, Kiểm định Out-of-Sample &amp; Sổ SHA-256</h2><ul>',
     `<li><strong>Điểm hội tụ 6 trụ cột:</strong> ${escapeHtml(snap.score ?? '—')}/100 (${escapeHtml(snap.zoneVi || snap.zoneEn || '—')}) — ${escapeHtml(scoreMeaning)}</li>`,
     `<li><strong>Hard Gate v6.1 hiệu lực:</strong> ${escapeHtml(hardGateText)} · Hệ số thô (raw_pillar_multiplier, chỉ tham chiếu): ${escapeHtml(fmtNum(unifiedGate.rawPillarMultiplier, 2, '×'))}</li>`,
-    cone90
-      ? `<li><strong>Nón xác suất OU 90D (đã hiệu chuẩn biên):</strong> P10 ${escapeHtml(fmtUsdInt(cone90.p10))} (${escapeHtml(fmtNum(cone90.downsideP10Pct, 1, '%'))}) · P50 ${escapeHtml(fmtUsdInt(cone90.p50))} · P90 ${escapeHtml(fmtUsdInt(cone90.p90))} · Asymmetry ${escapeHtml(fmtNum(cone90.asymmetryRatio, 2))}× (Raw Kelly chỉ để tham chiếu, không dùng định cỡ lệnh trực tiếp).</li>`
-      : '',
+    `<li><strong>Dải giá chuẩn 90D (Random Walk không xu hướng, Student-t):</strong> P10 ${escapeHtml(fmtUsdInt(canonicalBand90.p10))} · P50 ${escapeHtml(fmtUsdInt(canonicalBand90.p50))} · P90 ${escapeHtml(fmtUsdInt(canonicalBand90.p90))} (vol ${escapeHtml(fmtNum(canonicalBand90.annualVolPct, 1, '%'))}, 80% coverage ~80.6% trong goi2_calibration.json). <em>Lưu ý: nón OU equilibrium chỉ là kịch bản chưa backtest.</em></li>`,
     wf
       ? `<li><strong>Kiểm định Walk-Forward (Zero-Lookahead 30D):</strong> ${escapeHtml(wf.evaluatedWindows)} cửa sổ chồng lấn (~${escapeHtml(wf.effectiveIndependentSamples ?? Math.max(1, Math.floor((wf.evaluatedWindows || 0) / 30)))} mẫu độc lập, ${escapeHtml(wf.dateRangeStart)} → ${escapeHtml(wf.dateRangeEnd)}) · Brier Mô hình ${escapeHtml(fmtNum(wf.modelBrierScore, 4))} vs Climatology ${escapeHtml(fmtNum(wf.climatologyBrierScore, 4))} (BSS ${escapeHtml(fmtNum(wf.brierSkillScore, 3))}${wf.bssCi95Low != null ? `, 95% Block-Bootstrap CI [${escapeHtml(fmtNum(wf.bssCi95Low, 3))}, ${escapeHtml(fmtNum(wf.bssCi95High, 3))}]` : ''}) · Độ phủ 80%: ${escapeHtml(fmtNum(wf.empiricalCoverage80Pct, 1, '%'))}.</li>`
       : '<li><strong>Kiểm định Walk-Forward:</strong> Đang đồng bộ từ D1.</li>',

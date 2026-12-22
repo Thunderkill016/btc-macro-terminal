@@ -693,7 +693,7 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
       }),
     } as unknown as D1Database;
 
-    const env: Env = { DB: mockDb };
+    const env: Env = { DB: mockDb, ADMIN_API_SECRET: 'parity-test-admin' };
     const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext;
 
     const cmSeries = [
@@ -786,10 +786,21 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     expect(derivJson.liquidations_24h.freshness_status).toBe('unavailable');
     expect(derivJson.divergence_scanner.code).toBeTruthy();
 
-    const postRpt = await workerDefault.fetch(
+    const postRptUnauth = await workerDefault.fetch(
       new Request('https://test/api/v1/reports', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Unauth Report', category: 'RISK_AUDIT', summary: 'Blocked' }),
+      }),
+      env,
+      ctx
+    );
+    expect(postRptUnauth.status).toBe(401);
+
+    const postRpt = await workerDefault.fetch(
+      new Request('https://test/api/v1/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Admin-Secret': 'parity-test-admin' },
         body: JSON.stringify({ title: 'Institutional Audit', category: 'RISK_AUDIT', summary: 'VaR check', payload: { var99: 8.2 } }),
       }),
       env,
@@ -802,7 +813,7 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     const postExp = await workerDefault.fetch(
       new Request('https://test/api/v1/experiments', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Admin-Secret': 'parity-test-admin' },
         body: JSON.stringify({ title: 'OLS RSI Test', experiment_type: 'regression', parameters: { lookback: 365 }, summary: { pValue: 0.03 } }),
       }),
       env,
@@ -1626,7 +1637,7 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     const prodEnv = { DB: mockDb, ENVIRONMENT: 'production' } as Env;
     const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as unknown as ExecutionContext;
 
-    // 1. Rejects mismatched/missing exchangeUid when subscriber already has UID lock (IDOR protection)
+    // 1. Rejects unauthenticated /api/alerts/subscribe with 401 (chat-owner token required before UID lock)
     const idorRes = await workerDefault.fetch(
       new Request('https://test/api/alerts/subscribe', {
         method: 'POST',
@@ -1636,7 +1647,7 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
       prodEnv,
       ctx
     );
-    expect(idorRes.status).toBe(403);
+    expect(idorRes.status).toBe(401);
 
     // 2. Rejects plaintext apiSecret in production Zero-Knowledge mode
     const plainSecretRes = await workerDefault.fetch(

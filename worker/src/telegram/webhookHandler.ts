@@ -8,6 +8,7 @@ import { runTelegramQuantAiQuestion } from '../aiQuantAgent';
 import { checkEdgeRateLimit, constantTimeEqual, escapeTelegramHtml } from '../core/security';
 import type { DcaFrequency, Env, ExperienceMode, Locale } from '../core/types';
 import { loadEdgeTelegramState, type EdgeTelegramState } from './edgeStateReader';
+import { issueTelegramLinkToken } from './chatAuthToken';
 import {
   answerCallbackQuery,
   editTelegramMessage,
@@ -473,12 +474,18 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
         return okRes(sent);
       }
 
-      if (cmd === '/chatid' || cmd === '/connect') {
+      if (cmd === '/chatid' || cmd === '/connect' || cmd === '/xacthuc' || cmd === '/token') {
         await ensureSubscriberDefaults(env, chatId);
+        const linkToken = await issueTelegramLinkToken(env.DB, chatId);
+        const connectUrl = `https://btc.thunderkill016.workers.dev/settings?tg_chat=${encodeURIComponent(chatId)}&tg_token=${encodeURIComponent(linkToken)}`;
+        const tokenBlock =
+          lang === 'en'
+            ? `\n\n🔐 <b>One-time Owner Token (24h, bound to this chat):</b>\n<code>${linkToken}</code>\n<a href="${connectUrl}">Open BTC Quant Settings with token</a>`
+            : `\n\n🔐 <b>Mã xác thực chủ chat (24h, chỉ dùng cho chat này):</b>\n<code>${linkToken}</code>\n<a href="${connectUrl}">Mở Cài đặt BTC Quant (tự điền mã)</a>`;
         await sendTelegramMessage(
           token,
           chatId,
-          renderChatIdConnectView(chatId, lang),
+          renderChatIdConnectView(chatId, lang) + tokenBlock,
           getHomeKeyboard(lang, mode)
         );
         return new Response('ok', { status: 200 });
