@@ -630,9 +630,18 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
               .slice(0, 8)
           : [],
         upcomingCalendar: Array.isArray(bridgeRaw.economicCalendar)
-          ? deduplicateEconomicCalendar(
-              bridgeRaw.economicCalendar.filter((c: any) => c.status === 'upcoming' || c.actual === null)
-            ).slice(0, 10)
+          ? (() => {
+              const deduped = deduplicateEconomicCalendar(
+                bridgeRaw.economicCalendar.filter((c: any) => c.status === 'upcoming' || c.actual === null)
+              );
+              const highImpact = deduped.filter(
+                (c: any) => Number(c?.impact ?? 0) >= 3 || String(c?.id || '').startsWith('sched-')
+              );
+              const chosen = highImpact.length >= 5 ? highImpact : deduped;
+              return chosen
+                .sort((a: any, b: any) => String(a?.releaseAt || '').localeCompare(String(b?.releaseAt || '')))
+                .slice(0, 15);
+            })()
           : [],
       }
     : null;
