@@ -1,8 +1,8 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { SlidersHorizontal, X } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
-import { useTickerStore } from '../../store/useTickerStore';
-import { VIETNAM_FINANCIAL_BENCHMARKS } from '../../data/historicalSeed';
+import { useResearchSnapshot } from '../../store/researchSnapshot';
+import { periodBudget } from '../../domain/quant/spotSnapshot';
 
 export const BudgetConfigDialog: React.FC = () => {
   const isOpen = useTerminalStore((s) => s.budgetModalOpen);
@@ -14,9 +14,7 @@ export const BudgetConfigDialog: React.FC = () => {
   const dcaFrequency = useTerminalStore((s) => s.dcaFrequency);
   const setDcaFrequency = useTerminalStore((s) => s.setDcaFrequency);
   const recalculateQuantState = useTerminalStore((s) => s.recalculateQuantState);
-  const p2pUsdtVndRate =
-    useTickerStore((s) => s.ticker.p2pUsdtVndRate) ||
-    VIETNAM_FINANCIAL_BENCHMARKS.p2pUsdtVndRate;
+  const p2pUsdtVndRate = useResearchSnapshot(s => s.reading?.rate);
 
   const [tempBudgetInput, setTempBudgetInput] = useState<number>(userBaseBudget);
   const [tempFrequency, setTempFrequency] = useState(dcaFrequency);
@@ -96,13 +94,8 @@ export const BudgetConfigDialog: React.FC = () => {
     setIsOpen(false);
   };
 
-  const vndPreview = Math.round(((tempBudgetInput || 0) * p2pUsdtVndRate) / 1000000);
-  const perPeriodUsd =
-    tempFrequency === 'daily'
-      ? Math.round((tempBudgetInput || 0) / 30)
-      : tempFrequency === 'weekly'
-      ? Math.round((tempBudgetInput || 0) / 4.33)
-      : Math.round(tempBudgetInput || 0);
+  const vndPreview = p2pUsdtVndRate ? Math.round(tempBudgetInput * p2pUsdtVndRate) : null;
+  const perPeriodUsd = periodBudget(tempBudgetInput, tempFrequency);
 
   return (
     <dialog
@@ -123,8 +116,8 @@ export const BudgetConfigDialog: React.FC = () => {
             </h2>
             <p className="text-xs text-[var(--text-muted)]">
               {isVi
-                ? 'Vốn nền dùng để tính tự động lệnh DCA & quỹ dự phòng'
-                : 'Baseline capital for automated DCA pacing and dip reserve'}
+                ? 'Ngân sách mô phỏng. Mỗi tháng quy ước 30 ngày hoặc 4,33 tuần.'
+                : 'Simulation budget based on 30 days or 4.33 weeks per month.'}
             </p>
           </div>
         </div>
@@ -152,19 +145,17 @@ export const BudgetConfigDialog: React.FC = () => {
               ref={inputRef}
               id={inputId}
               type="number"
-              min="50"
-              step="50"
+              required
+              min="1"
+              step="1"
               value={tempBudgetInput || ''}
               onChange={(e) => setTempBudgetInput(Math.max(0, Number(e.target.value)))}
               className="w-full bg-transparent text-xl font-black font-mono text-[var(--text-primary)] outline-none"
             />
           </div>
           <p className="text-[11px] font-mono text-[var(--text-muted)]">
-            {currency === 'VND' || isVi
-              ? `≈ ${vndPreview.toLocaleString('en-US')} Tr ₫ / tháng · Vốn mỗi kỳ (${
-                  tempFrequency === 'daily' ? 'ngày' : tempFrequency === 'weekly' ? 'tuần' : 'tháng'
-                }): $${perPeriodUsd.toLocaleString('en-US')}`
-              : `Base tranche per ${tempFrequency}: $${perPeriodUsd.toLocaleString('en-US')}`}
+            {vndPreview && (currency === 'VND' || isVi) ? `≈ ${vndPreview.toLocaleString('vi-VN')} ₫ · ` : ''}
+            {isVi ? 'Mỗi kỳ' : 'Per period'} {perPeriodUsd.toFixed(2)} USD
           </p>
         </div>
 

@@ -1,13 +1,13 @@
+import { startSnapshotFeed } from './store/researchSnapshot';
 import React, { useEffect, Suspense, lazy } from 'react';
 import { useTerminalStore } from './store/useTerminalStore';
 import { CryptoWebSocketManager } from './infrastructure/websocket/binanceWebSocket';
 import { WorkspaceShell } from './app/layout/WorkspaceShell';
-import { OverviewPage } from './features/overview/OverviewPage';
+const OverviewPage = lazy(() => import('./features/overview/OverviewPage').then(m => ({ default: m.OverviewPage })));
 import { CommandPalette } from './components/CommandPalette';
 import { GlossaryHost } from './components/modals/GlossaryHost';
 import { CatalystDossierHost } from './components/modals/CatalystDossierHost';
 import { useRouteSync } from './lib/router';
-import { schedulePrioritizedTask } from './lib/modernScheduler';
 
 // 7 Secondary route views loaded lazily for fast initial `/` paint
 const MarketAnalyticsPage = lazy(() =>
@@ -80,6 +80,7 @@ const ForecastLedgerModal = lazy(() =>
 
 export const App: React.FC = () => {
   useRouteSync();
+  useEffect(startSnapshotFeed, []);
 
   const activeTab = useTerminalStore((s) => s.activeTab);
   const locale = useTerminalStore((s) => s.locale);
@@ -94,35 +95,8 @@ export const App: React.FC = () => {
   const setForecastLedgerModalOpen = useTerminalStore((s) => s.setForecastLedgerModalOpen);
   const isVi = locale === 'vi';
 
-  // Auto-sync Binance Portfolio (if client keys exist) & defer secondary chunk prefetching
-  // so active route chunk + primary telemetry finish first without network contention
-  useEffect(() => {
-    void fetchBinancePortfolio();
-    const controller = new AbortController();
-    void schedulePrioritizedTask(
-      async () => {
-        if (controller.signal.aborted) return;
-        await Promise.allSettled([
-          import('./features/market/MarketAnalyticsPage'),
-          import('./features/onchain/OnchainCyclesPage'),
-          import('./features/derivatives/DerivativesRiskPage'),
-          import('./features/quant/QuantModelsPage'),
-        ]);
-        if (controller.signal.aborted) return;
-        await Promise.allSettled([
-          import('./features/research/ResearchMacroPage'),
-          import('./features/verify/VerifyProofPage'),
-          import('./features/portfolio/PortfolioCustodyPage'),
-          import('./features/settings/SettingsSystemPage'),
-          import('./components/layout/AiCommandDrawer'),
-          import('./components/modals/MetricGlossaryDrawer'),
-        ]);
-      },
-      { priority: 'background', delay: 3500, signal: controller.signal }
-    ).catch(() => undefined);
-
-    return () => controller.abort();
-  }, [fetchBinancePortfolio]);
+  // Load secondary routes only on navigation, especially on metered connections.
+  useEffect(() => { void fetchBinancePortfolio(); }, [fetchBinancePortfolio]);
 
   // Initialize browser-direct WebSockets and unified zero-mock real data pipeline
   useEffect(() => {
@@ -167,7 +141,7 @@ export const App: React.FC = () => {
   const renderActiveRoute = () => {
     switch (activeTab) {
       case 'valuation':
-        return <OverviewPage />;
+        return <Suspense fallback={routeFallback}><OverviewPage /></Suspense>;
       case 'candles':
         return (
           <Suspense fallback={routeFallback}>
@@ -217,7 +191,7 @@ export const App: React.FC = () => {
           </Suspense>
         );
       default:
-        return <OverviewPage />;
+        return <Suspense fallback={routeFallback}><OverviewPage /></Suspense>;
     }
   };
 

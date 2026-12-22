@@ -1,3 +1,6 @@
+import { comparisonText, scoreMaturedForecastLedger30d, type Seal } from '../../../src/domain/quant/ledgerOutcomes';
+export { scoreMaturedForecastLedger30d, type RealizedLedger30dOutcomes, type DcaBenchmarkResult } from '../../../src/domain/quant/ledgerOutcomes';
+
 import { readD1EdgeCache } from '../core/edgeCache';
 import type { Env } from '../core/types';
 import {
@@ -100,11 +103,11 @@ function buildPlainSummaryVi(params: {
   let valuationVerdictVi = `Giá BTC hiện ở ${priceTxt}. Chờ đồng bộ đầy đủ điểm định giá.`;
   if (confluenceScore != null) {
     if (confluenceScore >= 70) {
-      valuationVerdictVi = `Giá BTC ở ${priceTxt}, điểm cơ hội mua ${confluenceScore}/100 (vùng định giá dài hạn hấp dẫn${mvrv != null ? `, MVRV ${mvrv.toFixed(2)}×` : ''}).`;
+      valuationVerdictVi = `Giá BTC ở ${priceTxt}, điểm định giá ${confluenceScore}/100 (vùng định giá dài hạn hấp dẫn${mvrv != null ? `, MVRV ${mvrv.toFixed(2)}×` : ''}).`;
     } else if (confluenceScore >= 45) {
-      valuationVerdictVi = `Giá BTC ở ${priceTxt}, điểm cơ hội mua ${confluenceScore}/100 (vùng trung tính${mvrv != null ? `, MVRV ${mvrv.toFixed(2)}×` : ''}).`;
+      valuationVerdictVi = `Giá BTC ở ${priceTxt}, điểm định giá ${confluenceScore}/100 (vùng trung tính${mvrv != null ? `, MVRV ${mvrv.toFixed(2)}×` : ''}).`;
     } else {
-      valuationVerdictVi = `Giá BTC ở ${priceTxt}, điểm cơ hội mua ${confluenceScore}/100 (vùng định giá nóng/thận trọng${mvrv != null ? `, MVRV ${mvrv.toFixed(2)}×` : ''}).`;
+      valuationVerdictVi = `Giá BTC ở ${priceTxt}, điểm định giá ${confluenceScore}/100 (vùng định giá nóng/thận trọng${mvrv != null ? `, MVRV ${mvrv.toFixed(2)}×` : ''}).`;
     }
   }
 
@@ -122,12 +125,7 @@ function buildPlainSummaryVi(params: {
   }
   const flowAndLeverageVi = flowParts.length > 0 ? `${flowParts.join('; ')}.` : 'Chờ đồng bộ dòng tiền ETF và phái sinh.';
 
-  let actionGuidanceVi = 'Chia nhỏ vốn tích lũy định kỳ theo bộ phanh an toàn, tránh dùng đòn bẩy cao.';
-  if (confluenceScore != null && confluenceScore >= 70 && etf7dMillions != null && etf7dMillions < 0) {
-    actionGuidanceVi = 'Rẻ về dài hạn nhưng dòng tiền ETF ngắn hạn còn yếu — nên tích lũy chậm từng phần thay vì mua dồn.';
-  } else if (confluenceScore != null && confluenceScore < 40) {
-    actionGuidanceVi = 'Định giá đã lên vùng cao — ưu tiên bảo toàn vốn và giảm nhịp mua mới.';
-  }
+  const actionGuidanceVi = 'Điểm chu kỳ phản ánh định giá. Dữ liệu kiểm định chưa chứng minh khả năng dự đoán hướng giá.';
 
   return { valuationVerdictVi, flowAndLeverageVi, actionGuidanceVi };
 }
@@ -240,258 +238,6 @@ export function buildCanonicalValuation(params: {
     raw_capitulation_unlocked: rawCapitulationUnlocked,
     zoneLabelVi: gate.zoneVi ?? params.quant?.zoneVi ?? params.quant?.zone ?? null,
     updatedAtUtc: new Date().toISOString(),
-  };
-}
-
-export interface DcaBenchmarkResult {
-  sample_days: number;
-  current_spot_usd: number;
-  sizing_basis: 'raw_score_tier_not_hard_gate';
-  avg_multiplier: number;
-  equal_dca_total_invested_usd: number;
-  equal_dca_avg_entry_usd: number;
-  equal_dca_pnl_pct: number;
-  score_dca_total_invested_usd: number;
-  score_dca_avg_entry_usd: number;
-  score_dca_pnl_pct: number;
-  alpha_vs_equal_dca_pct: number;
-  gate_covered_days?: number;
-  gate_avg_multiplier?: number | null;
-  gate_window_equal_dca_avg_entry_usd?: number | null;
-  gate_window_equal_dca_pnl_pct?: number | null;
-  gate_dca_total_invested_usd?: number | null;
-  gate_dca_avg_entry_usd?: number | null;
-  gate_dca_pnl_pct?: number | null;
-  gate_alpha_vs_equal_dca_pct?: number | null;
-  verdict_vi: string;
-}
-
-export interface RealizedLedger30dOutcomes {
-  matured_30d_count: number;
-  weekly_matured_count: number;
-  hit_80_band_count: number;
-  hit_80_band_pct: number | null;
-  bullish_calls_count: number;
-  bullish_positive_30d_pct: number | null;
-  avg_return_30d_pct: number | null;
-  oldest_matured_date: string | null;
-  newest_matured_date: string | null;
-  dca_benchmark: DcaBenchmarkResult | null;
-}
-
-function isoWeekKey(dateIso: string): string {
-  const dt = new Date(`${dateIso.slice(0, 10)}T00:00:00Z`);
-  if (!Number.isFinite(dt.getTime())) return dateIso.slice(0, 7);
-  const day = (dt.getUTCDay() + 6) % 7;
-  dt.setUTCDate(dt.getUTCDate() - day + 3);
-  const firstThu = new Date(Date.UTC(dt.getUTCFullYear(), 0, 4));
-  const week =
-    1 +
-    Math.round(
-      ((dt.getTime() - firstThu.getTime()) / 86_400_000 -
-        3 +
-        ((firstThu.getUTCDay() + 6) % 7)) /
-        7
-    );
-  return `${dt.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
-}
-
-export function scoreMaturedForecastLedger30d(
-  rows: ReadonlyArray<{
-    date_utc: string;
-    spot_price: number;
-    confluence_score: number;
-    quantiles_30d_json?: string | null;
-  }>,
-  currentSpotUsd?: number | null,
-  gateEvents?: ReadonlyArray<{ date_utc?: string; timestamp_utc?: string; applied_multiplier: number }>
-): RealizedLedger30dOutcomes {
-  if (!rows || rows.length < 2) {
-    return {
-      matured_30d_count: 0,
-      weekly_matured_count: 0,
-      hit_80_band_count: 0,
-      hit_80_band_pct: null,
-      bullish_calls_count: 0,
-      bullish_positive_30d_pct: null,
-      avg_return_30d_pct: null,
-      oldest_matured_date: null,
-      newest_matured_date: null,
-      dca_benchmark: null,
-    };
-  }
-  const sorted = [...rows]
-    .filter((r) => typeof r.date_utc === 'string' && Number.isFinite(Number(r.spot_price)) && Number(r.spot_price) > 0)
-    .sort((a, b) => a.date_utc.localeCompare(b.date_utc));
-
-  const parsedTs = sorted.map((r) => Date.parse(`${r.date_utc}T00:00:00Z`));
-  let matured = 0;
-  const maturedWeeks = new Set<string>();
-  let hit80 = 0;
-  let withBand = 0;
-  let bullishCalls = 0;
-  let bullishWins = 0;
-  let sumRet = 0;
-  let oldest: string | null = null;
-  let newest: string | null = null;
-
-  // Equal-DCA ($100/day) vs Score-DCA ($100 * score-tiered multiplier) benchmark
-  const refSpot =
-    currentSpotUsd != null && Number.isFinite(currentSpotUsd) && currentSpotUsd > 1000
-      ? currentSpotUsd
-      : Number(sorted[sorted.length - 1].spot_price);
-  let eqInvested = 0;
-  let eqBtc = 0;
-  let scInvested = 0;
-  let scBtc = 0;
-  let gateInvested = 0;
-  let gateBtc = 0;
-  let gateEqInvested = 0;
-  let gateEqBtc = 0;
-  let gateCoveredDays = 0;
-  const sortedGates = Array.isArray(gateEvents)
-    ? [...gateEvents]
-        .filter((g) => Number.isFinite(Number(g?.applied_multiplier)))
-        .map((g) => ({
-          date: String(g.date_utc || g.timestamp_utc || '').slice(0, 10),
-          ts: String(g.timestamp_utc || g.date_utc || ''),
-          mult: Number(g.applied_multiplier),
-        }))
-        .filter((g) => /^\d{4}-\d{2}-\d{2}$/.test(g.date))
-        // Sort strictly by full ISO timestamp ascending so latest end-of-day settled state wins!
-        .sort((a, b) => a.ts.localeCompare(b.ts))
-    : [];
-  const resolveGateMultForDate = (dateIso: string): number | null => {
-    let matched: number | null = null;
-    for (const g of sortedGates) {
-      if (g.date <= dateIso) matched = g.mult;
-      else break;
-    }
-    return matched;
-  };
-
-  for (let i = 0; i < sorted.length; i++) {
-    const spot0 = Number(sorted[i].spot_price);
-    const score0 = Number(sorted[i].confluence_score);
-    const mult0 =
-      score0 >= 80 ? 1.85 : score0 >= 65 ? 1.25 : score0 >= 45 ? 1.0 : score0 >= 25 ? 0.5 : 0.0;
-    eqInvested += 100;
-    eqBtc += 100 / spot0;
-    if (mult0 > 0) {
-      const alloc = 100 * mult0;
-      scInvested += alloc;
-      scBtc += alloc / spot0;
-    }
-    const gMult = resolveGateMultForDate(sorted[i].date_utc);
-    if (gMult != null && gMult > 0) {
-      gateCoveredDays++;
-      gateEqInvested += 100;
-      gateEqBtc += 100 / spot0;
-      const gAlloc = 100 * gMult;
-      gateInvested += gAlloc;
-      gateBtc += gAlloc / spot0;
-    }
-
-    const t0 = parsedTs[i];
-    if (!Number.isFinite(t0)) continue;
-    const targetMs = t0 + 30 * 86_400_000;
-    let bestIdx = -1;
-    let bestDiff = Infinity;
-    for (let j = i + 1; j < sorted.length; j++) {
-      // Strictly require at least 30 full calendar days elapsed (never score 28–29D early!)
-      const diff = parsedTs[j] - targetMs;
-      if (diff >= 0 && diff <= 3 * 86_400_000 && diff < bestDiff) {
-        bestDiff = diff;
-        bestIdx = j;
-      }
-    }
-    if (bestIdx < 0) continue;
-
-    const spot30 = Number(sorted[bestIdx].spot_price);
-    const retPct = ((spot30 - spot0) / spot0) * 100;
-    matured++;
-    maturedWeeks.add(isoWeekKey(sorted[i].date_utc));
-    sumRet += retPct;
-    if (!oldest) oldest = sorted[i].date_utc;
-    newest = sorted[i].date_utc;
-
-    if (score0 >= 65) {
-      bullishCalls++;
-      if (spot30 > spot0) bullishWins++;
-    }
-
-    if (sorted[i].quantiles_30d_json) {
-      try {
-        const q = JSON.parse(String(sorted[i].quantiles_30d_json));
-        const p10 = Number(q?.p10 ?? q?.P10);
-        const p90 = Number(q?.p90 ?? q?.P90);
-        if (Number.isFinite(p10) && Number.isFinite(p90) && p90 > p10) {
-          withBand++;
-          if (spot30 >= p10 && spot30 <= p90) hit80++;
-        }
-      } catch {
-        // Ignore malformed quantiles JSON
-      }
-    }
-  }
-
-  let dcaBenchmark: DcaBenchmarkResult | null = null;
-  if (eqInvested > 0 && eqBtc > 0 && scInvested > 0 && scBtc > 0) {
-    const eqAvg = eqInvested / eqBtc;
-    const eqPnl = ((refSpot - eqAvg) / eqAvg) * 100;
-    const scAvg = scInvested / scBtc;
-    const scPnl = ((refSpot - scAvg) / scAvg) * 100;
-    const alpha = scPnl - eqPnl;
-    const avgMult = eqInvested > 0 ? Number((scInvested / eqInvested).toFixed(2)) : 0;
-    const hasGateDca = gateCoveredDays > 0 && gateBtc > 0 && gateEqBtc > 0;
-    const gateEqAvgEntry = hasGateDca ? gateEqInvested / gateEqBtc : null;
-    const gateEqPnl = gateEqAvgEntry != null ? ((refSpot - gateEqAvgEntry) / gateEqAvgEntry) * 100 : null;
-    const gateAvgEntry = hasGateDca ? gateInvested / gateBtc : null;
-    const gatePnl = gateAvgEntry != null ? ((refSpot - gateAvgEntry) / gateAvgEntry) * 100 : null;
-    // Strictly apples-to-apples alpha over the exact same gate_covered_days window!
-    const gateAlpha = gatePnl != null && gateEqPnl != null ? gatePnl - gateEqPnl : null;
-    const gateAvgMult = hasGateDca && gateEqInvested > 0 ? Number((gateInvested / gateEqInvested).toFixed(2)) : null;
-    const gateAlphaRounded = gateAlpha != null ? Number(gateAlpha.toFixed(2)) || 0 : null;
-    dcaBenchmark = {
-      sample_days: sorted.length,
-      current_spot_usd: Math.round(refSpot),
-      sizing_basis: 'raw_score_tier_not_hard_gate',
-      avg_multiplier: avgMult,
-      equal_dca_total_invested_usd: Math.round(eqInvested),
-      equal_dca_avg_entry_usd: Math.round(eqAvg),
-      equal_dca_pnl_pct: Number(eqPnl.toFixed(2)),
-      score_dca_total_invested_usd: Math.round(scInvested),
-      score_dca_avg_entry_usd: Math.round(scAvg),
-      score_dca_pnl_pct: Number(scPnl.toFixed(2)),
-      alpha_vs_equal_dca_pct: Number(alpha.toFixed(2)),
-      gate_covered_days: gateCoveredDays,
-      gate_avg_multiplier: gateAvgMult,
-      gate_window_equal_dca_avg_entry_usd: gateEqAvgEntry != null ? Math.round(gateEqAvgEntry) : null,
-      gate_window_equal_dca_pnl_pct: gateEqPnl != null ? Number(gateEqPnl.toFixed(2)) : null,
-      gate_dca_total_invested_usd: hasGateDca ? Math.round(gateInvested) : null,
-      gate_dca_avg_entry_usd: gateAvgEntry != null ? Math.round(gateAvgEntry) : null,
-      gate_dca_pnl_pct: gatePnl != null ? Number(gatePnl.toFixed(2)) : null,
-      gate_alpha_vs_equal_dca_pct: gateAlphaRounded,
-      verdict_vi:
-        hasGateDca && gateAlphaRounded != null
-          ? `Hard Gate DCA (cùng ${gateCoveredDays} ngày có log, TB ${gateAvgMult}×): ${gatePnl!.toFixed(2)}% vs Equal-DCA cùng cửa sổ ${gateEqPnl!.toFixed(2)}% (chênh ${gateAlphaRounded >= 0 ? '+' : ''}${gateAlphaRounded.toFixed(2)}%).`
-          : alpha >= 0
-          ? `Raw Score-DCA (chưa áp Hard Gate, TB ${avgMult}× so với DCA đều 1×) tạm chênh +${alpha.toFixed(2)}% trên ${sorted.length} phiên — không đo trực tiếp quy tắc Hard Gate hiện tại (0.8×–1.25×).`
-          : `Raw Score-DCA (chưa áp Hard Gate, TB ${avgMult}×) đang KÉM Equal-DCA ${alpha.toFixed(2)}% trên ${sorted.length} phiên ledger thật.`,
-    };
-  }
-
-  return {
-    matured_30d_count: matured,
-    weekly_matured_count: maturedWeeks.size,
-    hit_80_band_count: hit80,
-    hit_80_band_pct: withBand > 0 ? Number(((hit80 / withBand) * 100).toFixed(1)) : null,
-    bullish_calls_count: bullishCalls,
-    bullish_positive_30d_pct: bullishCalls > 0 ? Number(((bullishWins / bullishCalls) * 100).toFixed(1)) : null,
-    avg_return_30d_pct: matured > 0 ? Number((sumRet / matured).toFixed(2)) : null,
-    oldest_matured_date: oldest,
-    newest_matured_date: newest,
-    dca_benchmark: dcaBenchmark,
   };
 }
 
@@ -622,8 +368,8 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     readD1EdgeCache<any>(env.DB, THUNDERFEED_BRIDGE_CACHE_KEY).catch(() => null),
     readD1EdgeCache<any>(env.DB, 'walk_forward_brier_v3').catch(() => null),
     env.DB
-      ? env.DB.prepare('SELECT date_utc, spot_price, confluence_score, quantiles_30d_json FROM forecast_ledger ORDER BY date_utc ASC')
-          .all<{ date_utc: string; spot_price: number; confluence_score: number; quantiles_30d_json: string | null }>()
+      ? env.DB.prepare('SELECT date_utc, timestamp_utc, spot_price, confluence_score, quantiles_30d_json, events_json FROM forecast_ledger ORDER BY date_utc ASC')
+          .all<Seal>()
           .catch(() => ({ results: [] }))
       : Promise.resolve({ results: [] }),
     env.DB
@@ -744,9 +490,11 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     sthStale: Boolean(cointime?.data?.sthStale),
     oiStale: oiFreshness.stale,
     etfStale: etfFreshness.stale,
+    hmmBearishProb: typeof termQuant?.institutional?.regimeResult?.probabilities?.DISTRIBUTION_BEAR === 'number'
+      ? termQuant.institutional.regimeResult.probabilities.DISTRIBUTION_BEAR / 100 : null,
     sma200w: termQuant?.sma200w ?? null,
     powerLawFairValue: termQuant?.powerLawFairValue ?? null,
-    etfNetFlow7dUsdM: etf?.data?.flow7dMillionsUSD ?? null,
+    etfNetFlow7dUsdM: etf?.data?.flow7dMillionsUSD ?? etf?.data?.rolling7dNetFlowMillionsUSD ?? null,
     etfNetFlow30dUsdM: etf?.data?.flow30dMillionsUSD ?? null,
     coinbasePremiumPct: !oiFreshness.stale
       ? deriv?.data?.coinbase_premium?.coinbasePremiumPct ??
@@ -890,7 +638,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     stablecoin_7d_pct: stable?.change7dPct ?? null,
     usdt_7d_b: stable?.usdtChange7dBillions ?? null,
     coinbase_premium_pct: deriv?.data?.coinbase_premium?.coinbasePremiumPct ?? null,
-    etf_total_cum_b: 49.14,
+    etf_total_cum_b: null,
     oi_btc_1y_percentile: deriv?.data?.leverage_percentile_1y?.current_pct ?? null,
   };
 
@@ -918,7 +666,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     excluded_stale_metrics: unifiedGate.excludedStaleMetrics,
     decision_date_utc: unifiedGate.decisionDateUtc,
     source: unifiedGate.source,
-    note_vi: 'Mọi quyết định quy mô lệnh đều bị khóa bởi Hard Gate v6.1 (applied_multiplier); hệ số thô & raw Kelly chỉ mang tính tham chiếu chưa hiệu chuẩn.',
+    note_vi: 'Hệ số phục vụ mô phỏng. Điểm định giá và Kelly chưa được hiệu chuẩn cho giao dịch.',
   };
   const scoreCalibrationNote =
     '80-100 = Vùng chiết khấu sâu lịch sử (chờ xác nhận dòng tiền trước khi tăng tỷ trọng); 60-79 = Hấp dẫn; 40-59 = Trung tính; 0-39 = Nóng/Phân phối. Tín hiệu vùng, không phải ngày đáy tuyệt đối.';
@@ -1002,9 +750,10 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     nupl_date: nuplMetric?.observed_at ?? null,
     etf_date: etfAsOf,
     gate_utc: latestGate?.timestamp_utc ?? null,
+    gate_evaluated_utc: new Date().toISOString(),
   };
 
-  // P0-4: Single canonical 90D forward band (zero-drift Random Walk Student-t df=4.5, backtested 80.6% cov).
+  // Fixed-coefficient live scenario. No equivalent coverage test yet.
   // OU equilibrium cone (65% Power Law + 35% TMM) is demoted to scenario-only (unbacktested).
   const canonicalAnnualVol =
     typeof termQuant?.institutional?.cone90d?.effectiveVol === 'number' &&
@@ -1069,15 +818,23 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
       })()
     : null;
   const primaryConclusion = {
+    purpose: 'simulation_only',
     action_multiplier: unifiedGate.appliedMultiplier,
     gate_state: unifiedGate.gateState,
     is_hard_gate_locked: unifiedGate.isHardGateLocked,
     confidence_status: 'VALUATION_AND_CONTEXT_ONLY',
-    headline_vi: `Quyết định chính duy nhất: ${unifiedGate.appliedMultiplier.toFixed(2)}× (${unifiedGate.labelVi}) — điểm chu kỳ ${termQuant?.confluenceScore ?? '—'}/100 & hệ số thô ${unifiedGate.rawPillarMultiplier ?? '—'}× chỉ là ngữ cảnh định giá, không dùng để đặt lệnh trực tiếp.`,
-    headline_en: `Single primary decision: ${unifiedGate.appliedMultiplier.toFixed(2)}x (${unifiedGate.labelEn}) — raw cycle score ${termQuant?.confluenceScore ?? '—'}/100 and raw multiplier ${unifiedGate.rawPillarMultiplier ?? '—'}x are valuation context only.`,
+    headline_vi: `Hệ số mô phỏng ${unifiedGate.appliedMultiplier.toFixed(2)}× (${unifiedGate.labelVi}) — điểm chu kỳ ${termQuant?.confluenceScore ?? '—'}/100 & hệ số thô ${unifiedGate.rawPillarMultiplier ?? '—'}× chỉ là ngữ cảnh định giá, không dùng để đặt lệnh trực tiếp.`,
+    headline_en: `Simulation factor ${unifiedGate.appliedMultiplier.toFixed(2)}x (${unifiedGate.labelEn}) — raw cycle score ${termQuant?.confluenceScore ?? '—'}/100 and raw multiplier ${unifiedGate.rawPillarMultiplier ?? '—'}x are valuation context only.`,
   };
   const unifiedQuant = {
     ...(termQuant || {}),
+    effectiveGate: {
+      gateState: unifiedGate.gateState, appliedMultiplier: unifiedGate.appliedMultiplier,
+      isHardGateLocked: unifiedGate.isHardGateLocked, source: unifiedGate.source,
+      labelVi: unifiedGate.labelVi, labelEn: unifiedGate.labelEn,
+      decisionDateUtc: unifiedGate.decisionDateUtc, schemaVersion: unifiedGate.schemaVersion,
+      excludedStaleMetrics: unifiedGate.excludedStaleMetrics,
+    },
     ...(publicInstitutional ? { institutional: publicInstitutional } : {}),
     applied_multiplier: unifiedGate.appliedMultiplier,
     recommendedMultiplier: unifiedGate.appliedMultiplier,
@@ -1169,7 +926,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
       ? {
           source: etf.data.source,
           dayNetInflowMillionsUSD: etf.data.dayNetInflowMillionsUSD,
-          flow7dMillionsUSD: etf.data.flow7dMillionsUSD,
+          flow7dMillionsUSD: etf.data.flow7dMillionsUSD ?? etf.data.rolling7dNetFlowMillionsUSD ?? null,
           flow30dMillionsUSD: etf.data.flow30dMillionsUSD,
         }
       : null,
@@ -1289,13 +1046,8 @@ export function renderBtcBriefMarkdown(payload: Record<string, any>): string {
         lines.push(
           `- **Realized 30D Ledger Outcomes:** ${ro.matured_30d_count} daily matured (~${ro.weekly_matured_count} weekly buckets, ${ro.oldest_matured_date} → ${ro.newest_matured_date}) · Avg 30D Return: ${ro.avg_return_30d_pct}% · 80% Band Hit: ${ro.hit_80_band_pct ?? '—'}% · Bullish Call Win Rate: ${ro.bullish_positive_30d_pct ?? '—'}% (${ro.bullish_calls_count} calls).`,
         );
-        if (ro.dca_benchmark) {
-          const dbm = ro.dca_benchmark;
-          lines.push(
-            `- **DCA Benchmark (${dbm.sample_days} ledger days vs Spot $${dbm.current_spot_usd.toLocaleString('en-US')}):** Equal-DCA $${dbm.equal_dca_avg_entry_usd.toLocaleString('en-US')} (${dbm.equal_dca_pnl_pct}%) vs Score-DCA $${dbm.score_dca_avg_entry_usd.toLocaleString('en-US')} (${dbm.score_dca_pnl_pct}%) · Alpha ${dbm.alpha_vs_equal_dca_pct >= 0 ? '+' : ''}${dbm.alpha_vs_equal_dca_pct}%. ${dbm.verdict_vi}`,
-          );
-        }
       }
+      if (ls.realized_30d_outcomes) lines.push(`- **DCA Benchmark:** ${comparisonText(ls.realized_30d_outcomes)}`);
       if (ls.walk_forward_brier) {
         const w = ls.walk_forward_brier;
         lines.push(

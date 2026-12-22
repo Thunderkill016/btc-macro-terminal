@@ -328,7 +328,9 @@ describe('Phase 27 Sprint 4 Worker Upgrades', () => {
     expect(aiRun).not.toHaveBeenCalled();
     expect(sentBodies).toHaveLength(1);
     expect(sentBodies[0].text).toContain('$45,123');
-    expect(sentBodies[0].text).toContain('0.80x');
+    // A stored 0.80 must not override the tighter missing-flow limit of 1.20 * 0.62.
+    expect(sentBodies[0].text).toContain('0.74x');
+    expect(sentBodies[0].text).not.toContain('0.80x');
     expect(sentBodies[0].text).toContain('/status');
   });
 });

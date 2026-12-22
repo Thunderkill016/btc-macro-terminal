@@ -1,3 +1,4 @@
+import { DEFAULT_MAX_AGE_MS } from '../../../src/domain/quant/dataContractGuards';
 /**
  * ==============================================================================
  * @AtorynBot v9.0 Fast D1 Edge State Reader (SSOT 1:1 with Web Terminal)
@@ -71,6 +72,8 @@ export interface CachedFlowsPayload {
 }
 
 export interface CachedEtfPayload {
+  latestDateIso?: string;
+  latestDate?: string;
   flow7dMillionsUSD?: number | null;
   flow30dMillionsUSD?: number | null;
   rolling7dNetFlowMillionsUSD?: number | null;
@@ -80,6 +83,8 @@ export interface CachedEtfPayload {
 }
 
 export interface CachedDerivPayload {
+  ingested_at?: string;
+  coinbase_premium?: { coinbasePremiumPct?: number | null };
   summary?: {
     aggregated_oi_usd?: number | null;
     tracked_venues_count?: number;
@@ -350,7 +355,10 @@ export async function loadEdgeTelegramState(
     null;
   const oiChange3dPct = derivData?.summary?.oi_change_3d_pct ?? null;
   const funding8hPct = derivData?.summary?.avg_funding_8h_pct ?? null;
-  const usSpotPremiumPct = flowsCache?.data?.coinbasePremium?.currentPct ?? null;
+  const etfMs = Date.parse(etfData?.latestDateIso ?? etfData?.latestDate ?? '');
+  const oiMs = Date.parse(derivData?.ingested_at ?? '');
+  const oiStale = !Number.isFinite(oiMs) || Date.now() - oiMs > DEFAULT_MAX_AGE_MS.oi_aggregated || oiMs > Date.now() + 60_000;
+  const usSpotPremiumPct = oiStale ? null : derivData?.coinbase_premium?.coinbasePremiumPct ?? flowsCache?.data?.coinbasePremium?.currentPct ?? null;
   const etfAbsorb7dRatio =
     etf7dUsdM !== null && live.price > 1000
       ? Number(((etf7dUsdM * 1_000_000) / live.price / (7 * 450)).toFixed(2))
@@ -400,6 +408,8 @@ export async function loadEdgeTelegramState(
     sma200w: snap.sma200w,
     powerLawFairValue: snap.fairValue,
     etfNetFlow7dUsdM: etf7dUsdM,
+    oiStale,
+    etfStale: !Number.isFinite(etfMs) || etfMs > Date.now() + 60_000 || Date.now() - etfMs > DEFAULT_MAX_AGE_MS.etf_flows,
     etfNetFlow30dUsdM: etfData?.flow30dMillionsUSD ?? null,
     coinbasePremiumPct: usSpotPremiumPct,
     fedNetLiquidity4wRocPct: macroData?.fred?.fedNetLiquidity4wRocPct ?? null,

@@ -1,3 +1,6 @@
+import { readSpotSnapshot } from '../src/domain/quant/spotSnapshot';
+import { research } from '../src/domain/quant/researchResults';
+import { comparisonText, scoreMaturedForecastLedger30d, type Seal } from '../src/domain/quant/ledgerOutcomes';
 import { buildEffectiveGate } from '../src/domain/quant/effectiveGateBuilder';
 import { computeCanonicalForwardBand } from '../src/domain/quant/canonicalForwardBand';
 import { DEFAULT_MAX_AGE_MS, normalizePublicFomcOdds } from '../src/domain/quant/dataContractGuards';
@@ -96,7 +99,7 @@ function buildSnapshotFromTerminalPayload(
     realizedPrice,
     trueMarketMean,
     sthCostBasis,
-    mvrv: Number.isFinite(Number(term?.quant?.mvrv)) ? Number(term.quant.mvrv) : null,
+    mvrv: term?.quant?.mvrv != null && Number.isFinite(Number(term.quant.mvrv)) ? Number(term.quant.mvrv) : null,
     fngValue: Number.isFinite(Number(term?.live?.fearGreed?.value))
       ? Number(term.live.fearGreed.value)
       : null,
@@ -108,7 +111,7 @@ function buildSnapshotFromTerminalPayload(
     us10y: Number.isFinite(Number(macro?.fred?.us10yYieldPct))
       ? Number(macro.fred.us10yYieldPct)
       : null,
-    etf7dUsdM: Number.isFinite(Number(etf7dRaw)) ? Number(etf7dRaw) : null,
+    etf7dUsdM: etf7dRaw != null && Number.isFinite(Number(etf7dRaw)) ? Number(etf7dRaw) : null,
     sma200w: Number.isFinite(Number(term?.quant?.sma200w)) ? Number(term.quant.sma200w) : null,
     score: Number.isFinite(Number(term?.quant?.confluenceScore))
       ? Math.round(Number(term.quant.confluenceScore))
@@ -142,6 +145,7 @@ export interface EdgeSsrExtendedContext {
     hit80Pct?: number | null;
     bullishWinPct?: number | null;
     dcaVerdictVi?: string | null;
+    latestGateState?: string | null;
     latestGateLabel?: string | null;
     latestGateMult?: number | null;
     latestGateUtc?: string | null;
@@ -218,6 +222,46 @@ export function buildBtcInvalidationRules(params: {
     ruleVi: 'Không có chỉ báo nào dự báo đúng ngày đáy tuyệt đối; chia nhỏ lệnh theo vùng giá (tranche DCA) và tránh dùng đòn bẩy cao. Thông tin phục vụ nghiên cứu, không phải tư vấn đầu tư.',
   });
   return rules;
+}
+
+function readSsrGate(snap: EdgeSsrBootstrapSnapshot, ext: EdgeSsrExtendedContext, oiStale: boolean) {
+  const termQuant = ext.term?.quant ?? {};
+  const ledgerInfo: Partial<NonNullable<EdgeSsrExtendedContext['ledger']>> = ext.ledger ?? {};
+  const etfMs = Date.parse(ext.etf?.latestDateIso ?? ext.etf?.latestDate ?? '');
+  const sthStale = Boolean(ext.cointime?.sthStale);
+  return buildEffectiveGate({
+    spotPrice: snap.price,
+    mvrv: snap.mvrv,
+    realizedPrice: snap.realizedPrice,
+    trueMarketMean: snap.trueMarketMean,
+    sthCostBasis: snap.sthCostBasis,
+    sthStale,
+    oiStale,
+    sma200w: snap.sma200w,
+    etfStale: !Number.isFinite(etfMs) || etfMs > Date.now() + 60_000 ||
+      Date.now() - etfMs > DEFAULT_MAX_AGE_MS.etf_flows,
+    etfNetFlow30dUsdM: ext.etf?.flow30dMillionsUSD ?? null,
+    hmmBearishProb: typeof termQuant?.institutional?.regimeResult?.probabilities?.DISTRIBUTION_BEAR === 'number'
+      ? termQuant.institutional.regimeResult.probabilities.DISTRIBUTION_BEAR / 100 : null,
+    etfNetFlow7dUsdM: snap.etf7dUsdM,
+    coinbasePremiumPct: !oiStale ? ext.deriv?.coinbase_premium?.coinbasePremiumPct ?? ext.onchain?.coinbasePremium?.currentPct ?? null : null,
+    fedNetLiquidity4wRocPct: ext.macro?.fred?.fedNetLiquidity4wRocPct ?? null,
+    vixIndex: ext.macro?.fred?.vixIndex ?? ext.macro?.fred?.vix ?? null,
+    rawPillarMultiplier: termQuant?.raw_recommended_multiplier ?? termQuant?.recommendedMultiplier ?? null,
+    rawKellyMultiplier: termQuant?.raw_kelly_multiplier ?? termQuant?.institutional?.kellyMultiplier ?? null,
+    rawCapitulationUnlocked: termQuant?.raw_capitulation_unlocked ?? termQuant?.capitulationUnlocked ?? false,
+    rawZoneVi: snap.zoneVi,
+    rawZoneEn: snap.zoneEn,
+    persistedGate:
+      ledgerInfo.latestGateMult != null
+        ? {
+            gateState: ledgerInfo.latestGateState,
+            appliedMultiplier: Number(ledgerInfo.latestGateMult),
+            labelVi: ledgerInfo.latestGateLabel ?? undefined,
+            decisionDateUtc: ledgerInfo.latestGateUtc ?? null,
+          }
+        : termQuant?.effectiveGate ?? null,
+  });
 }
 
 export function renderCrawlerDigestHtml(
@@ -344,34 +388,7 @@ export function renderCrawlerDigestHtml(
   });
   const oiIngestedMs = ext.deriv?.ingested_at ? Date.parse(ext.deriv.ingested_at) : NaN;
   const oiStale = !Number.isFinite(oiIngestedMs) || Date.now() - oiIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
-  const sthStale = Boolean(ext.cointime?.sthStale);
-  const unifiedGate = buildEffectiveGate({
-    spotPrice: snap.price,
-    mvrv: snap.mvrv,
-    realizedPrice: snap.realizedPrice,
-    trueMarketMean: snap.trueMarketMean,
-    sthCostBasis: snap.sthCostBasis,
-    sthStale,
-    oiStale,
-    sma200w: snap.sma200w,
-    etfNetFlow7dUsdM: snap.etf7dUsdM,
-    coinbasePremiumPct: !oiStale ? ext.deriv?.coinbase_premium?.coinbasePremiumPct ?? null : null,
-    fedNetLiquidity4wRocPct: ext.macro?.fred?.fedNetLiquidity4wRocPct ?? null,
-    vixIndex: ext.macro?.fred?.vixIndex ?? ext.macro?.fred?.vix ?? null,
-    rawPillarMultiplier: termQuant?.raw_recommended_multiplier ?? termQuant?.recommendedMultiplier ?? null,
-    rawKellyMultiplier: termQuant?.raw_kelly_multiplier ?? termQuant?.institutional?.kellyMultiplier ?? null,
-    rawCapitulationUnlocked: termQuant?.raw_capitulation_unlocked ?? termQuant?.capitulationUnlocked ?? false,
-    rawZoneVi: snap.zoneVi,
-    rawZoneEn: snap.zoneEn,
-    persistedGate:
-      ledgerInfo.latestGateMult != null
-        ? {
-            appliedMultiplier: Number(ledgerInfo.latestGateMult),
-            labelVi: ledgerInfo.latestGateLabel ?? undefined,
-            decisionDateUtc: ledgerInfo.latestGateUtc ?? null,
-          }
-        : termQuant?.effectiveGate ?? null,
-  });
+  const unifiedGate = readSsrGate(snap, ext, oiStale);
   const hardGateText = `${unifiedGate.labelVi} (${unifiedGate.appliedMultiplier.toFixed(2)}×)`;
 
   const liqSummary = (() => {
@@ -419,12 +436,12 @@ export function renderCrawlerDigestHtml(
     '<section><h2>2. Điểm Tích sản, Kiểm định Out-of-Sample &amp; Sổ SHA-256</h2><ul>',
     `<li><strong>Điểm hội tụ 6 trụ cột:</strong> ${escapeHtml(snap.score ?? '—')}/100 (${escapeHtml(snap.zoneVi || snap.zoneEn || '—')}) — ${escapeHtml(scoreMeaning)}</li>`,
     `<li><strong>Hard Gate v6.1 hiệu lực:</strong> ${escapeHtml(hardGateText)} · Hệ số thô (raw_pillar_multiplier, chỉ tham chiếu): ${escapeHtml(fmtNum(unifiedGate.rawPillarMultiplier, 2, '×'))}</li>`,
-    `<li><strong>Dải giá chuẩn 90D (Random Walk không xu hướng, Student-t):</strong> P10 ${escapeHtml(fmtUsdInt(canonicalBand90.p10))} · P50 ${escapeHtml(fmtUsdInt(canonicalBand90.p50))} · P90 ${escapeHtml(fmtUsdInt(canonicalBand90.p90))} (vol ${escapeHtml(fmtNum(canonicalBand90.annualVolPct, 1, '%'))}, 80% coverage ~80.6% trong goi2_calibration.json). <em>Lưu ý: nón OU equilibrium chỉ là kịch bản chưa backtest.</em></li>`,
+    `<li><strong>Kịch bản giá 90 ngày</strong> P10 ${escapeHtml(fmtUsdInt(canonicalBand90.p10))} · P50 ${escapeHtml(fmtUsdInt(canonicalBand90.p50))} · P90 ${escapeHtml(fmtUsdInt(canonicalBand90.p90))} (vol ${escapeHtml(fmtNum(canonicalBand90.annualVolPct, 1, '%'))}, chưa có kiểm định đúng công thức này). <em>Lưu ý: nón OU equilibrium chỉ là kịch bản chưa backtest.</em></li>`,
     wf
       ? `<li><strong>Kiểm định Walk-Forward (Zero-Lookahead 30D):</strong> ${escapeHtml(wf.evaluatedWindows)} cửa sổ chồng lấn (~${escapeHtml(wf.effectiveIndependentSamples ?? Math.max(1, Math.floor((wf.evaluatedWindows || 0) / 30)))} mẫu độc lập, ${escapeHtml(wf.dateRangeStart)} → ${escapeHtml(wf.dateRangeEnd)}) · Brier Mô hình ${escapeHtml(fmtNum(wf.modelBrierScore, 4))} vs Climatology ${escapeHtml(fmtNum(wf.climatologyBrierScore, 4))} (BSS ${escapeHtml(fmtNum(wf.brierSkillScore, 3))}${wf.bssCi95Low != null ? `, 95% Block-Bootstrap CI [${escapeHtml(fmtNum(wf.bssCi95Low, 3))}, ${escapeHtml(fmtNum(wf.bssCi95High, 3))}]` : ''}) · Độ phủ 80%: ${escapeHtml(fmtNum(wf.empiricalCoverage80Pct, 1, '%'))}.</li>`
       : '<li><strong>Kiểm định Walk-Forward:</strong> Đang đồng bộ từ D1.</li>',
-    `<li><strong>Sổ dự báo bất biến SHA-256 &amp; OpenTimestamps:</strong> ${escapeHtml(ledgerInfo.totalEntries)} bản ghi đã băm chuỗi (${escapeHtml(ledgerInfo.firstDate || '—')} → ${escapeHtml(ledgerInfo.lastDate || '—')}) · ${escapeHtml(ledgerInfo.otsAnchors)} mốc neo Bitcoin Mainnet${ledgerInfo.matured30d ? ` · Đã chấm ${escapeHtml(ledgerInfo.matured30d)} ca ngày (~${escapeHtml(ledgerInfo.weeklyMatured ?? 1)} tuần độc lập, lợi suất TB ${escapeHtml(fmtNum(ledgerInfo.avgRet30dPct, 2, '%'))}${ledgerInfo.bullishWinPct != null ? `, win-rate chiều mua ${escapeHtml(fmtNum(ledgerInfo.bullishWinPct, 1, '%'))}` : ''}${ledgerInfo.hit80Pct != null ? `, hit biên 80% ${escapeHtml(fmtNum(ledgerInfo.hit80Pct, 1, '%'))}` : ''})` : ''}. Xác minh độc lập tại <a href="https://btc.thunderkill016.workers.dev/verify">/verify</a>.</li>`,
-    ledgerInfo.dcaVerdictVi ? `<li><strong>So sánh Equal-DCA vs Score-DCA:</strong> ${escapeHtml(ledgerInfo.dcaVerdictVi)}</li>` : '',
+    `<li><strong>Sổ dự báo bất biến SHA-256 &amp; OpenTimestamps:</strong> ${escapeHtml(ledgerInfo.totalEntries)} bản ghi đã băm chuỗi (${escapeHtml(ledgerInfo.firstDate || '—')} → ${escapeHtml(ledgerInfo.lastDate || '—')}) · ${escapeHtml(ledgerInfo.otsAnchors)} mốc neo Bitcoin Mainnet${ledgerInfo.matured30d ? ` · Đã chấm ${escapeHtml(ledgerInfo.matured30d)} ca ngày (~${escapeHtml(ledgerInfo.weeklyMatured ?? 1)} nhóm tuần, có chồng lấn, lợi suất TB ${escapeHtml(fmtNum(ledgerInfo.avgRet30dPct, 2, '%'))}${ledgerInfo.bullishWinPct != null ? `, win-rate chiều mua ${escapeHtml(fmtNum(ledgerInfo.bullishWinPct, 1, '%'))}` : ''}${ledgerInfo.hit80Pct != null ? `, hit biên 80% ${escapeHtml(fmtNum(ledgerInfo.hit80Pct, 1, '%'))}` : ''})` : ''}. Xác minh độc lập tại <a href="https://btc.thunderkill016.workers.dev/verify">/verify</a>.</li>`,
+    ledgerInfo.dcaVerdictVi ? `<li><strong>DCA cùng vốn</strong> ${escapeHtml(ledgerInfo.dcaVerdictVi)}</li>` : '',
     '</ul></section>',
     '<section><h2>3. Điều kiện vô hiệu hóa tín hiệu đáy (Invalidation Rules)</h2><ul>',
     ...invalidationRules.map((r) => `<li><strong>${escapeHtml(r.axis)}:</strong> ${escapeHtml(r.ruleVi)}</li>`),
@@ -484,6 +501,7 @@ async function readEdgeSsrBundle(
     hit80Pct: null as number | null,
     bullishWinPct: null as number | null,
     dcaVerdictVi: null as string | null,
+    latestGateState: null as string | null,
     latestGateLabel: null as string | null,
     latestGateMult: null as number | null,
     latestGateUtc: null as string | null,
@@ -496,15 +514,15 @@ async function readEdgeSsrBundle(
           `SELECT cache_key, payload_json, updated_at FROM edge_json_cache WHERE cache_key IN ('terminal_state_v4', 'macro_live_v9', 'cointime_utxo_v3', 'etf_flows_live_v4', 'derivatives_inst_live_v9', 'onchain_hybrid_live_v7', 'bottom_exhaustion_lkg_v1', 'network_mempool_v2', 'walk_forward_brier_v3', 'thunderfeed_macro_bridge_v1')`
         ).all<{ cache_key: string; payload_json: string; updated_at: number }>(),
         env.DB.prepare(
-          `SELECT date_utc, spot_price, confluence_score, quantiles_30d_json FROM forecast_ledger ORDER BY date_utc ASC`
+          `SELECT date_utc, timestamp_utc, spot_price, confluence_score, quantiles_30d_json, events_json FROM forecast_ledger ORDER BY date_utc ASC`
         )
-          .all<{ date_utc: string; spot_price: number; confluence_score: number; quantiles_30d_json: string | null }>()
+          .all<Seal>()
           .catch(() => ({ results: [] })),
         env.DB.prepare(`SELECT COUNT(*) AS ots_cnt FROM ots_anchors`)
           .first<{ ots_cnt: number }>()
           .catch(() => null),
-        env.DB.prepare(`SELECT gate_label_vi, applied_multiplier, timestamp_utc FROM strategy_gate_events ORDER BY id DESC LIMIT 1`)
-          .first<{ gate_label_vi: string; applied_multiplier: number; timestamp_utc: string }>()
+        env.DB.prepare(`SELECT new_gate_state, gate_label_vi, applied_multiplier, timestamp_utc FROM strategy_gate_events ORDER BY id DESC LIMIT 1`)
+          .first<{ new_gate_state: string; gate_label_vi: string; applied_multiplier: number; timestamp_utc: string }>()
           .catch(() => null),
       ]);
 
@@ -549,84 +567,19 @@ async function readEdgeSsrBundle(
         }
       }
       const lRows = ledgerRowsRes?.results || [];
-      let matured30d = 0;
-      const maturedWeeks = new Set<string>();
-      let sumRet = 0;
-      let bullCalls = 0;
-      let bullWins = 0;
-      let bandTotal = 0;
-      let bandHits = 0;
-      let eqInv = 0;
-      let eqBtc = 0;
-      let scInv = 0;
-      let scBtc = 0;
-      const tsList = lRows.map((r) => Date.parse(`${r.date_utc}T00:00:00Z`));
-      for (let i = 0; i < lRows.length; i++) {
-        const s0 = Number(lRows[i].spot_price);
-        const sc0 = Number(lRows[i].confluence_score);
-        if (s0 > 0) {
-          eqInv += 100;
-          eqBtc += 100 / s0;
-          const m = sc0 >= 80 ? 1.85 : sc0 >= 65 ? 1.25 : sc0 >= 45 ? 1.0 : sc0 >= 25 ? 0.5 : 0;
-          if (m > 0) {
-            scInv += 100 * m;
-            scBtc += (100 * m) / s0;
-          }
-        }
-        const target = tsList[i] + 30 * 86_400_000;
-        let bestIdx = -1;
-        let bestDiff = Infinity;
-        for (let j = i + 1; j < lRows.length; j++) {
-          const d = tsList[j] - target;
-          if (d >= 0 && d <= 3 * 86_400_000 && d < bestDiff) {
-            bestDiff = d;
-            bestIdx = j;
-          }
-        }
-        if (bestIdx < 0) continue;
-        const s30 = Number(lRows[bestIdx].spot_price);
-        if (!(s0 > 0 && s30 > 0)) continue;
-        matured30d++;
-        maturedWeeks.add(lRows[i].date_utc.slice(0, 7) + '-w' + Math.ceil(Number(lRows[i].date_utc.slice(8, 10)) / 7));
-        sumRet += ((s30 - s0) / s0) * 100;
-        if (sc0 >= 65) {
-          bullCalls++;
-          if (s30 > s0) bullWins++;
-        }
-        if (lRows[i].quantiles_30d_json) {
-          try {
-            const q = JSON.parse(String(lRows[i].quantiles_30d_json));
-            const p10 = Number(q?.p10 ?? q?.P10);
-            const p90 = Number(q?.p90 ?? q?.P90);
-            if (Number.isFinite(p10) && Number.isFinite(p90) && p90 > p10) {
-              bandTotal++;
-              if (s30 >= p10 && s30 <= p90) bandHits++;
-            }
-          } catch {}
-        }
-      }
-      const spotForDca = Number(term?.live?.price) > 1000 ? Number(term.live.price) : lRows.length > 0 ? Number(lRows[lRows.length - 1].spot_price) : 0;
-      let dcaVerdictVi: string | null = null;
-      if (spotForDca > 0 && eqBtc > 0 && scBtc > 0) {
-        const eqAvg = eqInv / eqBtc;
-        const scAvg = scInv / scBtc;
-        const eqPnl = ((spotForDca - eqAvg) / eqAvg) * 100;
-        const scPnl = ((spotForDca - scAvg) / scAvg) * 100;
-        const alpha = scPnl - eqPnl;
-        const avgRawMult = eqInv > 0 ? Number((scInv / eqInv).toFixed(2)) : 0;
-        dcaVerdictVi = `Equal-DCA giá TB ${fmtUsdInt(eqAvg)} (${eqPnl.toFixed(2)}%) vs Raw Score-DCA (chưa áp Hard Gate, TB ${avgRawMult}×) giá TB ${fmtUsdInt(scAvg)} (${scPnl.toFixed(2)}%) · Chênh ${alpha >= 0 ? '+' : ''}${alpha.toFixed(2)}%`;
-      }
+      const result = scoreMaturedForecastLedger30d(lRows, term?.live?.price);
       ledger = {
         totalEntries: lRows.length,
         firstDate: lRows.length > 0 ? lRows[0].date_utc : null,
         lastDate: lRows.length > 0 ? lRows[lRows.length - 1].date_utc : null,
         otsAnchors: Number(otsRes?.ots_cnt || 0),
-        matured30d,
-        weeklyMatured: maturedWeeks.size,
-        avgRet30dPct: matured30d > 0 ? Number((sumRet / matured30d).toFixed(2)) : null,
-        hit80Pct: bandTotal > 0 ? Number(((bandHits / bandTotal) * 100).toFixed(1)) : null,
-        bullishWinPct: bullCalls > 0 ? Number(((bullWins / bullCalls) * 100).toFixed(1)) : null,
-        dcaVerdictVi,
+        matured30d: result.matured_30d_count,
+        weeklyMatured: result.weekly_matured_count,
+        avgRet30dPct: result.avg_return_30d_pct,
+        hit80Pct: result.hit_80_band_pct,
+        bullishWinPct: result.bullish_positive_30d_pct,
+        dcaVerdictVi: comparisonText(result),
+        latestGateState: gateRes?.new_gate_state ?? null,
         latestGateLabel: gateRes?.gate_label_vi ?? null,
         latestGateMult: gateRes?.applied_multiplier != null ? Number(gateRes.applied_multiplier) : null,
         latestGateUtc: gateRes?.timestamp_utc ?? null,
@@ -814,14 +767,16 @@ export default {
       const freshness: any[] = Array.isArray(snap?.freshness_registry) ? snap.freshness_registry : [];
       const eg = snap?.effective_gate ?? null;
       const fomc = snap?.fomc_odds ?? null;
+      const reading = readSpotSnapshot(snap);
       const parityOk =
-        snap &&
-        Number.isFinite(Number(eg?.applied_multiplier)) &&
+        snap && !reading.issues.includes('gate') &&
+        Number.isFinite(eg?.applied_multiplier) &&
         Math.abs(Number(snap.applied_multiplier) - Number(eg.applied_multiplier)) < 1e-6 &&
         Math.abs(Number(snap?.valuation?.dcaMultiplier) - Number(eg.applied_multiplier)) < 1e-6 &&
         Math.abs(Number(snap?.quant?.recommendedMultiplier) - Number(eg.applied_multiplier)) < 1e-6;
       const payload = {
-        status: !fetchError && parityOk && snap?.credit_stress?.hy_oas_pct === null ? 'healthy' : 'degraded',
+        simulation_issues: reading.issues,
+        status: !fetchError && parityOk && reading.gate && snap?.credit_stress?.hy_oas_pct === null ? 'healthy' : 'degraded',
         checked_at_utc: new Date().toISOString(),
         schema_version: snap?.schema_version ?? null,
         applied_multiplier: snap?.applied_multiplier ?? null,
@@ -855,7 +810,17 @@ export default {
     }
 
     if (request.method === 'GET' && reqUrl.pathname === '/methodology') {
-      const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BTC Quant — Methodology, Limitations &amp; Licenses</title><style>body{font-family:system-ui,sans-serif;background:#020617;color:#e2e8f0;max-width:960px;margin:0 auto;padding:24px;line-height:1.6}a{color:#38bdf8}h2{margin-top:28px;border-bottom:1px solid #1e293b;padding-bottom:6px}table{width:100%;border-collapse:collapse;margin-top:12px;font-size:14px}th,td{border:1px solid #1e293b;padding:8px 10px;text-align:left}th{background:#0f172a;color:#94a3b8}.box{background:#0f172a;border:1px solid #334155;border-radius:12px;padding:16px;margin-top:14px}</style></head><body><h1>Phương Pháp Luận, Hạn Chế &amp; Giấy Phép Dữ Liệu</h1><p><a href="/">← Trang chính</a> · <a href="/status">Trạng thái (/status)</a> · <a href="/verify">Xác minh SHA-256</a></p><div class="box"><strong>Kết luận trung thực (Gói 1 — <code>model_card.json</code>): <code>VALUATION_AND_CONTEXT_ONLY</code></strong><br>Vì khoảng tin cậy 95% (circular block bootstrap) của Brier Skill Score hướng giá <code>P(R90 &gt; 0)</code> cắt qua 0 và số cửa sổ độc lập <code>n_eff</code> còn nhỏ (41 cửa sổ 90D ở 2015–2026; 19 ở 2021–2026), hệ thống sử dụng ngôn ngữ <em>định giá &amp; quản trị rủi ro</em>, không tuyên bố dự báo ngày đáy tuyệt đối.</div><h2>1. Kết Quả Walk-Forward (Purge ≥ Horizon &amp; Embargo ≥ Horizon)</h2><table><thead><tr><th>Mục tiêu / Mô hình</th><th>n_eff</th><th>Metric</th><th>CI 95% / Coverage</th></tr></thead><tbody><tr><td>P(R30 &gt; 0) · 4 Trụ (2015–2026)</td><td>127</td><td>BSS -0.0670</td><td>[-0.1814, +0.0474]</td></tr><tr><td>P(R90 &gt; 0) · 4 Trụ (2015–2026)</td><td>41</td><td>BSS -0.0417</td><td>[-0.3035, +0.1973]</td></tr><tr><td>P(MaxDD90 &lt; -20%) · Dist 200W MA</td><td>41</td><td>BSS +0.1376 (ECE 0.0457)</td><td>[+0.0033, +0.2612], Holm p=0.11</td></tr><tr><td>P(R90 &gt; 0) · MVRV vs 7F (2021–2026)</td><td>19</td><td>MVRV -0.1626 · 7F -0.4249</td><td>7F vs MVRV [-0.5237, +0.0363]</td></tr><tr><td>Kiểm thử rò rỉ (Permutation / Lag-1)</td><td>—</td><td>perm -0.0138 · lag1 +0.0015</td><td>PASS (|BSS| &lt; 0.05)</td></tr></tbody></table><h2>2. So Sánh Cone 90D &amp; ACI (Gói 2 — <code>goi2_calibration.json</code>)</h2><table><thead><tr><th>Mô hình Cone 90D</th><th>Mean Pinball</th><th>Coverage 80%</th><th>Ghi chú</th></tr></thead><tbody><tr><td><strong>rw_ewma_vol</strong></td><td><strong>0.12519</strong></td><td>80.6% (+0.62pp)</td><td>Tốt nhất theo pinball</td></tr><tr><td>fhs_vol_scaled</td><td>0.14534</td><td>73.6% (-6.43pp)</td><td>Không giả định hồi quy</td></tr><tr><td>ou_walkforward_kappa</td><td>0.14574</td><td>69.1% (-10.91pp)</td><td>WF median κ = 1.535</td></tr><tr><td>ou_fixed_kappa_2_05</td><td>0.14726</td><td>64.5% (-15.55pp)</td><td>Quá hẹp</td></tr></tbody></table><p>Delayed-feedback ACI (<code>γ = 0.005</code>, trễ 90D): coverage toàn kỳ <strong>78.7%</strong>, 12 tháng gần nhất <strong>78.4%</strong> (đạt biên 80% ± 3pp). Low-vol: 65.2% · High-vol: 92.2%.</p><h2>3. Ma Trận Giấy Phép &amp; Nguồn Dữ Liệu</h2><table><thead><tr><th>Nguồn</th><th>Điều khoản / Rủi ro</th><th>Chính sách sử dụng</th></tr></thead><tbody><tr><td>FRED: ICE BofA HY OAS</td><td>Chỉ nội bộ, cấm phân phối lại (Cao)</td><td>Ẩn trên mọi API &amp; UI công khai; thay bằng Chicago Fed NFCI</td></tr><tr><td>Coin Metrics Community</td><td>CC BY-NC 4.0, ghi công (Cao nếu công khai)</td><td>Đánh dấu benchmark nghiên cứu nội bộ; đang chuẩn bị nguồn thay thế Gói 3</td></tr><tr><td>BGeometrics Free CDN</td><td>8 req/h, 15 req/ngày (Trung bình)</td><td>Độ trễ ~7D ở STH → gắn STALE và tự động loại khỏi Hard Gate</td></tr><tr><td>FRED (Fed, BLS, Treasury, NFCI)</td><td>Công khai, ghi nguồn (Thấp)</td><td>Ghi nguồn &amp; ngày as_of</td></tr><tr><td>Binance Vision / Deribit / OKX / Coinbase</td><td>API công khai, cache (Trung bình)</td><td>Không phát lại tick thô; alias chuẩn tập sàn OI</td></tr><tr><td>Farside ETF / Yahoo ZQ</td><td>Chưa xác minh ToS / không chính thức</td><td>Ẩn terminal FOMC khi thiếu hợp đồng (&lt;6)</td></tr></tbody></table><h2>4. Miễn Trừ Trách Nhiệm &amp; Quyền Riêng Tư</h2><p>Đây là công cụ nghiên cứu định lượng cá nhân mã nguồn mở nội bộ, <strong>không phải tư vấn đầu tư tài chính</strong>. Hệ thống không lưu dữ liệu danh mục người dùng lên máy chủ. Xác minh độc lập chuỗi băm và chữ ký Ed25519 (Ledger v2) thực thi phía client qua WebCrypto.</p></body></html>`;
+      const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BTC Quant — Methodology, Limitations &amp; Licenses</title><style>body{font-family:system-ui,sans-serif;background:#020617;color:#e2e8f0;max-width:960px;margin:0 auto;padding:24px;line-height:1.6}a{color:#38bdf8}h2{margin-top:28px;border-bottom:1px solid #1e293b;padding-bottom:6px}table{width:100%;border-collapse:collapse;margin-top:12px;font-size:14px}th,td{border:1px solid #1e293b;padding:8px 10px;text-align:left}th{background:#0f172a;color:#94a3b8}.box{background:#0f172a;border:1px solid #334155;border-radius:12px;padding:16px;margin-top:14px}</style></head><body><h1>Phương Pháp Luận, Hạn Chế &amp; Giấy Phép Dữ Liệu</h1><p><a href="/">← Trang chính</a> · <a href="/status">Trạng thái (/status)</a> · <a href="/verify">Xác minh SHA-256</a></p><div class="box"><strong>Chỉ dùng để nghiên cứu định giá và rủi ro.</strong> Bộ kiểm định gồm ${research.daily} nến ngày từ ${research.from} đến ${research.to}. BSS dương thể hiện sai số thấp hơn mốc tần suất lịch sử. Khoảng tin cậy chứa 0 chưa cho thấy khác biệt rõ.</div>
+<h2>1. Kiểm định cuốn chiếu</h2>
+<p>Huấn luyện cuốn chiếu theo tháng, tách thời gian theo kỳ dự báo. Khoảng tin cậy dựa trên 500 lần lấy mẫu theo khối. n xấp xỉ số cửa sổ không chồng lấn. MVRV và mô hình 7 yếu tố dùng tập dữ liệu ngắn hơn từ năm 2021. Chưa xác minh toàn bộ phiên bản công bố ban đầu của dữ liệu vĩ mô.</p>
+<table><tr><th>Mục tiêu</th><th>n</th><th>BSS</th><th>Khoảng 95%</th></tr>
+${([['Giá tăng 30 ngày · 4 yếu tố', research.up30], ['Giá tăng 90 ngày · 4 yếu tố', research.up90], ['Giá thấp nhất 90 ngày dưới 80% giá đầu kỳ · MA', research.loss90], ['Giá tăng 90 ngày · MVRV', research.mvrv], ['Giá tăng 90 ngày · 7 yếu tố', research.seven]] as const).map(([k,m]) => `<tr><td>${k}</td><td>${m.n}</td><td>${m.bss}</td><td>[${m.low}, ${m.high}]</td></tr>`).join('')}</table>
+<h2>2. Dải giá 90 ngày</h2>
+<p>Dải P10–P90 có mục tiêu 80%. Bảng này dùng giá lịch sử. Dải công khai sử dụng hệ số cố định với đầu vào biến động khác, chưa có kiểm định tương ứng.</p>
+<table><tr><th>Mô hình</th><th>Pinball</th><th>Độ phủ</th></tr>
+${Object.entries(research.models).map(([k,m]) => `<tr><td>${k}</td><td>${m.mean_pinball_loss}</td><td>${(m.coverage_80pct*100).toFixed(2)}%</td></tr>`).join('')}</table>
+<p>ACI có trễ 90 ngày đạt ${(research.aci*100).toFixed(2)}% toàn kỳ và ${(research.last365*100).toFixed(2)}% trong 365 ngày cuối mẫu.</p>
+<p>So sánh DCA dùng 100 USD mỗi kỳ cho cả hai bên. Hệ số đã ghi sổ ngày trước chỉ áp dụng cho giá ghi sổ ngày kế tiếp. Loại cặp thiếu dữ liệu. Tiền dư không sinh lãi, không vay. Tính 10 điểm cơ bản phí mua và 5 điểm trượt giá. Định giá cuối kỳ theo giá thị trường, chưa bán.</p><h2>3. Ma Trận Giấy Phép &amp; Nguồn Dữ Liệu</h2><table><thead><tr><th>Nguồn</th><th>Điều khoản / Rủi ro</th><th>Chính sách sử dụng</th></tr></thead><tbody><tr><td>FRED: ICE BofA HY OAS</td><td>Chỉ nội bộ, cấm phân phối lại (Cao)</td><td>Ẩn trên mọi API &amp; UI công khai; thay bằng Chicago Fed NFCI</td></tr><tr><td>Coin Metrics Community</td><td>CC BY-NC 4.0, ghi công (Cao nếu công khai)</td><td>Đánh dấu benchmark nghiên cứu nội bộ; đang chuẩn bị nguồn thay thế Gói 3</td></tr><tr><td>BGeometrics Free CDN</td><td>8 req/h, 15 req/ngày (Trung bình)</td><td>Độ trễ ~7D ở STH → gắn STALE và tự động loại khỏi Hard Gate</td></tr><tr><td>FRED (Fed, BLS, Treasury, NFCI)</td><td>Công khai, ghi nguồn (Thấp)</td><td>Ghi nguồn &amp; ngày as_of</td></tr><tr><td>Binance Vision / Deribit / OKX / Coinbase</td><td>API công khai, cache (Trung bình)</td><td>Không phát lại tick thô; alias chuẩn tập sàn OI</td></tr><tr><td>Farside ETF / Yahoo ZQ</td><td>Chưa xác minh ToS / không chính thức</td><td>Ẩn terminal FOMC khi thiếu hợp đồng (&lt;6)</td></tr></tbody></table><h2>4. Miễn Trừ Trách Nhiệm &amp; Quyền Riêng Tư</h2><p>Đây là công cụ nghiên cứu định lượng cá nhân mã nguồn mở nội bộ, <strong>không phải tư vấn đầu tư tài chính</strong>. Hệ thống không lưu dữ liệu danh mục người dùng lên máy chủ. Xác minh độc lập chuỗi băm và chữ ký Ed25519 (Ledger v2) thực thi phía client qua WebCrypto.</p></body></html>`;
       return new Response(html, {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=3600' },
@@ -947,28 +912,7 @@ export default {
     const mvrvText = ssrSnapshot.mvrv != null ? ` · MVRV ${ssrSnapshot.mvrv.toFixed(2)}×` : '';
     const ogOiIngestedMs = ssrExt.deriv?.ingested_at ? Date.parse(ssrExt.deriv.ingested_at) : NaN;
     const ogOiStale = !Number.isFinite(ogOiIngestedMs) || Date.now() - ogOiIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
-    const ogGate = buildEffectiveGate({
-      spotPrice: ssrSnapshot.price,
-      mvrv: ssrSnapshot.mvrv,
-      realizedPrice: ssrSnapshot.realizedPrice,
-      trueMarketMean: ssrSnapshot.trueMarketMean,
-      sthCostBasis: ssrSnapshot.sthCostBasis,
-      sthStale: Boolean(ssrExt.cointime?.sthStale),
-      oiStale: ogOiStale,
-      sma200w: ssrSnapshot.sma200w,
-      etfNetFlow7dUsdM: ssrSnapshot.etf7dUsdM,
-      rawPillarMultiplier:
-        ssrExt.term?.quant?.raw_recommended_multiplier ?? ssrExt.term?.quant?.recommendedMultiplier ?? null,
-      rawCapitulationUnlocked:
-        ssrExt.term?.quant?.raw_capitulation_unlocked ?? ssrExt.term?.quant?.capitulationUnlocked ?? false,
-      persistedGate:
-        ssrExt.ledger?.latestGateMult != null
-          ? {
-              appliedMultiplier: Number(ssrExt.ledger.latestGateMult),
-              labelVi: ssrExt.ledger.latestGateLabel ?? undefined,
-            }
-          : null,
-    });
+    const ogGate = readSsrGate(ssrSnapshot, ssrExt, ogOiStale);
     const gateQual = ` (Gate ${ogGate.appliedMultiplier.toFixed(2)}× · ${ogGate.isHardGateLocked ? 'Chưa xác nhận' : 'Đã xác nhận'})`;
     const scoreText = ssrSnapshot.score != null ? ` · Điểm ${ssrSnapshot.score}/100${gateQual}` : '';
     const dynamicOgTitle = `BTC ${liveSpotText}${scoreText} | ${routeMeta.title}`;

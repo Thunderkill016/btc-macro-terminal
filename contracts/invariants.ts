@@ -142,6 +142,8 @@ export function assertEffectiveMultiplierParity(params: {
 
   const derivedFields: Array<[string, unknown]> = [
     ['applied_multiplier', snap?.applied_multiplier],
+    ['primary_conclusion.action_multiplier', snap?.primary_conclusion?.action_multiplier],
+    ['quant.effectiveGate.appliedMultiplier', snap?.quant?.effectiveGate?.appliedMultiplier],
     ['valuation.applied_multiplier', snap?.valuation?.applied_multiplier],
     ['valuation.dcaMultiplier', snap?.valuation?.dcaMultiplier],
     ['quant.applied_multiplier', snap?.quant?.applied_multiplier],

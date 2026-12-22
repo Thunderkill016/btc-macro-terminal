@@ -355,7 +355,7 @@ export function evaluateFreshnessRecord(params: {
   }
 
   const ageMs = Number.isFinite(asOfMs) ? Math.max(0, nowMs - asOfMs) : null;
-  const stale = ageMs == null || ageMs > params.maxAgeMs;
+  const stale = ageMs == null || asOfMs > nowMs + 60_000 || ageMs > params.maxAgeMs;
   return {
     metric: params.metric,
     as_of: asOfIso,

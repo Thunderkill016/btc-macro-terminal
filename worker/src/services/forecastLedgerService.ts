@@ -2,6 +2,8 @@ import { fetchJsonSafe } from './edgeHttpHelpers';
 import { computeCanonicalForwardBand } from '../../../src/domain/quant/canonicalForwardBand';
 
 export interface QuantileBand {
+  p10?: number;
+  p90?: number;
   p5: number;
   p15: number;
   p50: number;
@@ -113,6 +115,8 @@ function buildQuantilesForSpot(spot: number, dvol: number, horizonDays: number):
   });
   return {
     p5: b.p5,
+    p10: b.p10,
+    p90: b.p90,
     p15: b.p15,
     p50: b.p50,
     p85: b.p85,

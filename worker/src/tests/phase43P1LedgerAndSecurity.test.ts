@@ -89,7 +89,7 @@ describe('Phase 43 (P1 Đợt 2): Atomic Rate Limit, Secret Separation, Ledger v
     const out = scoreMaturedForecastLedger30d(
       [
         { date_utc: '2026-12-05', spot_price: 60000, confluence_score: 85 },
-        { date_utc: '2026-12-06', spot_price: 48000, confluence_score: 88 },
+        { date_utc: '2026-12-06', timestamp_utc: '2026-12-06T08:00:00Z', spot_price: 48000, confluence_score: 88 },
         { date_utc: '2026-12-10', spot_price: 44000, confluence_score: 88 },
       ],
       46000,

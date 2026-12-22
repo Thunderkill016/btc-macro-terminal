@@ -1,3 +1,4 @@
+import { useResearchSnapshot } from '../../store/researchSnapshot';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
@@ -61,8 +62,8 @@ const SIMPLE_MODE_NAV_OVERRIDES: ReadonlyArray<SidebarNavItem> = [
     tab: 'valuation',
     path: '/',
     group: 'market_action',
-    labelVi: 'Tổng Quan & Hành Động',
-    labelEn: 'Overview & Action',
+    labelVi: 'Tổng quan BTC',
+    labelEn: 'BTC overview',
   },
   {
     tab: 'models',
@@ -177,7 +178,7 @@ const LiveSpotHeaderPill: React.FC<LiveSpotHeaderPillProps> = ({
       </span>
       <span
         data-testid="live-price-age"
-        title={isVi ? `Cập nhật ${ageText} trước · WebSocket live · API SWR 60s–300s` : `Updated ${ageText} ago · live WebSocket · SWR 60s–300s`}
+        title={isVi ? `Cập nhật ${ageText} trước` : `Updated ${ageText} ago`}
         className="hidden xl:inline text-[10px] font-mono text-[var(--text-muted)] border-l border-[var(--border-card)] pl-2 whitespace-nowrap tabular-nums"
       >
         {asOfUtc ? `${asOfUtc} UTC` : ageText}
@@ -299,16 +300,20 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
     if (closeDrawer) closeMobileDrawer();
   };
 
-  const hasValidLiveSpot = isSpotHydrated && ticker.price > 1000;
-  const livePrice = hasValidLiveSpot ? ticker.price : 0;
-  const change24h = Number.isFinite(ticker.change24h) ? ticker.change24h : 0;
+  const reading = useResearchSnapshot(s => s.reading);
+  const overview = activeTab === 'valuation';
+  const hasValidLiveSpot = overview
+    ? !!reading?.price && reading.change != null && !reading.issues.includes('spot') && !reading.issues.includes('snapshot')
+    : isSpotHydrated && ticker.price > 1000;
+  const livePrice = overview ? reading?.price ?? 0 : ticker.price;
+  const change24h = overview ? reading?.change ?? 0 : Number.isFinite(ticker.change24h) ? ticker.change24h : 0;
   const isPriceUp = change24h >= 0;
-  const p2pRate = ticker.p2pUsdtVndRate || 25850;
-  const floor200w = quantMaster?.axes?.ma200w?.sma200w || 0;
-  const mempoolFee = mempool?.halfHourFee || 2;
+  const p2pRate = overview ? reading?.rate : ticker.p2pUsdtVndRate;
+  const floor200w = overview ? reading?.ma ?? 0 : quantMaster?.axes?.ma200w?.sma200w || 0;
+  const mempoolFee = mempool?.halfHourFee ?? '—';
 
   const formattedSpot = hasValidLiveSpot
-    ? currency === 'VND'
+    ? currency === 'VND' && p2pRate
       ? `${((livePrice * p2pRate) / 1e9).toFixed(2)} tỷ ₫`
       : `$${Math.round(livePrice).toLocaleString('en-US')}`
     : '';
@@ -577,8 +582,8 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
             <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-3 space-y-2">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
-                  <span className="w-2 h-2 rounded-full bg-[#16865C]" aria-hidden="true" />
-                  BTC/USDT Live
+                  <span className={`w-2 h-2 rounded-full ${hasValidLiveSpot ? 'bg-[#16865C]' : 'bg-slate-400'}`} aria-hidden="true" />
+                  {overview ? 'BTC / USD' : 'BTC / USDT'}
                 </span>
                 <span className="font-mono text-[10px] text-[var(--text-muted)]">
                   {mempoolFee} sat/vB
@@ -757,7 +762,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
               >
                 <Menu className="w-4 h-4" />
               </button>
-              <div className="min-w-0 lg:min-w-[300px]">
+              <div className="min-w-0 lg:min-w-[140px]">
                 <div className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] tracking-tight truncate">
                   {isVi ? currentRoute.labelVi : currentRoute.labelEn}
                 </div>
@@ -774,7 +779,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                 isHydrated={hasValidLiveSpot}
                 formattedSpot={formattedSpot}
                 change24h={change24h}
-                lastUpdated={ticker.lastUpdated}
+                lastUpdated={overview ? Date.parse(reading?.time ?? '') : ticker.lastUpdated}
                 isVi={isVi}
               />
 
@@ -790,7 +795,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                   data-testid="mode-simple-btn"
                   aria-pressed={!isPro}
                   onClick={() => setExperienceMode('simple')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`px-1.5 min-[420px]:px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     !isPro
                       ? 'bg-[#16865C] text-white'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -803,7 +808,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                   data-testid="mode-pro-btn"
                   aria-pressed={isPro}
                   onClick={() => setExperienceMode('pro')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`px-1.5 min-[420px]:px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     isPro
                       ? 'bg-[#2563EB] text-white'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -935,11 +940,12 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
               <button
                 type="button"
                 onClick={() => setCommandPaletteOpen(true, 'ai')}
+                aria-label={isVi ? 'Hỏi AI' : 'Ask AI'}
                 data-testid="open-ai-copilot-btn"
                 className="h-8 px-2.5 sm:px-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{isVi ? 'Hỏi AI' : 'Ask AI'}</span>
+                <span className="hidden min-[420px]:inline">{isVi ? 'Hỏi AI' : 'Ask AI'}</span>
                 <kbd className="hidden xl:inline-block px-1 py-0.5 rounded bg-white/15 text-[9.5px] font-mono">
                   ⌘K
                 </kbd>
@@ -1002,7 +1008,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
           id="main-content"
           className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-6 focus:outline-none"
         >
-          <BearTrapBanner />
+          {activeTab !== 'valuation' && <BearTrapBanner />}
           {children}
 
           <footer
@@ -1011,7 +1017,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
           >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
-                <strong className="text-[var(--text-secondary)]">BTC Quant Analytics v6.1</strong> ·{' '}
+                <strong className="text-[var(--text-secondary)]">BTC Quant Analytics</strong> ·{' '}
                 {isVi
                   ? 'Tuyên bố miễn trừ pháp lý: BTC QUANT là nền tảng phần mềm cung cấp dữ liệu công khai và công cụ phân tích định lượng độc lập (chỉ đọc). Nền tảng không cung cấp dịch vụ tư vấn đầu tư cá nhân hóa, không môi giới, không nhận ký quỹ và không thực thi giao dịch hộ người dùng.'
                   : 'Legal Disclaimer: BTC QUANT is an independent read-only public data and quantitative analytics software platform. It does not provide personalized investment advice, brokerage, custody, or trade execution.'}

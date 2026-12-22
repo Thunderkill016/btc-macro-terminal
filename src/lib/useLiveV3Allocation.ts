@@ -1,3 +1,5 @@
+import { periodBudget } from '../domain/quant/spotSnapshot';
+import { useResearchSnapshot } from '../store/researchSnapshot';
 import { useMemo } from 'react';
 import { useTerminalStore } from '../store/useTerminalStore';
 import {
@@ -76,12 +78,7 @@ export function useLiveV3Allocation() {
 
   const livePrice = unified.livePrice;
 
-  const periodBaseBudget =
-    dcaFrequency === 'daily'
-      ? Math.max(10, Math.round(userBaseBudget / 30))
-      : dcaFrequency === 'weekly'
-        ? Math.max(25, Math.round(userBaseBudget / 4.33))
-        : Math.max(50, Math.round(userBaseBudget));
+  const periodBaseBudget = periodBudget(userBaseBudget, dcaFrequency);
 
   const requireCompleteLiveInputs = !isOverviewSwrHydrated && !isLiveDataSettled;
 
@@ -194,7 +191,7 @@ export function useLiveV3Allocation() {
     [institutionalInputWithHeadwind]
   );
 
-  const v61HardGate = useMemo(() => {
+  const localDiagnostics = useMemo(() => {
     const distBearProb = baseInstDesk.regimeResult.probabilities?.DISTRIBUTION_BEAR;
     const hmmBearishProb =
       typeof distBearProb === 'number' && Number.isFinite(distBearProb)
@@ -211,8 +208,6 @@ export function useLiveV3Allocation() {
       (!Number.isFinite(oiIngestedMs) ||
         Date.now() - oiIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated);
 
-    const sthDateRaw = onchainFlows?.coinbasePremium ? undefined : undefined;
-    void sthDateRaw;
     const sthDateIso = (liveCoinMetrics as { sthRealizedPriceDate?: string | null } | null)?.sthRealizedPriceDate;
     const sthDateMs = sthDateIso ? Date.parse(`${sthDateIso}T00:00:00Z`) : NaN;
     const sthStale =
@@ -269,11 +264,23 @@ export function useLiveV3Allocation() {
     locale,
   ]);
 
+  const remote = useResearchSnapshot(s => s.reading?.gate);
+  const v61HardGate = useMemo(() => ({
+    ...localDiagnostics,
+    gateState: remote?.state ?? localDiagnostics.gateState,
+    appliedMultiplier: remote?.multiplier ?? 0,
+    isHardGateLocked: remote?.locked ?? true,
+    labelVi: remote?.vi ?? 'Chưa đủ dữ liệu',
+    labelEn: remote?.en ?? 'Data unavailable',
+    reasonVi: remote?.vi ?? 'Chưa đủ dữ liệu',
+    reasonEn: remote?.en ?? 'Data unavailable',
+  }), [localDiagnostics, remote]);
+
   const isKernelInputsComplete = rawV3Allocation.isInputsComplete;
   // Require isSpotHydrated + either complete 7-factor inputs (from localStorage SWR or live sync)
   // OR initial fetch settled (in case an upstream feed legitimately stays unavailable).
   const isAllocationHydrated = Boolean(
-    isSpotHydrated &&
+    remote && isSpotHydrated &&
       (isKernelInputsComplete || isLiveDataSettled) &&
       (isOverviewSwrHydrated || isLiveDataSettled)
   );
@@ -283,23 +290,22 @@ export function useLiveV3Allocation() {
   const v3Allocation = useMemo(() => {
     const blocked = !isAllocationHydrated;
     const appliedMult = v61HardGate.appliedMultiplier;
-    const totalBudgetUsd = blocked ? 0 : Number((periodBaseBudget * appliedMult).toFixed(2));
-    const effectiveDeploymentUsd = blocked
-      ? 0
-      : Number((totalBudgetUsd + (rawV3Allocation.recycledReserveUsd ?? 0)).toFixed(2));
-    const roundedDeploy = Math.round(effectiveDeploymentUsd);
+    const totalBudgetUsd = blocked ? 0 : Number((periodBaseBudget * Math.min(1, appliedMult)).toFixed(2));
+    const effectiveDeploymentUsd = totalBudgetUsd;
+    const roundedDeploy = Math.round(effectiveDeploymentUsd * 100);
     const liqUsd = blocked
       ? 0
-      : Math.round(roundedDeploy * rawV3Allocation.tranches[1].weight);
+      : Math.floor(roundedDeploy * rawV3Allocation.tranches[1].weight) / 100;
     const floorUsd = blocked
       ? 0
-      : Math.round(roundedDeploy * rawV3Allocation.tranches[2].weight);
+      : Math.floor(roundedDeploy * rawV3Allocation.tranches[2].weight) / 100;
     const mktUsd = blocked
       ? 0
-      : Math.max(0, roundedDeploy - liqUsd - floorUsd);
+      : Math.max(0, Number((roundedDeploy / 100 - liqUsd - floorUsd).toFixed(2)));
 
     return {
       ...rawV3Allocation,
+      recycledReserveUsd: 0,
       allocationStatus: blocked ? ('PENDING_INPUTS' as const) : ('READY' as const),
       valuationMultiplier: appliedMult,
       isGateLocked: v61HardGate.isHardGateLocked,

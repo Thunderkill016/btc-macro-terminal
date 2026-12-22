@@ -368,7 +368,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     (cachedEtfForGate?.data as any)?.latestDateIso ?? (cachedEtfForGate?.data as any)?.latestDate ?? null;
   const etfAsOfMsForGate = etfAsOfForGate ? Date.parse(String(etfAsOfForGate)) : NaN;
   const etfStaleForGate =
-    !Number.isFinite(etfAsOfMsForGate) || Date.now() - etfAsOfMsForGate > DEFAULT_MAX_AGE_MS.etf_flows;
+    !Number.isFinite(etfAsOfMsForGate) || etfAsOfMsForGate > Date.now() + 60_000 || Date.now() - etfAsOfMsForGate > DEFAULT_MAX_AGE_MS.etf_flows;
   const hmmBearishProbForGate =
     typeof activeSnap.institutional?.regimeResult?.probabilities?.DISTRIBUTION_BEAR === 'number'
       ? activeSnap.institutional.regimeResult.probabilities.DISTRIBUTION_BEAR / 100
@@ -518,7 +518,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         ledgerDvol,
         conf.score,
         0,
-        -0.042,
+        undefined,
         sma200w,
         false,
         {
@@ -534,26 +534,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   // Record Hard Gate v6.1 transition state into additive strategy_gate_events SHA-256 log (0 outbound sockets)
   try {
     if (live.price > 1000) {
-      const [cachedEtf, cachedDeriv] = await Promise.all([
-        readD1EdgeCache<{
-          flow7dMillionsUSD?: number | null;
-          flow30dMillionsUSD?: number | null;
-          latestDateIso?: string | null;
-          latestDate?: string | null;
-        }>(
-          env.DB,
-          'etf_flows_live_v4'
-        ).catch(() => null),
-        readD1EdgeCache<{ coinbase_premium?: { coinbasePremiumPct?: number | null } }>(
-          env.DB,
-          'derivatives_inst_live_v9'
-        ).catch(() => null),
-      ]);
-      const cbPrem = cachedDeriv?.data?.coinbase_premium?.coinbasePremiumPct ?? null;
-      const etfAsOfStr = cachedEtf?.data?.latestDateIso ?? cachedEtf?.data?.latestDate ?? null;
-      const etfAsOfMs = etfAsOfStr ? Date.parse(String(etfAsOfStr)) : NaN;
-      const etfStale =
-        !Number.isFinite(etfAsOfMs) || Date.now() - etfAsOfMs > DEFAULT_MAX_AGE_MS.etf_flows;
+      // Use the same observations and freshness decisions as the terminal cache.
       await recordStrategyGateTransition(env.DB, {
         spotPrice: live.price,
         mvrv: activeSnap.mvrv,
@@ -562,15 +543,15 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         sthCostBasis: activeSnap.sth155dVwap,
         sma200w,
         powerLawFairValue: fairValue,
-        etfNetFlow7dUsdM: cachedEtf?.data?.flow7dMillionsUSD ?? null,
-        etfNetFlow30dUsdM: cachedEtf?.data?.flow30dMillionsUSD ?? null,
-        etfStale,
-        coinbasePremiumPct: typeof cbPrem === 'number' && Number.isFinite(cbPrem) ? cbPrem : null,
+        etfNetFlow7dUsdM: cachedEtfForGate?.data?.flow7dMillionsUSD ?? null,
+        etfNetFlow30dUsdM: cachedEtfForGate?.data?.flow30dMillionsUSD ?? null,
+        etfStale: etfStaleForGate,
+        coinbasePremiumPct: typeof cbPremForGate === 'number' && Number.isFinite(cbPremForGate) ? cbPremForGate : null,
         vixIndex: cachedMacroForGate?.data?.fred?.vixIndex ?? null,
         fedNetLiquidity4wRocPct: cachedMacroForGate?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
         bmaProbUpPct: null,
         hmmBearishProb: hmmBearishProbForGate,
-        rawKellyMultiplier: activeSnap.institutional?.kellyMultiplier ?? conf.multiplier,
+        rawKellyMultiplier: institutional?.kellyMultiplier ?? conf.multiplier,
         rawPillarMultiplier: conf.multiplier,
       });
     }
@@ -927,6 +908,7 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
       dailySnap;
     const dailyGateEvents = await readStrategyGateEvents(env.DB, 1).catch(() => []);
     const latestDailyGate = dailyGateEvents[0] ?? null;
+    const dailyEtfMs = Date.parse((cachedEtf?.data as any)?.latestDateIso ?? (cachedEtf?.data as any)?.latestDate ?? '');
     const dailyEffectiveGate = buildEffectiveGate({
       spotPrice: live.price,
       mvrv: dailySnap.mvrv,
@@ -935,6 +917,8 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
       sthCostBasis: dailySnap.sth155dVwap,
       sma200w,
       powerLawFairValue: dailySnap.fairValue,
+      etfStale: !Number.isFinite(dailyEtfMs) || dailyEtfMs > Date.now() + 60_000 ||
+        Date.now() - dailyEtfMs > DEFAULT_MAX_AGE_MS.etf_flows,
       etfNetFlow7dUsdM:
         cachedEtf?.data?.flow7dMillionsUSD ??
         cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
@@ -973,8 +957,6 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
     // Priority 1: Seal today's SHA-256 Forecast Ledger immediately (trusted server write path)
     // P1-1: Drop linear 0.35 + score*0.0045 formula; persist real Hard Gate state.
     const ledgerDvol = deribitOpt?.dvolIndex ?? realizedVolPct ?? 44.5;
-    const latestGateRows = await readStrategyGateEvents(env.DB, 1).catch(() => []);
-    const latestGateDaily = latestGateRows[0] ?? null;
     const ledgerSummary = await syncAndVerifyForecastLedger(
       env.DB,
       live.price,
@@ -984,12 +966,10 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
       undefined,
       sma200w,
       false,
-      latestGateDaily
-        ? {
-            appliedMultiplier: Number(latestGateDaily.applied_multiplier),
-            gateState: latestGateDaily.new_gate_state,
-          }
-        : undefined
+      {
+        appliedMultiplier: dailyEffectiveGate.appliedMultiplier,
+        gateState: dailyEffectiveGate.gateState,
+      }
     );
 
     // Anchor SHA-256 Merkle Root to Bitcoin Mainnet via free OpenTimestamps calendar (every Sunday or first unanchored root)

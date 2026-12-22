@@ -113,9 +113,14 @@ export function shouldTransitionStrategyGate(params: {
   const { latest, candidateState, candidateMultiplier, etfNetFlow7dUsdM, etfStale, coinbasePremiumPct } = params;
   const nowMs = params.nowMs ?? Date.now();
   if (!latest) return { allow: true, reason: 'initial' };
-  if (latest.new_gate_state === candidateState) return { allow: false, reason: 'same_state' };
+  const amountChanged = typeof candidateMultiplier === 'number' && Number.isFinite(candidateMultiplier)
+    && Math.abs(candidateMultiplier - latest.applied_multiplier) > 1e-6;
+  if (latest.new_gate_state === candidateState && !amountChanged) {
+    return { allow: false, reason: 'same_state' };
+  }
+  const wouldIncrease = amountChanged && candidateMultiplier! > latest.applied_multiplier;
   // Safety override: allow immediate move to take-profit / distribution when valuation overheats
-  if (candidateState === 'DISTRIBUTION_TAKE_PROFIT') {
+  if (!wouldIncrease && candidateState === 'DISTRIBUTION_TAKE_PROFIT') {
     return { allow: true, reason: 'safety_override' };
   }
   // Asymmetric tightening: ALWAYS allow immediate tightening (lowering multiplier or risk rank),
@@ -124,7 +129,7 @@ export function shouldTransitionStrategyGate(params: {
     (typeof candidateMultiplier === 'number' &&
       Number.isFinite(candidateMultiplier) &&
       candidateMultiplier < Number(latest.applied_multiplier) - 1e-6) ||
-    (GATE_RISK_RANK[candidateState] ?? 9) < (GATE_RISK_RANK[latest.new_gate_state] ?? 9);
+    (!wouldIncrease && (GATE_RISK_RANK[candidateState] ?? 9) < (GATE_RISK_RANK[latest.new_gate_state] ?? 9));
   if (isTightening) {
     return { allow: true, reason: 'safety_override' };
   }
@@ -137,7 +142,7 @@ export function shouldTransitionStrategyGate(params: {
   }
   // Hysteresis Dwell Guard: require >= 6 hours since last transition before loosening again
   const lastMs = Date.parse(latest.timestamp_utc || '');
-  if (Number.isFinite(lastMs) && nowMs - lastMs < GATE_HYSTERESIS_DWELL_MS) {
+  if (!Number.isFinite(lastMs) || nowMs - lastMs < GATE_HYSTERESIS_DWELL_MS) {
     return { allow: false, reason: 'hysteresis_hold' };
   }
   return { allow: true, reason: 'transition' };
