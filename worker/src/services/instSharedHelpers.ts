@@ -20,6 +20,8 @@ export interface LiveSnapshotSummary {
 export type FreshnessStatus = 'live' | 'delayed' | 'unavailable' | 'simulated' | 'degraded';
 
 export interface HybridMetricItem {
+  sopr_kind?: 'direct' | 'proxy';
+  delayed?: boolean | null;
   key: string;
   section: 'valuation' | 'profitability' | 'exchange_flow' | 'network' | 'miners' | 'supply';
   label_vi: string;

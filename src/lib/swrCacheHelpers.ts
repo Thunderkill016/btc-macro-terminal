@@ -140,12 +140,17 @@ export function writeLkgOnchainHybrid(next: HybridOnchainResponse | null | undef
   const mergedCointime = next.cointime_utxo
     ? {
         ...next.cointime_utxo,
-        supplyInProfitPct:
-          next.cointime_utxo.supplyInProfitPct ?? existing?.cointime_utxo?.supplyInProfitPct ?? null,
-        supplyInProfitDate:
-          next.cointime_utxo.supplyInProfitDate ?? existing?.cointime_utxo?.supplyInProfitDate ?? null,
-        sthSopr: next.cointime_utxo.sthSopr ?? existing?.cointime_utxo?.sthSopr ?? null,
-        sthSoprDate: next.cointime_utxo.sthSoprDate ?? existing?.cointime_utxo?.sthSoprDate ?? null,
+        ...(next.cointime_utxo.supplyInProfitPct == null && {
+          supplyInProfitPct: existing?.cointime_utxo?.supplyInProfitPct ?? null,
+          supplyInProfitDate: existing?.cointime_utxo?.supplyInProfitDate ?? null,
+          supplyInProfitIsLkg: true,
+        }),
+        ...(next.cointime_utxo.sthSopr == null && {
+          sthSopr: existing?.cointime_utxo?.sthSopr ?? null,
+          sthSoprDate: existing?.cointime_utxo?.sthSoprDate ?? null,
+          sthSoprDelayed: existing?.cointime_utxo?.sthSoprDelayed ?? null,
+          sthSoprIsLkg: true,
+        }),
       }
     : existing?.cointime_utxo ?? null;
 
@@ -178,7 +183,7 @@ export function readLkgCrossExchange(
 
 export function writeLkgCrossExchange(payload: LkgCrossExchangePayload | null | undefined): void {
   const cex = payload?.cross_exchange_consistency;
-  if (!cex) return;
+  if (!cex || payload?.is_lkg || !Number.isFinite(Date.parse(payload.checked_at))) return;
   const validCount = [
     cex.coinbase_spot_usd,
     cex.okx_spot_usd,
@@ -190,7 +195,7 @@ export function writeLkgCrossExchange(payload: LkgCrossExchangePayload | null | 
     savedAt: Date.now(),
     data: {
       cross_exchange_consistency: cex,
-      checked_at: payload.checked_at || new Date().toISOString(),
+      checked_at: payload.checked_at,
       probe_latency_ms: payload.probe_latency_ms,
       is_lkg: Boolean(payload.is_lkg),
     },

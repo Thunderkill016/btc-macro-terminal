@@ -323,6 +323,8 @@ export function createRealtimeQuantActions(
         priceDirection: direction,
         priceVnd: tickerUpdate.priceVnd ?? Math.round(newPrice * p2pRate),
       });
+      // Invalid or out-of-order messages were rejected by the ticker store.
+      if (useTickerStore.getState().ticker === prevTicker) return;
       useTickerStore.getState().setLiveConnected(true);
       get().recalculatePortfolioSummary(newPrice);
 

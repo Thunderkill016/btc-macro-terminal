@@ -29,6 +29,8 @@ export interface CointimeUtxoPayload {
   realizedPriceUtxoUsd: number | null;
   realizedPriceDate: string | null;
   sthSopr: number | null;
+  sthSoprDelayed?: boolean | null;
+  sthSoprIsLkg?: boolean;
   sthSoprDate: string | null;
   supplyInProfitPct: number | null;
   supplyInProfitDate: string | null;
@@ -62,6 +64,7 @@ interface BgeometricsLkgFields {
   realizedPriceUtxoUsd?: number;
   realizedPriceDate?: string;
   sthSopr?: number;
+  sthSoprDelayed?: boolean | null;
   sthSoprDate?: string;
   supplyInProfitPct?: number;
   supplyInProfitDate?: string;
@@ -215,7 +218,7 @@ async function fetchBgAuthedLatest(
   valueField: string,
   apiKey?: string,
   minValidValue = 0
-): Promise<{ date: string; value: number } | null> {
+): Promise<{ date: string; value: number; delayed: boolean | null } | null> {
   if (!apiKey || !apiKey.trim()) return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4500);
@@ -233,7 +236,7 @@ async function fetchBgAuthedLatest(
     const rawVal = Number(json?.[valueField]);
     const dateStr = typeof json?.d === 'string' && json.d.length >= 10 ? json.d.slice(0, 10) : null;
     if (!dateStr || !Number.isFinite(rawVal) || rawVal <= minValidValue) return null;
-    return { date: dateStr, value: rawVal };
+    return { date: dateStr, value: rawVal, delayed: typeof json.delayed === 'boolean' ? json.delayed : null };
   } catch {
     return null;
   } finally {
@@ -300,6 +303,7 @@ export async function getOrRefreshCointimeUtxo(params: {
   let sthPt = extractLatestBgSeriesPoint(sthRaw, 10000);
   const lthPt = extractLatestBgSeriesPoint(lthRaw, 5000);
   const rpPt = extractLatestBgSeriesPoint(rpRaw, 5000);
+  let sthSoprDelayed: boolean | null = null;
   let sthSoprPt = extractLatestBgSeriesPoint(sthSoprRaw, 0.3);
   let profitPt = extractLatestBgSeriesPoint(profitRaw, 1);
 
@@ -314,7 +318,7 @@ export async function getOrRefreshCointimeUtxo(params: {
         fetchBgAuthedLatest('sth-sopr', 'sthSopr', bgeometricsApiKey, 0.3),
       ]);
       if (authSth && (!sthPt || authSth.date > sthPt.date)) sthPt = authSth;
-      if (authSopr && (!sthSoprPt || authSopr.date > sthSoprPt.date)) sthSoprPt = authSopr;
+      if (authSopr && (!sthSoprPt || authSopr.date > sthSoprPt.date)) { sthSoprPt = authSopr; sthSoprDelayed = authSopr.delayed; }
     }
   }
   if (!profitPt) {
@@ -342,6 +346,7 @@ export async function getOrRefreshCointimeUtxo(params: {
           realizedPriceDate: lkg?.realizedPriceDate ?? null,
           sthSopr: lkg?.sthSopr ?? null,
           sthSoprDate: lkg?.sthSoprDate ?? null,
+          sthSoprIsLkg: true, sthSoprDelayed: lkg?.sthSoprDelayed ?? null,
           liveliness: null,
           livelinessDate: lkg?.trueMarketMeanUtxoDate ?? null,
           impliedThermoCapBillions: null,
@@ -424,7 +429,9 @@ export async function getOrRefreshCointimeUtxo(params: {
   const cleanRp = freshRp ?? lkg?.realizedPriceUtxoUsd ?? cached?.data?.realizedPriceUtxoUsd ?? null;
   const cleanRpDate = freshRp != null ? rpPt!.date : (lkg?.realizedPriceDate ?? cached?.data?.realizedPriceDate ?? null);
   const cleanSthSopr = freshSthSopr ?? lkg?.sthSopr ?? cached?.data?.sthSopr ?? null;
-  const cleanSthSoprDate = freshSthSopr != null ? sthSoprPt!.date : (lkg?.sthSoprDate ?? cached?.data?.sthSoprDate ?? null);
+  const priorSopr = lkg?.sthSopr != null ? lkg : cached?.data;
+  const cleanSthSoprDate = freshSthSopr != null ? sthSoprPt!.date : priorSopr?.sthSoprDate ?? null;
+  if (freshSthSopr == null) sthSoprDelayed = priorSopr?.sthSoprDelayed ?? null;
   const cleanProfitPct = freshProfitPct ?? lkg?.supplyInProfitPct ?? cached?.data?.supplyInProfitPct ?? null;
   const cleanProfitDate = freshProfitPct != null ? profitPt!.date : (lkg?.supplyInProfitDate ?? cached?.data?.supplyInProfitDate ?? null);
   const supplyInProfitIsLkg = freshProfitPct == null && cleanProfitPct != null;
@@ -437,7 +444,7 @@ export async function getOrRefreshCointimeUtxo(params: {
       ...(cleanSth != null ? { sthRealizedPriceUtxoUsd: cleanSth, sthRealizedPriceDate: cleanSthDate || undefined } : {}),
       ...(cleanLth != null ? { lthRealizedPriceUtxoUsd: cleanLth, lthRealizedPriceDate: cleanLthDate || undefined } : {}),
       ...(cleanRp != null ? { realizedPriceUtxoUsd: cleanRp, realizedPriceDate: cleanRpDate || undefined } : {}),
-      ...(cleanSthSopr != null ? { sthSopr: cleanSthSopr, sthSoprDate: cleanSthSoprDate || undefined } : {}),
+      ...(cleanSthSopr != null ? { sthSopr: cleanSthSopr, sthSoprDelayed, sthSoprDate: cleanSthSoprDate || undefined } : {}),
       ...(cleanProfitPct != null ? { supplyInProfitPct: cleanProfitPct, supplyInProfitDate: cleanProfitDate || undefined } : {}),
       updatedAtUtc: nowIso,
     };
@@ -471,7 +478,11 @@ export async function getOrRefreshCointimeUtxo(params: {
     : null;
   const sthStale = sthAgeDays == null || sthAgeDays > 3;
   const excludedFromGate: string[] = [];
-  if (sthStale) excludedFromGate.push('sth_realized_price', 'sth_sopr');
+  if (sthStale) excludedFromGate.push('sth_realized_price');
+  const soprAge = Date.now() - Date.parse(cleanSthSoprDate ?? '');
+  if (freshSthSopr == null || sthSoprDelayed !== false || !(soprAge >= 0 && soprAge <= 3 * 86400_000)) {
+    excludedFromGate.push('sth_sopr');
+  }
   const isT7Delayed = ageDays > 3;
 
   const payload: CointimeUtxoPayload = {
@@ -489,6 +500,7 @@ export async function getOrRefreshCointimeUtxo(params: {
     realizedPriceDate: cleanRpDate,
     sthSopr: cleanSthSopr,
     sthSoprDate: cleanSthSoprDate,
+    sthSoprDelayed, sthSoprIsLkg: freshSthSopr == null,
     supplyInProfitPct: cleanProfitPct,
     supplyInProfitDate: cleanProfitDate,
     supplyInProfitIsLkg,

@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   createChart,
   PriceScaleMode,
-  type CandlestickData as LWCandlestickData,
   type IChartApi,
   type ISeriesApi,
 } from 'lightweight-charts';
@@ -25,9 +24,10 @@ import {
   createMainChartSeries,
 } from './chart/cycleChartSeriesFactory';
 import { buildMainCycleChartDatasets } from './chart/cycleChartDataBuilder';
+import { recentCandleOrigin, viewportAfterAppend, aggregateWeeks, candleSeries } from './chart/marketBars';
 import { useOscillatorSubChart } from './chart/useOscillatorSubChart';
 
-export const AppleCycleChart: React.FC = () => {
+export const AppleCycleChart: React.FC<{ now?: number; latest?: string }> = ({ now = Date.now(), latest = '' }) => {
   const experienceMode = useTerminalStore((s) => s.experienceMode);
   const setExperienceMode = useTerminalStore((s) => s.setExperienceMode);
   const isPro = experienceMode === 'pro';
@@ -44,14 +44,15 @@ export const AppleCycleChart: React.FC = () => {
   const isSyncingSubRef = useRef(false);
   const isSyncingCrosshairRef = useRef(false);
 
-  // User price line & last candle O(1) tick refs
   const userPriceLinesRef = useRef<any[]>([]);
-  const lastCandleRef = useRef<LWCandlestickData | null>(null);
+  const previousLengthRef = useRef(0);
   const lastVisibleRangeKeyRef = useRef<string>('');
-  const exportCsvRowsRef = useRef<Array<{ time: string; close: number }>>([]);
 
   const [engineType] = useState<ChartEngineType>('macro_cycle');
-  const livePrice = useTerminalStore((s) => s.ticker.price) || 0;
+  const daily = useTerminalStore((s) => s.candles);
+  const lastDay = daily[daily.length - 1];
+  const livePrice = lastDay?.close ?? 0;
+  const [coneRange, setConeRange] = useState<{ p10: number; p90: number }>();
   const locale = useTerminalStore((s) => s.locale);
   const resolvedTheme = useTerminalStore((s) => s.resolvedTheme);
   const isDarkChart = resolvedTheme === 'dark';
@@ -70,6 +71,13 @@ export const AppleCycleChart: React.FC = () => {
     } catch {}
     return '1D';
   });
+  const cutoff = daily[daily.length - 1]?.receivedAt ?? Date.now();
+  const cutoffDay = Math.floor(cutoff / 86400000);
+  const weekly = React.useMemo(() => resolution === '1W' ? aggregateWeeks(daily, daily[daily.length - 1]?.receivedAt ?? Date.now()) : null,
+    [daily, resolution, cutoffDay]);
+  const bars = weekly?.weeks ?? daily;
+  const lastBar = bars[bars.length - 1];
+  const coneOrigin = !weekly || lastBar?.periodStatus === 'forming' ? recentCandleOrigin(lastDay, now) : undefined;
   const [activeRange, setActiveRange] = useState<ChartRange>(() => {
     try {
       const r = new URLSearchParams(window.location.search).get('range')?.toUpperCase();
@@ -105,25 +113,16 @@ export const AppleCycleChart: React.FC = () => {
     return 'none';
   });
   const [visibleModels, setVisibleModels] = useState<Set<string>>(
-    new Set(['picycle', '200w', 'realized', 'sth', 'cone90d'])
+    new Set(['picycle', '200w', 'realized', 'sth'])
   );
-  const [showHalvingMarkers, setShowHalvingMarkers] = useState(true);
+  const [showHalvingMarkers, setShowHalvingMarkers] = useState(() => typeof window === 'undefined' || window.innerWidth >= 720);
   const [showInfo, setShowInfo] = useState(false);
   const [hoverData, setHoverData] = useState<HoverHUDData | null>(null);
   const setTelegramModalOpen = useTerminalStore((s) => s.setTelegramModalOpen);
 
   const chartControlsRequest = useTerminalStore((s) => s.chartControlsRequest);
-  const realCyclePoints = useTerminalStore((s) => s.realCyclePoints);
-  const quantMaster = useTerminalStore((s) => s.quantMaster);
-
-  const latestCyclePoint =
-    realCyclePoints.length > 0 ? realCyclePoints[realCyclePoints.length - 1] : null;
   const { unified: metrics, institutionalInputWithHeadwind } = useLiveV3Allocation();
-  const latestFloor200w = metrics.floorSma200w;
-  const latestFairValue = metrics.powerLawFairValue;
-  const latestRealizedPrice = metrics.realizedPrice;
-  const latestSthCostBasis = metrics.sthCostBasis;
-  const liveMvrv = metrics.mvrv;
+  const [lastOverlay, setLastOverlay] = useState<Partial<HoverHUDData>>({});
 
   useEffect(() => {
     if (!isFullscreen) return;
@@ -216,7 +215,7 @@ export const AppleCycleChart: React.FC = () => {
 
       const activeSeries = chartTypeRef.current === 'candle' ? series.candle : series.area;
       const point = param.seriesData.get(activeSeries) as any;
-      if (!point) return;
+      if (!point) { setHoverData(null); return; }
 
       const volPoint = param.seriesData.get(series.volume) as any;
       const fairPoint = param.seriesData.get(series.powerLawFair) as any;
@@ -317,7 +316,7 @@ export const AppleCycleChart: React.FC = () => {
     return () => cancelAnimationFrame(raf);
   }, [activeOscillator, isFullscreen]);
 
-  // 2. Feed Full 15-Year Dataset (2011 - 2026), Overlays & Buy Execution Markers
+  // Feed dated bars, overlays and execution markers on a single time axis.
   useEffect(() => {
     if (engineType !== 'macro_cycle' || !seriesRef.current) return;
     const series = seriesRef.current;
@@ -330,12 +329,9 @@ export const AppleCycleChart: React.FC = () => {
     const showCone90D = visibleModels.has('cone90d');
 
     const built = buildMainCycleChartDatasets({
+      bars,
+      coneOrigin,
       resolution,
-      livePrice,
-      latestCyclePoint,
-      latestFloor200w,
-      latestRealizedPrice,
-      latestSthCostBasis,
       trueMarketMeanPrice: metrics.trueMarketMeanPrice,
       institutionalInput: institutionalInputWithHeadwind,
       showCone90D,
@@ -345,6 +341,10 @@ export const AppleCycleChart: React.FC = () => {
       transactions,
     });
 
+    const timeScale = chartRef.current?.timeScale();
+    const viewport = timeScale?.getVisibleLogicalRange();
+    const previousLength = previousLengthRef.current;
+    previousLengthRef.current = built.sourceDataset.length;
     series.candle.setData(built.candleData);
     series.area.setData(built.areaData);
     series.volume.setData(built.volumeData);
@@ -367,16 +367,24 @@ export const AppleCycleChart: React.FC = () => {
     series.candle.setMarkers(built.uniqueMarkers);
     series.area.setMarkers(built.uniqueMarkers);
 
-    if (built.candleData.length > 0) {
-      lastCandleRef.current = built.candleData[built.candleData.length - 1];
-      exportCsvRowsRef.current = built.candleData.map((c) => ({
-        time: String(c.time),
-        close: Number(c.close),
-      }));
-    }
+    const tail = built.coneP90Data.length - 1;
+    setConeRange(tail < 0 ? undefined : {
+      p10: built.coneP10Data[tail].value,
+      p90: built.coneP90Data[tail].value,
+    });
 
-    const timeScale = chartRef.current?.timeScale();
-    const rangeKey = `${engineType}:${resolution}:${activeRange}:${activeCyclePreset ?? 'none'}:${built.sourceDataset.length}`;
+    const lastValue = (series: { value: number }[]) => series[series.length - 1]?.value;
+    setLastOverlay({
+      floor200w: lastValue(built.ma200wData),
+      realizedPrice: lastValue(built.realizedData),
+      sthValue: lastValue(built.sthData),
+      fairValue: lastValue(built.plFairData),
+      piTarget: lastValue(built.pi350x2Data),
+    });
+    const rangeKey = `${engineType}:${resolution}:${activeRange}:${activeCyclePreset ?? 'none'}:${showCone90D}`;
+    const retained = viewportAfterAppend(viewport, previousLength, built.sourceDataset.length,
+      rangeKey === lastVisibleRangeKeyRef.current);
+    if (retained) timeScale?.setVisibleLogicalRange(retained);
     if (
       timeScale &&
       built.sourceDataset.length > 0 &&
@@ -434,10 +442,10 @@ export const AppleCycleChart: React.FC = () => {
     binancePortfolio,
     transactions,
     metrics.trueMarketMeanPrice,
-    latestFloor200w,
     institutionalInputWithHeadwind.headwindIndex,
     institutionalInputWithHeadwind.bmaProbUpPct,
-    // Intentionally exclude 1Hz livePrice & volatile object refs (handled O(1) in effect #5 via .update())
+    bars,
+    coneOrigin,
   ]);
 
   useEffect(() => {
@@ -481,21 +489,6 @@ export const AppleCycleChart: React.FC = () => {
     });
   };
 
-  // 5. Update Live Price Tick in real time (O(1) single-bar update — never rebuilds full dataset)
-  useEffect(() => {
-    if (engineType !== 'macro_cycle' || !livePrice || !lastCandleRef.current) return;
-    const last = lastCandleRef.current;
-    const updated = {
-      time: last.time,
-      open: last.open,
-      high: Math.max(last.high, livePrice),
-      low: Math.min(last.low, livePrice),
-      close: livePrice,
-    };
-    seriesRef.current?.candle.update(updated);
-    seriesRef.current?.area.update({ time: last.time, value: livePrice });
-  }, [livePrice, engineType]);
-
   // 6. Draw User Binance Portfolio Cost Basis Line (Core Axis Label #4)
   useEffect(() => {
     if (engineType !== 'macro_cycle' || !seriesRef.current) return;
@@ -524,6 +517,7 @@ export const AppleCycleChart: React.FC = () => {
 
   // 7. Institutional Oscillator Sub-Pane Hook (MVRV, Puell, Mayer, RSI-14 + Two-Way Sync)
   useOscillatorSubChart({
+    bars,
     engineType,
     activeOscillator,
     resolution,
@@ -531,10 +525,6 @@ export const AppleCycleChart: React.FC = () => {
     isVi,
     isDarkChart,
     livePrice,
-    liveMvrv,
-    mayerMultiple: metrics.mayerMultiple,
-    latestCyclePoint,
-    weeklyRsiRaw: quantMaster?.axes.weeklyRsi.rawValue,
     mainChartRef: chartRef,
     seriesRef,
     subChartContainerRef,
@@ -570,15 +560,10 @@ export const AppleCycleChart: React.FC = () => {
 
   const handleExportCsv = () => {
     try {
-      const rows = exportCsvRowsRef.current;
-      if (!rows || rows.length === 0) return;
-      const header = 'date,close_usd,power_law_usd,sma200w_usd,realized_usd,mvrv\n';
-      const body = rows
-        .slice(-365)
-        .map(
-          (r) =>
-            `${r.time},${Math.round(r.close)},${Math.round(latestFairValue)},${Math.round(latestFloor200w)},${Math.round(latestRealizedPrice)},${liveMvrv.toFixed(3)}`
-        )
+      const header = 'period_start_utc,open,high,low,close,volume_btc,series,period_state\n';
+      const body = bars.slice(-365)
+        .map(r => [r.time, r.open, r.high, r.low, r.close, r.volume ?? '', candleSeries(r),
+          r.periodStatus ?? (r.time === new Date(cutoff).toISOString().slice(0, 10) ? 'forming' : 'unknown')].join(','))
         .join('\n');
       const blob = new Blob([header + body], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
@@ -590,8 +575,8 @@ export const AppleCycleChart: React.FC = () => {
     } catch {}
   };
 
-  const hudClose = hoverData?.close ?? metrics.livePrice;
-  const hudFair = hoverData?.fairValue ?? latestFairValue;
+  const hudClose = hoverData?.close ?? livePrice;
+  const hudFair = hoverData?.fairValue ?? lastOverlay.fairValue ?? 0;
   const hudDiffPct =
     hoverData?.discountPct ??
     (hudFair > 0 ? ((hudClose - hudFair) / hudFair) * 100 : 0);
@@ -601,11 +586,11 @@ export const AppleCycleChart: React.FC = () => {
       data-testid="zone2-chart-studio"
       className={
         isFullscreen
-          ? 'fixed inset-0 z-50 bg-[var(--bg-canvas)] p-2 sm:p-3 h-[100dvh] flex flex-col min-inline-0 overflow-hidden'
-          : 'w-full min-h-[580px] md:h-[calc(100dvh-5.5rem)] flex flex-col min-inline-0 transition-all'
+          ? 'fixed inset-0 z-50 bg-[var(--bg-canvas)] p-2 sm:p-3 h-[100dvh] min-w-0 overflow-auto'
+          : 'w-full min-w-0'
       }
     >
-      <div className="flex-1 min-h-0 flex flex-col rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] overflow-hidden shadow-card">
+      <div className="min-w-0 flex flex-col rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] overflow-hidden shadow-card">
         <ChartStudioToolbar
           isVi={isVi}
           isPro={isPro}
@@ -613,7 +598,7 @@ export const AppleCycleChart: React.FC = () => {
           hudClose={hudClose}
           hudFair={hudFair}
           hudDiffPct={hudDiffPct}
-          liveMvrv={liveMvrv}
+          latest={latest}
           chartType={chartType}
           setChartType={setChartType}
           showHalvingMarkers={showHalvingMarkers}
@@ -638,14 +623,12 @@ export const AppleCycleChart: React.FC = () => {
           toggleAllModels={toggleAllModels}
           setExperienceMode={setExperienceMode}
           overlayReadout={{
-            ma200w: hoverData?.floor200w ?? latestFloor200w,
-            powerLaw: hoverData?.fairValue ?? latestFairValue,
-            realizedPrice: hoverData?.realizedPrice ?? latestRealizedPrice,
-            sthCostBasis: hoverData?.sthValue ?? latestSthCostBasis,
-            piCycleTop:
-              hoverData?.piTarget ??
-              (latestCyclePoint?.sma350d ? Math.round(latestCyclePoint.sma350d * 1.555) : undefined),
-            coneRange: { p10: metrics.ouCone90d.p10, p90: metrics.ouCone90d.p90 },
+            ma200w: hoverData ? hoverData.floor200w : lastOverlay.floor200w,
+            powerLaw: hoverData ? hoverData.fairValue : lastOverlay.fairValue,
+            realizedPrice: hoverData ? hoverData.realizedPrice : lastOverlay.realizedPrice,
+            sthCostBasis: hoverData ? hoverData.sthValue : lastOverlay.sthValue,
+            piCycleTop: hoverData ? hoverData.piTarget : lastOverlay.piTarget,
+            coneRange: coneOrigin ? coneRange : undefined,
           }}
           showInfo={showInfo}
           setShowInfo={setShowInfo}
@@ -654,34 +637,43 @@ export const AppleCycleChart: React.FC = () => {
           onAddAlert={() => setTelegramModalOpen(true)}
         />
 
+        {weekly && <div data-testid="week-contract" className="px-4 py-1 text-xs text-[var(--text-secondary)]">
+          {isVi ? '1W · Thứ Hai 00:00 UTC · Gộp từ 1D' : '1W · Monday 00:00 UTC · From 1D'} · {lastBar?.time ?? '—'}
+          {lastBar?.periodStatus === 'forming' && (isVi ? ' · Đang hình thành' : ' · Forming')}
+          {' · '}{isVi ? 'Tuần thiếu, trùng hoặc giao nguồn bị loại' : 'Incomplete, duplicate or mixed weeks excluded'} {weekly.rejected}
+        </div>}
+        {visibleModels.has('cone90d') && (
+          <div className="px-4 py-2 text-xs text-[var(--text-secondary)]">
+            {!coneOrigin
+              ? (isVi ? 'Ẩn dải OU vì thiếu nến hôm nay nhận trong 15 phút qua.' : 'OU hidden. Today’s bar was not received within 15 minutes.')
+              : isVi
+                ? `Kịch bản OU 90 ngày từ nến tạm ${coneOrigin} · P10–P90 theo mô hình, có đầu vào ước tính. Chưa kiểm chứng độ bao phủ thực tế.`
+                : `90-day OU scenario from provisional bar ${coneOrigin} · Model P10–P90 with estimated inputs. Actual coverage unverified.`}
+          </div>
+        )}
         {/* Dynamic Expanding Studio Canvas (60% Price / 40% Oscillator Split) */}
         <div
           ref={chartContainerRef}
           data-testid="chart-main-canvas"
           className={`w-full ${
-            activeOscillator !== 'none' ? 'h-[310px] md:h-[60%] md:min-h-[300px]' : 'h-[400px] md:flex-1 md:min-h-[380px]'
+            activeOscillator !== 'none' ? 'h-[clamp(310px,45dvh,600px)]' : isFullscreen ? 'h-[max(380px,calc(100dvh-200px))]' : 'h-[clamp(360px,59dvh,740px)]'
           } bg-[var(--bg-surface)] relative`}
         />
 
         {/* Sub-Pane Oscillator Canvas (40% proportion when active) */}
         {activeOscillator !== 'none' && (
-          <div className="border-t border-[var(--border-card)] bg-[var(--bg-surface)] shrink-0 md:h-[40%] md:min-h-[190px]">
-            <div ref={subChartContainerRef} data-testid="chart-osc-canvas" className="w-full h-[195px] md:h-full" />
+          <div className="border-t border-[var(--border-card)] bg-[var(--bg-surface)] shrink-0">
+            <div ref={subChartContainerRef} data-testid="chart-osc-canvas" className="w-full h-[195px]" />
           </div>
         )}
 
-        {/* Slim Studio Interaction Hint Footer */}
-        <div className="px-4 sm:px-5 py-2 bg-[var(--bg-elevated)] border-t border-[var(--border-card)] flex flex-col sm:flex-row items-center justify-between text-[11px] text-[var(--text-muted)] gap-1 shrink-0">
-          <div>
-            {isVi
-              ? '💡 Kéo để phóng to vùng chu kỳ; nhấp đúp trục thời gian để đặt lại toàn khung.'
-              : 'Drag to zoom into a cycle window; double-click axis to reset view.'}
-          </div>
-          <div className="font-mono text-[10px] text-[var(--text-muted)]">
-            {isVi
-              ? `SSOT Đồng Bộ 1:1 (200W $${Math.round(latestFloor200w).toLocaleString('en-US')} • Realized $${Math.round(latestRealizedPrice).toLocaleString('en-US')} • STH $${Math.round(latestSthCostBasis).toLocaleString('en-US')}) • Khung 1D: 2022–2026 | 1W: 2011–2026`
-              : `1:1 SSOT (200W $${Math.round(latestFloor200w).toLocaleString('en-US')} • Realized $${Math.round(latestRealizedPrice).toLocaleString('en-US')} • STH $${Math.round(latestSthCostBasis).toLocaleString('en-US')}) • 1D: 2022–2026 | 1W: 2011–2026`}
-          </div>
+        <div className="btc-legend">
+          {visibleModels.has('200w') && <span><i style={{ background: '#10B981' }} />200W MA</span>}
+          {visibleModels.has('powerlaw') && <span><i style={{ background: '#7C3AED' }} />Power Law</span>}
+          {visibleModels.has('picycle') && <span><i style={{ background: '#F59E0B' }} />Pi Cycle</span>}
+          {visibleModels.has('realized') && <span><i style={{ background: '#3B82F6' }} />Realized</span>}
+          {visibleModels.has('sth') && <span><i style={{ background: '#06B6D4' }} />STH</span>}
+          <span>{isVi ? 'Lớp ước tính · Tuần từ thứ Hai UTC' : 'Estimated overlays · Weeks start Monday UTC'}</span>
         </div>
       </div>
     </div>

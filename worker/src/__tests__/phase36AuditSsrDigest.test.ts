@@ -46,6 +46,18 @@ describe('BTC Quant Non-JS SSR Crawler Digest (Audit Fix)', () => {
     source: 'edge_ssr_d1',
   };
 
+  it('keeps SSR volatility scenarios separate from historical and unverified coverage', async () => {
+    const missing = renderCrawlerDigestHtml(snap, {});
+    expect(missing).toContain('Chưa đủ dữ liệu giá hoặc biến động');
+    const scenario = renderCrawlerDigestHtml(snap, { term: { quant: { realizedVolPct: 55 } } });
+    expect(scenario).toContain('Khoảng danh nghĩa 80%');
+    expect(scenario).not.toContain('80.6%');
+    const response = await frontendWorker.fetch(new Request('https://example.test/methodology'), {} as never);
+    const html = await response.text();
+    expect(html).toContain('P50 là trung vị');
+    expect(html).not.toMatch(/80\.6%|78\.4%|-0\.0417|0\.1376/);
+  });
+
   it('builds deterministic invalidation rules from live levels', () => {
     const rules = buildBtcInvalidationRules({
       sma200w: 44100,

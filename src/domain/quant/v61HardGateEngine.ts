@@ -145,7 +145,6 @@ export function evaluateV61HardGate(input: V61HardGateInput): V61HardGateDecisio
   const hasMissingEtfFlow = etf7d === null || !Number.isFinite(etf7d) || Boolean(input.etfStale);
   const hasNegativeCb = cbPrem !== null && Number.isFinite(cbPrem) && cbPrem < -0.02;
   const hasStrongPositiveCb = cbPrem !== null && Number.isFinite(cbPrem) && cbPrem >= 0;
-  const hasConfirmedCoinbaseBid = cbPrem !== null && Number.isFinite(cbPrem) && cbPrem >= 0.05;
   const hasEtfOutflow =
     (!hasMissingEtfFlow && etf7d !== null && etf7d < -50) ||
     (etf30d !== null && Number.isFinite(etf30d) && etf30d < -200);
@@ -159,7 +158,7 @@ export function evaluateV61HardGate(input: V61HardGateInput): V61HardGateDecisio
 
   // Fail-closed: missing or stale ETF 7D flow must NEVER silently loosen DEEP_DISCOUNT into NEUTRAL_STABILIZING (1.25x).
   const layer2Flow: V61Layer2Flow =
-    hasNegativeCb || hasEtfOutflow || hasLiquidityStress || (hasMissingEtfFlow && !hasConfirmedCoinbaseBid)
+    hasNegativeCb || hasEtfOutflow || hasLiquidityStress || hasMissingEtfFlow
       ? 'NEGATIVE_FLOW'
       : hasStrongPositiveCb && hasEtfInflow
       ? 'POSITIVE_FLOW'

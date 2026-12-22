@@ -82,6 +82,7 @@ function loadInitialTickerState(): { ticker: TickerData; isSpotHydrated: boolean
       isSpotHydrated: true,
       ticker: {
         price: ssr.price,
+        spotSource: 'ssr',
         priceVnd: Math.round(ssr.price * p2pRate),
         p2pUsdtVndRate: p2pRate,
         officialUsdVndRate: officialRate,
@@ -90,7 +91,7 @@ function loadInitialTickerState(): { ticker: TickerData; isSpotHydrated: boolean
         high24h: ssr.high24h > 1000 ? ssr.high24h : ssr.price,
         low24h: ssr.low24h > 1000 ? ssr.low24h : ssr.price,
         volume24h: Number.isFinite(ssr.volume24h) ? ssr.volume24h : 0,
-        lastUpdated: ssr.lastUpdated > 0 ? ssr.lastUpdated : Date.now(),
+        lastUpdated: ssr.lastUpdated > 0 ? ssr.lastUpdated : 0,
         priceDirection: 'neutral',
       },
     };
@@ -107,7 +108,7 @@ function loadInitialTickerState(): { ticker: TickerData; isSpotHydrated: boolean
         saved.price > 1000 &&
         Math.round(saved.price) !== LEGACY_SEED_PRICE &&
         typeof saved?.lastUpdated === 'number' &&
-        Date.now() - saved.lastUpdated < 24 * 3600_000
+        saved.lastUpdated <= Date.now() && Date.now() - saved.lastUpdated < 24 * 3600_000
       ) {
         const p2pRate =
           typeof saved.p2pUsdtVndRate === 'number' && saved.p2pUsdtVndRate > 20000
@@ -122,6 +123,8 @@ function loadInitialTickerState(): { ticker: TickerData; isSpotHydrated: boolean
           ticker: {
             ...COLD_UNHYDRATED_TICKER_DATA,
             price: saved.price,
+            spotSource: 'local_cache',
+            spotEventAt: saved.spotEventAt,
             priceVnd: Math.round(saved.price * p2pRate),
             p2pUsdtVndRate: p2pRate,
             officialUsdVndRate: officialRate,
@@ -166,7 +169,16 @@ export const useTickerStore = create<TickerState>((set, get) => ({
   isStale: false,
 
   updateTicker: (tickerUpdate: Partial<TickerData>) => {
-    const oldPrice = get().ticker.price;
+    const previous = get().ticker;
+    const oldPrice = previous.price;
+    const hasPrice = tickerUpdate.price !== undefined;
+    if (hasPrice && (!Number.isFinite(tickerUpdate.price) || tickerUpdate.price! <= 0)) return;
+    const received = tickerUpdate.lastUpdated ?? Date.now();
+    const event = tickerUpdate.spotEventAt;
+    const fromFeed = tickerUpdate.spotSource === 'binance_ws' || tickerUpdate.spotSource === 'binance_rest';
+    if (fromFeed && event !== undefined && (!Number.isSafeInteger(event) || event <= 0 || event > received + 30_000)) return;
+    if (fromFeed && event && previous.spotEventAt && previous.spotEventAt <= received &&
+        event < previous.spotEventAt) return;
     const newPrice = tickerUpdate.price ?? oldPrice;
     const direction: 'up' | 'down' | 'neutral' =
       oldPrice > 0 && newPrice > oldPrice
@@ -183,7 +195,9 @@ export const useTickerStore = create<TickerState>((set, get) => ({
       priceVnd:
         tickerUpdate.priceVnd ??
         Math.round(newPrice * (tickerUpdate.p2pUsdtVndRate ?? get().ticker.p2pUsdtVndRate)),
-      lastUpdated: tickerUpdate.lastUpdated ?? Date.now(),
+      lastUpdated: hasPrice ? received : previous.lastUpdated,
+      spotSource: hasPrice ? tickerUpdate.spotSource : previous.spotSource,
+      spotEventAt: hasPrice ? event : previous.spotEventAt,
     };
 
     // 24H range can never exclude the live Spot (REST 24h stats lag the WebSocket price)
@@ -196,12 +210,12 @@ export const useTickerStore = create<TickerState>((set, get) => ({
     set({
       ticker: nextTicker,
       isSpotHydrated: hydrated,
-      isLiveConnected: true,
-      isStale: false,
+      isLiveConnected: hasPrice ? fromFeed : get().isLiveConnected,
+      isStale: hasPrice ? !fromFeed : get().isStale,
     });
 
     if (
-      typeof window !== 'undefined' &&
+      fromFeed && hasPrice && typeof window !== 'undefined' &&
       newPrice > 1000 &&
       Math.round(newPrice) !== LEGACY_SEED_PRICE &&
       Date.now() - lastTickerPersistMs >= 3000
@@ -219,6 +233,7 @@ export const useTickerStore = create<TickerState>((set, get) => ({
             officialUsdVndRate: nextTicker.officialUsdVndRate,
             p2pPremiumPercent: nextTicker.p2pPremiumPercent,
             lastUpdated: nextTicker.lastUpdated,
+            spotEventAt: nextTicker.spotEventAt,
           })
         );
       } catch {}

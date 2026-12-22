@@ -162,7 +162,7 @@ export function buildEffectiveGate(input: EffectiveGateBuilderInput): EffectiveG
     input.etfNetFlow7dUsdM === null ||
     input.etfNetFlow7dUsdM === undefined ||
     !Number.isFinite(input.etfNetFlow7dUsdM);
-  if (etfMissingOrStale && input.etfStale) {
+  if (etfMissingOrStale) {
     excludedStaleMetrics.push('etf_flows_7d');
   }
   const mvrvUnavailable =
@@ -217,26 +217,29 @@ export function buildEffectiveGate(input: EffectiveGateBuilderInput): EffectiveG
     persisted != null &&
     typeof persisted.appliedMultiplier === 'number' &&
     Number.isFinite(persisted.appliedMultiplier) &&
-    persisted.appliedMultiplier > 0;
+    persisted.appliedMultiplier >= 0 &&
+    // A previous limit can delay an increase, never a risk reduction.
+    round2(persisted.appliedMultiplier) <= v61Decision.appliedMultiplier &&
+    !(persisted.gateState === 'CONFIRMED_INFLOW_ACCUMULATION' &&
+      v61Decision.gateState !== 'CONFIRMED_INFLOW_ACCUMULATION');
 
   if (hasPersisted && persisted) {
     const appliedMultiplier = round2(persisted.appliedMultiplier as number);
     const gateState = normalizeGateState(persisted.gateState, v61Decision.gateState);
-    const isHardGateLocked =
-      typeof persisted.isHardGateLocked === 'boolean'
-        ? persisted.isHardGateLocked
-        : gateState !== 'CONFIRMED_INFLOW_ACCUMULATION';
+    const isHardGateLocked = v61Decision.isHardGateLocked ||
+      (persisted.isHardGateLocked ?? gateState !== 'CONFIRMED_INFLOW_ACCUMULATION');
     const effectiveCapitulationUnlocked =
       !isHardGateLocked && gateState === 'CONFIRMED_INFLOW_ACCUMULATION';
-    const labelVi = persisted.labelVi || v61Decision.labelVi;
-    const labelEn = persisted.labelEn || v61Decision.labelEn;
-    const zones = deriveZoneLabels(
-      gateState,
-      v61Decision,
-      input.rawZoneVi,
-      input.rawZoneEn,
-      isHardGateLocked
+    const held = appliedMultiplier < v61Decision.appliedMultiplier || gateState !== v61Decision.gateState;
+    const labelVi = persisted.labelVi || (held ? 'Giữ giới hạn đã ghi nhận' : v61Decision.labelVi);
+    const labelEn = persisted.labelEn || (held ? 'Previous limit retained' : v61Decision.labelEn);
+    const summaryVi = held ? 'Giữ giới hạn đã ghi nhận ở ' + appliedMultiplier.toFixed(2) + '×.' : v61Decision.reasonVi;
+    const summaryEn = held ? 'Previous limit retained at ' + appliedMultiplier.toFixed(2) + 'x.' : v61Decision.reasonEn;
+    const zones = held ? { zoneVi: labelVi, zoneEn: labelEn } : deriveZoneLabels(
+      gateState, v61Decision, input.rawZoneVi, input.rawZoneEn, isHardGateLocked
     );
+    const minMultiplier = Math.min(v61Decision.minMultiplier, appliedMultiplier);
+    const maxMultiplier = held ? appliedMultiplier : v61Decision.maxMultiplier;
 
     return {
       schemaVersion: PUBLIC_SNAPSHOT_SCHEMA_VERSION,
@@ -248,11 +251,11 @@ export function buildEffectiveGate(input: EffectiveGateBuilderInput): EffectiveG
       labelEn,
       zoneVi: zones.zoneVi,
       zoneEn: zones.zoneEn,
-      summaryVi: v61Decision.reasonVi,
-      summaryEn: v61Decision.reasonEn,
-      reasonCode: persisted.reason || v61Decision.gateState,
-      minMultiplier: v61Decision.minMultiplier,
-      maxMultiplier: v61Decision.maxMultiplier,
+      summaryVi,
+      summaryEn,
+      reasonCode: persisted.reason || gateState,
+      minMultiplier,
+      maxMultiplier,
       rawPillarMultiplier: rawPillar,
       rawKellyMultiplier: rawKelly ?? round2(v61Decision.rawOptimalKelly),
       rawCapitulationUnlocked: Boolean(input.rawCapitulationUnlocked),
@@ -262,7 +265,11 @@ export function buildEffectiveGate(input: EffectiveGateBuilderInput): EffectiveG
       frozenByMissingData: Boolean(persisted.frozenByMissingData),
       excludedStaleMetrics,
       decisionDateUtc: persisted.decisionDateUtc ?? null,
-      v61Decision,
+      v61Decision: {
+        ...v61Decision, gateState, labelVi, labelEn, isHardGateLocked, appliedMultiplier,
+        minMultiplier, maxMultiplier, reasonVi: summaryVi, reasonEn: summaryEn,
+        scaleOutActive: gateState === 'DISTRIBUTION_TAKE_PROFIT',
+      },
     };
   }
 

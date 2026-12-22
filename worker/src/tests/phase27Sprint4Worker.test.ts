@@ -328,7 +328,9 @@ describe('Phase 27 Sprint 4 Worker Upgrades', () => {
     expect(aiRun).not.toHaveBeenCalled();
     expect(sentBodies).toHaveLength(1);
     expect(sentBodies[0].text).toContain('$45,123');
-    expect(sentBodies[0].text).toContain('0.80x');
+    // Missing ETF, neutral trend: 1.20 × 0.62 = 0.744, rounded to two decimals.
+    expect(sentBodies[0].text).toContain('0.74x');
+    expect(sentBodies[0].text).not.toContain('0.80x');
     expect(sentBodies[0].text).toContain('/status');
   });
 });

@@ -25,6 +25,8 @@ import {
 } from '../../data/historicalMultiCycleCandles';
 
 export interface RealCandle {
+  receivedAt?: number;
+  fromCache?: boolean;
   time: string; // YYYY-MM-DD
   timeMs: number;
   open: number;
@@ -199,6 +201,8 @@ export async function fetchRealBinanceCandles(): Promise<{
         k.trades,
         k.takerBuyBaseVolume,
         k.takerBuyQuoteVolume,
+        k.receivedAt,
+        k.fromCache,
       ]);
     }
     if (Array.isArray(weeklyKlines) && weeklyKlines.length > 0) {
@@ -246,6 +250,8 @@ export async function fetchRealBinanceCandles(): Promise<{
     return {
       time,
       timeMs,
+      receivedAt: k[11],
+      fromCache: k[12],
       open: parseFloat(k[1]),
       high: parseFloat(k[2]),
       low: parseFloat(k[3]),

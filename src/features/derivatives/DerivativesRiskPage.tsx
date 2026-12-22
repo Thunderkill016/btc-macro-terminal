@@ -1,3 +1,4 @@
+import { venueFunding } from './venueFunding';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Clock, Flame, RefreshCw, ShieldAlert, Sliders, Sparkles } from 'lucide-react';
 import { useTerminalStore } from '../../store/useTerminalStore';
@@ -144,13 +145,14 @@ export const DerivativesRiskPage: React.FC = () => {
     };
   }, [unified, baseDvolPct, shockPct, portfolioSummary]);
 
-  const funding8h = derivData?.summary?.avg_funding_8h_pct ?? (realFutures?.fundingRate ?? 0) * 100;
+  const funding = venueFunding(derivData);
+  const funding8h = funding.mean;
   const oiBillions =
     derivData?.summary?.aggregated_oi_usd != null
       ? derivData.summary.aggregated_oi_usd / 1e9
       : null;
   const atmIv = derivData?.options_surface?.atm_iv_pct ?? baseDvolPct;
-  const putCall = derivData?.options_surface?.put_call_oi_ratio ?? deribitOptions?.putCallOiRatio ?? 0.72;
+  const putCall = derivData?.options_surface?.put_call_oi_ratio ?? deribitOptions?.putCallOiRatio ?? null;
   const maxPain = derivData?.options_surface?.max_pain_usd ?? deribitOptions?.maxPainStrikeUsd ?? 0;
   const ivTermSlope =
     derivData?.options_surface?.iv_term_slope_7d_30d_pct ??
@@ -177,7 +179,7 @@ export const DerivativesRiskPage: React.FC = () => {
   const heatmapLatestTag = formatRelativeLatestTag(derivData?.ingested_at ?? null, isVi);
 
   const fundingTone: SignalTone =
-    funding8h > 0.03 ? 'negative' : funding8h < 0 ? 'positive' : 'info';
+    funding8h == null ? 'neutral' : funding8h > 0.03 ? 'negative' : funding8h < 0 ? 'positive' : 'info';
   const p2pRate = unified.p2pRate || 25850;
   const fmtCurrency = (usd: number) =>
     currency === 'VND'
@@ -186,55 +188,22 @@ export const DerivativesRiskPage: React.FC = () => {
 
   return (
     <div className="space-y-6" data-testid="derivatives-risk-page">
-      <PlainGuideBanner
-        title={isVi ? 'Vì sao người mua Spot dài hạn vẫn cần xem Phái Sinh & Rủi Ro?' : 'Why Long-Term Investors Watch Derivatives & Risk'}
-        description={
-          isVi
-            ? 'Khi quá nhiều người vay đòn bẩy đánh lên (Funding cao vọt), giá rất dễ bị quét giảm đột ngột. Kiểm tra đòn bẩy và chạy thử kịch bản sốc giá giúp bạn giữ tâm lý vững và không bao giờ hoảng loạn.'
-            : 'Excessive leveraged speculation drives sharp liquidations. Monitoring leverage and pre-testing crash scenarios protects discipline.'
-        }
-      />
+      <div className="audit-note" data-testid="derivatives-sources">
+        <strong>{isVi ? 'Funding 8 giờ · trung bình đều' : '8h funding · equal weight'} · {funding.included.length}/{funding.total}</strong>
+        <p>{funding.included.join(', ') || '—'} · {isVi ? 'Worker nhận' : 'Ingested'} {derivData?.ingested_at ?? '—'}</p>
+        {isVi ? 'Chỉ tính sàn gắn live và có số liệu. Chưa rõ giờ quan sát từng sàn. OI có thể gồm nguồn trễ.' : 'Only live-labelled venues with funding. Venue timestamps unavailable. Tracked OI can include delayed values.'}
+      </div>
 
       {/* Row 1: 4 Derivatives KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <MetricKpiCard
           label={isVi ? 'Phí Giữ Đòn Bẩy (Funding 8h)' : 'Perpetual Funding (8H)'}
-          value={`${funding8h >= 0 ? '+' : ''}${funding8h.toFixed(4)}%`}
+          value={funding8h == null ? '—' : funding8h.toFixed(4) + '%'}
           tone={fundingTone}
-          observedAtUtc={derivData?.ingested_at ?? null}
-          badgeText={
-            funding8h > 0.03
-              ? isVi
-                ? 'Đòn bẩy quá nóng'
-                : 'Crowded Longs'
-              : funding8h < 0
-              ? isVi
-                ? 'Đang xả đòn bẩy'
-                : 'Shorts Paying'
-              : isVi
-              ? 'Bình thường'
-              : 'Healthy'
-          }
-          plainExplanation={
-            funding8h > 0.03
-              ? isVi
-                ? 'Quá nhiều người vay tiền đánh lên — dễ xảy ra nhịp rung lắc quét thanh lý mạnh.'
-                : 'Long leverage is expensive and crowded, increasing flush risk.'
-              : funding8h < 0
-              ? isVi
-                ? 'Bên bán khống đang đông hơn bên mua — thường là tín hiệu thị trường đã xả bớt rủi ro.'
-                : 'Negative funding signals leverage washout and cautious positioning.'
-              : isVi
-              ? 'Mức đòn bẩy toàn thị trường đang rất lành mạnh, không có dấu hiệu đầu cơ quá đà.'
-              : 'Perpetual funding sits in a healthy, balanced regime.'
-          }
+          badgeText={funding8h == null ? (isVi ? 'Thiếu dữ liệu' : 'Missing') : '8h'}
+          plainExplanation={isVi ? 'Độ dài kỳ phí khác thời điểm nhận. Không thay số liệu thiếu bằng 0.' : 'The rate interval differs from its receipt time. Missing rates are excluded.'}
           defaultOpenTechnical={isPro}
-          technicalDetails={
-            <>
-              <div>Annualized Funding: {((funding8h * 3 * 365)).toFixed(1)}%</div>
-              <div>Futures Basis: {derivData?.summary?.futures_basis_bps?.toFixed(1) ?? '--'} bps</div>
-            </>
-          }
+          technicalDetails={<div>{isVi ? 'Quy năm đơn' : 'Simple annualization'} · {funding8h == null ? '—' : (funding8h * 3 * 365).toFixed(1) + '%'}</div>}
         />
 
         <MetricKpiCard
@@ -426,7 +395,7 @@ export const DerivativesRiskPage: React.FC = () => {
 
         <MetricKpiCard
           label={isVi ? 'Tỷ Lệ Quyền Bán / Mua (Put/Call)' : 'Options Put/Call & Max Pain'}
-          value={putCall ? putCall.toFixed(2) : '—'}
+          value={putCall ? putCall?.toFixed(2) ?? "—" : '—'}
           delta={(() => {
             const optOiBtc = derivData?.options_surface?.total_options_oi_btc ?? 0;
             const optPart =
@@ -438,9 +407,9 @@ export const DerivativesRiskPage: React.FC = () => {
             const mpPart = maxPain > 0 ? `Max Pain $${Math.round(maxPain).toLocaleString('en-US')}` : '';
             return [mpPart, optPart].filter(Boolean).join(' · ') || undefined;
           })()}
-          tone={putCall > 0.9 ? 'warning' : 'positive'}
+          tone={putCall == null ? 'neutral' : putCall > 0.9 ? 'warning' : 'positive'}
           observedAtUtc={derivData?.options_surface?.fetched_at_utc ?? derivData?.ingested_at ?? null}
-          badgeText={putCall > 0.9 ? (isVi ? 'Phòng thủ cao' : 'Defensive') : isVi ? 'Cân bằng' : 'Balanced'}
+          badgeText={putCall == null ? "—" : putCall > 0.9 ? (isVi ? 'Phòng thủ cao' : 'Defensive') : isVi ? 'Cân bằng' : 'Balanced'}
           plainExplanation={
             isVi
               ? `Tổng Options OI: ${Math.round(derivData?.options_surface?.total_options_oi_btc ?? 0).toLocaleString('en-US')} BTC (${(derivData?.options_surface?.total_contracts ?? 0).toLocaleString('en-US')} hợp đồng). Chỉ số > 0.9 cho thấy lực mua bảo hiểm giảm giá cao.`
@@ -464,8 +433,8 @@ export const DerivativesRiskPage: React.FC = () => {
             openAiWithContext(
               isVi ? 'Bộ Quét Phân Kỳ & Đòn Bẩy Đa Sàn' : 'Price–OI–Funding Divergence & Multi-Venue OI',
               isVi
-                ? `Đánh giá trạng thái ${derivData.divergence_scanner.label_vi} (${derivData.divergence_scanner.code}) với Tracked OI ${oiBillions != null ? `$${oiBillions.toFixed(2)}B` : '--'}, Funding 8h ${funding8h >= 0 ? '+' : ''}${funding8h.toFixed(4)}%, L/S 1H ${longShortRatio != null ? `${longShortRatio.toFixed(2)}x` : '--'} và IV/DVOL ${Math.max(atmIv, dvolIndex).toFixed(1)}%. Có rủi ro bẫy Crowded Long / quét hai đầu không?`
-                : `Evaluate ${derivData.divergence_scanner.label_en} (${derivData.divergence_scanner.code}) given Tracked OI ${oiBillions != null ? `$${oiBillions.toFixed(2)}B` : '--'}, 8H Funding ${funding8h.toFixed(4)}%, 1H L/S ${longShortRatio != null ? `${longShortRatio.toFixed(2)}x` : '--'}, and IV/DVOL ${Math.max(atmIv, dvolIndex).toFixed(1)}%. Assess two-way sweep or crowded-long trap risk.`,
+                ? `Đánh giá trạng thái ${derivData.divergence_scanner.label_vi} (${derivData.divergence_scanner.code}) với Tracked OI ${oiBillions != null ? `$${oiBillions.toFixed(2)}B` : '--'}, Funding 8h ${funding8h == null ? '—' : funding8h.toFixed(4) + '%'}, L/S 1H ${longShortRatio != null ? `${longShortRatio.toFixed(2)}x` : '--'} và IV/DVOL ${Math.max(atmIv, dvolIndex).toFixed(1)}%. Có rủi ro bẫy Crowded Long / quét hai đầu không?`
+                : `Evaluate ${derivData.divergence_scanner.label_en} (${derivData.divergence_scanner.code}) given Tracked OI ${oiBillions != null ? `$${oiBillions.toFixed(2)}B` : '--'}, 8H Funding ${funding8h == null ? '—' : funding8h.toFixed(4) + '%'}, 1H L/S ${longShortRatio != null ? `${longShortRatio.toFixed(2)}x` : '--'}, and IV/DVOL ${Math.max(atmIv, dvolIndex).toFixed(1)}%. Assess two-way sweep or crowded-long trap risk.`,
               isVi
                 ? [
                     'Giải thích vì sao L/S cao hoặc IV >= 75% dễ gây quét thanh lý hai đầu dù Funding âm?',
@@ -481,7 +450,7 @@ export const DerivativesRiskPage: React.FC = () => {
                 route: '/derivatives',
                 chartTitle: isVi ? 'Bộ Quét Phân Kỳ Giá – OI – Funding' : 'Price-OI-Funding Divergence',
                 metricName: isVi ? derivData.divergence_scanner.label_vi : derivData.divergence_scanner.label_en,
-                metricValue: `OI ${oiBillions != null ? `$${oiBillions.toFixed(2)}B` : '--'} · Funding ${funding8h.toFixed(4)}%`,
+                metricValue: `OI ${oiBillions != null ? `$${oiBillions.toFixed(2)}B` : '--'} · Funding ${funding8h == null ? '—' : funding8h.toFixed(4) + '%'}`,
                 timeframe: '8H/1H',
               }
             )
@@ -1773,8 +1742,8 @@ export const DerivativesRiskPage: React.FC = () => {
           openAiWithContext(
             isVi ? 'Đo Lường Rủi Ro Đuôi VaR / CVaR & Drawdown' : 'Statistical Tail Risk (VaR/CVaR & Drawdowns)',
             isVi
-              ? `Phân tích rủi ro đuôi danh mục quanh BTC $${Math.round(unified.livePrice).toLocaleString('en-US')} (IV ${atmIv.toFixed(1)}%, DVOL ${dvolIndex.toFixed(1)}%, Put/Call ${putCall.toFixed(2)}). Giải thích ý nghĩa Cornish-Fisher VaR 99% & CVaR so với Normal VaR và cách phòng hộ khi Underwater Drawdown sâu.`
-              : `Analyze tail risk at BTC $${Math.round(unified.livePrice).toLocaleString('en-US')} (IV ${atmIv.toFixed(1)}%, DVOL ${dvolIndex.toFixed(1)}%, Put/Call ${putCall.toFixed(2)}). Compare Cornish-Fisher 99% VaR & CVaR against Normal VaR and discuss hedging under deep Underwater Drawdown.`,
+              ? `Phân tích rủi ro đuôi danh mục quanh BTC $${Math.round(unified.livePrice).toLocaleString('en-US')} (IV ${atmIv.toFixed(1)}%, DVOL ${dvolIndex.toFixed(1)}%, Put/Call ${putCall?.toFixed(2) ?? "—"}). Giải thích ý nghĩa Cornish-Fisher VaR 99% & CVaR so với Normal VaR và cách phòng hộ khi Underwater Drawdown sâu.`
+              : `Analyze tail risk at BTC $${Math.round(unified.livePrice).toLocaleString('en-US')} (IV ${atmIv.toFixed(1)}%, DVOL ${dvolIndex.toFixed(1)}%, Put/Call ${putCall?.toFixed(2) ?? "—"}). Compare Cornish-Fisher 99% VaR & CVaR against Normal VaR and discuss hedging under deep Underwater Drawdown.`,
             isVi
               ? [
                   'Vì sao Cornish-Fisher VaR lại lớn hơn Parametric Normal VaR ở BTC?',
@@ -1790,7 +1759,7 @@ export const DerivativesRiskPage: React.FC = () => {
               route: '/derivatives',
               chartTitle: isVi ? 'Rủi Ro Đuôi VaR / CVaR & Drawdown' : 'Tail Risk VaR / CVaR',
               metricName: 'Deribit DVOL / Put-Call',
-              metricValue: `DVOL ${dvolIndex.toFixed(1)}% · P/C ${putCall.toFixed(2)}`,
+              metricValue: `DVOL ${dvolIndex.toFixed(1)}% · P/C ${putCall?.toFixed(2) ?? "—"}`,
               timeframe: '30D',
             }
           )

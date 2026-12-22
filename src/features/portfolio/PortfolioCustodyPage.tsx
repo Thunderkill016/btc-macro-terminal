@@ -1,3 +1,4 @@
+import { useSourceSummary } from '../../shared/ui/SourceSummary';
 import React, { useId, useMemo, useState } from 'react';
 import {
   CheckCircle2,
@@ -221,7 +222,6 @@ export const PortfolioCustodyPage: React.FC = () => {
 
   const livePrice = unified.livePrice;
   const p2pRate = resolveSsotVndRate(unified.p2pRate);
-  const sma200w = unified.floorSma200w;
 
   const combined = useMemo(
     () =>
@@ -237,10 +237,12 @@ export const PortfolioCustodyPage: React.FC = () => {
   const totalBtc = combined.totalBtc;
   const avgCostUsd = combined.avgBuyPriceUsd > 0 ? combined.avgBuyPriceUsd : livePrice;
   const currentValUsd = totalBtc * livePrice;
+  const sources = useSourceSummary(isVi);
+  const knownBasis = totalBtc > 0 && combined.avgBuyPriceUsd > 0 && combined.totalInvestedUsd > 0;
+  const priced = knownBasis && sources.spot.fresh && sources.spot.price === livePrice;
   const investedUsd = combined.totalInvestedUsd;
   const pnlUsd = currentValUsd - investedUsd;
   const pnlPct = investedUsd > 0 ? (pnlUsd / investedUsd) * 100 : 0;
-  const distTo200wPct = sma200w > 0 ? ((livePrice - sma200w) / sma200w) * 100 : 0;
 
   const exitPlan = useMemo(
     () =>
@@ -262,7 +264,6 @@ export const PortfolioCustodyPage: React.FC = () => {
   );
 
   const feeSat = mempool?.halfHourFee ?? 2;
-  const feeCopy = describeMempoolPlain(feeSat, livePrice, isVi);
   const estTxUsd = ((feeSat * 140) / 1e8) * livePrice;
   const estTxVnd = Math.round(estTxUsd * p2pRate);
 
@@ -351,6 +352,11 @@ export const PortfolioCustodyPage: React.FC = () => {
 
   return (
     <div className="space-y-6" data-testid="portfolio-custody-page">
+      <div className="audit-note" data-testid="portfolio-basis">
+        <strong>{combined.hasBinanceData ? (isVi ? 'Số dư sàn và sổ ví lạnh' : 'Exchange and cold wallet ledger') : (isVi ? 'Sổ giao dịch nhập tay' : 'Manual transaction ledger')}</strong>
+        <p>{isVi ? 'Ví theo dõi hiển thị riêng. Các bảng kế hoạch chỉ mô phỏng, không gửi lệnh. P/L chưa trừ phí thoát vị thế, thuế hay trượt giá.' : 'Watch-only balances are separate. Scenarios never submit orders. P/L excludes exit fees, taxes and slippage.'}</p>
+        {!priced && <span>{isVi ? 'Chưa đủ giá vốn hoặc giá mới để tính P/L.' : 'Missing basis or current price for P/L.'}</span>}
+      </div>
       <PlainGuideBanner
         title={isVi ? 'Quản Lý Giá Vốn, Kế Hoạch Chốt Lời & Rút Ví Lạnh' : 'Cost-Basis Ledger, 5-Tier Exit Plan & Cold Storage'}
         description={
@@ -426,17 +432,17 @@ export const PortfolioCustodyPage: React.FC = () => {
           }
           plainExplanation={
             isVi
-              ? `Giá trị quy đổi hiện tại: ${fmtMoney(currentValUsd)} (tỷ giá P2P ${p2pRate.toLocaleString('vi-VN')} ₫).`
-              : `Current market value: ${fmtMoney(currentValUsd)} at live spot.`
+              ? `Quy đổi tham khảo: ${fmtMoney(currentValUsd)} (tỷ giá P2P ${p2pRate.toLocaleString('vi-VN')} ₫).`
+              : `Current market value: ${fmtMoney(currentValUsd)} at reference price.`
           }
         />
 
         <MetricKpiCard
           label={isVi ? 'Giá Vốn Mua Trung Bình (WAC)' : 'Weighted Average Cost Basis'}
-          value={totalBtc > 0 ? `$${Math.round(avgCostUsd).toLocaleString('en-US')}` : '—'}
-          tone={totalBtc > 0 && livePrice >= avgCostUsd ? 'positive' : 'neutral'}
+          value={knownBasis ? `$${Math.round(avgCostUsd).toLocaleString('en-US')}` : '—'}
+          tone={priced && livePrice >= avgCostUsd ? 'positive' : 'neutral'}
           badgeText={
-            totalBtc <= 0
+            !priced ? (isVi ? "Chưa xác nhận" : "Unconfirmed") : totalBtc <= 0
               ? isVi
                 ? 'Chưa có lệnh'
                 : 'No entries'
@@ -448,28 +454,18 @@ export const PortfolioCustodyPage: React.FC = () => {
               ? 'Đang tích lũy'
               : 'Accumulating'
           }
-          plainExplanation={
-            isVi
-              ? `Mốc hỗ trợ lịch sử 200 tuần hiện ở $${Math.round(sma200w).toLocaleString('en-US')} (${
-                  distTo200wPct >= 0
-                    ? `+${distTo200wPct.toFixed(1)}% trên 200W MA`
-                    : `${distTo200wPct.toFixed(1)}% dưới 200W MA — theo dõi Realized Price ($${Math.round(unified.realizedPrice).toLocaleString('en-US')})`
-                }).`
-              : `Historical 200W MA support sits at $${Math.round(sma200w).toLocaleString('en-US')} (${
-                  distTo200wPct >= 0
-                    ? `+${distTo200wPct.toFixed(1)}% above 200W`
-                    : `${distTo200wPct.toFixed(1)}% below 200W MA`
-                }).`
-          }
+          plainExplanation={isVi
+            ? 'Sổ ví lạnh cộng phí mua đã nhập vào giá vốn và giảm vốn theo tỷ lệ BTC đã bán. Không dùng giá hiện tại để lấp giá vốn thiếu.'
+            : 'Cold wallet purchases include recorded buy fees. Sales reduce remaining basis proportionally. Missing basis stays blank.'}
         />
 
         <MetricKpiCard
           label={isVi ? 'Lãi / Lỗ Tạm Tính' : 'Unrealized PnL'}
-          value={totalBtc > 0 ? `${pnlUsd >= 0 ? '+' : ''}${fmtMoney(pnlUsd)}` : '$0'}
-          delta={totalBtc > 0 ? `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%` : '0.00%'}
-          tone={totalBtc <= 0 ? 'neutral' : pnlUsd >= 0 ? 'positive' : 'negative'}
+          value={priced ? `${pnlUsd >= 0 ? '+' : ''}${fmtMoney(pnlUsd)}` : '—'}
+          delta={priced ? `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%` : '—'}
+          tone={!priced ? 'neutral' : pnlUsd >= 0 ? 'positive' : 'negative'}
           badgeText={
-            totalBtc <= 0
+            !priced ? (isVi ? "Chưa xác nhận" : "Unconfirmed") : totalBtc <= 0
               ? isVi
                 ? 'Chưa có vị thế'
                 : 'No Position'
@@ -482,7 +478,7 @@ export const PortfolioCustodyPage: React.FC = () => {
                   : 'Drawdown'
           }
           plainExplanation={
-            totalBtc <= 0
+            !priced ? (isVi ? "Chưa xác nhận" : "Unconfirmed") : totalBtc <= 0
               ? isVi
                 ? 'Chưa ghi nhận giao dịch mua Spot nào. Hãy bấm "+ Thêm giao dịch" để theo dõi giá vốn và lãi/lỗ thực tế.'
                 : 'No Spot purchases logged yet. Click "+ Add Transaction" to track your cost basis and live unrealized PnL.'
@@ -662,6 +658,7 @@ export const PortfolioCustodyPage: React.FC = () => {
               <div className="inline-flex rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-0.5 text-[11px]">
                 <button
                   type="button"
+                  aria-pressed={exitPreset === 'my_portfolio'}
                   onClick={() => setExitPreset('my_portfolio')}
                   className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
                     exitPreset === 'my_portfolio'
@@ -673,6 +670,7 @@ export const PortfolioCustodyPage: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  aria-pressed={exitPreset === 'demo_100m'}
                   onClick={() => setExitPreset('demo_100m')}
                   className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
                     exitPreset === 'demo_100m'
@@ -685,6 +683,11 @@ export const PortfolioCustodyPage: React.FC = () => {
               </div>
             }
           >
+            <div className="audit-note mb-3" data-testid="exit-assumptions" role="status">
+              {exitPreset === 'demo_100m' ? 'Demo · 100.000.000 ₫ · 80.000 USD/BTC' :
+                isVi ? 'Mô phỏng theo số dư trong sổ' : 'Simulated ledger balance'}
+              {' · '}{p2pRate.toLocaleString('vi-VN')} ₫/USD · {isVi ? 'trước phí và trượt giá' : 'before fees and slippage'}
+            </div>
             <div
               tabIndex={0}
               role="region"
@@ -1229,28 +1232,28 @@ export const PortfolioCustodyPage: React.FC = () => {
             title={isVi ? 'Khi Nào Nên Rút Về Ví Lạnh?' : 'When to Withdraw to Cold Wallet?'}
             subtitle={
               isVi
-                ? 'Theo dõi phí mạng lưới Bitcoin trực tiếp để rút về ví cá nhân lúc phí rẻ nhất.'
-                : 'Live Bitcoin network fee monitor for cost-effective UTXO withdrawals.'
+                ? 'Ước tính chi phí chuyển BTC theo kích thước giao dịch.'
+                : 'Estimate BTC transfer costs from transaction size.'
             }
             action={
               <TrafficLightBadge
-                tone={feeSat <= 10 ? 'positive' : feeSat <= 30 ? 'warning' : 'negative'}
+                tone="info"
               >
-                {feeCopy.status}
+                {isVi ? 'Ước tính' : 'Estimate'}
               </TrafficLightBadge>
             }
           >
             <div className="space-y-4">
               <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-3.5">
                 <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                  {feeCopy.detail}
+                  {isVi ? 'Ước tính 140 vB × sat/vB. Gộp ví dùng 68 vB/UTXO + 43 vB. Mức phí có thể là giá trị dự phòng, chưa xác nhận thời điểm.' : '140 vB × sat/vB. Consolidation assumes 68 vB/input + 43 vB. Rate may be a fallback with unknown time.'}
                 </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div className="rounded-lg border border-[var(--border-card)] p-3">
                   <div className="text-[11px] text-[var(--text-muted)]">
-                    {isVi ? 'Phí mạng hiện tại' : 'Current Network Fee'}
+                    {isVi ? 'Phí giả định' : 'Assumed fee rate'}
                   </div>
                   <div className="text-lg font-extrabold font-mono text-[var(--text-primary)] tabular-nums mt-0.5">
                     {feeSat} sat/vB

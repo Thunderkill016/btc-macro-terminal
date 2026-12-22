@@ -106,15 +106,12 @@ export const SettingsSystemPage: React.FC = () => {
 
   return (
     <div className="space-y-6" data-testid="settings-system-page">
-      <PlainGuideBanner
-        title={isVi ? 'Cài Đặt Cá Nhân, Tích Hợp & Giám Sát Nguồn Dữ Liệu' : 'Personalization, Integrations & Data Health Monitor'}
-        description={
-          isVi
-            ? 'Tùy chỉnh ngân sách DCA, chế độ hiển thị Dễ hiểu / Chuyên sâu, giao diện Sáng / Tối, kết nối Bot Telegram @AtorynBot và kiểm tra tình trạng hoạt động của toàn bộ nguồn dữ liệu.'
-            : 'Configure DCA budget, Simple/Pro display mode, 3-state color scheme, Telegram @AtorynBot alerts, and live provider data health.'
-        }
-      />
-
+      <nav className="audit-note flex flex-wrap gap-4" aria-label={isVi ? 'Nhóm cài đặt' : 'Settings groups'}>
+        <a href="#settings-preferences">{isVi ? 'Tùy chỉnh cá nhân' : 'Preferences'}</a>
+        <a href="#settings-integrations">{isVi ? 'Kết nối và công cụ' : 'Connections and tools'}</a>
+        <a href="#settings-mcp-api">API / MCP</a>
+        <a href="#settings-usage">{isVi ? 'Tài nguyên' : 'Usage'}</a>
+      </nav>
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Personal Preferences (7 cols) */}
         <SectionCard
@@ -292,6 +289,7 @@ export const SettingsSystemPage: React.FC = () => {
         {/* Right: Integrations & Quick Tools (5 cols) */}
         <SectionCard
           id="settings-integrations"
+          subtitle={isVi ? 'Kết nối tài khoản và thông báo cần thao tác riêng. Kiểm tra đích và quyền trước khi xác nhận.' : 'Connections and notifications require separate actions. Check permissions and destinations first.'}
           className="lg:col-span-5 scroll-mt-20"
           title={isVi ? 'Tích Hợp & Tiện Ích Nhanh' : 'Integrations & Institutional Tools'}
         >
@@ -441,18 +439,9 @@ export const SettingsSystemPage: React.FC = () => {
         </div>
       </SectionCard>
 
-      {/* Cloudflare Free-Tier & D1 Quota Telemetry Card (Spec v4 Hướng A) */}
-      <SectionCard
-        title={
-          isVi
-            ? 'Ngân Sách Miễn Phí $0 & Giám Sát Quota (Cloudflare D1 / Workers / Actions)'
-            : 'Free-Tier $0 Budget & Quota Telemetry (Cloudflare D1 / Workers / Actions)'
-        }
-        subtitle={
-          isVi
-            ? 'Ước tính tiêu thụ theo kiến trúc 3-slot cron (*/10) & cache D1 SWR — số liệu billing thực đối chiếu trực tiếp trên Cloudflare Dashboard.'
-            : 'Estimated daily usage from 3-slot cron (*/10) & D1 SWR caching — verify live billing figures in Cloudflare Dashboard.'
-        }
+      <SectionCard id="settings-usage"
+        title={isVi ? 'Tài nguyên và trạng thái' : 'Usage and status'}
+        subtitle={isVi ? 'Không có telemetry hóa đơn trong trang này. Xem số liệu thực tại nhà cung cấp.' : 'Billing telemetry is unavailable here. Check actual usage at the provider.'}
         action={
           <div className="inline-flex items-center gap-2 text-[11px]">
             <a href="/status" className="font-semibold text-[#2563EB] hover:underline whitespace-nowrap">{isVi ? 'Trạng thái hệ thống' : 'System status'}</a>
@@ -460,50 +449,7 @@ export const SettingsSystemPage: React.FC = () => {
           </div>
         }
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-          {[
-            {
-              label: isVi ? 'D1 Rows Read (ước tính)' : 'D1 Rows Read (est.)',
-              val: '~12K / 5M ngày',
-              pct: 2,
-              tone: 'bg-emerald-500',
-              note: isVi ? 'D1 SWR cache chặn quét bảng' : 'Protected by D1 SWR cache',
-            },
-            {
-              label: isVi ? 'D1 Rows Written (ước tính)' : 'D1 Rows Written (est.)',
-              val: '~11.5K / 100K ngày',
-              pct: 12,
-              tone: 'bg-emerald-500',
-              note: isVi ? '3-slot cron */10 ghi theo lô' : 'Batched 3-slot */10 cron',
-            },
-            {
-              label: isVi ? 'Workers Requests' : 'Workers Requests',
-              val: '< 15K / 100K ngày',
-              pct: 15,
-              tone: 'bg-sky-500',
-              note: isVi ? 'Assets tĩnh không giới hạn' : 'Unlimited static assets',
-            },
-            {
-              label: isVi ? 'GitHub Actions (Public)' : 'GitHub Actions (Public)',
-              val: 'Unlimited · 30m Watchdog',
-              pct: 10,
-              tone: 'bg-emerald-500',
-              note: isVi ? 'CI/CD + Eval + Watchdog Telegram' : 'CI/CD + Eval + Telegram Watchdog',
-            },
-          ].map((item) => (
-            <div
-              key={item.label}
-              className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3 space-y-1.5"
-            >
-              <div className="text-[11px] font-semibold text-[var(--text-muted)]">{item.label}</div>
-              <div className="font-mono font-bold text-[var(--text-primary)] tabular-nums">{item.val}</div>
-              <div className="h-1.5 w-full rounded-full bg-[var(--bg-subtle)] overflow-hidden">
-                <div className={`h-full rounded-full ${item.tone}`} style={{ width: `${item.pct}%` }} />
-              </div>
-              <div className="text-[10.5px] text-[var(--text-secondary)]">{item.note}</div>
-            </div>
-          ))}
-        </div>
+        <div className="text-sm text-[var(--text-secondary)]">Cloudflare D1 · Workers · GitHub Actions</div>
       </SectionCard>
 
       {/* Row 2: Live Provider Data Health & Persistent Research Reports Archive */}

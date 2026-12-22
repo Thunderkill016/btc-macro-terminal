@@ -1,3 +1,4 @@
+import { etfGateObservation, type EtfGatePayload } from '../../src/domain/quant/dataContractGuards';
 /**
  * ==============================================================================
  * BTC Quant Analytics — Modular Cloudflare Edge Worker Router
@@ -281,7 +282,7 @@ export default {
                 env.DB,
                 'macro_live_v9'
               ).catch(() => null),
-              readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
+              readD1EdgeCache<EtfGatePayload>(
                 env.DB,
                 'etf_flows_live_v4'
               ).catch(() => null),
@@ -300,10 +301,7 @@ export default {
               realizedPriceUtxoUsd: cointime?.realizedPriceUtxoUsd,
               m2MomentumYoYPct: cachedMacro?.data?.fred?.usM2YoYPct ?? null,
               dxyChangePct: cachedMacro?.data?.fred?.dxy30dChangePct ?? null,
-              etfNetFlow7dUsdM:
-                cachedEtf?.data?.flow7dMillionsUSD ??
-                cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
-                null,
+              etfNetFlow7dUsdM: etfGateObservation(cachedEtf?.data).flow7d,
             });
             const latestGateRows = await readStrategyGateEvents(env.DB, 1).catch(() => []);
             const latestGateRow = latestGateRows[0] ?? null;
@@ -315,10 +313,7 @@ export default {
               sthCostBasis: snap.sth155dVwap,
               sma200w: snap.sma200w,
               powerLawFairValue: snap.fairValue,
-              etfNetFlow7dUsdM:
-                cachedEtf?.data?.flow7dMillionsUSD ??
-                cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
-                null,
+              etfNetFlow7dUsdM: etfGateObservation(cachedEtf?.data).flow7d,
               fedNetLiquidity4wRocPct: cachedMacro?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
               vixIndex: cachedMacro?.data?.fred?.vixIndex ?? null,
               yieldCurve10y2y: cachedMacro?.data?.fred?.yieldCurve10y2yBps ?? null,
@@ -1259,7 +1254,7 @@ export default {
               env.DB,
               'macro_live_v9'
             ).catch(() => null),
-            readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
+            readD1EdgeCache<EtfGatePayload>(
               env.DB,
               'etf_flows_live_v4'
             ).catch(() => null),
@@ -1270,10 +1265,7 @@ export default {
             realizedPriceUtxoUsd: cointime?.realizedPriceUtxoUsd,
             m2MomentumYoYPct: cachedMacro?.data?.fred?.usM2YoYPct ?? null,
             dxyChangePct: cachedMacro?.data?.fred?.dxy30dChangePct ?? null,
-            etfNetFlow7dUsdM:
-              cachedEtf?.data?.flow7dMillionsUSD ??
-              cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
-              null,
+            etfNetFlow7dUsdM: etfGateObservation(cachedEtf?.data).flow7d,
           });
           return { ...live, ...snap };
         },
@@ -1297,6 +1289,9 @@ export default {
           checked_at: result.checked_at,
           probe_latency_ms: result.probe_latency_ms,
           is_lkg: result.is_lkg,
+          cached_venues: result.cached_venues,
+          fallback_checked_at: result.fallback_checked_at,
+          coinbase_time: result.coinbase_time,
           cross_exchange_consistency: result.cross_exchange_consistency,
         }),
         {

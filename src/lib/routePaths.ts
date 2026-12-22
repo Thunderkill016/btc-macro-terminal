@@ -27,8 +27,8 @@ export const TERMINAL_ROUTES: readonly RouteDefinition[] = [
     shortLabelEn: 'Overview',
     titleVi: 'Tổng Quan & Hành Động Hôm Nay | BTC Quant Analytics',
     titleEn: 'Overview & Daily Action | BTC Quant Analytics',
-    descriptionVi: 'Hôm nay Bitcoin đang đắt hay rẻ, và nên mua tích lũy bao nhiêu?',
-    descriptionEn: 'Where Bitcoin stands today and how much to allocate with discipline.',
+    descriptionVi: 'Giá, tuổi dữ liệu và kịch bản ngân sách',
+    descriptionEn: 'Spot, observation times and budget scenarios',
   },
   {
     tab: 'models',
@@ -40,8 +40,8 @@ export const TERMINAL_ROUTES: readonly RouteDefinition[] = [
     shortLabelEn: 'On-Chain',
     titleVi: 'Chu Kỳ 4 Năm & Dữ Liệu On-Chain | BTC Quant Analytics',
     titleEn: 'Cycles & On-Chain Analytics | BTC Quant Analytics',
-    descriptionVi: 'Đang ở giai đoạn nào của chu kỳ Halving và nhà đầu tư dài hạn đang gom hay bán?',
-    descriptionEn: '4-year Halving cycle clock, 5 market heat gauges, and live CoinMetrics on-chain data.',
+    descriptionVi: 'Chu kỳ Halving, giá vốn và độ trễ từng chỉ báo',
+    descriptionEn: 'Halving cycle, cost basis and observation delays',
   },
   {
     tab: 'candles',
@@ -53,8 +53,8 @@ export const TERMINAL_ROUTES: readonly RouteDefinition[] = [
     shortLabelEn: 'Market',
     titleVi: 'Thị Trường & Biểu Đồ Kỹ Thuật | BTC Quant Analytics',
     titleEn: 'Market Analytics & Chart Studio | BTC Quant Analytics',
-    descriptionVi: 'Biểu đồ giá tương tác, mốc hỗ trợ dài hạn và thanh khoản sổ lệnh thực.',
-    descriptionEn: 'Interactive price chart, multi-exchange spread, and live orderbook walls.',
+    descriptionVi: 'Nến BTC, chênh lệch giá và nguồn thanh khoản',
+    descriptionEn: 'BTC candles, spreads and liquidity sources',
   },
   {
     tab: 'derivatives',
@@ -66,8 +66,8 @@ export const TERMINAL_ROUTES: readonly RouteDefinition[] = [
     shortLabelEn: 'Risk',
     titleVi: 'Phái Sinh, Đòn Bẩy & Quản Trị Rủi Ro | BTC Quant Analytics',
     titleEn: 'Derivatives & Risk Analytics | BTC Quant Analytics',
-    descriptionVi: 'Đòn bẩy có đang quá nóng và danh mục chịu sốc giảm sâu tới đâu?',
-    descriptionEn: 'Funding, Open Interest, Deribit Options, VaR/CVaR, and interactive crash stress test.',
+    descriptionVi: 'Funding, OI theo sàn và mô phỏng cú sốc',
+    descriptionEn: 'Funding, venue OI and stress scenarios',
   },
   {
     tab: 'quant',
@@ -79,8 +79,8 @@ export const TERMINAL_ROUTES: readonly RouteDefinition[] = [
     shortLabelEn: 'Models',
     titleVi: 'Mô Hình Định Lượng & Dự Báo 90 Ngày | BTC Quant Analytics',
     titleEn: 'Quantitative Models & 90D Forecast | BTC Quant Analytics',
-    descriptionVi: 'Mô hình đánh giá xu hướng & khung giá 30–90 ngày tới ra sao?',
-    descriptionEn: 'Composite Quant Score Q(t), 4-State Markov, 90D probabilistic cone, and 5 model families.',
+    descriptionVi: 'Phân vị giá và bằng chứng theo từng kỳ',
+    descriptionEn: 'Price quantiles and evidence by horizon',
   },
   {
     tab: 'research',
@@ -92,8 +92,8 @@ export const TERMINAL_ROUTES: readonly RouteDefinition[] = [
     shortLabelEn: 'Research',
     titleVi: 'Backtest, Kiểm Định Thống Kê & Vĩ Mô | BTC Quant Analytics',
     titleEn: 'Backtesting, Statistical Lab & Macro | BTC Quant Analytics',
-    descriptionVi: 'Kiểm chứng lịch sử chiến lược, 10 kiểm định thống kê, dòng tiền M2, ETF và tin tức.',
-    descriptionEn: 'Historical DCA backtest, 10 hypothesis tests, forecast ledger, M2, ETFs, and news.',
+    descriptionVi: 'Mô phỏng lịch sử, kiểm định và dữ liệu vĩ mô',
+    descriptionEn: 'Historical simulations, tests and macro data',
   },
   {
     tab: 'verify',
@@ -105,8 +105,8 @@ export const TERMINAL_ROUTES: readonly RouteDefinition[] = [
     shortLabelEn: 'Verify',
     titleVi: 'Xác Minh Công Khai Proof-of-Forecast SHA-256 | BTC Quant Analytics',
     titleEn: 'Public Proof-of-Forecast SHA-256 Verification | BTC Quant Analytics',
-    descriptionVi: 'Tự kiểm chứng chuỗi băm SHA-256, Merkle Root & độ chính xác dự báo 30D ngay trên trình duyệt.',
-    descriptionEn: 'Zero-trust browser SHA-256 hash chain, Merkle Root, and causal 30D forecast audit.',
+    descriptionVi: 'Kiểm tra hash, thời gian phát hành và giá đối soát',
+    descriptionEn: 'Check hashes, issuance times and price matches',
   },
   {
     tab: 'portfolio',
@@ -118,8 +118,8 @@ export const TERMINAL_ROUTES: readonly RouteDefinition[] = [
     shortLabelEn: 'Portfolio',
     titleVi: 'Danh Mục Tích Sản, Chốt Lời & Ví Lạnh | BTC Quant Analytics',
     titleEn: 'Spot Portfolio, Exit Plan & Cold Custody | BTC Quant Analytics',
-    descriptionVi: 'Theo dõi giá vốn, kế hoạch chốt lời 5 tầng và thời điểm rút ví lạnh phí rẻ nhất.',
-    descriptionEn: 'Cost-basis ledger, Binance read-only sync, 5-tier scale-out, and cold custody fee guide.',
+    descriptionVi: 'Sổ giao dịch, kịch bản chốt lời và phí ước tính',
+    descriptionEn: 'Ledger, exit scenarios and estimated fees',
   },
   {
     tab: 'settings',
@@ -131,8 +131,8 @@ export const TERMINAL_ROUTES: readonly RouteDefinition[] = [
     shortLabelEn: 'Settings',
     titleVi: 'Cài Đặt Cá Nhân & Sức Khỏe Dữ Liệu | BTC Quant Analytics',
     titleEn: 'Settings, Alerts & Data Health | BTC Quant Analytics',
-    descriptionVi: 'Tùy chỉnh ngân sách, giao diện Sáng/Tối, cảnh báo Telegram và kiểm tra nguồn dữ liệu.',
-    descriptionEn: 'Budget, theme, language, Telegram bot alerts, API health, and saved research archive.',
+    descriptionVi: 'Tùy chỉnh, kết nối và trạng thái dịch vụ',
+    descriptionEn: 'Preferences, connections and service status',
   },
 ] as const;
 

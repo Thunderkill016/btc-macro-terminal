@@ -507,13 +507,16 @@ export function reconcileCombinedPortfolioPosition(params: {
 
   let coldWalletBtc = 0;
   let coldInvestedUsd = 0;
-  for (const tx of params.transactions) {
+  for (const tx of [...params.transactions].sort((a, b) => Date.parse(a.date) - Date.parse(b.date))) {
     if (tx.storageLocation !== 'cold_wallet') continue;
     if (tx.type === 'BUY') {
       coldWalletBtc += tx.amountBtc;
       coldInvestedUsd += tx.amountBtc * tx.priceUsd + (tx.feeUsd || 0);
     } else if (tx.type === 'SELL') {
-      coldWalletBtc = Math.max(0, coldWalletBtc - tx.amountBtc);
+      // Selling removes the same fraction of remaining weighted cost, including buy fees.
+      const remaining = Math.max(0, coldWalletBtc - tx.amountBtc);
+      coldInvestedUsd = coldWalletBtc > 0 ? coldInvestedUsd * remaining / coldWalletBtc : 0;
+      coldWalletBtc = remaining;
     }
   }
 

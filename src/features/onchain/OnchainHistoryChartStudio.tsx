@@ -140,14 +140,10 @@ const METRIC_CONFIGS: MetricConfig[] = [
   },
   {
     id: 'sopr',
-    labelVi: 'SOPR',
-    labelEn: 'SOPR',
-    bottomThreshold: 1.0,
-    topThreshold: 1.04,
-    bottomLabelVi: 'Hòa Vốn / Cắt Lỗ (1.00)',
-    bottomLabelEn: 'Break-Even (1.00)',
-    topLabelVi: 'Chốt Lời Mạnh (>1.04)',
-    topLabelEn: 'Heavy Profit-Taking (>1.04)',
+    labelVi: 'Proxy Δ vốn thực hiện · Coin Metrics',
+    labelEn: 'Realized cap Δ proxy · Coin Metrics',
+    bottomThreshold: -Infinity, topThreshold: Infinity,
+    bottomLabelVi: '', bottomLabelEn: '', topLabelVi: '', topLabelEn: '',
     color: '#0D9488',
     formatVal: (v) => v.toFixed(4),
   },
@@ -205,7 +201,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
         mvrv_zscore: number;
         nupl: number;
         puell_multiple?: number | null;
-        sopr?: number | null;
+        sopr_proxy?: number | null;
         price_usd?: number | null;
         realized_price_usd?: number | null;
       }
@@ -234,7 +230,6 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
         mvrvZProxy: number;
         nuplProxy: number;
         puellProxy: number;
-        soprProxy: number;
         emaBasis: number;
       }> = [];
 
@@ -265,18 +260,12 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
         const mvrvRatio = close / Math.max(1, cumulativeEmaBasis);
         const nuplProxy = Math.max(-0.45, Math.min(0.85, (mvrvRatio - 1) / Math.max(0.5, mvrvRatio)));
         const puellProxy = Number((0.45 + Math.max(0, close / Math.max(1, ma365)) * 0.72).toFixed(2));
-        const prevClose = i > 0 ? allCandles[i - 1].close : close;
-        const soprProxy = Number(
-          (0.97 + Math.min(0.08, Math.max(-0.04, (close - prevClose) / Math.max(1, prevClose))) + 0.03).toFixed(4)
-        );
-
         tempCandles.push({
           time: c.time,
           close,
           mvrvZProxy,
           nuplProxy,
           puellProxy,
-          soprProxy,
           emaBasis: cumulativeEmaBasis,
         });
       }
@@ -297,7 +286,6 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
           mvrv_zscore: tc.mvrvZProxy,
           nupl: tc.nuplProxy,
           puell_multiple: tc.puellProxy,
-          sopr: tc.soprProxy,
           price_usd: Math.round(tc.close),
           realized_price_usd: Math.round(tc.emaBasis * basisScale),
         });
@@ -321,7 +309,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
           if (metric === 'mvrv_zscore') val = row.mvrv_zscore;
           else if (metric === 'nupl') val = Number((row.nupl * 100).toFixed(2));
           else if (metric === 'puell') val = row.puell_multiple ?? null;
-          else if (metric === 'sopr') val = row.sopr ?? null;
+          else if (metric === 'sopr') val = row.sopr_proxy ?? null;
           else if (metric === 'cost_basis') val = row.price_usd ?? null;
           return {
             date: row.date,
@@ -347,7 +335,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
         if (metric === 'mvrv_zscore') val = row.mvrv_zscore;
         else if (metric === 'nupl') val = Number((row.nupl * 100).toFixed(2));
         else if (metric === 'puell') val = row.puell_multiple ?? null;
-        else if (metric === 'sopr') val = row.sopr ?? null;
+        else if (metric === 'sopr') val = row.sopr_proxy ?? null;
         else if (metric === 'cost_basis') val = row.price_usd ?? null;
 
         return {
@@ -535,7 +523,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
             ? 'Bear Floor'
             : windowRange;
     const statusLabel =
-      activePoint && cfg.id !== 'cost_basis'
+      activePoint && cfg.id !== 'cost_basis' && cfg.id !== 'sopr'
         ? activePoint.val <= cfg.bottomThreshold
           ? isVi
             ? cfg.bottomLabelVi
@@ -569,8 +557,8 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
       }
       subtitle={
         isVi
-          ? 'Theo dõi biến động lịch sử MVRV Z-Score, NUPL, Puell Multiple, SOPR và 3 lớp giá vốn so với giá Spot BTC (nét đứt).'
-          : 'Track 1-year daily trajectories of MVRV Z-Score, NUPL, Puell Multiple, SOPR, and 3-layer cost basis vs BTC spot.'
+          ? 'Theo dõi biến động lịch sử MVRV Z-Score, NUPL, Puell Multiple, proxy Δ cap và 3 lớp giá vốn so với giá Spot BTC (nét đứt).'
+          : 'Track 1-year daily trajectories of MVRV Z-Score, NUPL, Puell Multiple, proxy Δ cap, and 3-layer cost basis vs BTC spot.'
       }
       action={
         <div className="inline-flex flex-wrap items-center gap-1 max-w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-0.5 text-[11px]">

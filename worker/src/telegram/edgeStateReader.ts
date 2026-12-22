@@ -1,3 +1,4 @@
+import { etfGateObservation, type EtfGatePayload } from '../../../src/domain/quant/dataContractGuards';
 /**
  * ==============================================================================
  * @AtorynBot v9.0 Fast D1 Edge State Reader (SSOT 1:1 with Web Terminal)
@@ -70,10 +71,7 @@ export interface CachedFlowsPayload {
   };
 }
 
-export interface CachedEtfPayload {
-  flow7dMillionsUSD?: number | null;
-  flow30dMillionsUSD?: number | null;
-  rolling7dNetFlowMillionsUSD?: number | null;
+export interface CachedEtfPayload extends EtfGatePayload {
   dayNetInflowMillionsUSD?: number | null;
   latestDateLabel?: string | null;
   source?: string;
@@ -224,7 +222,8 @@ export async function loadEdgeTelegramState(
   const macroData = macroCache?.data ?? null;
   const etfData = etfCache?.data ?? null;
   const derivData = derivCache?.data ?? null;
-  const etf7dUsdM = etfData?.flow7dMillionsUSD ?? etfData?.rolling7dNetFlowMillionsUSD ?? null;
+  const etfObservation = etfGateObservation(etfData, now);
+  const etf7dUsdM = etfObservation.flow7d;
 
   const cachedState = terminalCache?.data ?? null;
   const cacheUpdatedAt = terminalCache?.updatedAt ?? cachedState?.updatedAt ?? 0;
@@ -400,7 +399,8 @@ export async function loadEdgeTelegramState(
     sma200w: snap.sma200w,
     powerLawFairValue: snap.fairValue,
     etfNetFlow7dUsdM: etf7dUsdM,
-    etfNetFlow30dUsdM: etfData?.flow30dMillionsUSD ?? null,
+    etfStale: etfObservation.freshness.stale,
+    etfNetFlow30dUsdM: etfObservation.flow30d,
     coinbasePremiumPct: usSpotPremiumPct,
     fedNetLiquidity4wRocPct: macroData?.fred?.fedNetLiquidity4wRocPct ?? null,
     vixIndex: macroData?.fred?.vixIndex ?? null,

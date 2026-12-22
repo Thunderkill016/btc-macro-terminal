@@ -53,7 +53,8 @@ export function buildMainChartOptions(params: {
     },
     timeScale: {
       borderColor: palette.borderColor,
-      timeVisible: true,
+      timeVisible: false,
+      minBarSpacing: 0.02,
       visible: params.showTimeScale,
       rightOffset: 24,
     },
@@ -93,7 +94,8 @@ export function buildSubChartOptions(params: {
     },
     timeScale: {
       borderColor: palette.borderColor,
-      timeVisible: true,
+      timeVisible: false,
+      minBarSpacing: 0.02,
     },
     localization: {
       priceFormatter: (p: number) => p.toFixed(2),

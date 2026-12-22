@@ -873,7 +873,12 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
 
     const ocFullRes = await workerDefault.fetch(new Request('https://test/api/v1/onchain/hybrid?mode=live'), env, ctx);
     const ocFull = (await ocFullRes.json()) as any;
-    expect(ocFull.live_count).toBe(8);
+    expect(ocFull.live_count).toBe(0);
+    expect(ocFull.metrics.filter((m: any) => m.freshness_status === 'delayed')).toHaveLength(8);
+    expect(ocFull.metrics.find((m: any) => m.key === 'sopr')).toMatchObject({
+      sopr_kind: 'direct', delayed: null, freshness_status: 'delayed',
+    });
+    expect(ocFull.history.every((h: any) => h.sopr === null)).toBe(true);
     expect(ocFull.unavailable_count).toBe(0);
     expect(ocFull.metrics.find((m: any) => m.key === 'sopr')?.value).toBeCloseTo(1.0085, 4);
     expect(ocFull.metrics.find((m: any) => m.key === 'exchange_netflow_btc')?.value).toBeLessThan(0);
@@ -1818,7 +1823,8 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     const row1 = earlyResult.rows.find((r) => r.index === 1)!;
     expect(row1.return7dPct).toBeCloseTo(5.0, 2);
     expect(row1.return30dPct).toBeNull();
-    expect(row1.in30dP15P85At7d).toBe(true);
+    expect(row1.in30dP15P85At7d).toBeNull();
+    expect(earlyResult.summary.hitRate7dInP5P95Pct).toBeNull();
     // Bear-trap settled on 2026-11-17 (falls forward +0..3d? wait: 2026-11-10 + 7d = 2026-11-17, no close within +3d -> null, MTM positive)
     expect(earlyResult.bearTrapEvents).toHaveLength(1);
     expect(earlyResult.bearTrapEvents[0].mtmReturnPct).toBeCloseTo(((64200 - 59000) / 59000) * 100, 1);
@@ -1846,8 +1852,10 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     expect(matureResult.summary.settled90dCount).toBe(1);
     expect(matureResult.summary.avgReturn30dPct).toBeCloseTo(10.0, 2);
     expect(matureResult.summary.avgReturn90dPct).toBeCloseTo(25.0, 2);
-    expect(matureResult.summary.hitRate30dInP15P85Pct).toBe(100);
-    expect(matureResult.summary.hitRate90dInP15P85Pct).toBe(100);
+    expect(matureResult.summary.hitRate30dInP15P85Pct).toBeNull();
+    expect(matureResult.summary.hitRate90dInP15P85Pct).toBeNull();
+    expect(matureResult.summary.mtmEvaluatedCount).toBe(0);
+    expect(matureResult.summary.mtmInP15P85Pct).toBeNull();
   });
 
   it('extracts live Fed H.4.1 Net Liquidity (WALCL - TGA - RRP), Bank Reserves, H.15 Yield Curve & CBOE VIX (v5.4)', async () => {

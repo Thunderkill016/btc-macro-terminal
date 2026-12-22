@@ -98,6 +98,19 @@ export const ResearchMacroPage: React.FC = () => {
                 key={tab.id}
                 type="button"
                 role="tab"
+                id={'tab-' + tab.id}
+                tabIndex={isSelected ? 0 : -1}
+                aria-controls="research-content"
+                onKeyDown={event => {
+                  const index = tabs.indexOf(tab);
+                  const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+                    : event.key === 'ArrowRight' ? (index + 1) % tabs.length
+                    : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : -1;
+                  if (next < 0) return;
+                  event.preventDefault();
+                  setActiveSection(tabs[next].id);
+                  document.getElementById('tab-' + tabs[next].id)?.focus();
+                }}
                 aria-selected={isSelected}
                 data-testid={`research-tab-${tab.id}`}
                 onClick={() => setActiveSection(tab.id)}
@@ -119,6 +132,8 @@ export const ResearchMacroPage: React.FC = () => {
         </div>
       </div>
 
+      <div role="tabpanel" id="research-content" aria-labelledby={'tab-' + activeSection} tabIndex={0} className="space-y-4">
+      <div className="audit-note">{isVi ? 'Mô phỏng lịch sử · Cần ngày công bố và phiên bản dữ liệu để xác nhận mô hình đã biết gì tại từng thời điểm. Kết quả chưa phản ánh lợi nhuận sau chi phí thực tế.' : 'Historical simulations need release dates and vintages to establish point-in-time availability. Results do not establish net live returns.'}</div>
       <PlainGuideBanner
         title={isVi ? currentTabMeta.bannerTitleVi : currentTabMeta.bannerTitleEn}
         description={isVi ? currentTabMeta.descVi : currentTabMeta.descEn}
@@ -132,15 +147,13 @@ export const ResearchMacroPage: React.FC = () => {
           <SectionCard
             title={
               isVi
-                ? 'Bảng Đối Chiếu Hiệu Quả Chiến Lược (Out-of-Sample 2020–2026 — 100% Nhân Quả)'
-                : 'Causal Walk-Forward Strategy Comparison (2020–2026 Out-of-Sample)'
+                ? 'So sánh chiến lược · minh họa 24 quý'
+                : 'Strategy comparison · 24-quarter illustration'
             }
-            subtitle={
-              isVi
-                ? 'So sánh 3 phương pháp: Phân bổ Định lượng theo chu kỳ, Mua DCA cố định định kỳ, và Mua 1 lần (Buy & Hold). Không nhìn trước tương lai.'
-                : 'Zero-lookahead comparison of Quant Terminal vs Sequential Fixed Periodic DCA vs Lump-Sum Buy & Hold.'
-            }
-            action={<TrafficLightBadge tone="positive">Zero Lookahead</TrafficLightBadge>}
+            subtitle={isVi
+              ? 'Chuỗi lợi suất cố định trong mã, lãi suất giả định 1% mỗi quý. Brier cho hướng tăng theo quý. Chưa có bằng chứng ngoài mẫu, chưa tính phí hay trượt giá.'
+              : 'Fixed returns in code, assumed 1% quarterly cash yield. Brier evaluates quarterly direction. No verified holdout, fees or slippage.'}
+            action={<TrafficLightBadge tone="info">Simulation</TrafficLightBadge>}
           >
             <div
               tabIndex={0}
@@ -222,6 +235,7 @@ export const ResearchMacroPage: React.FC = () => {
           <LiveNewsFeed />
         </div>
       )}
+      </div>
     </div>
   );
 };

@@ -100,6 +100,7 @@ describe('Phase 21: Master Spec v6.1 Week 3-4 Chart Ergonomics, ETF Cost Basis, 
     const pi2021 = ds.uniqueMarkers.find((m) => String(m.text).includes('Pi Cross 2021'));
     const top2021 = ds.uniqueMarkers.find((m) => String(m.text).includes('Đỉnh 2021'));
     expect(pi2021?.position).toBe('belowBar');
+    expect(pi2021?.time).toBe('2021-04-08'); // Thursday seed week containing April 14
     expect(top2021?.position).toBe('aboveBar');
 
     // Verify secondary overlays omit right-axis pill titles cleanly

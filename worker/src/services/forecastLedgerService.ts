@@ -2,6 +2,9 @@ import { fetchJsonSafe } from './edgeHttpHelpers';
 import { computeCanonicalForwardBand } from '../../../src/domain/quant/canonicalForwardBand';
 
 export interface QuantileBand {
+  // Optional on historical records. Never synthesize missing quantiles on read.
+  p10?: number;
+  p90?: number;
   p5: number;
   p15: number;
   p50: number;
@@ -113,6 +116,8 @@ function buildQuantilesForSpot(spot: number, dvol: number, horizonDays: number):
   });
   return {
     p5: b.p5,
+    p10: b.p10,
+    p90: b.p90,
     p15: b.p15,
     p50: b.p50,
     p85: b.p85,
@@ -120,7 +125,33 @@ function buildQuantilesForSpot(spot: number, dvol: number, horizonDays: number):
   };
 }
 
+// Match a D1 snapshot only on its UTC target date and after the full horizon.
+// created_at is a database timestamp, not independent proof of publication.
+export function issuedBeforeTarget(row: { timestamp_utc: string; date_utc: string; created_at?: number },
+    target: { timestamp_utc: string; date_utc: string; created_at?: number }, now: number, h: number) {
+  const issued = Date.parse(row.timestamp_utc);
+  const due = issued + h * 86400000;
+  const observed = Date.parse(target.timestamp_utc);
+  if (!Number.isFinite(due) || !Number.isFinite(observed) || !row.created_at || !target.created_at) return false;
+  const day = (ms: number) => new Date(ms).toISOString().slice(0,10);
+  return day(issued) === row.date_utc && day(due) === target.date_utc && day(observed) === target.date_utc &&
+    issued <= row.created_at && day(row.created_at) === row.date_utc && row.created_at < due &&
+    observed >= due && observed <= target.created_at && target.created_at <= now;
+}
+
+async function recordMatchesHash(r: ForecastLedgerDbRow) {
+  const canonical = buildCanonicalLedgerPayload({
+    index: r.idx, timestampUtc: r.timestamp_utc, modelVerHash: r.model_ver_hash,
+    prevEntryHash: r.prev_entry_hash, currentPrice: r.spot_price, dvol: r.dvol,
+    confluenceScore: r.confluence_score, calibratedProb90D: r.calibrated_prob_90d,
+    brierSkillScore: r.brier_skill_score, quantiles30D: JSON.parse(r.quantiles_30d_json),
+    quantiles90D: JSON.parse(r.quantiles_90d_json), events: JSON.parse(r.events_json),
+  });
+  return await computeSha256Hex(canonical) === r.entry_hash;
+}
+
 interface ForecastLedgerDbRow {
+  created_at?: number;
   idx: number;
   date_utc: string;
   timestamp_utc: string;
@@ -634,6 +665,7 @@ export async function syncAndVerifyForecastLedger(
   settledEntriesCount: number;
   minRequiredForBss: number;
   liveBrierSkillScore: number | null;
+  settlementPolicy: 'd1_same_day_after_horizon_v1';
 }> {
   // Ensure table exists at most once per D1 binding instance on write paths (never DDL on read-only GETs)
   if (!readOnly && !ensuredForecastLedgerDbs.has(db as unknown as object)) {
@@ -681,14 +713,15 @@ export async function syncAndVerifyForecastLedger(
     const rowMs = Date.parse(`${row.date_utc}T00:00:00Z`);
     if (!Number.isFinite(rowMs) || todayMs - rowMs < 30 * 86400_000) continue;
     const targetMs = rowMs + 30 * 86400_000;
-    const settlementRow = existingRows.find((cand) => {
-      const cMs = Date.parse(`${cand.date_utc}T00:00:00Z`);
-      return Number.isFinite(cMs) && cMs >= targetMs;
-    });
-    const settledSpot = settlementRow ? settlementRow.spot_price : currentPrice;
+    const settlementRow = existingRows.find(cand => cand.date_utc === new Date(targetMs).toISOString().slice(0, 10));
+    if (!settlementRow || !issuedBeforeTarget(row, settlementRow, Date.parse(nowIso), 30)) continue;
+    const settledSpot = settlementRow.spot_price;
+    if (![settledSpot, row.spot_price].every(x => Number.isFinite(x) && x > 0)) continue;
     try {
       const ev = JSON.parse(row.events_json) as ForecastEventsPayload;
-      const pForecast = Math.max(0.01, Math.min(0.99, Number(ev.pDrawdownOver15Pct30D) || 0.2));
+      const pForecast = ev.pDrawdownOver15Pct30D;
+      if (typeof pForecast !== 'number' || !Number.isFinite(pForecast) || pForecast < 0 || pForecast > 1 ||
+          !await recordMatchesHash(row) || !await recordMatchesHash(settlementRow)) continue;
       const realizedDd15 = settledSpot <= row.spot_price * 0.85 ? 1 : 0;
       settledModelSqErrors.push((pForecast - realizedDd15) ** 2);
       settledOutcomes.push(realizedDd15);
@@ -818,22 +851,7 @@ export async function syncAndVerifyForecastLedger(
     const q90 = JSON.parse(r.quantiles_90d_json) as QuantileBand;
     const events = JSON.parse(r.events_json) as ForecastEventsPayload;
     const expectedPrev = i === 0 ? r.prev_entry_hash : rowsAsc[i - 1].entry_hash;
-    const canonical = buildCanonicalLedgerPayload({
-      index: r.idx,
-      timestampUtc: r.timestamp_utc,
-      modelVerHash: r.model_ver_hash,
-      prevEntryHash: r.prev_entry_hash,
-      currentPrice: r.spot_price,
-      dvol: r.dvol,
-      confluenceScore: r.confluence_score,
-      calibratedProb90D: r.calibrated_prob_90d,
-      brierSkillScore: r.brier_skill_score,
-      quantiles30D: q30,
-      quantiles90D: q90,
-      events,
-    });
-    const recomputed = await computeSha256Hex(canonical);
-    const linkValid = r.prev_entry_hash === expectedPrev && recomputed === r.entry_hash;
+    const linkValid = r.prev_entry_hash === expectedPrev && await recordMatchesHash(r);
     if (!linkValid) chainVerified = false;
     entries.push({
       index: r.idx,
@@ -867,6 +885,7 @@ export async function syncAndVerifyForecastLedger(
     settledEntriesCount,
     minRequiredForBss: MIN_REQUIRED_FOR_BSS,
     liveBrierSkillScore,
+    settlementPolicy: 'd1_same_day_after_horizon_v1',
   };
 }
 

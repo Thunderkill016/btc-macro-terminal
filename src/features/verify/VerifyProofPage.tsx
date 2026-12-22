@@ -1,3 +1,4 @@
+import { storedCentral80 } from './ledgerEvidence';
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import {
   CheckCircle2,
@@ -39,11 +40,11 @@ import {
 import { LiveTrackRecordPanel } from './LiveTrackRecordPanel';
 
 interface LocalCryptoVerificationResult {
-  verified: boolean;
+  verified: boolean | null;
   checkedEntries: number;
   brokenIndex: number | null;
   localMerkleRoot: string;
-  merkleMatchesServer: boolean;
+  merkleMatchesServer: boolean | null;
   elapsedMs: number;
   verifiedAtIso: string;
 }
@@ -191,8 +192,11 @@ export const VerifyProofPage: React.FC = () => {
 
   // Run Zero-Trust Browser WebCrypto SHA-256 + Pairwise Merkle Root Verification
   // Yields periodically via `yieldToMain()` (`scheduler.yield()` with setTimeout fallback) to preserve 60 FPS INP.
+  const runId = React.useRef(0);
   const runZeroTrustBrowserVerification = async (targetEntries: VerifiedForecastLedgerEntry[]) => {
     if (!targetEntries || targetEntries.length === 0) return;
+    const run = ++runId.current;
+    setLocalResult(null);
     setVerifyingLocal(true);
     const t0 = performance.now();
     try {
@@ -219,11 +223,12 @@ export const VerifyProofPage: React.FC = () => {
 
       const localMerkleRoot = await computeMerkleRootSha256(asc.map((e) => e.entryHash));
       const serverMerkle = bundle?.merkleRoot || bundle?.anchorProtocol?.merkleRoot || null;
-      const merkleMatchesServer = serverMerkle ? localMerkleRoot === serverMerkle : true;
+      if (run !== runId.current) return;
+      const merkleMatchesServer = serverMerkle ? localMerkleRoot === serverMerkle : null;
 
       setLocalResult({
         verified: brokenIndex === null && merkleMatchesServer,
-        checkedEntries: asc.length,
+        checkedEntries: brokenIndex === null ? asc.length : asc.findIndex(e => e.index === brokenIndex) + 1,
         brokenIndex,
         localMerkleRoot,
         merkleMatchesServer,
@@ -231,25 +236,28 @@ export const VerifyProofPage: React.FC = () => {
         verifiedAtIso: new Date().toISOString(),
       });
     } catch {
+      if (run !== runId.current) return;
       setLocalResult({
-        verified: false,
+        verified: null,
         checkedEntries: 0,
-        brokenIndex: 0,
+        brokenIndex: null,
         localMerkleRoot: '',
-        merkleMatchesServer: false,
+        merkleMatchesServer: null,
         elapsedMs: Number((performance.now() - t0).toFixed(1)),
         verifiedAtIso: new Date().toISOString(),
       });
     } finally {
-      setVerifyingLocal(false);
+      if (run === runId.current) setVerifyingLocal(false);
     }
   };
 
   useEffect(() => {
-    if (entries.length > 0 && !localResult) {
+    if (entries.length > 0) {
       void runZeroTrustBrowserVerification(entries);
     }
-  }, [entries]);
+    else { setLocalResult(null); setVerifyingLocal(false); }
+    return () => { runId.current++; };
+  }, [entries, bundle?.merkleRoot, bundle?.anchorProtocol?.merkleRoot]);
 
   const handleCopy = async (id: string, value: string) => {
     try {
@@ -301,8 +309,8 @@ export const VerifyProofPage: React.FC = () => {
         }
         description={
           isVi
-            ? 'Mỗi ngày vào 00:05 UTC, Edge Worker tự động niêm phong dự báo vào Cloudflare D1 và liên kết băm SHA-256 (chỉ đọc công khai — không ai sửa được lịch sử). Bạn có thể tự chạy kiểm tra toàn bộ chuỗi băm & Merkle Root ngay trên trình duyệt của mình bằng WebCrypto API.'
-            : 'Every day at 00:05 UTC, the Edge Worker seals forecasts into Cloudflare D1 via a read-only SHA-256 hash chain. Run zero-trust cryptographic verification directly in your browser using native WebCrypto API.'
+            ? 'Trình duyệt kiểm tra liên kết SHA-256 và so Merkle Root của lô được trả về. Cần chứng cứ riêng cho thời điểm phát hành, độ đúng của giá và hiệu quả dự báo.'
+            : 'Your browser checks SHA-256 links and the returned batch root. Publication time, price accuracy and forecast skill require separate evidence.'
         }
         action={
           <div className="flex flex-wrap items-center gap-2">
@@ -341,7 +349,7 @@ export const VerifyProofPage: React.FC = () => {
         <MetricKpiCard
           label={isVi ? 'Xác Minh Độc Lập Trên Trình Duyệt' : 'Browser WebCrypto Audit'}
           value={
-            localResult
+            localResult?.verified != null
               ? localResult.verified
                 ? isVi
                   ? 'KHỚP 100%'
@@ -358,27 +366,23 @@ export const VerifyProofPage: React.FC = () => {
               ? `${localResult.checkedEntries} ${isVi ? 'phiên' : 'entries'} · ${localResult.elapsedMs} ms`
               : undefined
           }
-          tone={localResult?.verified ? 'positive' : localResult ? 'negative' : 'neutral'}
+          tone={localResult?.verified ? 'positive' : localResult?.verified === false ? 'negative' : 'neutral'}
           badgeText={
-            localResult?.verified
-              ? isVi
-                ? 'Không can thiệp dữ liệu'
-                : 'Zero Tampering'
-              : isVi
-              ? 'Đang kiểm tra'
-              : 'Checking'
+            localResult?.verified === true ? (isVi ? 'Khớp trong lô' : 'Batch matches') :
+              localResult?.verified === false ? (isVi ? 'Không khớp' : 'Mismatch') :
+              (loading || verifyingLocal ? (isVi ? 'Đang kiểm tra' : 'Checking') : (isVi ? 'Chưa đủ bằng chứng' : 'Unverified'))
           }
           plainExplanation={
             isVi
-              ? 'Trình duyệt của bạn tự tính lại từng mã băm SHA-256 và đối chiếu khớp tuyệt đối với chuỗi trên Cloudflare D1.'
-              : 'Your browser independently re-hashed every canonical JSON payload and verified continuous prevHash linkage.'
+              ? 'Trình duyệt đối chiếu SHA-256 và liên kết giữa các bản ghi trong lô nhận được. Xem trạng thái bên trên.'
+              : 'The browser checks hashes and links within the returned batch. See the status above.'
           }
         />
 
         <MetricKpiCard
           label={isVi ? 'Cổng Ghi Sổ Cái (Anti-Poisoning)' : 'Ledger Write Policy'}
           value="READ-ONLY API"
-          delta="Cron 00:05 UTC"
+          delta={isVi ? "Theo giờ lưu từng dòng" : "Per-record timestamps"}
           tone="positive"
           badgeText={isVi ? 'Khóa ghi công khai' : 'Server-Sealed'}
           plainExplanation={
@@ -389,7 +393,7 @@ export const VerifyProofPage: React.FC = () => {
         />
 
         <MetricKpiCard
-          label={isVi ? 'Kiểm Toán Walk-Forward 30D (BSS)' : 'Causal 30D Walk-Forward BSS'}
+          label={isVi ? 'BSS lịch sử · walk-forward 30 ngày' : 'Historical walk-forward BSS · 30 days'}
           value={
             wf?.brierSkillScore != null
               ? `${wf.brierSkillScore >= 0 ? '+' : ''}${wf.brierSkillScore.toFixed(3)}`
@@ -404,7 +408,7 @@ export const VerifyProofPage: React.FC = () => {
           observedAtUtc={wf?.computedAtUtc ?? null}
           badgeText={
             wf?.status === 'verified_causal_walk_forward'
-              ? 'Zero Look-Ahead'
+              ? 'Historical · 30D'
               : wfTimedOutFallback || !loading
               ? isVi
                 ? 'Dự phòng D1 / Offline'
@@ -415,47 +419,28 @@ export const VerifyProofPage: React.FC = () => {
           }
           plainExplanation={
             isVi
-              ? `Độ phủ thực nghiệm dải 80% ACI: ${wf?.empiricalCoverage80Pct != null ? `${wf.empiricalCoverage80Pct}%` : '--'} (Mục tiêu 80%).`
-              : `Empirical 80% Online ACI coverage: ${wf?.empiricalCoverage80Pct != null ? `${wf.empiricalCoverage80Pct}%` : '--'} (Target 80%).`
+              ? `${wf?.dataSource ?? '—'} · ${wf?.dateRangeStart ?? '—'} – ${wf?.dateRangeEnd ?? '—'} · Giảm ≥15% cuối kỳ so với tần suất quá khứ. Độ phủ ACI: ${wf?.empiricalCoverage80Pct != null ? `${wf.empiricalCoverage80Pct}%` : '--'} (Mục tiêu 80%).`
+              : `${wf?.dataSource ?? '—'} · ${wf?.dateRangeStart ?? '—'} – ${wf?.dateRangeEnd ?? '—'} · Loss ≥15% vs past frequency. ACI coverage: ${wf?.empiricalCoverage80Pct != null ? `${wf.empiricalCoverage80Pct}%` : '--'} (Target 80%).`
           }
         />
 
         <MetricKpiCard
-          label={isVi ? 'Bản Ghi Đáo Hạn 30D Trên D1' : 'Matured D1 30D Settlements'}
-          value={`${bundle?.settledEntriesCount ?? 0} / ${bundle?.minRequiredForBss ?? 5}`}
-          delta={
-            bundle?.liveBrierSkillScore != null
-              ? `Live BSS ${bundle.liveBrierSkillScore >= 0 ? '+' : ''}${bundle.liveBrierSkillScore.toFixed(3)}`
-              : isVi
-              ? 'Đang tích lũy 30 ngày'
-              : 'Accumulating 30D'
-          }
-          tone={bundle?.calibrationStatus === 'settled_out_of_sample' ? 'positive' : 'info'}
-          badgeText={
-            bundle?.calibrationStatus === 'settled_out_of_sample'
-              ? isVi
-                ? 'Đã tất toán OOS'
-                : 'Settled OOS'
-              : isVi
-              ? 'Trung thực chưa đủ 30D'
-              : 'Pending 30D'
-          }
-          plainExplanation={
-            isVi
-              ? 'Hệ thống chỉ công bố Live BSS từ sổ cái D1 khi có đủ tối thiểu 5 bản ghi thực tế đã đáo hạn tròn 30 ngày.'
-              : 'Live D1 BSS is published strictly after at least 5 real sealed entries mature past 30 days.'
-          }
+          label={isVi ? 'Sổ D1 · BSS 30 ngày' : 'D1 ledger · 30-day BSS'}
+          value={bundle?.settlementPolicy === 'd1_same_day_after_horizon_v1' && bundle.liveBrierSkillScore != null
+            ? bundle.liveBrierSkillScore.toFixed(3) : '—'}
+          delta={'n (API) ' + (bundle?.settledEntriesCount ?? '—')}
+          tone="info"
+          badgeText={bundle?.settlementPolicy === 'd1_same_day_after_horizon_v1' ? 'D1 snapshot' : isVi ? 'Chưa kiểm chứng' : 'Unverified'}
+          plainExplanation={isVi
+            ? 'Giảm ≥15% tại 30 ngày. Chỉ hiện điểm khi lưu trước hạn, hash khớp và giá D1 đúng ngày sau đủ kỳ. Baseline tần suất mẫu, sàn Brier 0,04, BSS giới hạn [−1, 1].'
+            : 'Loss ≥15% at 30 days. Requires prior recording, valid hashes and a same-day D1 snapshot after maturity. Sample frequency baseline, Brier floor 0.04, BSS clipped to [−1, 1].'}
         />
       </div>
 
       {/* Row 2: Merkle Root & OpenTimestamps Anchor Proof Card */}
       <SectionCard
-        title={isVi ? 'Merkle Root Sổ Cái & Giao Thức Neo OpenTimestamps' : 'Ledger SHA-256 Merkle Root & OpenTimestamps Spec'}
-        subtitle={
-          isVi
-            ? 'Mã gốc Merkle tóm tắt toàn bộ các bản ghi đã niêm phong — thay đổi dù chỉ 1 chữ số trong quá khứ sẽ đổi hoàn toàn mã này.'
-            : 'Single pairwise SHA-256 Merkle Root committing to all sealed daily entries; altering any historical digit invalidates the root.'
-        }
+        title={isVi ? 'Toàn vẹn dữ liệu · SHA-256 và OpenTimestamps' : 'Integrity · SHA-256 and OpenTimestamps'}
+        subtitle={isVi ? 'Hash kiểm tra nội dung trong lô. Cần bằng chứng thời gian độc lập để xác nhận khi công bố. Hash không xác nhận giá đầu vào hay chất lượng dự báo.' : 'A matching hash checks batch integrity. Publication time needs separate evidence. It does not establish price accuracy or forecast skill.'}
         action={
           <button
             type="button"
@@ -478,8 +463,8 @@ export const VerifyProofPage: React.FC = () => {
                     : `SHA-256 Pairwise Merkle Root (${entries.length} latest leaves · OTS anchor window)`}
                 </span>
                 {localResult && (
-                  <TrafficLightBadge tone={localResult.merkleMatchesServer ? 'positive' : 'negative'}>
-                    {localResult.merkleMatchesServer
+                  <TrafficLightBadge tone={localResult.merkleMatchesServer == null ? 'neutral' : localResult.merkleMatchesServer ? 'positive' : 'negative'}>
+                    {localResult.merkleMatchesServer == null ? (isVi ? 'Chưa đối chiếu' : 'Unchecked') : localResult.merkleMatchesServer
                       ? isVi
                         ? 'Khớp Server & Trình Duyệt'
                         : 'Server == Browser'
@@ -669,8 +654,8 @@ export const VerifyProofPage: React.FC = () => {
         title={isVi ? 'Sổ Cái Dự Báo Đã Niêm Phong (Cloudflare D1 SHA-256)' : 'Sealed Daily Forecast Ledger (Cloudflare D1 SHA-256)'}
         subtitle={
           isVi
-            ? 'Bấm vào bất kỳ phiên nào để xem chi tiết mã băm đầu vào/đầu ra và dải xác suất đã khóa trước thời điểm sự kiện.'
-            : 'Select any sealed UTC session to inspect its exact pre-committed quantiles and cryptographic linkage.'
+            ? 'Chọn ngày UTC để xem mã băm và dải giá đã lưu. PASS chỉ xác nhận kiểm tra tính toàn vẹn trong lô này.'
+            : 'Select a UTC date to inspect the stored bands and hashes. PASS refers only to integrity within this batch.'
         }
         action={
           <TrafficLightBadge tone="info" showDot={false}>
@@ -708,7 +693,7 @@ export const VerifyProofPage: React.FC = () => {
                     <th className="py-2.5 px-3 text-right">DVOL</th>
                     <th className="py-2.5 px-3 text-right">{isVi ? 'Điểm' : 'Score'}</th>
                     <th className="py-2.5 px-3 text-right">30D P15–P85</th>
-                    <th className="py-2.5 px-3 text-right">P(DD ≤ -15%)</th>
+                    <th className="py-2.5 px-3 text-right">P(R30 ≤ −15%)</th>
                     <th className="py-2.5 px-3">SHA-256 Entry Hash</th>
                     <th className="py-2.5 px-3 text-center">{isVi ? 'Trạng thái' : 'Status'}</th>
                   </tr>
@@ -730,7 +715,7 @@ export const VerifyProofPage: React.FC = () => {
                       >
                         <th className="py-2.5 px-3 font-mono text-[var(--text-muted)]">#{row.index}</th>
                         <td className="py-2.5 px-3 font-mono font-bold text-[var(--text-primary)] whitespace-nowrap">
-                          {rowDate}
+                          <button type="button" onClick={() => setSelectedDate(rowDate)} aria-pressed={isSelected}>{rowDate}</button>
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums">
                           ${Math.round(row.currentPrice).toLocaleString('en-US')}
@@ -746,7 +731,8 @@ export const VerifyProofPage: React.FC = () => {
                           {Math.round(row.quantiles30D.p85).toLocaleString('en-US')}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                          {((row.events?.pDrawdownOver15Pct30D ?? 0) * 100).toFixed(1)}%
+                          {row.events?.pDrawdownOver15Pct30D != null && Number.isFinite(row.events.pDrawdownOver15Pct30D)
+                            ? (row.events.pDrawdownOver15Pct30D * 100).toFixed(1) + '%' : '—'}
                         </td>
                         <td className="py-2.5 px-3 font-mono text-[11px] text-[var(--text-secondary)]">
                           <span className="inline-flex items-center gap-1.5">
@@ -765,7 +751,7 @@ export const VerifyProofPage: React.FC = () => {
                           </span>
                         </td>
                         <td className="py-2.5 px-3 text-center">
-                          {isBroken ? (
+                          {!isBroken && !localResult?.verified ? <span>—</span> : isBroken ? (
                             <span className="inline-flex items-center gap-1 text-[#DC5757] font-bold text-[11px]">
                               <XCircle className="w-3.5 h-3.5" /> FAIL
                             </span>
@@ -794,6 +780,15 @@ export const VerifyProofPage: React.FC = () => {
                     Model: {selectedEntry.modelVerHash}
                   </span>
                 </div>
+                <div className="font-sans text-[var(--text-secondary)]">
+                  <p>{isVi ? 'P10–P90 đã lưu · 80% danh nghĩa, chưa xác minh độ phủ' : 'Stored P10–P90 · nominal 80%, coverage unverified'}</p>
+                  {([30, 90] as const).map(days => {
+                    const bounds = storedCentral80(selectedEntry[`quantiles${days}D`]);
+                    return <p key={days}>{days}D · {bounds
+                      ? bounds.map(price => '$' + price.toLocaleString('en-US')).join(' – ')
+                      : isVi ? 'Thiếu hoặc không hợp lệ' : 'Missing or invalid'}</p>;
+                  })}
+                </div>
                 <div className="text-[11px] text-[var(--text-secondary)] break-all">
                   <strong>prevEntryHash:</strong> {selectedEntry.prevEntryHash}
                 </div>
@@ -816,8 +811,8 @@ export const VerifyProofPage: React.FC = () => {
         }
         subtitle={
           isVi
-            ? 'Ghi nhận tự động mỗi lần Khóa An Toàn 3 lớp chuyển trạng thái (chặn Kelly > 1.0× khi dòng tiền âm) và liên kết mã băm về chuỗi forecast_ledger.'
-            : 'Appends an immutable SHA-256 link whenever the 3-layer Hard Gate changes allocation regime.'
+            ? 'Ghi lại thay đổi trạng thái hoặc hệ số phân bổ và liên kết với sổ dự báo khi có bản ghi.'
+            : 'Records changes to the state or allocation multiplier and links to the forecast ledger when available.'
         }
         action={
           <TrafficLightBadge
@@ -831,8 +826,8 @@ export const VerifyProofPage: React.FC = () => {
           >
             {gateEvents.length === 0
               ? isVi
-                ? 'Chờ lần chuyển đầu tiên'
-                : 'Awaiting first transition'
+                ? 'Chưa có bản ghi để kiểm tra'
+                : 'No records to verify'
               : `${isVi ? 'WebCrypto Khớp' : 'WebCrypto Verified'} ${gateVerifiedCount}/${gateEvents.length}`}
           </TrafficLightBadge>
         }
@@ -840,8 +835,8 @@ export const VerifyProofPage: React.FC = () => {
         {gateEvents.length === 0 ? (
           <div className="rounded-lg border border-dashed border-[var(--border-card)] bg-[var(--bg-elevated)] px-4 py-4 text-xs text-[var(--text-secondary)]">
             {isVi
-              ? 'Cron 10 phút trên Edge Worker đang theo dõi trạng thái Hard Gate 3 lớp; bản ghi SHA-256 đầu tiên sẽ tự niêm phong ở kỳ quét kế tiếp.'
-              : 'The 10-minute Edge Worker cron records the next SHA-256 gate transition snapshot automatically.'}
+              ? 'Chưa nhận được bản ghi từ API. Chưa thể xác định lần thay đổi gần nhất.'
+              : 'No records received from the API. The most recent change is unknown.'}
           </div>
         ) : (
           <div className="overflow-x-auto">

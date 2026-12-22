@@ -52,6 +52,10 @@ export type MarketScenarioPreset =
   | 'EUPHORIA_TOP';
 
 export interface CandlestickData {
+  periodStatus?: 'closed' | 'forming';
+  venue?: string;
+  receivedAt?: number; // Receipt of the Binance daily batch, never candle open time.
+  fromCache?: boolean;
   time: string; // YYYY-MM-DD
   open: number;
   high: number;
@@ -61,6 +65,8 @@ export interface CandlestickData {
 }
 
 export interface TickerData {
+  spotSource?: 'binance_ws' | 'binance_rest' | 'ssr' | 'local_cache' | 'scenario';
+  spotEventAt?: number; // Exchange timestamp, distinct from local receipt (lastUpdated).
   price: number;
   priceVnd: number;
   p2pUsdtVndRate: number;
@@ -641,6 +647,8 @@ export interface BinancePortfolioSummary {
 // ==============================================================================
 
 export interface BinanceRawKline {
+  receivedAt?: number;
+  fromCache?: boolean;
   openTime: number;
   open: number;
   high: number;

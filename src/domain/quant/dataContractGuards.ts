@@ -344,8 +344,8 @@ export function evaluateFreshnessRecord(params: {
   let asOfMs = NaN;
   let asOfIso: string | null = null;
   if (typeof params.asOf === 'number' && Number.isFinite(params.asOf)) {
-    asOfMs = params.asOf;
-    asOfIso = new Date(params.asOf).toISOString();
+    asOfMs = new Date(params.asOf).getTime();
+    if (Number.isFinite(asOfMs)) asOfIso = new Date(asOfMs).toISOString();
   } else if (typeof params.asOf === 'string' && params.asOf.trim().length > 0) {
     const parsed = Date.parse(params.asOf.length === 10 ? `${params.asOf}T00:00:00Z` : params.asOf);
     if (Number.isFinite(parsed)) {
@@ -354,7 +354,8 @@ export function evaluateFreshnessRecord(params: {
     }
   }
 
-  const ageMs = Number.isFinite(asOfMs) ? Math.max(0, nowMs - asOfMs) : null;
+  // A future observation has no usable age yet.
+  const ageMs = Number.isFinite(asOfMs) && asOfMs <= nowMs ? nowMs - asOfMs : null;
   const stale = ageMs == null || ageMs > params.maxAgeMs;
   return {
     metric: params.metric,
@@ -365,5 +366,33 @@ export function evaluateFreshnessRecord(params: {
     source: params.source,
     license: params.license,
     excluded_from_gate: Boolean(params.excludedWhenStale && stale),
+  };
+}
+
+/** ETF cache timestamps describe receipt. Only the source observation dates the flow. */
+export interface EtfGatePayload {
+  latestDateIso?: string | null;
+  latestDate?: string | null;
+  flow7dMillionsUSD?: number | null;
+  rolling7dNetFlowMillionsUSD?: number | null;
+  flow30dMillionsUSD?: number | null;
+  source?: string;
+}
+
+export function etfGateObservation(data?: EtfGatePayload | null, nowMs = Date.now()) {
+  const date = data?.latestDateIso ?? data?.latestDate;
+  const parsed = typeof date === 'string' ? Date.parse(date) : NaN;
+  const validDate = Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === date;
+  const freshness = evaluateFreshnessRecord({
+    metric: 'etf_flows_7d', asOf: validDate ? date : null, nowMs,
+    maxAgeMs: DEFAULT_MAX_AGE_MS.etf_flows, source: data?.source ?? 'unknown',
+    license: 'attribution_required_verify_tos', excludedWhenStale: true,
+  });
+  const flow = data?.flow7dMillionsUSD ?? data?.rolling7dNetFlowMillionsUSD;
+  const usable = !freshness.stale && typeof flow === 'number' && Number.isFinite(flow);
+  return {
+    freshness: { ...freshness, excluded_from_gate: !usable },
+    flow7d: usable ? flow : null,
+    flow30d: usable && Number.isFinite(data?.flow30dMillionsUSD) ? data?.flow30dMillionsUSD ?? null : null,
   };
 }

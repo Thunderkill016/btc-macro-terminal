@@ -18,6 +18,9 @@ export interface CrossExchangeEndpointPayload {
   checked_at: string;
   probe_latency_ms: number;
   is_lkg: boolean;
+  cached_venues?: string[];
+  fallback_checked_at?: string;
+  coinbase_time?: string;
   cross_exchange_consistency: CrossExchangeConsistencySnapshot;
 }
 
@@ -145,7 +148,8 @@ export async function fetchCrossExchangeConsistency(
   const prevD1Lkg = db
     ? await readD1EdgeCache<CrossExchangeEndpointPayload>(db, CROSS_EX_LKG_CACHE_KEY).catch(() => null)
     : null;
-  const prevCx = prevD1Lkg?.data?.cross_exchange_consistency;
+  // Previously mixed snapshots have no trustworthy per-venue age.
+  const prevCx = prevD1Lkg?.data?.is_lkg ? undefined : prevD1Lkg?.data?.cross_exchange_consistency;
   const prevIsFresh = Boolean(prevD1Lkg && Date.now() - prevD1Lkg.updatedAt <= 5 * 60_000);
 
   const liveQuotesRaw = [liveCb, liveOkx, liveDer, liveKrk].filter(
@@ -177,31 +181,28 @@ export async function fetchCrossExchangeConsistency(
   );
   const liveQuotes = liveQuotesRaw;
   const validVenuesCount = mergedQuotes.length;
-  const usedAnyPerVenueLkg =
-    (mergedCoinbase !== null && liveCb === null) ||
-    (mergedOkx !== null && liveOkx === null) ||
-    (mergedDeribit !== null && liveDer === null) ||
-    (mergedKraken !== null && liveKrk === null);
+  const cachedVenues = [
+    mergedCoinbase !== null && liveCb === null && 'Coinbase',
+    mergedOkx !== null && liveOkx === null && 'OKX',
+    mergedDeribit !== null && liveDer === null && 'Deribit',
+    mergedKraken !== null && liveKrk === null && 'Kraken',
+  ].filter((v): v is string => typeof v === 'string');
+  const usedAnyPerVenueLkg = cachedVenues.length > 0;
+  const provenance = {
+    cached_venues: cachedVenues,
+    fallback_checked_at: usedAnyPerVenueLkg ? prevD1Lkg?.data.checked_at : undefined,
+    coinbase_time: liveCb !== null ? coinbaseTicker?.time : undefined,
+  };
 
-  // Measure cross-exchange spread directly between global/counter venues (OKX/Kraken/Deribit) and Coinbase US spot
-  const counterQuotes = [mergedOkx, mergedKraken, mergedDeribit].filter(
-    (v): v is number => v !== null
-  );
-  const globalCounterSpot =
-    liveOkx ??
-    liveKrk ??
-    liveDer ??
-    mergedOkx ??
-    mergedKraken ??
-    mergedDeribit ??
-    validPx(primarySpotFallback);
   const usBaseSpot = mergedCoinbase ?? mergedKraken;
+  // Never compare Kraken with itself when Coinbase is absent.
+  const globalCounterSpot = liveOkx ?? (mergedCoinbase !== null ? liveKrk : null) ??
+    liveDer ?? mergedOkx ?? (mergedCoinbase !== null ? mergedKraken : null) ?? mergedDeribit;
 
   const crossExchangeSpreadPct =
     liveQuotes.length === 0 && typeof prevCx?.spread_pct === 'number'
       ? prevCx.spread_pct
       : validVenuesCount >= 2 &&
-        counterQuotes.length > 0 &&
         globalCounterSpot !== null &&
         usBaseSpot !== null &&
         usBaseSpot > 1000
@@ -213,8 +214,9 @@ export async function fetchCrossExchangeConsistency(
   if (validVenuesCount >= 2 && crossExchangeSpreadPct !== null) {
     const mergedPayload: CrossExchangeEndpointPayload = {
       asset: 'BTC/USDT',
-      checked_at: nowIso,
-      probe_latency_ms: latencyMs,
+      ...provenance,
+      checked_at: liveQuotes.length === 0 ? prevD1Lkg?.data.checked_at ?? '' : nowIso,
+      probe_latency_ms: liveQuotes.length === 0 ? prevD1Lkg?.data.probe_latency_ms ?? latencyMs : latencyMs,
       is_lkg: usedAnyPerVenueLkg || liveQuotes.length < 2,
       cross_exchange_consistency: {
         primary_spot_usd: globalCounterSpot !== null ? Number(globalCounterSpot.toFixed(2)) : null,
@@ -235,7 +237,7 @@ export async function fetchCrossExchangeConsistency(
     if (db) {
       await Promise.all([
         writeD1EdgeCache(db, CROSS_EX_EDGE_CACHE_KEY, mergedPayload).catch(() => {}),
-        writeD1EdgeCache(db, CROSS_EX_LKG_CACHE_KEY, mergedPayload).catch(() => {}),
+        !mergedPayload.is_lkg && writeD1EdgeCache(db, CROSS_EX_LKG_CACHE_KEY, mergedPayload).catch(() => {}),
       ]);
     }
     return {
@@ -249,7 +251,8 @@ export async function fetchCrossExchangeConsistency(
     asset: 'BTC/USDT',
     checked_at: nowIso,
     probe_latency_ms: latencyMs,
-    is_lkg: false,
+    ...provenance,
+    is_lkg: usedAnyPerVenueLkg,
     cross_exchange_consistency: {
       primary_spot_usd: validPx(primarySpotFallback),
       coinbase_spot_usd: mergedCoinbase,

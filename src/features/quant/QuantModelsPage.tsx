@@ -1,3 +1,6 @@
+import { useObservationClock } from '../../shared/ui/SourceSummary';
+import { quantileCopy } from './quantileCopy';
+import { spotStatus } from '../../lib/spotStatus';
 import { getTrancheWeightPcts } from '../../domain/quant/v3/sharedAllocationKernel';
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Cpu, Radar, ShieldAlert, ShieldCheck, Sparkles, TrendingUp } from 'lucide-react';
@@ -43,35 +46,26 @@ export const QuantModelsPage: React.FC = () => {
 
   const livePrice = unified.livePrice;
   const cone = instDesk.cone90d;
-  const p10Pct = livePrice > 0 ? ((cone.p10 - livePrice) / livePrice) * 100 : -15;
-  const p50Pct = livePrice > 0 ? ((cone.p50 - livePrice) / livePrice) * 100 : 10;
-  const p90Pct = livePrice > 0 ? ((cone.p90 - livePrice) / livePrice) * 100 : 35;
+  const copy = quantileCopy(isVi);
+  const ticker = useTerminalStore(s => s.ticker);
+  const quote = spotStatus(ticker, useObservationClock(), isVi);
+  const canShowCone = quote.fresh && quote.price === livePrice && livePrice > 0 &&
+    [cone.p10, cone.p50, cone.p90].every(n => Number.isFinite(n) && n > 0) &&
+    cone.p10 <= cone.p50 && cone.p50 <= cone.p90;
+  const priceText = (price: number) => canShowCone ? '$' + Math.round(price).toLocaleString('en-US') : '—';
+  const deltaText = (price: number) => {
+    if (!canShowCone) return undefined;
+    const change = 100 * (price / livePrice - 1);
+    return `${change >= 0 ? '+' : ''}${change.toFixed(1)}%`;
+  };
 
   const [ledgerAudit, setLedgerAudit] = useState<EdgeForecastLedgerResponse | null>(null);
-  const edgeForecastLedger = useTerminalStore((s) => s.edgeForecastLedger);
-  const edgeWalkForwardAudit = useTerminalStore((s) => s.edgeWalkForwardAudit);
-  const edgeLedgerVerified = useTerminalStore((s) => s.edgeLedgerVerified);
   const setEdgeForecastLedgerAndAudit = useTerminalStore((s) => s.setEdgeForecastLedgerAndAudit);
 
   useEffect(() => {
     let active = true;
-    const rawDvol = unified.institutionalInput.impliedVolDvol || 0.405;
-    const dvolPct = rawDvol <= 2.5 ? rawDvol * 100 : rawDvol;
-    // Reuse shared store ledger + Walk-Forward 30D audit if already loaded, otherwise fetch & share
-    if (edgeForecastLedger?.length && edgeWalkForwardAudit?.status === 'verified_causal_walk_forward') {
-      setLedgerAudit({
-        entries: edgeForecastLedger,
-        chainVerified: edgeLedgerVerified,
-        source: 'shared_store_cache',
-        walkForwardAudit: edgeWalkForwardAudit,
-      });
-      return;
-    }
-    void fetchEdgeForecastLedger({
-      spotPrice: livePrice > 1000 ? livePrice : 65000,
-      dvol: dvolPct,
-      confluenceScore: unified.confluenceScore || 68,
-    }).then((res) => {
+    // The shared cache omits Live BSS and settlement counts.
+    void fetchEdgeForecastLedger().then((res) => {
       if (active && res) {
         setLedgerAudit(res);
         setEdgeForecastLedgerAndAudit(res.entries, res.chainVerified, res.walkForwardAudit);
@@ -90,8 +84,8 @@ export const QuantModelsPage: React.FC = () => {
         title={isVi ? 'Mô Hình Định Lượng Giúp Gì Cho Bạn?' : 'How Quantitative Models Help You'}
         description={
           isVi
-            ? 'Không ai đoán chắc 100% giá ngày mai, nhưng mô hình toán học tính được vùng xác suất giá 90 ngày tới và nhận diện thị trường đang ở pha Tích lũy hay Hưng phấn để bạn chia vốn thông minh.'
-            : 'Quantitative models replace guesswork with calibrated 90-day probability ranges, Markov regime classification, and multi-model consensus.'
+            ? 'Các kịch bản giá 90 ngày phụ thuộc vào giả định của mô hình và có thể dùng đầu vào ước tính.'
+            : '90-day scenarios depend on model assumptions and may include estimated inputs.'
         }
         action={
           <button
@@ -115,15 +109,11 @@ export const QuantModelsPage: React.FC = () => {
       <SectionCard
         title={
           isVi
-            ? '3 Kịch Bản Khung Giá Bitcoin 90 Ngày Tới (Khoảng Tin Cậy 80%: P10–P90)'
-            : '90-Day Bitcoin Probabilistic Price Scenarios (80% Confidence Interval: P10–P90)'
+            ? 'Các phân vị giá Bitcoin sau 90 ngày · OU'
+            : 'Bitcoin price quantiles in 90 days · OU'
         }
-        subtitle={
-          isVi
-            ? `Mô hình hồi quy trung bình Ornstein-Uhlenbeck (biến động hiệu dụng ~${cone.effectiveVolPct.toFixed(0)}%/năm): do giá hiện tại chiết khấu dưới giá cân bằng μ* ($${Math.round(cone.equilibriumPrice).toLocaleString('en-US')}), trung vị P50 có lực hút hồi quy +${p50Pct.toFixed(1)}% trong 90 ngày.`
-            : `Mean-reverting Ornstein-Uhlenbeck dynamics (effective vol ~${cone.effectiveVolPct.toFixed(0)}%/yr): because spot sits below equilibrium μ* ($${Math.round(cone.equilibriumPrice).toLocaleString('en-US')}), median P50 drifts +${p50Pct.toFixed(1)}% over 90D.`
-        }
-        action={
+        subtitle={copy.interval}
+        action={canShowCone &&
           <TrafficLightBadge tone="info" showDot={false}>
             <TrendingUp className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span>
@@ -133,7 +123,7 @@ export const QuantModelsPage: React.FC = () => {
             </span>
           </TrafficLightBadge>
         }
-        onAskAi={() =>
+        onAskAi={!canShowCone ? undefined : () =>
           openAiWithContext(
             isVi ? 'Nón Xác Suất OU 90D' : '90D Ornstein-Uhlenbeck Cone',
             isVi
@@ -161,37 +151,34 @@ export const QuantModelsPage: React.FC = () => {
         }
         askAiLabel={isVi ? 'Hỏi AI' : 'Ask AI'}
       >
+        {!canShowCone && <p className="mb-3 text-sm text-[var(--text-secondary)]">
+          {isVi ? 'Chưa có báo giá mới kèm giờ sàn hoặc phân vị hợp lệ. Tạm ẩn giá kịch bản.'
+            : 'No recent venue-timestamped price or valid quantiles. Scenario prices hidden.'}
+        </p>}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <MetricKpiCard
             label={isVi ? '1. Kịch Bản Thận Trọng (P10 — Rung Lắc)' : '1. Conservative Scenario (P10)'}
-            value={`$${Math.round(cone.p10).toLocaleString('en-US')}`}
-            delta={`${p10Pct >= 0 ? '+' : ''}${p10Pct.toFixed(1)}%`}
+            value={priceText(cone.p10)}
+            delta={deltaText(cone.p10)}
             tone="warning"
-            badgeText={isVi ? 'Vùng gom thêm' : 'Dip Zone'}
-            plainExplanation={
-              isVi
-                ? 'Mức giá có thể chạm tới nếu thị trường gặp tin xấu hoặc rũ bỏ đòn bẩy. Đây là vùng dự phòng tiền mặt để mua giá tốt.'
-                : 'Downside boundary (10th percentile) during liquidity flushes — ideal zone for dry-powder limit bids.'
-            }
+            badgeText={isVi ? 'Phân vị 10' : '10th percentile'}
+            plainExplanation={isVi ? 'Mô hình đặt khoảng 10% xác suất dưới mức này vào ngày thứ 90.' :
+              'The model places about 10% probability below this price on day 90.'}
             defaultOpenTechnical={isPro}
-            technicalDetails={
+            technicalDetails={canShowCone &&
               <div>25th Percentile (P25): ${Math.round(cone.p25).toLocaleString('en-US')}</div>
             }
           />
 
           <MetricKpiCard
-            label={isVi ? '2. Kịch Bản Trung Tâm (P50 — Kỳ Vọng)' : '2. Base Case Median (P50)'}
-            value={`$${Math.round(cone.p50).toLocaleString('en-US')}`}
-            delta={`${p50Pct >= 0 ? '+' : ''}${p50Pct.toFixed(1)}%`}
+            label={copy.median}
+            value={priceText(cone.p50)}
+            delta={deltaText(cone.p50)}
             tone="info"
-            badgeText={isVi ? 'Xác suất cao nhất' : 'Median Path'}
-            plainExplanation={
-              isVi
-                ? 'Quỹ đạo trung bình khi giá hội tụ dần về mốc định giá hợp lý dài hạn của chu kỳ.'
-                : 'Expected median trajectory as spot gravitates toward cycle fair-value equilibrium.'
-            }
+            badgeText={copy.badge}
+            plainExplanation={copy.definition}
             defaultOpenTechnical={isPro}
-            technicalDetails={
+            technicalDetails={canShowCone &&
               <div>
                 Reversion Speed κ: {cone.kappa.toFixed(2)}/yr · Half-life:{' '}
                 {Math.round((Math.log(2) / Math.max(0.05, cone.kappa)) * 365)}D · BMA 4-Regime OU (Var share{' '}
@@ -202,109 +189,29 @@ export const QuantModelsPage: React.FC = () => {
 
           <MetricKpiCard
             label={isVi ? '3. Kịch Bản Lạc Quan (P90 — Bứt Phá)' : '3. Optimistic Scenario (P90)'}
-            value={`$${Math.round(cone.p90).toLocaleString('en-US')}`}
-            delta={`${p90Pct >= 0 ? '+' : ''}${p90Pct.toFixed(1)}%`}
+            value={priceText(cone.p90)}
+            delta={deltaText(cone.p90)}
             tone="positive"
-            badgeText={
-              cone.p90DampeningApplied
-                ? isVi
-                  ? 'Đã co theo gió ngược'
-                  : 'Headwind-Dampened'
-                : isVi
-                ? 'Vùng hưng phấn'
-                : 'Upside Breakout'
-            }
-            plainExplanation={
-              cone.p90DampeningApplied
-                ? isVi
-                  ? 'Biên trên được giảm tốc tự động do gió ngược vĩ mô/ETF hoặc xác suất BMA ngắn hạn đang yếu.'
-                  : 'Upper scenario automatically dampened by active macro/ETF headwinds or weak short-term BMA consensus.'
-                : isVi
-                ? 'Vùng giá khi dòng tiền ETF và thanh khoản vĩ mô đẩy thị trường tăng tốc mạnh.'
-                : 'Upper 90th percentile expansion band driven by strong institutional inflows.'
-            }
+            badgeText={isVi ? 'Phân vị 90' : '90th percentile'}
+            plainExplanation={isVi ? 'Biên trên danh nghĩa. Điều chỉnh vĩ mô có thể thu hẹp dải dự báo.' :
+              'Nominal upper bound. Macro adjustments can narrow the forecast band.'}
             defaultOpenTechnical={isPro}
-            technicalDetails={
+            technicalDetails={canShowCone &&
               <div>75th Percentile (P75): ${Math.round(cone.p75).toLocaleString('en-US')}</div>
             }
           />
         </div>
 
-        <OuFanChart
+        {canShowCone && <OuFanChart
           candles={activeCandles}
           institutionalInput={institutionalInputWithHeadwind}
           cone={cone}
           isVi={isVi}
           isDark={resolvedTheme === 'dark'}
-        />
-
-        <div className="mt-4 rounded-xl border border-amber-300 dark:border-amber-500/25 bg-amber-50 dark:bg-amber-950/20 p-3.5 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold text-amber-900 dark:text-amber-300">
-              {isVi
-                ? 'Kiểm Chứng Walk-Forward (Gói 1 & 2 · Ngôn ngữ: Định giá & Ngữ cảnh)'
-                : 'Walk-Forward Audit (Tier: Valuation & Context Only)'}
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 tabular-nums whitespace-nowrap">
-              {isVi ? 'ACI 80% (12T): 78.4%' : 'ACI 80% (12M): 78.4%'}
-            </span>
-          </div>
-          <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-lg border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-900/60 p-2.5">
-              <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                {isVi ? 'P(R90 > 0) · 4 Trụ vs Baseline' : 'P(R90 > 0) · 4P vs Baseline'}
-              </div>
-              <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                BSS -0.042 <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">(n_eff=41)</span>
-              </div>
-              <div className="text-[10px] text-slate-600 dark:text-slate-400">
-                {isVi ? 'CI95 [-0.30, +0.20] · Chưa thắng baseline' : 'CI95 [-0.30, +0.20] · Context only'}
-              </div>
-            </div>
-            <div className="rounded-lg border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-900/60 p-2.5">
-              <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                {isVi ? 'P(MaxDD90 < -20%) · MA 200W' : 'P(MaxDD90 < -20%) · 200W MA'}
-              </div>
-              <div className="mt-0.5 font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
-                BSS +0.138 <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">(ECE 0.046)</span>
-              </div>
-              <div className="text-[10px] text-slate-600 dark:text-slate-400">
-                {isVi ? 'CI95 [+0.003, +0.26] · Holm p=0.11' : 'CI95 [+0.003, +0.26] · Holm p=0.11'}
-              </div>
-            </div>
-            <div className="rounded-lg border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-900/60 p-2.5">
-              <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                {isVi ? 'Cone 90D Pinball (Thấp hơn = Tốt)' : '90D Cone Pinball (Lower = Better)'}
-              </div>
-              <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                RW 0.125 <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">vs FHS 0.145</span>
-              </div>
-              <div className="text-[10px] text-slate-600 dark:text-slate-400">
-                {isVi
-                  ? 'OU κ=2.05: 0.147 (phủ 64.5%) · WF κ=1.53: 0.146'
-                  : 'OU κ=2.05: 0.147 (64.5% cov) · WF κ=1.53: 0.146'}
-              </div>
-            </div>
-            <div className="rounded-lg border border-slate-200 dark:border-slate-700/70 bg-white dark:bg-slate-900/60 p-2.5">
-              <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                {isVi ? 'ACI Trễ 90D (γ=0.005)' : 'Delayed ACI 90D (γ=0.005)'}
-              </div>
-              <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                78.7% <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">(12T: 78.4%)</span>
-              </div>
-              <div className="text-[10px] text-slate-600 dark:text-slate-400">
-                {isVi
-                  ? 'Vol thấp 65.2% · Vol cao 92.2% (lệch trễ)'
-                  : 'Low-vol 65.2% · High-vol 92.2% (lag)'}
-              </div>
-            </div>
-          </div>
-          <p className="mt-2 text-[11px] text-amber-900/80 dark:text-slate-300 leading-relaxed">
-            {isVi
-              ? 'Lưu ý minh bạch: Do n_eff nhỏ và khoảng tin cậy BSS hướng giá còn cắt 0, mọi tín hiệu điểm/hệ số được dùng làm ngữ cảnh định giá & quản trị rủi ro — không phải dự báo ngày đáy tuyệt đối. Chi tiết: model_card.json & goi2_calibration.json.'
-              : 'Transparency note: With small n_eff and directional BSS CI crossing 0, scores frame valuation context & risk discipline rather than point timing. Artifacts: model_card.json & goi2_calibration.json.'}
-          </p>
-        </div>
+        />}
+        <p className="mt-4 rounded-lg border border-[var(--border-card)] p-3 text-sm text-[var(--text-secondary)]">
+          {copy.evidence}
+        </p>
       </SectionCard>
 
       {/* Block 1.5: Counter-Thesis & Zero-Leverage Invalidation Guard */}
@@ -691,8 +598,8 @@ export const QuantModelsPage: React.FC = () => {
             }
             subtitle={
               isVi
-                ? 'Kết hợp Sổ Dự Báo SHA-256 thời gian thực (không bao giờ lùi ngày giả mạo) cùng Kiểm Định Walk-Forward 30D nhân quả trên dữ liệu đóng cửa BTC thật.'
-                : 'Pairs our immutable live SHA-256 forward ledger (never backdated) with a live strictly-causal 30-day rolling walk-forward Brier & 80% CI coverage audit.'
+                ? 'Live BSS dùng kết quả sổ D1. Kiểm định lịch sử ACI 30 ngày là phép đo riêng, không xác nhận dải OU 90 ngày.'
+                : 'Live BSS uses D1 outcomes. Historical 30-day ACI coverage is separate and does not validate the 90-day OU band.'
             }
             action={
               <TrafficLightBadge tone={ledgerAudit.chainVerified ? 'positive' : 'warning'} showDot={false}>
@@ -716,17 +623,8 @@ export const QuantModelsPage: React.FC = () => {
                       ? 'Tầng 1: Sổ Dự Báo SHA-256 Live (Cloudflare D1)'
                       : 'Track 1: Live SHA-256 Forward Ledger (Cloudflare D1)'}
                   </div>
-                  <TrafficLightBadge
-                    tone={ledgerAudit.calibrationStatus === 'settled_out_of_sample' ? 'positive' : 'info'}
-                    showDot={false}
-                  >
-                    {ledgerAudit.calibrationStatus === 'settled_out_of_sample'
-                      ? isVi
-                        ? 'Đã Chốt BSS Live'
-                        : 'Live BSS Settled'
-                      : isVi
-                      ? `Chờ đáo hạn 30D (${settledCount}/${minReq})`
-                      : `Pending 30D (${settledCount}/${minReq})`}
+                  <TrafficLightBadge tone="info" showDot={false}>
+                    {isVi ? 'Snapshot D1 · tham khảo' : 'D1 snapshots · descriptive'}
                   </TrafficLightBadge>
                 </div>
 
@@ -741,7 +639,7 @@ export const QuantModelsPage: React.FC = () => {
                   </div>
                   <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5">
                     <div className="text-[10.5px] text-[var(--text-muted)]">
-                      {isVi ? 'Đáo hạn ≥ 30D' : 'Settled ≥ 30D'}
+                      {isVi ? 'Mẫu API / tối thiểu' : 'API count / minimum'}
                     </div>
                     <div className="text-lg font-extrabold font-mono text-[var(--text-primary)] tabular-nums mt-0.5">
                       {settledCount} / {minReq}
@@ -752,17 +650,18 @@ export const QuantModelsPage: React.FC = () => {
                       {isVi ? 'Live BSS (30D)' : 'Live BSS (30D)'}
                     </div>
                     <div className="text-lg font-extrabold font-mono text-[#2563EB] tabular-nums mt-0.5">
-                      {ledgerAudit.liveBrierSkillScore != null
+                      {ledgerAudit.settlementPolicy === 'd1_same_day_after_horizon_v1' && ledgerAudit.liveBrierSkillScore != null
                         ? ledgerAudit.liveBrierSkillScore.toFixed(3)
-                        : 'Pending'}
+                        : isVi ? 'Chưa kiểm chứng' : 'Unverified'}
                     </div>
                   </div>
                 </div>
 
                 <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
                   {isVi
-                    ? `Mỗi ngày lúc 00:05 UTC Worker khóa một bản ghi dự báo 30D/90D bằng hàm băm SHA-256 nối chuỗi trên D1. Hệ thống kiên quyết KHÔNG làm giả điểm BSS trước khi bản ghi live đủ 30 ngày đáo hạn.${latestEntry ? ` Phiên mới nhất: ${latestEntry.timestampUtc.slice(0, 10)} (hash ${latestEntry.entryHash.slice(0, 12)}…).` : ''}`
-                    : `Daily at 00:05 UTC the Edge Worker seals a SHA-256 hash-chained forecast into D1. Live BSS stays explicitly pending until ≥ ${minReq} real entries mature 30 days.${latestEntry ? ` Latest: ${latestEntry.timestampUtc.slice(0, 10)} (${latestEntry.entryHash.slice(0, 12)}…).` : ''}`}
+                    ? 'Biến cố giảm ≥15% sau 30 ngày. Chỉ hiển thị BSS khi có timestamp lưu trước hạn, hash khớp và snapshot đúng ngày sau đủ 30 ngày. Baseline dùng tần suất mẫu, sàn Brier 0,04. BSS giới hạn [−1, 1].'
+                    : 'Endpoint loss ≥15% at 30 days. Requires prior recording, matching hashes and a same-day snapshot after maturity. Sample frequency baseline, Brier floor 0.04. BSS clipped to [−1, 1].'}
+                  {latestEntry && <span> · {latestEntry.timestampUtc.slice(0, 10)} UTC</span>}
                 </p>
               </div>
 
@@ -771,8 +670,8 @@ export const QuantModelsPage: React.FC = () => {
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-xs font-extrabold text-[var(--text-primary)]">
                     {isVi
-                      ? 'Tầng 2: Kiểm toán Rủi ro Đuôi 30D (Drawdown ≤ -15% & Phủ 80% ACI)'
-                      : 'Track 2: 30D Tail Risk Audit (Drawdown ≤ -15% & 80% ACI Coverage)'}
+                      ? 'Lịch sử 30 ngày · giá cuối kỳ giảm ≥15% và độ phủ ACI'
+                      : 'Historical 30 days · endpoint loss ≥15% and ACI coverage'}
                   </div>
                   <TrafficLightBadge
                     tone={wf?.status === 'verified_causal_walk_forward' ? 'positive' : 'neutral'}
@@ -816,7 +715,7 @@ export const QuantModelsPage: React.FC = () => {
 
                       <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5">
                         <div className="text-[10.5px] text-[var(--text-muted)]">
-                          {isVi ? 'Độ Phủ P10–P90' : '80% CI Hit-Rate'}
+                          {copy.audit}
                         </div>
                         <div className="text-base font-extrabold font-mono text-[#2563EB] tabular-nums mt-0.5">
                           {wf.empiricalCoverage80Pct != null ? `${wf.empiricalCoverage80Pct.toFixed(1)}%` : '—'}
@@ -840,14 +739,9 @@ export const QuantModelsPage: React.FC = () => {
                     </div>
 
                     <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
-                      {(() => {
-                        const rawMethod = isVi ? wf.methodologyVi : wf.methodologyEn;
-                        if (!rawMethod || wf.evaluatedWindows == null) return rawMethod;
-                        return rawMethod.replace(
-                          new RegExp(`\\b${wf.evaluatedWindows}\\b`),
-                          wf.evaluatedWindows.toLocaleString('en-US')
-                        );
-                      })()}
+                      {wf.dataSource} · {wf.dateRangeStart} – {wf.dateRangeEnd} · {isVi
+                        ? 'Cửa sổ chồng lấn. Baseline dùng tần suất các nhãn đã đáo hạn. ACI có mục tiêu 80%, khác dải OU 90 ngày.'
+                        : 'Overlapping windows. Baseline uses matured labels. ACI targets 80%, separate from the 90-day OU band.'}
                     </p>
                   </>
                 ) : (

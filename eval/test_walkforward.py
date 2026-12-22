@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import math
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import eval.walkforward as wf
 
@@ -25,6 +27,7 @@ class WalkForwardFrameworkTests(unittest.TestCase):
         )
         self.assertGreater(len(splits), 5)
         for train_idx, test_idx in splits:
+            self.assertGreaterEqual(len(train_idx), 500)
             max_train = max(train_idx)
             min_test = min(test_idx)
             self.assertLessEqual(
@@ -32,6 +35,55 @@ class WalkForwardFrameworkTests(unittest.TestCase):
                 min_test - embargo,
                 "Training label window violates purge + embargo gap",
             )
+
+    def test_reject_broken_daily_array_and_boundary_rows(self) -> None:
+        source = wf.CANDLES_PATH.read_text(encoding="utf-8")
+        cases = [
+            ("RAW_HISTORICAL_DAILY", "MISSING"),
+            ("2011-08-19", "2011-08-18"),
+            ("2011-08-19", "2011-08-21"),
+            ("10.9, 10.9, 10.9, 10.9, 0", "10.9, 1, 10.9, 10.9, 0"),
+            ("10.9, 0]", "10.9, -1]"),
+            ("2011-08-18", "broken-first"),
+            ("2026-11-08", "broken-last"),
+        ]
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "candles.ts"
+            for before, after in cases:
+                with self.subTest(after=after):
+                    self.assertIn(before, source)
+                    path.write_text(source.replace(before, after, 1), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        wf.load_candles(path)
+
+    def test_daily_only_and_future_invariance(self) -> None:
+        rows = wf.load_candles()
+        from datetime import date
+        dates = [date.fromisoformat(r.date) for r in rows]
+        self.assertEqual(len(rows), (dates[-1] - dates[0]).days + 1)
+        self.assertEqual(len(set(dates)), len(rows))
+        t = 2000
+        self.assertAlmostEqual(wf.compute_forward_targets(rows, 90)["ret"][t],
+                               rows[t + 90].close / rows[t].close - 1)
+        prefix = wf.build_candle_features(rows[:t + 1])
+        for name, values in wf.build_candle_features(rows).items():
+            self.assertEqual(values[:t + 1], prefix[name])
+
+    def test_future_labels_cannot_change_earlier_forecasts(self) -> None:
+        def run(labels):
+            return wf.evaluate_binary_walkforward(
+                range(240), lambda i: [float(i % 13)], labels, 30, 90, 30, 30, 30, 2, 10)
+        labels = [float(i % 2) for i in range(240)]
+        origins, preds, _ = run(labels)
+        self.assertTrue(origins)
+        for t, p, changed in zip(origins, preds, run(labels[:180] + [1.0] * 60)[1]):
+            if t < 180:
+                self.assertEqual(p, changed)
+
+    def test_unsafe_splits_rejected(self) -> None:
+        for purge, embargo in [(29, 30), (30, 29)]:
+            with self.assertRaises(ValueError):
+                wf.make_purged_splits(range(500), 100, 30, purge, embargo, 30)
 
     def test_monotonic_quantiles_and_pinball(self) -> None:
         self.assertTrue(

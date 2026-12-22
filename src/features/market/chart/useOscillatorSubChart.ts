@@ -1,6 +1,6 @@
 import { useEffect, useRef, type MutableRefObject } from 'react';
 import { createChart, type IChartApi } from 'lightweight-charts';
-import type { RealCyclePoint } from '../../../infrastructure/api/realDataService';
+import type { CandlestickData } from '../../../types';
 import type {
   ChartEngineType,
   ChartOscillator,
@@ -10,10 +10,7 @@ import type {
   CycleChartSyncRefs,
 } from './cycleChartTypes';
 import { buildSubChartOptions } from './cycleChartSeriesFactory';
-import {
-  buildOscillatorDataset,
-  resolveLiveOscillatorValue,
-} from './cycleChartDataBuilder';
+import { buildOscillatorDataset } from './cycleChartDataBuilder';
 
 export interface UseOscillatorSubChartParams {
   engineType: ChartEngineType;
@@ -22,11 +19,8 @@ export interface UseOscillatorSubChartParams {
   chartType: ChartType;
   isVi: boolean;
   isDarkChart: boolean;
+  bars: CandlestickData[];
   livePrice: number;
-  liveMvrv: number;
-  mayerMultiple: number;
-  latestCyclePoint: RealCyclePoint | null;
-  weeklyRsiRaw?: number;
   mainChartRef: MutableRefObject<IChartApi | null>;
   seriesRef: MutableRefObject<CycleChartSeriesBundle | null>;
   subChartContainerRef: MutableRefObject<HTMLDivElement | null>;
@@ -38,7 +32,7 @@ export interface UseOscillatorSubChartParams {
  * - Creates & disposes the Lightweight Charts instance cleanly
  * - Draws regime threshold price lines
  * - Maintains bidirectional visible-range & crosshair synchronization with the main chart
- * - Keeps the final bar updated O(1) on live ticks via `oscSeries.update()`
+ * - Uses the same dated candles as the main pane.
  */
 export function useOscillatorSubChart(params: UseOscillatorSubChartParams): void {
   const {
@@ -48,18 +42,14 @@ export function useOscillatorSubChart(params: UseOscillatorSubChartParams): void
     chartType,
     isVi,
     isDarkChart,
+    bars,
     livePrice,
-    liveMvrv,
-    mayerMultiple,
-    latestCyclePoint,
-    weeklyRsiRaw,
     mainChartRef,
     seriesRef,
     subChartContainerRef,
     syncRefs,
   } = params;
 
-  const lastOscTimeRef = useRef<any>(null);
   const livePriceRef = useRef(livePrice);
   livePriceRef.current = livePrice;
 
@@ -105,13 +95,10 @@ export function useOscillatorSubChart(params: UseOscillatorSubChartParams): void
     subChartRef.current = subChart;
 
     const built = buildOscillatorDataset({
+      bars,
       activeOscillator,
       resolution,
       isVi,
-      liveMvrv,
-      mayerMultiple,
-      latestCyclePoint,
-      weeklyRsiRaw,
     });
 
     // Dual translucent signal zones (Bottom Accumulation Band vs Overheat Band)
@@ -167,8 +154,6 @@ export function useOscillatorSubChart(params: UseOscillatorSubChartParams): void
     });
     oscSeries.setData(built.oscData);
     oscSeriesRef.current = oscSeries;
-    lastOscTimeRef.current =
-      built.oscData.length > 0 ? built.oscData[built.oscData.length - 1].time : null;
 
     for (const refLine of built.referenceLines) {
       oscSeries.createPriceLine({
@@ -264,39 +249,6 @@ export function useOscillatorSubChart(params: UseOscillatorSubChartParams): void
       subChart.remove();
       subChartRef.current = null;
       oscSeriesRef.current = null;
-      lastOscTimeRef.current = null;
     };
-  }, [engineType, activeOscillator, resolution, isVi, chartType]);
-
-  // Keep sub-pane oscillator final value in 1:1 lockstep with live Spot ticks & metrics
-  useEffect(() => {
-    if (engineType !== 'macro_cycle' || activeOscillator === 'none') return;
-    const oscSeries = syncRefs.oscSeriesRef.current;
-    const lastTime = lastOscTimeRef.current;
-    if (!oscSeries || !lastTime) return;
-
-    const liveOscValue = resolveLiveOscillatorValue({
-      activeOscillator,
-      resolution,
-      liveMvrv,
-      mayerMultiple,
-      latestCyclePoint,
-      weeklyRsiRaw,
-    });
-
-    if (liveOscValue !== null && Number.isFinite(liveOscValue)) {
-      try {
-        oscSeries.update({ time: lastTime, value: liveOscValue });
-      } catch {}
-    }
-  }, [
-    engineType,
-    activeOscillator,
-    resolution,
-    livePrice,
-    liveMvrv,
-    mayerMultiple,
-    latestCyclePoint,
-    weeklyRsiRaw,
-  ]);
+  }, [engineType, activeOscillator, resolution, isVi, chartType, bars]);
 }

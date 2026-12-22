@@ -100,22 +100,38 @@ def get_git_short_sha() -> str:
 
 def load_candles(path: Path = CANDLES_PATH) -> List[CandleRow]:
     text = path.read_text(encoding="utf-8")
+    # Weekly bars share dates with daily bars and include future closes.
+    # Mixing them corrupts both trailing features and forward horizons.
+    sections = re.findall(
+        r"^export const RAW_HISTORICAL_DAILY:\s*RawCandleTuple\[\]\s*=\s*\[(.*?)^\s*\];",
+        text, re.MULTILINE | re.DOTALL,
+    )
+    if len(sections) != 1:
+        raise ValueError("Expected exactly one complete RAW_HISTORICAL_DAILY array")
     # Match array tuples like ['2011-08-18', 10.9, 10.9, 10.9, 10.9, 0]
     pat = re.compile(
         r"\['(\d{4}-\d{2}-\d{2})',\s*([0-9eE.+-]+),\s*([0-9eE.+-]+),\s*([0-9eE.+-]+),\s*([0-9eE.+-]+),\s*([0-9eE.+-]+)\]"
     )
     rows: List[CandleRow] = []
-    for m in pat.finditer(text):
+    # Fail even on malformed first/last tuples, where a date-gap check cannot help.
+    for line in sections[0].strip().splitlines():
+        m = pat.fullmatch(line.strip().removesuffix(","))
+        if not m:
+            raise ValueError("Malformed daily OHLCV tuple")
         d, o, h, l, c, v = m.groups()
         close = float(c)
         high = float(h)
         low = float(l)
-        if close <= 0:
-            continue
-        rows.append(CandleRow(d, float(o), high, low if low > 0 else close, close, float(v)))
+        if not (0 < low <= min(float(o), close) <= max(float(o), close) <= high
+                and all(math.isfinite(float(x)) for x in (o, h, l, c, v)) and float(v) >= 0):
+            raise ValueError(f"Invalid daily candle at {d}")
+        rows.append(CandleRow(d, float(o), high, low, close, float(v)))
     if len(rows) < 2000:
         raise ValueError(f"Expected >=2000 candles from {path}, parsed {len(rows)}")
-    rows.sort(key=lambda r: r.date)
+    dates = [datetime.fromisoformat(row.date) for row in rows]
+    for prev, curr in zip(dates, dates[1:]):
+        if (curr - prev).days != 1:
+            raise ValueError(f"Expected consecutive daily candles: {prev} -> {curr}")
     return rows
 
 
@@ -665,6 +681,12 @@ def make_purged_splits(
     so when purge_days >= horizon, no training outcome window [i, i + horizon] overlaps t_start,
     and there is an additional embargo_days gap before t_start.
     """
+    if min(horizon, min_train_samples, retrain_every_days) <= 0:
+        raise ValueError("Expected positive horizon, training size and retraining interval")
+    if purge_days < horizon or embargo_days < horizon:
+        raise ValueError("Purge and embargo must each cover the forecast horizon")
+    if any(i >= j for i, j in zip(indices, indices[1:])):
+        raise ValueError("Indices must be strictly increasing")
     if len(indices) < min_train_samples + 1:
         return []
     first_t = indices[min_train_samples]
@@ -676,7 +698,7 @@ def make_purged_splits(
         cutoff = block_start - purge_days - embargo_days
         train_idx = [i for i in indices if i <= cutoff]
         test_idx = [i for i in indices if block_start <= i < block_end]
-        if len(train_idx) >= 60 and test_idx:
+        if len(train_idx) >= min_train_samples and test_idx:
             splits.append((train_idx, test_idx))
         block_start = block_end
     return splits
@@ -1167,11 +1189,13 @@ def generate_model_card(cfg: EvalConfig = EvalConfig()) -> Dict[str, object]:
         "schema_version": "goi-1.model-card.v1",
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "code_commit_sha": get_git_short_sha(),
+        "evaluator_sha256": sha256_file(Path(__file__)),
         "config_hash": config_hash(cfg),
         "config": cfg.__dict__,
         "datasets": {
             "candles": {
                 "path": "src/data/historicalMultiCycleCandles.ts",
+                "series": "RAW_HISTORICAL_DAILY",
                 "sha256": sha256_file(CANDLES_PATH),
                 "rows": len(rows),
                 "start": rows[0].date,

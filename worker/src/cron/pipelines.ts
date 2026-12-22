@@ -42,7 +42,7 @@ import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from '../services/marke
 import { evaluateCustomAlertsCron } from './alerts';
 import { recordStrategyGateTransition, readStrategyGateEvents } from '../services/strategyGateLedgerService';
 import { buildEffectiveGate } from '../../../src/domain/quant/effectiveGateBuilder';
-import { DEFAULT_MAX_AGE_MS } from '../../../src/domain/quant/dataContractGuards';
+import { DEFAULT_MAX_AGE_MS, etfGateObservation, type EtfGatePayload } from '../../../src/domain/quant/dataContractGuards';
 import { getUserProfile } from '../telegram/userRepo';
 import {
   buildDailyLimitAnchor,
@@ -83,7 +83,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         source?: string | null;
       } | null;
     }>(env.DB, 'macro_live_v9').catch(() => null),
-    readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
+    readD1EdgeCache<EtfGatePayload>(
       env.DB,
       'etf_flows_live_v4'
     ).catch(() => null),
@@ -105,10 +105,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     realizedPriceUtxoUsd: cointime?.realizedPriceUtxoUsd,
     m2MomentumYoYPct: cachedMacro?.data?.fred?.usM2YoYPct ?? null,
     dxyChangePct: cachedMacro?.data?.fred?.dxy30dChangePct ?? null,
-    etfNetFlow7dUsdM:
-      cachedEtf?.data?.flow7dMillionsUSD ??
-      cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
-      null,
+    etfNetFlow7dUsdM: etfGateObservation(cachedEtf?.data).flow7d,
     impliedVolDvol: liveOptSurface?.dvol_index ?? macroDeribitOpt?.dvolIndex ?? null,
     deribitSkew25d: liveOptSurface?.put_call_25d_skew_pct ?? macroDeribitOpt?.putCall25DeltaSkewPct ?? null,
     ivTermSlope7d30dPct: liveOptSurface?.iv_term_slope_7d_30d_pct ?? macroDeribitOpt?.ivTermSlope7d30dPct ?? null,
@@ -334,7 +331,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
 
   // Unified Effective Gate builder (single source of truth across terminal_state_v4, JSON, HTML, brief, Telegram)
   const [cachedEtfForGate, cachedDerivForGate, cachedMacroForGate, cachedCointimeForGate, existingGateEvents] = await Promise.all([
-    readD1EdgeCache<{ flow7dMillionsUSD?: number | null; flow30dMillionsUSD?: number | null }>(
+    readD1EdgeCache<EtfGatePayload>(
       env.DB,
       'etf_flows_live_v4'
     ).catch(() => null),
@@ -364,11 +361,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   const cbPremForGate = !oiStale
     ? cachedDerivForGate?.data?.coinbase_premium?.coinbasePremiumPct ?? null
     : null;
-  const etfAsOfForGate =
-    (cachedEtfForGate?.data as any)?.latestDateIso ?? (cachedEtfForGate?.data as any)?.latestDate ?? null;
-  const etfAsOfMsForGate = etfAsOfForGate ? Date.parse(String(etfAsOfForGate)) : NaN;
-  const etfStaleForGate =
-    !Number.isFinite(etfAsOfMsForGate) || Date.now() - etfAsOfMsForGate > DEFAULT_MAX_AGE_MS.etf_flows;
+  const etfForGate = etfGateObservation(cachedEtfForGate?.data);
   const hmmBearishProbForGate =
     typeof activeSnap.institutional?.regimeResult?.probabilities?.DISTRIBUTION_BEAR === 'number'
       ? activeSnap.institutional.regimeResult.probabilities.DISTRIBUTION_BEAR / 100
@@ -381,11 +374,11 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     sthCostBasis: activeSnap.sth155dVwap,
     sthStale,
     oiStale,
-    etfStale: etfStaleForGate,
+    etfStale: etfForGate.freshness.stale,
     sma200w,
     powerLawFairValue: fairValue,
-    etfNetFlow7dUsdM: cachedEtfForGate?.data?.flow7dMillionsUSD ?? null,
-    etfNetFlow30dUsdM: cachedEtfForGate?.data?.flow30dMillionsUSD ?? null,
+    etfNetFlow7dUsdM: etfForGate.flow7d,
+    etfNetFlow30dUsdM: etfForGate.flow30d,
     coinbasePremiumPct: typeof cbPremForGate === 'number' && Number.isFinite(cbPremForGate) ? cbPremForGate : null,
     fedNetLiquidity4wRocPct: cachedMacroForGate?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
     vixIndex: cachedMacroForGate?.data?.fred?.vixIndex ?? null,
@@ -535,12 +528,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   try {
     if (live.price > 1000) {
       const [cachedEtf, cachedDeriv] = await Promise.all([
-        readD1EdgeCache<{
-          flow7dMillionsUSD?: number | null;
-          flow30dMillionsUSD?: number | null;
-          latestDateIso?: string | null;
-          latestDate?: string | null;
-        }>(
+        readD1EdgeCache<EtfGatePayload>(
           env.DB,
           'etf_flows_live_v4'
         ).catch(() => null),
@@ -550,10 +538,8 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         ).catch(() => null),
       ]);
       const cbPrem = cachedDeriv?.data?.coinbase_premium?.coinbasePremiumPct ?? null;
-      const etfAsOfStr = cachedEtf?.data?.latestDateIso ?? cachedEtf?.data?.latestDate ?? null;
-      const etfAsOfMs = etfAsOfStr ? Date.parse(String(etfAsOfStr)) : NaN;
-      const etfStale =
-        !Number.isFinite(etfAsOfMs) || Date.now() - etfAsOfMs > DEFAULT_MAX_AGE_MS.etf_flows;
+      // Keep the original observed values in the event payload, even if excluded from sizing.
+      const etfStale = etfGateObservation(cachedEtf?.data).freshness.stale;
       await recordStrategyGateTransition(env.DB, {
         spotPrice: live.price,
         mvrv: activeSnap.mvrv,
@@ -562,7 +548,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         sthCostBasis: activeSnap.sth155dVwap,
         sma200w,
         powerLawFairValue: fairValue,
-        etfNetFlow7dUsdM: cachedEtf?.data?.flow7dMillionsUSD ?? null,
+        etfNetFlow7dUsdM: cachedEtf?.data?.flow7dMillionsUSD ?? cachedEtf?.data?.rolling7dNetFlowMillionsUSD ?? null,
         etfNetFlow30dUsdM: cachedEtf?.data?.flow30dMillionsUSD ?? null,
         etfStale,
         coinbasePremiumPct: typeof cbPrem === 'number' && Number.isFinite(cbPrem) ? cbPrem : null,
@@ -907,7 +893,7 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
     // catching individually so an upstream blip can NEVER abort today's SHA-256 Forecast Ledger seal
     const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY, env.THUNDERFEED).catch(() => null);
     const deribitOpt = await fetchLiveDeribitOptionsSurface(live.price).catch(() => null);
-    const cachedEtf = await readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
+    const cachedEtf = await readD1EdgeCache<EtfGatePayload>(
       env.DB,
       'etf_flows_live_v4'
     ).catch(() => null);
@@ -918,10 +904,7 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
       realizedPriceUtxoUsd: cointime?.realizedPriceUtxoUsd,
       m2MomentumYoYPct: fred?.usM2YoYPct ?? null,
       dxyChangePct: fred?.dxy30dChangePct ?? null,
-      etfNetFlow7dUsdM:
-        cachedEtf?.data?.flow7dMillionsUSD ??
-        cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
-        null,
+      etfNetFlow7dUsdM: etfGateObservation(cachedEtf?.data).flow7d,
     });
     const { sma200d, geom200d, sma200w, rsi14, ahr999, mayer, conf, institutional, realizedVolPct } =
       dailySnap;
@@ -935,10 +918,7 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
       sthCostBasis: dailySnap.sth155dVwap,
       sma200w,
       powerLawFairValue: dailySnap.fairValue,
-      etfNetFlow7dUsdM:
-        cachedEtf?.data?.flow7dMillionsUSD ??
-        cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
-        null,
+      etfNetFlow7dUsdM: etfGateObservation(cachedEtf?.data).flow7d,
       fedNetLiquidity4wRocPct: fred?.fedNetLiquidity4wRocPct ?? null,
       vixIndex: fred?.vixIndex ?? null,
       yieldCurve10y2y: fred?.yieldCurve10y2yBps ?? null,

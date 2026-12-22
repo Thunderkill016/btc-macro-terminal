@@ -740,37 +740,16 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
         }
 
         if (candlesData.status === 'fulfilled') {
-          const liveMap = new Map(candlesData.value.dailyCandles.map((c) => [c.time, c]));
-          const merged = state.candles.map((hist) => {
-            if (liveMap.has(hist.time)) {
-              const live = liveMap.get(hist.time)!;
-              return {
-                time: live.time,
-                open: live.open,
-                high: live.high,
-                low: live.low,
-                close: live.close,
-                volume: live.volume,
-              };
-            }
-            return hist;
-          });
-
-          const existingTimes = new Set(state.candles.map((c) => c.time));
-          for (const c of candlesData.value.dailyCandles) {
-            if (!existingTimes.has(c.time)) {
-              merged.push({
-                time: c.time,
-                open: c.open,
-                high: c.high,
-                low: c.low,
-                close: c.close,
-                volume: c.volume,
-              });
-            }
+          const incoming = candlesData.value.dailyCandles;
+          const batch = incoming[incoming.length - 1];
+          const previous = state.candles[state.candles.length - 1];
+          // A failed request also resolves with the static seed. Never roll a newer batch back.
+          if (batch?.receivedAt && batch.receivedAt >= (previous?.receivedAt ?? 0) &&
+              (!previous || batch.time >= previous.time)) {
+            const byDate = new Map(state.candles.map(c => [c.time, c]));
+            for (const c of incoming) byDate.set(c.time, c);
+            updatedCandles = [...byDate.values()].sort((a, b) => a.time.localeCompare(b.time));
           }
-
-          updatedCandles = merged;
           updatedCyclePoints = candlesData.value.cyclePoints;
           latestMetrics = candlesData.value.latestMetrics;
         }
@@ -807,14 +786,11 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
                 (((usdtVndRate - officialVndRate) / officialVndRate) * 100).toFixed(2)
               );
 
-        // Update ticker store
+        // FX refreshes can contain a seed or an old kline, never a new spot observation.
         useTickerStore.getState().updateTicker({
-          price: currentPrice,
-          priceVnd: Math.round(currentPrice * usdtVndRate),
           p2pUsdtVndRate: usdtVndRate,
           officialUsdVndRate: officialVndRate,
           p2pPremiumPercent: spreadPct,
-          lastUpdated: Date.now(),
         });
 
         const updatedDerivatives: DerivativesData = {
@@ -1154,6 +1130,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
       // Update ticker in tickerStore
       useTickerStore.getState().updateTicker({
         price: presetData.price,
+        spotSource: 'scenario',
         change24h: presetData.change24h,
         priceVnd: Math.round(
           presetData.price * useTickerStore.getState().ticker.p2pUsdtVndRate

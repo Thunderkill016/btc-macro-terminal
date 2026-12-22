@@ -1,3 +1,4 @@
+import { SourceSummary, useSourceSummary } from '../../shared/ui/SourceSummary';
 import { getTrancheWeightPcts } from '../../domain/quant/v3/sharedAllocationKernel';
 import React, { Suspense, lazy, useState } from 'react';
 import {
@@ -47,8 +48,6 @@ export const OverviewPage: React.FC = () => {
   const currency = useTerminalStore((s) => s.currency);
   const experienceMode = useTerminalStore((s) => s.experienceMode);
   const ticker = useTerminalStore((s) => s.ticker);
-  const realFutures = useTerminalStore((s) => s.realFutures);
-  const derivatives = useTerminalStore((s) => s.derivatives);
   const macro = useTerminalStore((s) => s.macro);
   const fredMacro = useTerminalStore((s) => s.fredMacro);
   const realNews = useTerminalStore((s) => s.realNews);
@@ -65,6 +64,7 @@ export const OverviewPage: React.FC = () => {
   const [showSecondaryDetails, setShowSecondaryDetails] = useState(false);
 
   const isVi = locale === 'vi';
+  const sources = useSourceSummary(isVi);
   const isPro = experienceMode === 'pro';
   const isColdLoading = !isSpotHydrated;
   const {
@@ -153,9 +153,6 @@ export const OverviewPage: React.FC = () => {
     unified.floorSma200w > 0
       ? ((livePrice - unified.floorSma200w) / unified.floorSma200w) * 100
       : 0;
-  const coneMedianDriftPct =
-    livePrice > 0 ? ((instDesk.cone90d.p50 - livePrice) / livePrice) * 100 : 0;
-  const fundingPct = (realFutures?.fundingRate ?? derivatives?.fundingRate ?? 0) * 100;
   const daysSinceGenesis = Math.floor((Date.now() - Date.UTC(2009, 0, 3)) / 86400_000);
   const daysSinceAth = quantData.daysSinceCyclePeak ?? 409;
 
@@ -194,67 +191,38 @@ export const OverviewPage: React.FC = () => {
     },
     {
       num: '03',
-      qVi: 'Đòn bẩy phái sinh có quá nóng?',
-      qEn: 'Is derivatives leverage overheated?',
-      aVi:
-        fundingPct > 0.03
-          ? isVi
-            ? 'Nóng (cẩn thận quét Long)'
-            : 'Heated Longs'
-          : isVi
-          ? 'Lành mạnh / Không quá nóng'
-          : 'Healthy leverage',
-      aEn: fundingPct > 0.03 ? 'Heated Longs' : 'Healthy leverage',
-      detailVi: `Funding Rate trung bình 8h hiện ở ${fundingPct >= 0 ? '+' : ''}${fundingPct.toFixed(4)}%. Theo dõi tổng Open Interest toàn cầu (Binance + CME + Hyperliquid), tỷ lệ Put/Call và bản đồ cụm thanh lý ở trang Phái Sinh.`,
-      detailEn: `Average 8H Funding sits at ${fundingPct >= 0 ? '+' : ''}${fundingPct.toFixed(4)}%. Inspect global Open Interest and liquidation magnets on Derivatives.`,
-      tone: (fundingPct > 0.03 ? 'warning' : 'positive') as SignalTone,
+      qVi: 'Đòn bẩy phái sinh có quá nóng?', qEn: 'Is leverage overheated?',
+      aVi: 'Kiểm tra nguồn từng sàn', aEn: 'Check venue coverage',
+      detailVi: 'Chưa xác nhận giờ quan sát Funding trên Tổng quan. Xem mẫu sàn và trạng thái thiếu trong Phái sinh.',
+      detailEn: 'Funding observation times are unavailable here. See venue coverage in Derivatives.',
+      tone: 'info' as SignalTone,
       targetTab: 'derivatives' as const,
     },
     {
       num: '04',
-      qVi: isPro
-        ? 'Mô hình OU 90D (Tin cậy 80%: P10–P90)?'
-        : 'Vùng giá ước tính 3 tháng tới?',
-      qEn: isPro
-        ? '90D OU Cone (80% CI: P10–P90)?'
-        : 'Estimated 3-Month Price Range?',
-      aVi: isPro
-        ? `$${Math.round(instDesk.cone90d.p10).toLocaleString('en-US')}–$${Math.round(
-            instDesk.cone90d.p90
-          ).toLocaleString('en-US')} (P50 ${formatSignedPct(coneMedianDriftPct, 1)})`
-        : `${formatMoney(instDesk.cone90d.p10)}–${formatMoney(instDesk.cone90d.p90)}`,
-      aEn: isPro
-        ? `$${Math.round(instDesk.cone90d.p10).toLocaleString('en-US')}–$${Math.round(
-            instDesk.cone90d.p90
-          ).toLocaleString('en-US')} (P50 ${formatSignedPct(coneMedianDriftPct, 1)})`
-        : `${formatMoney(instDesk.cone90d.p10)}–${formatMoney(instDesk.cone90d.p90)}`,
-      detailVi: `Biên độ tin cậy 80% theo Ornstein-Uhlenbeck & Student-t Monte Carlo tại kỳ hạn 90 ngày (chỉ mang tính tham chiếu kịch bản định lượng, trọng số hồi quy < 20% theo chuẩn v6.2).`,
-      detailEn: `80% confidence interval across 90-day Ornstein-Uhlenbeck & Student-t simulations (kept strictly < 20% weight in v6.2 Hard Gate sizing).`,
+      qVi: 'Khoảng giá theo mô hình 90 ngày?', qEn: '90-day model range?',
+      aVi: sources.spot.fresh ? formatMoney(instDesk.cone90d.p10) + '–' + formatMoney(instDesk.cone90d.p90) : 'Thiếu giá mới',
+      aEn: sources.spot.fresh ? formatMoney(instDesk.cone90d.p10) + '–' + formatMoney(instDesk.cone90d.p90) : 'Current price unavailable',
+      detailVi: 'P10–P90 danh nghĩa 80%. P50 là trung vị. Chưa xác nhận độ phủ live.',
+      detailEn: 'Nominal 80% P10–P90. P50 is the median. Live coverage unverified.',
       tone: 'info' as SignalTone,
       targetTab: 'quant' as const,
     },
     {
       num: '05',
-      qVi: isPro
-        ? 'Kiểm chứng lịch sử & thành tích SHA-256?'
-        : 'Lịch sử dự báo của hệ thống có minh bạch không?',
-      qEn: isPro ? 'Is live SHA-256 Proof-of-Alpha verified?' : 'Is the live forecast history tamper-proof?',
-      aVi: isVi
-        ? isPro
-          ? 'Xem Proof-of-Alpha & D1'
-          : 'Đã khóa mã chống sửa đổi'
-        : isPro
-        ? 'View Live Proof-of-Alpha'
-        : 'Tamper-proof ledger active',
-      aEn: isPro ? 'View Live Proof-of-Alpha' : 'Tamper-proof ledger active',
-      detailVi: isPro
-        ? `Toàn bộ dự báo hằng ngày và lịch sử chuyển trạng thái Hard Gate được niêm phong bằng chuỗi SHA-256 + Merkle Root và neo lên Bitcoin Mainnet (OpenTimestamps).`
-        : `Mọi dự báo và gợi ý mua tích lũy hằng ngày đều được khóa dấu thời gian tự động để không thể chỉnh sửa lại kết quả quá khứ.`,
-      detailEn: `Daily out-of-sample forecasts and Hard Gate transitions are sealed via SHA-256 + Merkle Root and anchored via OpenTimestamps.`,
-      tone: 'positive' as SignalTone,
+      qVi: 'Kiểm tra được gì từ SHA-256?',
+      qEn: 'What does SHA-256 verify?',
+      aVi: 'Đối chiếu nội dung lô D1', aEn: 'Check D1 batch integrity',
+      detailVi: 'Xem kết quả so khớp, bằng chứng thời gian và giới hạn đối soát giá riêng.',
+      detailEn: 'Review integrity, timestamp evidence and price reconciliation limits separately.',
+      tone: 'info' as SignalTone,
       targetTab: 'verify' as const,
     },
-  ];
+  ].map(item => (item.num === '01' && !sources.spot.fresh) || (item.num === '02' && !sources.ready)
+    ? { ...item, aVi: 'Chưa xác nhận', aEn: 'Unconfirmed', tone: 'neutral' as SignalTone,
+        detailVi: 'Thiếu thời điểm đầu vào hoặc dữ liệu mới. Xem nguồn và ngày ở trang chi tiết.',
+        detailEn: 'Missing current inputs or timestamps. Check sources and dates on the detail page.' }
+    : item);
 
   const sjcGoldTaelVnd = VIETNAM_FINANCIAL_BENCHMARKS.sjcGoldPriceTrieuVndPerLuong * 1_000_000;
   const btcInSjcGoldTaels =
@@ -263,6 +231,7 @@ export const OverviewPage: React.FC = () => {
 
   return (
     <div className="space-y-6" data-testid="overview-page">
+      <SourceSummary data={sources} vi={isVi} />
       {/* Compact SJC & USDT/VND Reference Strip (Above-the-Fold, zero clutter) */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] px-3.5 py-2 shadow-card">
         <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
@@ -345,24 +314,6 @@ export const OverviewPage: React.FC = () => {
               </strong>
             </span>
           )}
-          {(() => {
-            const rawAsOf =
-              fredMacro?.fedNetLiquidityUpdatedAt ||
-              (ticker.lastUpdated > 0 ? new Date(ticker.lastUpdated).toISOString() : null);
-            if (!rawAsOf) return null;
-            const d = new Date(rawAsOf);
-            if (!Number.isFinite(d.getTime())) return null;
-            const hhmm = d.toISOString().slice(11, 16);
-            const mmdd = `${d.toISOString().slice(8, 10)}/${d.toISOString().slice(5, 7)}`;
-            return (
-              <span
-                title={`UTC: ${d.toISOString()}`}
-                className="px-2 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-muted)] tabular-nums whitespace-nowrap"
-              >
-                {isVi ? `as-of ${mmdd} ${hhmm} UTC` : `as-of ${mmdd} ${hhmm} UTC`}
-              </span>
-            );
-          })()}
         </div>
 
         {(isSwrRevalidating || (isLoadingRealData && !isQuantPipelineInitialized)) && (
@@ -376,7 +327,10 @@ export const OverviewPage: React.FC = () => {
       </div>
 
       {/* Upcoming Macro Catalysts Countdown Strip (Fed / CPI / BOJ) */}
-      <MacroCatalystStrip isVi={isVi} />
+      <details className="scenario">
+        <summary>{isVi ? 'Lịch sự kiện vĩ mô' : 'Macro calendar'}</summary>
+        <MacroCatalystStrip isVi={isVi} />
+      </details>
 
       {/* ROW 1: HERO DAILY ACTION + COLLAPSIBLE STICKY AI SIDEBAR */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
@@ -385,13 +339,13 @@ export const OverviewPage: React.FC = () => {
           className={aiRailOpen ? 'xl:col-span-8' : 'xl:col-span-12'}
           title={
             <span className="text-balance">
-              {isVi ? 'Hôm Nay Nên Làm Gì Với Bitcoin?' : 'What Should You Do With Bitcoin Today?'}
+              {isVi ? 'Định giá và kế hoạch dự kiến' : 'Valuation and allocation scenario'}
             </span>
           }
           subtitle={
             isVi
-              ? 'Kết luận tự động tổng hợp từ 6 trụ cột định giá, dòng tiền và tâm lý thị trường.'
-              : 'Live synthesis across valuation floors, on-chain profit/loss, and market sentiment.'
+              ? 'Điểm mô hình dùng để tham khảo. Thiếu giờ quan sát ETF nên chưa xác nhận hành động hiện tại.'
+              : 'Model scores provide context. Missing ETF observation time prevents a current action call.'
           }
           action={
             <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
@@ -444,6 +398,13 @@ export const OverviewPage: React.FC = () => {
           }
         >
           <div className="space-y-4">
+            {!sources.ready && <div data-testid="overview-hold" className="audit-note">
+              <strong>{isVi ? 'Chưa đủ dữ liệu để đề xuất giải ngân' : 'Insufficient evidence for an allocation'}</strong>
+              <p>{isVi ? 'Giá và dữ liệu vĩ mô có thời điểm riêng. Các con số bên dưới chỉ mô tả kịch bản, kể cả khi mô hình báo mở khóa.' : 'Price and macro inputs have separate timestamps. Treat model output as a scenario, including any unlocked gate.'}</p>
+            </div>}
+            <details className="scenario" open={sources.ready}>
+              <summary>{isVi ? 'Xem mô phỏng ngân sách và các điều kiện' : 'Explore budget scenario and conditions'}</summary>
+            <div className="space-y-4 mt-3">
             {/* 1. TRẠNG THÁI (Status: 5-Second Plain-Language Synthesis) */}
             {showKernelSkeleton ? (
               <div
@@ -470,8 +431,8 @@ export const OverviewPage: React.FC = () => {
                   <div className="min-w-0">
                     <div className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)] leading-snug">
                       {isVi
-                        ? `Hành động kỳ này: Giải ngân ${v61HardGate.appliedMultiplier.toFixed(2)}× (${v61HardGate.isHardGateLocked ? 'Đang khóa an toàn' : 'Đã mở xác nhận'})`
-                        : `Action this period: Deploy ${v61HardGate.appliedMultiplier.toFixed(2)}× (${v61HardGate.isHardGateLocked ? 'Hard Gate Locked' : 'Confirmed'})`}
+                        ? `Hệ số mô phỏng ${v61HardGate.appliedMultiplier.toFixed(2)}× (${v61HardGate.isHardGateLocked ? 'Đang khóa an toàn' : 'Đã mở xác nhận'})`
+                        : `Scenario multiplier ${v61HardGate.appliedMultiplier.toFixed(2)}× (${v61HardGate.isHardGateLocked ? 'Hard Gate Locked' : 'Confirmed'})`}
                     </div>
                     <div className="text-xs text-[var(--text-secondary)] mt-0.5 leading-snug">
                       {isVi
@@ -534,7 +495,7 @@ export const OverviewPage: React.FC = () => {
                   )}
                   <p className="text-xs sm:text-[13px] text-[var(--text-secondary)] leading-relaxed">
                     <strong className="text-[#2563EB] dark:text-blue-400">
-                      {isVi ? 'Hành động:' : 'Action:'}
+                      {isVi ? 'Kịch bản:' : 'Scenario:'}
                     </strong>{' '}
                     {dualSynthesis.executionDirective}
                   </p>
@@ -799,6 +760,7 @@ export const OverviewPage: React.FC = () => {
               )}
             </div>
 
+            </div></details>
             {/* Primary Action Buttons right beneath Action Plan */}
             <div className="flex flex-wrap items-center gap-2.5">
               <button
@@ -835,10 +797,11 @@ export const OverviewPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   const brief = [
+                    sources.ready ? 'BTC Quant' : 'Scenario only · missing or unconfirmed observations',
                     `BTC Quant Brief (${new Date().toISOString().slice(0, 16)}Z)`,
                     `Spot: $${Math.round(livePrice).toLocaleString('en-US')} | Score: ${score}/100 | Gate: ${v61HardGate.appliedMultiplier.toFixed(2)}× (${v61HardGate.gateState})`,
                     `MVRV: ${unified.mvrv.toFixed(2)}× | Realized: $${Math.round(unified.realizedPrice).toLocaleString('en-US')} | 200W MA: $${Math.round(unified.floorSma200w).toLocaleString('en-US')}`,
-                    `90D Cone (P10–P90): $${Math.round(instDesk.cone90d.p10).toLocaleString('en-US')}–$${Math.round(instDesk.cone90d.p90).toLocaleString('en-US')} (P50 $${Math.round(instDesk.cone90d.p50).toLocaleString('en-US')})`,
+                    !sources.spot.fresh ? '90D: unverified price' : `90D Cone (P10–P90): $${Math.round(instDesk.cone90d.p10).toLocaleString('en-US')}–$${Math.round(instDesk.cone90d.p90).toLocaleString('en-US')} (P50 $${Math.round(instDesk.cone90d.p50).toLocaleString('en-US')})`,
                     `ETF 7D: ${
                       macro?.etfNetInflow7dUsd != null
                         ? `${macro.etfNetInflow7dUsd >= 0 ? '+' : '-'}$${Math.abs(macro.etfNetInflow7dUsd).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}M`
@@ -874,12 +837,9 @@ export const OverviewPage: React.FC = () => {
             {/* Model Confidence Strip (Gói 1 & 2 honest evidence surfaced directly on Overview) */}
             <div className="rounded-xl border border-amber-300 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-950/20 px-3.5 py-2.5 text-[11px] flex flex-wrap items-center justify-between gap-2">
               <div className="text-amber-950 dark:text-amber-200 leading-relaxed">
-                <strong>{isVi ? 'Độ tin cậy mô hình:' : 'Model Confidence:'}</strong>{' '}
-                <span>
-                  {isVi
-                    ? 'Định giá & Ngữ cảnh · P(R90>0) BSS -0.042 (CI95 [-0.30, +0.20]) · P(MaxDD90<-20%) MA200W BSS +0.138 · ACI 80% (12T): 78.4%'
-                    : 'Valuation & Context · P(R90>0) BSS -0.042 (CI95 [-0.30, +0.20]) · P(MaxDD90<-20%) 200W MA BSS +0.138 · ACI 80% (12M): 78.4%'}
-                </span>
+                <strong>{isVi ? 'Bằng chứng dự báo' : 'Forecast evidence'}</strong>{' '}
+                {isVi ? 'BSS và ACI cũ chưa kiểm chứng trên chuỗi ngày thuần. Xem kiểm định logistic riêng tại ' : 'Legacy BSS and ACI lack daily-only validation. Separate logistic audit at '}
+                <a className="underline" href="/market">/market</a>
               </div>
               <div className="inline-flex items-center gap-2 shrink-0">
                 <a href="/methodology" className="font-semibold text-sky-700 dark:text-sky-300 hover:underline whitespace-nowrap">

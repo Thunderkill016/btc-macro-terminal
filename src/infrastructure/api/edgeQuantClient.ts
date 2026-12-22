@@ -58,6 +58,7 @@ export interface EdgeForecastLedgerResponse {
   settledEntriesCount?: number;
   minRequiredForBss?: number;
   liveBrierSkillScore?: number | null;
+  settlementPolicy?: string;
   walkForwardAudit?: WalkForwardBrierAudit | null;
 }
 
@@ -80,6 +81,8 @@ export interface OtsAnchorSummary {
 }
 
 export interface QuantileBandSummary {
+  p10?: number;
+  p90?: number;
   p5: number;
   p15: number;
   p50: number;

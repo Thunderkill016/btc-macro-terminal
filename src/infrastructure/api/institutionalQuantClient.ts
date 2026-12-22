@@ -47,6 +47,8 @@ export interface DataHealthResponse {
 }
 
 export interface HybridOnchainMetric {
+  sopr_kind?: 'direct' | 'proxy';
+  delayed?: boolean | null;
   key: string;
   section: 'valuation' | 'profitability' | 'exchange_flow' | 'network' | 'miners' | 'supply';
   label_vi: string;
@@ -81,6 +83,8 @@ export interface CointimeUtxoPayload {
   realizedPriceUtxoUsd?: number | null;
   realizedPriceDate?: string | null;
   sthSopr?: number | null;
+  sthSoprDelayed?: boolean | null;
+  sthSoprIsLkg?: boolean;
   sthSoprDate?: string | null;
   supplyInProfitPct?: number | null;
   supplyInProfitDate?: string | null;
@@ -96,6 +100,11 @@ export interface CointimeUtxoPayload {
 }
 
 export interface HybridOnchainResponse {
+  local_cache?: boolean;
+  bottom_exhaustion?: {
+    sth_sopr?: { value: number; date: string | null; delayed?: boolean | null; cohort?: string; source?: string; is_lkg?: boolean } | null;
+    sell_side_risk_ratio?: { value: number; date: string | null; status_vi?: string } | null;
+  };
   asset: string;
   mode: 'live' | 'simulated';
   spot_price_usd: number;
@@ -118,6 +127,7 @@ export interface HybridOnchainResponse {
     exchange_netflow_btc?: number | null;
     off_exchange_supply_pct?: number | null;
     sopr?: number | null;
+    sopr_proxy?: number | null;
   }>;
 }
 
@@ -426,6 +436,10 @@ export interface MarketCrossExchangeResponse {
   checked_at: string;
   probe_latency_ms?: number;
   is_lkg?: boolean;
+  cached_venues?: string[];
+  fallback_checked_at?: string;
+  coinbase_time?: string;
+  local_cache?: boolean;
   cross_exchange_consistency: DataHealthResponse['cross_exchange_consistency'];
 }
 
@@ -440,150 +454,30 @@ export async function fetchInstitutionalDataHealth(
   );
 }
 
-/**
- * Fetches Coinbase / OKX / Deribit Spot cross-exchange spread from unified Edge endpoint
- * (Promise.allSettled + 3s timeout + 15s Edge cache) with localStorage LKG fallback.
- */
+/** Keep a single Edge probe together. An independently timed client quote or
+ * cached leg cannot establish a contemporaneous spread. */
 export async function fetchMarketCrossExchange(
   forceRefresh = false
 ): Promise<MarketCrossExchangeResponse | null> {
-  const deribitDirectSignal =
-    typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function'
-      ? AbortSignal.timeout(3000)
-      : undefined;
-
-  const [edgeSettled, deribitSettled] = await Promise.allSettled([
-    fetchJsonTimed<MarketCrossExchangeResponse>(
-      `${EDGE_WORKER_BASE}/api/v1/market/cross-exchange`,
-      undefined,
-      5000,
-      forceRefresh
-    ),
-    typeof fetch === 'function'
-      ? fetch('https://www.deribit.com/api/v2/public/get_index_price?index_name=btc_usd', {
-          signal: deribitDirectSignal,
-        })
-          .then((r) => (r.ok ? (r.json() as Promise<{ result?: { index_price?: number } }>) : null))
-          .catch(() => null)
-      : Promise.resolve(null),
-  ]);
-
-  let res = edgeSettled.status === 'fulfilled' ? edgeSettled.value : null;
-  const deribitDirectJson = deribitSettled.status === 'fulfilled' ? deribitSettled.value : null;
-  const directDeribitPrice = Number(deribitDirectJson?.result?.index_price);
-
-  const validPx = (v: unknown): number | null =>
-    typeof v === 'number' && Number.isFinite(v) && v > 1000 ? Number(v.toFixed(2)) : null;
-
-  const lkg = readLkgCrossExchange();
-  const prevLkgCx = lkg?.data?.cross_exchange_consistency;
-  let usedStaleVenueFallback = false;
-
-  if (res?.cross_exchange_consistency || prevLkgCx) {
-    const freshCx = res?.cross_exchange_consistency;
-
-    // Per-venue LKG guard (mirrors Edge Worker): when at least 1 venue is live, a cached quote is only
-    // merged if it is <= 5 minutes old AND within 0.75% of the live median (never show a stale outlier).
-    const liveQuotes = [
-      validPx(freshCx?.coinbase_spot_usd),
-      validPx(freshCx?.okx_spot_usd),
-      validPx(freshCx?.deribit_index_usd) ?? validPx(directDeribitPrice),
-      validPx(freshCx?.kraken_spot_usd),
-    ]
-      .filter((v): v is number => v !== null)
-      .sort((a, b) => a - b);
-    const liveMedian =
-      liveQuotes.length === 0
-        ? null
-        : liveQuotes.length % 2 === 1
-        ? liveQuotes[(liveQuotes.length - 1) / 2]
-        : (liveQuotes[liveQuotes.length / 2 - 1] + liveQuotes[liveQuotes.length / 2]) / 2;
-    const lkgIsFresh = Boolean(lkg && Date.now() - lkg.savedAt <= 5 * 60_000);
-    const safeLkg = (cached: unknown): number | null => {
-      const px = validPx(cached);
-      if (px === null) return null;
-      if (liveMedian === null) return px; // total outage -> keep whole LKG snapshot on screen
-      if (!lkgIsFresh) return null;
-      return Math.abs(px - liveMedian) / liveMedian <= 0.0075 ? px : null;
-    };
-
-    const mergedCoinbase = validPx(freshCx?.coinbase_spot_usd) ?? safeLkg(prevLkgCx?.coinbase_spot_usd);
-    const mergedOkx = validPx(freshCx?.okx_spot_usd) ?? safeLkg(prevLkgCx?.okx_spot_usd);
-    const mergedDeribit =
-      validPx(freshCx?.deribit_index_usd) ??
-      validPx(directDeribitPrice) ??
-      safeLkg(prevLkgCx?.deribit_index_usd);
-    const mergedKraken = validPx(freshCx?.kraken_spot_usd) ?? safeLkg(prevLkgCx?.kraken_spot_usd);
-
-    const uniqueValid = [mergedCoinbase, mergedOkx, mergedDeribit, mergedKraken].filter(
-      (v): v is number => v !== null
-    );
-    const usedPerVenueFallback =
-      (mergedCoinbase !== null && validPx(freshCx?.coinbase_spot_usd) === null) ||
-      (mergedOkx !== null && validPx(freshCx?.okx_spot_usd) === null) ||
-      (mergedDeribit !== null &&
-        validPx(freshCx?.deribit_index_usd) === null &&
-        validPx(directDeribitPrice) === null) ||
-      (mergedKraken !== null && validPx(freshCx?.kraken_spot_usd) === null);
-
-    usedStaleVenueFallback = usedPerVenueFallback;
-
-    const counterMean =
-      mergedOkx ??
-      mergedKraken ??
-      mergedDeribit ??
-      validPx(freshCx?.primary_spot_usd) ??
-      validPx(prevLkgCx?.primary_spot_usd);
-    const baseUs = mergedCoinbase ?? mergedKraken;
-    const recomputedSpread =
-      !res && typeof prevLkgCx?.spread_pct === 'number'
-        ? prevLkgCx.spread_pct
-        : uniqueValid.length >= 2 && counterMean !== null && baseUs !== null && baseUs > 1000
-        ? Number((((counterMean - baseUs) / baseUs) * 100).toFixed(4))
-        : freshCx?.spread_pct ?? prevLkgCx?.spread_pct ?? null;
-
-    res = {
-      asset: 'BTC/USDT',
-      checked_at: res?.checked_at || lkg?.data?.checked_at || new Date().toISOString(),
-      probe_latency_ms: res?.probe_latency_ms ?? lkg?.data?.probe_latency_ms,
-      is_lkg: Boolean(res?.is_lkg || usedPerVenueFallback || !res),
-      cross_exchange_consistency: {
-        primary_spot_usd: counterMean !== null ? Number(counterMean.toFixed(2)) : null,
-        coinbase_spot_usd: mergedCoinbase,
-        okx_spot_usd: mergedOkx,
-        deribit_index_usd: mergedDeribit,
-        kraken_spot_usd: mergedKraken,
-        valid_venues_count: uniqueValid.length,
-        spread_pct: recomputedSpread,
-        status:
-          recomputedSpread === null
-            ? 'warn'
-            : Math.abs(recomputedSpread) <= 0.5
-            ? 'pass'
-            : Math.abs(recomputedSpread) <= 1.25
-            ? 'warn'
-            : 'fail',
-      },
-    };
+  const result = await fetchJsonTimed<MarketCrossExchangeResponse>(
+    `${EDGE_WORKER_BASE}/api/v1/market/cross-exchange`,
+    forceRefresh ? { cache: 'no-store' } : undefined,
+    5000,
+    forceRefresh
+  );
+  if (!result?.cross_exchange_consistency) return readCachedExchangeSpread();
+  const age = Date.now() - Date.parse(result.checked_at);
+  if (result.is_lkg === false && age >= 0 && age <= 60_000 &&
+      Number.isFinite(result.cross_exchange_consistency.spread_pct)) {
+    writeLkgCrossExchange(result);
   }
-
-  const validVenues = res?.cross_exchange_consistency?.valid_venues_count ?? 0;
-  if (res && validVenues >= 2 && !usedStaleVenueFallback) {
-    writeLkgCrossExchange(res);
-  }
-  return res;
+  return result;
 }
 
 export function readCachedExchangeSpread(): MarketCrossExchangeResponse | null {
   const lkg = readLkgCrossExchange();
   if (!lkg) return null;
-  return {
-    asset: 'BTC/USDT',
-    checked_at: lkg.data.checked_at,
-    probe_latency_ms: lkg.data.probe_latency_ms,
-    is_lkg: Date.now() - lkg.savedAt > 60_000,
-    cross_exchange_consistency: lkg.data.cross_exchange_consistency,
-  };
+  return { ...lkg.data, asset: 'BTC/USDT', is_lkg: true, local_cache: true };
 }
 
 export const fetchExchangeSpread = fetchMarketCrossExchange;
@@ -633,6 +527,7 @@ export async function fetchHybridOnchain(
     if (lkg) {
       return {
         ...lkg.data,
+        local_cache: true,
         cointime_utxo: lkg.data.cointime_utxo
           ? {
               ...lkg.data.cointime_utxo,

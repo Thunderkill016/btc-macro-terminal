@@ -171,6 +171,8 @@ export class CryptoWebSocketManager {
 
           this.callbacks.onSpotTicker({
             price: currentPrice,
+            spotSource: 'binance_ws',
+            spotEventAt: data.E,
             change24h: changePercent,
             high24h: high,
             low24h: low,
@@ -206,6 +208,8 @@ export class CryptoWebSocketManager {
           this.lastMessageTime = Date.now();
           this.callbacks.onSpotTicker({
             price: parseFloat(data.lastPrice),
+            spotSource: 'binance_rest',
+            spotEventAt: data.closeTime,
             change24h: parseFloat(data.priceChangePercent),
             high24h: parseFloat(data.highPrice),
             low24h: parseFloat(data.lowPrice),

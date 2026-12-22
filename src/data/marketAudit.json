@@ -1,0 +1,32 @@
+{
+  "config": "0f4557fc660fe4be",
+  "archive": "43f5be6a0a22bff3befbdd557183f7e2f71328efc474ccf09d39e8b54a2f347f",
+  "results": [
+    {
+      "days": 30,
+      "origins": 2976,
+      "first": "2018-08-16",
+      "last": "2026-10-08",
+      "through": "2026-11-07",
+      "brier": 0.25706,
+      "climate": 0.25304,
+      "walk": 0.25,
+      "skill": -0.0159,
+      "low": -0.1289,
+      "high": 0.0787
+    },
+    {
+      "days": 90,
+      "origins": 2796,
+      "first": "2018-12-14",
+      "last": "2026-08-09",
+      "through": "2026-11-07",
+      "brier": 0.25836,
+      "climate": 0.24952,
+      "walk": 0.25,
+      "skill": -0.0354,
+      "low": -0.3075,
+      "high": 0.177
+    }
+  ]
+}

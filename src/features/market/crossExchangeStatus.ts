@@ -53,3 +53,13 @@ export function evaluateCrossExchangeStatus(
     validCount,
   };
 }
+
+export function getSpreadPair(cx?: DataHealthResponse['cross_exchange_consistency']) {
+  const valid = (n?: number | null) => n != null && Number.isFinite(n) && n > 1000;
+  if (!cx) return null;
+  const base = valid(cx.coinbase_spot_usd) ? 'Coinbase' : valid(cx.kraken_spot_usd) ? 'Kraken' : null;
+  const quote = valid(cx.okx_spot_usd) ? 'OKX' :
+    base !== 'Kraken' && valid(cx.kraken_spot_usd) ? 'Kraken' :
+    valid(cx.deribit_index_usd) ? 'Deribit Index' : null;
+  return base && quote ? `${quote} / ${base} − 1` : null;
+}

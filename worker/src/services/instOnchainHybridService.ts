@@ -1,9 +1,10 @@
+import { bgObservation, capDeltaProxy, type BgObservation } from './soprObservation';
 import { getOrRefreshCointimeUtxo } from './cointimeUtxoService';
 import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
 import { upsertD1TelemetrySnapshot } from './instResearchStorageService';
 import { computePercentile, fetchJsonTimed, pctChange, stdDev, type HybridMetricItem, type InstitutionalEnv, type LiveSnapshotSummary } from './instSharedHelpers';
 
-let cachedBgSopr: { value: number; date: string | null; fetchedAt: number } | null = null;
+let cachedBgSopr: (NonNullable<ReturnType<typeof bgObservation>> & { fetchedAt: number }) | null = null;
 
 export async function handleHybridOnchainEndpoint(
   env: InstitutionalEnv,
@@ -19,7 +20,7 @@ export async function handleHybridOnchainEndpoint(
   // - Exchange Flows: FlowInExNtv, FlowOutExNtv, FlowInExUSD, FlowOutExUSD
   // - Supply & Self-Custody: SplyCur, SplyExNtv
   // - Miner Issuance & Puell: IssTotNtv, IssTotUSD, FeeTotNtv
-  // Plus BGeometrics Public SOPR API (https://bitcoin-data.com/v1/sopr/last) with 1h edge cache.
+  // Plus BGeometrics Public SOPR API (https://bitcoin-data.com/v1/sopr/last) with 6h isolate cache.
   const startDate = new Date(Date.now() - 400 * 86400_000).toISOString().slice(0, 10);
   const cmUrl = `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMrktCurUSD,CapMVRVCur,AdrActCnt,PriceUSD,FlowInExNtv,FlowOutExNtv,FlowInExUSD,FlowOutExUSD,SplyExNtv,SplyCur,IssTotNtv,IssTotUSD,FeeTotNtv&frequency=1d&start_time=${startDate}&page_size=450`;
 
@@ -45,25 +46,20 @@ export async function handleHybridOnchainEndpoint(
       }>;
     }>(cmUrl, 5000),
     shouldFetchBg
-      ? fetchJsonTimed<{ d?: string; sopr?: string | number }>('https://bitcoin-data.com/v1/sopr/last', 2500)
+      ? fetchJsonTimed<BgObservation>('https://bitcoin-data.com/v1/sopr/last', 2500)
       : Promise.resolve(null),
-    fetchJsonTimed<{ d?: string; sthSopr?: string | number; delayed?: boolean }>('https://bitcoin-data.com/v1/sth-sopr/last', 2800),
+    fetchJsonTimed<BgObservation>('https://bitcoin-data.com/v1/sth-sopr/last', 2800),
     fetchJsonTimed<{ d?: string; sellSideRiskRatio?: string | number }>('https://bitcoin-data.com/v1/sell-side-risk-ratio/last', 2800),
   ]);
 
-  const sthSoprVal = sthSoprRes?.sthSopr != null && Number.isFinite(Number(sthSoprRes.sthSopr)) ? Number(Number(sthSoprRes.sthSopr).toFixed(4)) : null;
+  const sthPoint = bgObservation(sthSoprRes, 'sth');
   const ssrrVal = ssrrRes?.sellSideRiskRatio != null && Number.isFinite(Number(ssrrRes.sellSideRiskRatio)) ? Number(Number(ssrrRes.sellSideRiskRatio).toFixed(6)) : null;
-  const beLkgKey = 'bottom_exhaustion_lkg_v1';
+  const beLkgKey = 'bottom_exhaustion_lkg_v2';
   let bottomExhaustion: {
-    sth_sopr: { value: number; date: string | null; delayed: boolean; status_vi: string } | null;
+    sth_sopr: ReturnType<typeof bgObservation>;
     sell_side_risk_ratio: { value: number; date: string | null; status_vi: string } | null;
   } = {
-    sth_sopr: sthSoprVal != null ? {
-      value: sthSoprVal,
-      date: sthSoprRes?.d ?? null,
-      delayed: Boolean(sthSoprRes?.delayed),
-      status_vi: sthSoprVal < 1 ? 'Đang cắt lỗ / Rũ bỏ tay yếu (< 1.0)' : 'Có lãi ngắn hạn (≥ 1.0)',
-    } : null,
+    sth_sopr: sthPoint,
     sell_side_risk_ratio: ssrrVal != null ? {
       value: ssrrVal,
       date: ssrrRes?.d ?? null,
@@ -72,22 +68,19 @@ export async function handleHybridOnchainEndpoint(
   };
   if (mode === 'live') {
     const cachedBe = await readD1EdgeCache<typeof bottomExhaustion>(env.DB, beLkgKey).catch(() => null);
-    if (!bottomExhaustion.sth_sopr && cachedBe?.data?.sth_sopr) bottomExhaustion.sth_sopr = cachedBe.data.sth_sopr;
+    if (!bottomExhaustion.sth_sopr && cachedBe?.data?.sth_sopr) bottomExhaustion.sth_sopr = {
+      ...cachedBe.data.sth_sopr, is_lkg: true, status_vi: 'Bản lưu · chỉ tham khảo',
+    };
     if (!bottomExhaustion.sell_side_risk_ratio && cachedBe?.data?.sell_side_risk_ratio) {
       bottomExhaustion.sell_side_risk_ratio = cachedBe.data.sell_side_risk_ratio;
     }
-    if (sthSoprVal != null || ssrrVal != null) {
+    if (sthPoint != null || ssrrVal != null) {
       await writeD1EdgeCache(env.DB, beLkgKey, bottomExhaustion).catch(() => undefined);
     }
   }
 
-  if (bgRes && bgRes.sopr != null && Number.isFinite(Number(bgRes.sopr)) && Number(bgRes.sopr) > 0.4) {
-    cachedBgSopr = {
-      value: Number(bgRes.sopr),
-      date: bgRes.d ? `${bgRes.d}T00:00:00.000Z` : null,
-      fetchedAt: Date.now(),
-    };
-  }
+  const bgPoint = bgObservation(bgRes, 'all');
+  if (bgPoint) cachedBgSopr = { ...bgPoint, fetchedAt: Date.now() };
 
   const rows = (cmRes?.data || [])
     .map((r) => {
@@ -169,31 +162,9 @@ export async function handleHybridOnchainEndpoint(
     }
   }
 
-  // SOPR Series: CoinMetrics Realized-Cap Delta SOPR + BGeometrics Public SOPR anchor
-  const soprSeries: number[] = [];
-  const hasFlowUsd = rows.some((r) => r.flowInUsd !== null && r.flowOutUsd !== null);
-  if (hasFlowUsd && rows.length >= 10) {
-    for (let i = 1; i < rows.length; i++) {
-      const dRcap = (rows[i].rcap as number) - (rows[i - 1].rcap as number);
-      const econTurnover =
-        (rows[i].flowInUsd ?? 0) + (rows[i].flowOutUsd ?? 0) + (rows[i].issUsd ?? 0) * 8;
-      const ratio =
-        econTurnover > 0
-          ? 1 + Math.max(-0.025, Math.min(0.035, dRcap / Math.max(2e9, econTurnover * 10)))
-          : 1.0;
-      soprSeries.push(Number(ratio.toFixed(4)));
-    }
-  }
-  const hasBgLive =
-    bgRes && bgRes.sopr != null && Number.isFinite(Number(bgRes.sopr)) && Number(bgRes.sopr) > 0.4;
-  const activeBgSopr = hasBgLive ? cachedBgSopr : hasFlowUsd ? cachedBgSopr : null;
-  if (activeBgSopr && Number.isFinite(activeBgSopr.value)) {
-    if (soprSeries.length > 0) {
-      soprSeries[soprSeries.length - 1] = Number(activeBgSopr.value.toFixed(4));
-    } else {
-      soprSeries.push(Number(activeBgSopr.value.toFixed(4)));
-    }
-  }
+  // Never splice a cohort, a delayed anchor or a proxy into another series.
+  const soprSeries = rows.length >= 10 ? rows.slice(1).map((row, i) => capDeltaProxy(rows[i], row)) : [];
+  const activeBgSopr = shouldFetchBg ? bgPoint : cachedBgSopr;
 
   const latestMvrvZ = hasCm && latest ? Number(mvrvZSeries[mvrvZSeries.length - 1].toFixed(3)) : null;
   const latestNupl = hasCm && latest ? Number(nuplSeries[nuplSeries.length - 1].toFixed(4)) : null;
@@ -211,7 +182,7 @@ export async function handleHybridOnchainEndpoint(
     latest?.issBtc != null ? Number((latest.issBtc + (latest.feeBtc ?? 0)).toFixed(1)) : null;
   const latestDailyIssuanceM =
     latest?.issUsd != null ? Number((latest.issUsd / 1e6).toFixed(1)) : null;
-  const latestSopr = soprSeries.length > 0 ? soprSeries[soprSeries.length - 1] : null;
+  const latestSopr = activeBgSopr?.value ?? soprSeries.at(-1) ?? null;
   const observedCm = latest?.time || null;
 
   const metrics: HybridMetricItem[] = [
@@ -332,59 +303,24 @@ export async function handleHybridOnchainEndpoint(
     {
       key: 'sopr',
       section: 'profitability',
-      label_vi: 'SOPR (Tỷ Số Lợi Nhuận Đầu Ra Đã Chi)',
-      label_en: 'Spent Output Profit Ratio (SOPR)',
+      label_vi: activeBgSopr ? 'SOPR toàn mạng' : 'Proxy biến động vốn thực hiện',
+      label_en: activeBgSopr ? 'Network SOPR' : 'Realized cap delta proxy',
       value: mode === 'simulated' ? 1.014 : latestSopr,
       unit: 'ratio',
-      change_30d_pct:
-        mode === 'simulated'
-          ? 1.8
-          : latestSopr !== null && soprSeries.length >= 31
-          ? pctChange(latestSopr, soprSeries[Math.max(0, soprSeries.length - 31)])
-          : null,
-      percentile_1y:
-        mode === 'simulated'
-          ? 54.2
-          : latestSopr !== null
-          ? computePercentile(soprSeries.slice(-365), latestSopr)
-          : null,
-      source:
-        mode === 'simulated'
-          ? 'Simulated Reference (Opt-In)'
-          : activeBgSopr
-          ? 'BGeometrics Public API + CoinMetrics CapReal'
-          : latestSopr !== null
-          ? 'CoinMetrics Community (Realized Cap Delta SOPR)'
-          : 'Glassnode Studio API',
+      change_30d_pct: null,
+      percentile_1y: null,
+      source: mode === 'simulated' ? 'Simulation' : activeBgSopr?.source ?? 'Coin Metrics Community · Realized Cap Delta proxy',
+      sopr_kind: activeBgSopr ? 'direct' : 'proxy',
+      delayed: activeBgSopr?.delayed ?? null,
       update_frequency: 'Daily UTC',
-      freshness_status:
-        mode === 'simulated'
-          ? 'simulated'
-          : latestSopr !== null
-          ? 'delayed'
-          : env.GLASSNODE_API_KEY
-          ? 'live'
-          : 'unavailable',
+      freshness_status: mode === 'simulated' ? 'simulated' : latestSopr === null ? 'unavailable'
+        : activeBgSopr?.delayed === false && activeBgSopr.date === nowIso.slice(0, 10) ? 'live' : 'delayed',
       is_simulated: mode === 'simulated',
-      observed_at: mode === 'simulated' ? nowIso : activeBgSopr?.date || observedCm,
+      observed_at: mode === 'simulated' ? nowIso : activeBgSopr ? activeBgSopr.date : observedCm,
       ingested_at: nowIso,
       available_at: nowIso,
-      interpretation_vi:
-        mode === 'simulated'
-          ? '[MÔ PHỎNG] SOPR > 1.0 cho thấy dòng coin dịch chuyển đang chốt lãi nhẹ.'
-          : latestSopr === null
-          ? 'Đang chờ dữ liệu SOPR công khai từ BGeometrics / CoinMetrics.'
-          : latestSopr >= 1.0
-          ? `SOPR = ${latestSopr.toFixed(4)} (≥ 1.0): Trung bình các đồng BTC giao dịch trên chuỗi đang có lãi; thị trường hấp thụ lực chốt lời.`
-          : `SOPR = ${latestSopr.toFixed(4)} (< 1.0): Dòng coin dịch chuyển đang chấp nhận cắt lỗ / rũ bỏ — vùng tích lũy Spot thuận lợi.`,
-      interpretation_en:
-        mode === 'simulated'
-          ? '[SIMULATED] SOPR > 1.0 indicates spent coins are realizing modest profit.'
-          : latestSopr === null
-          ? 'Awaiting public SOPR settlement data.'
-          : latestSopr >= 1.0
-          ? `SOPR = ${latestSopr.toFixed(4)} (≥ 1.0): Spent outputs are realizing net profit on-chain.`
-          : `SOPR = ${latestSopr.toFixed(4)} (< 1.0): Spent outputs are realizing net losses — historical accumulation regime.`,
+      interpretation_vi: activeBgSopr ? 'SOPR toàn mạng theo ngày quan sát.' : 'Proxy nội bộ, không đo trực tiếp UTXO.',
+      interpretation_en: activeBgSopr ? 'Daily network SOPR.' : 'Internal proxy, not a spent-output measurement.',
     },
     {
       key: 'exchange_netflow_btc',
@@ -577,7 +513,8 @@ export async function handleHybridOnchainEndpoint(
       active_addresses: r.addr !== null ? Math.round(r.addr) : null,
       exchange_netflow_btc: r.netflowBtc !== null ? Number(r.netflowBtc.toFixed(1)) : null,
       off_exchange_supply_pct: r.offExSupplyPct !== null ? Number(r.offExSupplyPct.toFixed(2)) : null,
-      sopr: soprIdx >= 0 && soprIdx < soprSeries.length ? soprSeries[soprIdx] : null,
+      sopr: null,
+      sopr_proxy: soprIdx >= 0 && soprIdx < soprSeries.length ? soprSeries[soprIdx] : null,
     };
   });
 
@@ -586,7 +523,7 @@ export async function handleHybridOnchainEndpoint(
       snapshot_date: (observedCm || nowIso).slice(0, 10),
       spot_price_usd: live.price,
       exchange_netflow_btc: latestNetflow,
-      sopr: latestSopr,
+      sopr: activeBgSopr?.date && activeBgSopr.date === observedCm?.slice(0, 10) ? activeBgSopr.value : null,
       off_exchange_supply_pct: latestOffExPct,
       miner_reserve_btc: null,
     });
@@ -617,7 +554,7 @@ export async function handleHybridOnchainEndpoint(
       mode,
       spot_price_usd: live.price,
       ingested_at: nowIso,
-      live_count: metrics.filter((m) => m.freshness_status === 'live' || m.freshness_status === 'delayed').length,
+      live_count: metrics.filter((m) => m.freshness_status === 'live').length,
       unavailable_count: metrics.filter((m) => m.freshness_status === 'unavailable').length,
       simulated_count: metrics.filter((m) => m.freshness_status === 'simulated').length,
       onchain_pillar_z: onchainCompositeZ,
@@ -697,7 +634,6 @@ export async function fetchFreeOnchainAndLiquidationBrief(
     (r) => r.CapMrktCurUSD != null && r.CapMVRVCur != null && Number(r.CapMVRVCur) > 0
   );
   const last = valid.length > 0 ? valid[valid.length - 1] : null;
-  const prev = valid.length > 1 ? valid[valid.length - 2] : null;
 
   const flowIn = last?.FlowInExNtv != null ? Number(last.FlowInExNtv) : NaN;
   const flowOut = last?.FlowOutExNtv != null ? Number(last.FlowOutExNtv) : NaN;
@@ -713,16 +649,8 @@ export async function fetchFreeOnchainAndLiquidationBrief(
       ? Number((((splyCur - splyEx) / splyCur) * 100).toFixed(2))
       : null;
 
-  let sopr: number | null = cachedBgSopr?.value ?? null;
-  if (sopr === null && last && prev) {
-    const rcapCurr = Number(last.CapMrktCurUSD) / Number(last.CapMVRVCur);
-    const rcapPrev = Number(prev.CapMrktCurUSD) / Number(prev.CapMVRVCur);
-    const dRcap = rcapCurr - rcapPrev;
-    const econ = (Number(last.FlowInExUSD) || 0) + (Number(last.FlowOutExUSD) || 0);
-    if (econ > 0) {
-      sopr = Number((1 + Math.max(-0.025, Math.min(0.035, dRcap / Math.max(2e9, econ * 10)))).toFixed(4));
-    }
-  }
+  // This response has no observation date or cohort metadata for a SOPR value.
+  const sopr = null;
 
   const issVals = valid.map((r) => Number(r.IssTotUSD)).filter((v) => Number.isFinite(v) && v > 0);
   const puellMultiple =

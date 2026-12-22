@@ -144,6 +144,8 @@ describe('Phase 24 5-Step Worker Stability Suites (Steps 3 & 4)', () => {
 
     const payload = await fetchCrossExchangeConsistency(db, 68500, true);
     expect(payload.is_lkg).toBe(true);
+    expect(payload.checked_at).toBe('2026-12-07T10:00:00.000Z');
+    expect(payload.cached_venues).toEqual(['Coinbase', 'OKX', 'Deribit', 'Kraken']);
     expect(payload.cross_exchange_consistency.valid_venues_count).toBe(4);
     expect(payload.cross_exchange_consistency.coinbase_spot_usd).toBe(68512);
     expect(payload.cross_exchange_consistency.okx_spot_usd).toBe(68496);
@@ -165,6 +167,8 @@ describe('Phase 24 5-Step Worker Stability Suites (Steps 3 & 4)', () => {
       })
     );
     const partialPayload = await fetchCrossExchangeConsistency(db, 68515, true);
+    expect(partialPayload.cached_venues).toEqual(['OKX', 'Kraken']);
+    expect(partialPayload.fallback_checked_at).toBe(payload.checked_at);
     expect(partialPayload.cross_exchange_consistency.coinbase_spot_usd).toBe(68520);
     expect(partialPayload.cross_exchange_consistency.deribit_index_usd).toBe(68515.5);
     expect(partialPayload.cross_exchange_consistency.okx_spot_usd).toBe(68496);

@@ -1,3 +1,7 @@
+import { useObservationClock } from '../../shared/ui/SourceSummary';
+import { spotStatus } from '../../lib/spotStatus';
+import { SectionNavigator } from './SectionNavigator';
+import './workspace.css';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
@@ -106,6 +110,7 @@ interface WorkspaceShellProps {
 
 interface LiveSpotHeaderPillProps {
   isHydrated: boolean;
+  feed: boolean;
   formattedSpot: string;
   change24h: number;
   lastUpdated: number;
@@ -114,6 +119,7 @@ interface LiveSpotHeaderPillProps {
 
 const LiveSpotHeaderPill: React.FC<LiveSpotHeaderPillProps> = ({
   isHydrated,
+  feed,
   formattedSpot,
   change24h,
   lastUpdated,
@@ -172,15 +178,14 @@ const LiveSpotHeaderPill: React.FC<LiveSpotHeaderPillProps> = ({
             : 'text-[#DC5757] dark:text-rose-400'
         }`}
       >
-        {isPriceUp ? '+' : ''}
-        {change24h.toFixed(2)}%
+        {feed ? `${isPriceUp ? '+' : ''}${change24h.toFixed(2)}%` : 'Snapshot'}
       </span>
       <span
         data-testid="live-price-age"
-        title={isVi ? `Cập nhật ${ageText} trước · WebSocket live · API SWR 60s–300s` : `Updated ${ageText} ago · live WebSocket · SWR 60s–300s`}
+        title={asOfUtc ? `${feed ? 'Binance' : 'Snapshot'} · ${ageText}` : '—'}
         className="hidden xl:inline text-[10px] font-mono text-[var(--text-muted)] border-l border-[var(--border-card)] pl-2 whitespace-nowrap tabular-nums"
       >
-        {asOfUtc ? `${asOfUtc} UTC` : ageText}
+        {asOfUtc ? `${asOfUtc} UTC` : '—'}
       </span>
     </div>
   );
@@ -299,7 +304,9 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
     if (closeDrawer) closeMobileDrawer();
   };
 
-  const hasValidLiveSpot = isSpotHydrated && ticker.price > 1000;
+  const currentSpot = spotStatus(ticker, useObservationClock(), isVi);
+  const feed = currentSpot.fresh;
+  const hasValidLiveSpot = isSpotHydrated && currentSpot.price !== null && currentSpot.price > 1000;
   const livePrice = hasValidLiveSpot ? ticker.price : 0;
   const change24h = Number.isFinite(ticker.change24h) ? ticker.change24h : 0;
   const isPriceUp = change24h >= 0;
@@ -577,8 +584,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
             <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-3 space-y-2">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
-                  <span className="w-2 h-2 rounded-full bg-[#16865C]" aria-hidden="true" />
-                  BTC/USDT Live
+                  {feed ? (ticker.spotSource === 'binance_ws' ? 'Binance WS' : 'Binance REST') : hasValidLiveSpot ? 'BTC · Snapshot' : 'BTC · —'}
                 </span>
                 <span className="font-mono text-[10px] text-[var(--text-muted)]">
                   {mempoolFee} sat/vB
@@ -669,8 +675,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                 <span className="text-xs font-mono font-extrabold text-[var(--text-primary)] tabular-nums">
                   {formattedSpot}{' '}
                   <span className={isPriceUp ? 'text-[#16865C]' : 'text-[#DC5757]'}>
-                    ({isPriceUp ? '+' : ''}
-                    {change24h.toFixed(2)}%)
+                    {feed ? `(${isPriceUp ? '+' : ''}${change24h.toFixed(2)}%)` : 'Snapshot'}
                   </span>
                 </span>
               ) : (
@@ -744,9 +749,9 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
       {/* ================================================================ */}
       <div className="min-w-0 flex flex-col">
         <header ref={headerRef} className="terminal-persistent-header sticky top-0 z-30 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200 dark:border-white/10">
-          <div className="min-h-14 sm:min-h-16 max-w-[1440px] mx-auto px-3 sm:px-6 pt-2 pb-3 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="min-h-14 sm:min-h-16 max-w-[1440px] mx-auto px-3 sm:px-6 pt-2 pb-3 flex items-center justify-between gap-2 sm:gap-3 flex-wrap lg:flex-nowrap">
             {/* Left: Mobile Menu Button + Page Heading */}
-            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-fit lg:min-w-0 flex-1">
               <button
                 type="button"
                 onClick={openMobileDrawer}
@@ -757,7 +762,8 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
               >
                 <Menu className="w-4 h-4" />
               </button>
-              <div className="min-w-0 lg:min-w-[300px]">
+              <SectionNavigator key={activeTab} vi={isVi} />
+              <div className="hidden lg:block min-w-0">
                 <div className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] tracking-tight truncate">
                   {isVi ? currentRoute.labelVi : currentRoute.labelEn}
                 </div>
@@ -771,12 +777,14 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               {/* Live BTC Price Indicator (Desktop/Tablet inline; Mobile shown cleanly in sub-bar below) */}
               <LiveSpotHeaderPill
+                feed={feed}
                 isHydrated={hasValidLiveSpot}
                 formattedSpot={formattedSpot}
                 change24h={change24h}
                 lastUpdated={ticker.lastUpdated}
                 isVi={isVi}
               />
+
 
               {/* Global Simple vs Pro Mode Pill */}
               <div
@@ -939,7 +947,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                 className="h-8 px-2.5 sm:px-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{isVi ? 'Hỏi AI' : 'Ask AI'}</span>
+                <span className="sr-only sm:not-sr-only">{isVi ? 'Hỏi AI' : 'Ask AI'}</span>
                 <kbd className="hidden xl:inline-block px-1 py-0.5 rounded bg-white/15 text-[9.5px] font-mono">
                   ⌘K
                 </kbd>
@@ -968,8 +976,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                         : 'text-[#DC5757] dark:text-rose-400'
                     }`}
                   >
-                    {isPriceUp ? '+' : ''}
-                    {change24h.toFixed(2)}%
+                    {feed ? `${isPriceUp ? '+' : ''}${change24h.toFixed(2)}%` : 'Snapshot'}
                   </span>
                 </>
               ) : (
@@ -1002,6 +1009,9 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
           id="main-content"
           className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-6 focus:outline-none"
         >
+          <div className="lg:hidden text-base font-bold tracking-tight" data-testid="mobile-route-title">
+            {isVi ? currentRoute.labelVi : currentRoute.labelEn}
+          </div>
           <BearTrapBanner />
           {children}
 

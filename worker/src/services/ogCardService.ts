@@ -1,3 +1,4 @@
+import { etfGateObservation, type EtfGatePayload } from '../../../src/domain/quant/dataContractGuards';
 /**
  * ==============================================================================
  * Dynamic Proof-of-Forecast OG Share Card Service (v5.0.0)
@@ -134,7 +135,7 @@ export async function collectOgCardSnapshot(env: Env): Promise<OgCardSnapshot> {
         env.DB,
         'macro_live_v9'
       ).catch(() => null),
-      readD1EdgeCache<{ flow7dMillionsUSD?: number; rolling7dNetFlowMillionsUSD?: number }>(
+      readD1EdgeCache<EtfGatePayload>(
         env.DB,
         'etf_flows_live_v4'
       ).catch(() => null),
@@ -145,10 +146,7 @@ export async function collectOgCardSnapshot(env: Env): Promise<OgCardSnapshot> {
       realizedPriceUtxoUsd: cointime?.realizedPriceUtxoUsd,
       m2MomentumYoYPct: cachedMacro?.data?.fred?.usM2YoYPct ?? null,
       dxyChangePct: cachedMacro?.data?.fred?.dxy30dChangePct ?? null,
-      etfNetFlow7dUsdM:
-        cachedEtf?.data?.flow7dMillionsUSD ??
-        cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
-        null,
+      etfNetFlow7dUsdM: etfGateObservation(cachedEtf?.data).flow7d,
     });
     spotUsd = live.price;
     change24hPct = live.priceChange24h;

@@ -9,6 +9,7 @@ import { computeCanonicalForwardBand } from '../../../src/domain/quant/canonical
 import {
   DEFAULT_MAX_AGE_MS,
   evaluateFreshnessRecord,
+  etfGateObservation,
   normalizePublicFomcOdds,
 } from '../../../src/domain/quant/dataContractGuards';
 import {
@@ -727,14 +728,8 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     license: 'public_api_cached',
     excludedWhenStale: true,
   });
-  const etfAsOf = etf?.data?.latestDateIso ?? etf?.data?.latestDate ?? null;
-  const etfFreshness = evaluateFreshnessRecord({
-    metric: 'etf_flows_7d',
-    asOf: etfAsOf,
-    maxAgeMs: DEFAULT_MAX_AGE_MS.etf_flows,
-    source: etf?.data?.source ?? 'farside_investors',
-    license: 'attribution_required_verify_tos',
-  });
+  const etfObservation = etfGateObservation(etf?.data);
+  const etfFreshness = etfObservation.freshness;
   const unifiedGate = buildEffectiveGate({
     spotPrice: term?.data?.live?.price ?? null,
     mvrv: termQuant?.mvrv ?? null,
@@ -746,8 +741,8 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     etfStale: etfFreshness.stale,
     sma200w: termQuant?.sma200w ?? null,
     powerLawFairValue: termQuant?.powerLawFairValue ?? null,
-    etfNetFlow7dUsdM: etf?.data?.flow7dMillionsUSD ?? null,
-    etfNetFlow30dUsdM: etf?.data?.flow30dMillionsUSD ?? null,
+    etfNetFlow7dUsdM: etfObservation.flow7d,
+    etfNetFlow30dUsdM: etfObservation.flow30d,
     coinbasePremiumPct: !oiFreshness.stale
       ? deriv?.data?.coinbase_premium?.coinbasePremiumPct ??
         onchainCached?.data?.coinbasePremium?.currentPct ??
@@ -1000,11 +995,11 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     sth_date: cointime?.data?.sthRealizedPriceDate ?? null,
     tmm_date: cointime?.data?.trueMarketMeanUtxoDate ?? null,
     nupl_date: nuplMetric?.observed_at ?? null,
-    etf_date: etfAsOf,
+    etf_date: etfFreshness.as_of,
     gate_utc: latestGate?.timestamp_utc ?? null,
   };
 
-  // P0-4: Single canonical 90D forward band (zero-drift Random Walk Student-t df=4.5, backtested 80.6% cov).
+  // Fixed volatility scenario. Coverage from the offline EWMA experiment does not apply.
   // OU equilibrium cone (65% Power Law + 35% TMM) is demoted to scenario-only (unbacktested).
   const canonicalAnnualVol =
     typeof termQuant?.institutional?.cone90d?.effectiveVol === 'number' &&
@@ -1012,9 +1007,9 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
       ? termQuant.institutional.cone90d.effectiveVol
       : typeof termQuant?.realizedVolPct === 'number' && Number.isFinite(termQuant.realizedVolPct)
       ? termQuant.realizedVolPct
-      : 55;
+      : null;
   const forwardBand90d =
-    spotNum != null && spotNum > 1000
+    spotNum != null && spotNum > 1000 && canonicalAnnualVol != null && canonicalAnnualVol > 0
       ? computeCanonicalForwardBand({
           spotUsd: spotNum,
           annualVolPct: canonicalAnnualVol,
@@ -1033,7 +1028,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     copy.scenario_only = true;
     copy.isBacktested = false;
     copy.warning =
-      'OU equilibrium scenario (65% Power Law + 35% TMM) is NOT backtested; use forward_band_90d (Random Walk) for the canonical ledger/walk-forward band.';
+      'OU equilibrium scenario (65% Power Law + 35% TMM) is NOT backtested; forward_band_90d is also a scenario without matched empirical coverage.';
     copy.calibration_status = 'unbacktested_scenario_only';
     return copy;
   };
@@ -1063,6 +1058,8 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
         if (hybridSopr?.value != null && hybridDate && (!ctDate || hybridDate > ctDate)) {
           copy.sthSopr = hybridSopr.value;
           copy.sthSoprDate = hybridDate;
+          copy.sthSoprDelayed = hybridSopr.delayed ?? null;
+          copy.sthSoprIsLkg = hybridSopr.is_lkg ?? true;
           copy.sthSoprSource = 'bitcoin-data.com_reconciled_newer';
         }
         return copy;
@@ -1167,7 +1164,10 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     },
     etf_flows: etf?.data
       ? {
-          source: etf.data.source,
+          source: etfFreshness.source,
+          as_of: etfFreshness.as_of,
+          stale: etfFreshness.stale,
+          excluded_from_gate: etfFreshness.excluded_from_gate,
           dayNetInflowMillionsUSD: etf.data.dayNetInflowMillionsUSD,
           flow7dMillionsUSD: etf.data.flow7dMillionsUSD,
           flow30dMillionsUSD: etf.data.flow30dMillionsUSD,

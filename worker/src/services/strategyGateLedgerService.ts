@@ -113,19 +113,15 @@ export function shouldTransitionStrategyGate(params: {
   const { latest, candidateState, candidateMultiplier, etfNetFlow7dUsdM, etfStale, coinbasePremiumPct } = params;
   const nowMs = params.nowMs ?? Date.now();
   if (!latest) return { allow: true, reason: 'initial' };
-  if (latest.new_gate_state === candidateState) return { allow: false, reason: 'same_state' };
-  // Safety override: allow immediate move to take-profit / distribution when valuation overheats
-  if (candidateState === 'DISTRIBUTION_TAKE_PROFIT') {
-    return { allow: true, reason: 'safety_override' };
+  // A lower risk rank is not a safety override if it actually increases sizing.
+  const delta = typeof candidateMultiplier === 'number' && Number.isFinite(candidateMultiplier)
+    ? candidateMultiplier - latest.applied_multiplier : 0;
+  if (latest.new_gate_state === candidateState && Math.abs(delta) <= 1e-6) {
+    return { allow: false, reason: 'same_state' };
   }
-  // Asymmetric tightening: ALWAYS allow immediate tightening (lowering multiplier or risk rank),
-  // even during <6h hysteresis dwell or when ETF data is missing/stale!
-  const isTightening =
-    (typeof candidateMultiplier === 'number' &&
-      Number.isFinite(candidateMultiplier) &&
-      candidateMultiplier < Number(latest.applied_multiplier) - 1e-6) ||
+  const saferState = candidateState === 'DISTRIBUTION_TAKE_PROFIT' ||
     (GATE_RISK_RANK[candidateState] ?? 9) < (GATE_RISK_RANK[latest.new_gate_state] ?? 9);
-  if (isTightening) {
+  if (delta < -1e-6 || (delta <= 1e-6 && saferState)) {
     return { allow: true, reason: 'safety_override' };
   }
   // Missing/Stale-Data Freeze (fail-closed): NEVER loosen gate state when ETF 7D flow is null/stale
@@ -137,7 +133,7 @@ export function shouldTransitionStrategyGate(params: {
   }
   // Hysteresis Dwell Guard: require >= 6 hours since last transition before loosening again
   const lastMs = Date.parse(latest.timestamp_utc || '');
-  if (Number.isFinite(lastMs) && nowMs - lastMs < GATE_HYSTERESIS_DWELL_MS) {
+  if (!Number.isFinite(lastMs) || !Number.isFinite(nowMs) || nowMs - lastMs < GATE_HYSTERESIS_DWELL_MS) {
     return { allow: false, reason: 'hysteresis_hold' };
   }
   return { allow: true, reason: 'transition' };

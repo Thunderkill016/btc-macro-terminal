@@ -180,10 +180,11 @@ describe('Phase 42 (P0 Đợt 1): Trust, Auth Locks & Single Canonical Forward B
     expect(okGet.status).toBe(200);
   });
 
-  it('P0-4: canonical forward band defaults to zero-drift Random Walk and demotes OU cone to scenario-only', async () => {
+  it('P0-4: legacy model ID does not imply matching backtest or measured coverage', async () => {
     const band = computeCanonicalForwardBand({ spotUsd: 45420, annualVolPct: 55, horizonDays: 90 });
     expect(band.modelId).toBe('rw_student_t_calibrated');
-    expect(band.isBacktested).toBe(true);
+    expect(band.isBacktested).toBe(false);
+    expect(band.calibrationNote).not.toContain('80.6%');
     expect(band.p50).toBe(45420);
     expect(band.p5).toBeLessThan(band.p10);
     expect(band.p10).toBeLessThan(band.p50);
@@ -209,6 +210,7 @@ describe('Phase 42 (P0 Đợt 1): Trust, Auth Locks & Single Canonical Forward B
 
     const snap: any = await buildPublicSnapshotData({ DB: db } as any);
     expect(snap.forward_band_90d.modelId).toBe('rw_student_t_calibrated');
+    expect(snap.forward_band_90d.isBacktested).toBe(false);
     expect(snap.forward_band_90d.p50).toBe(45420);
     expect(snap.ou_90d_cone.scenario_only).toBe(true);
     expect(snap.ou_90d_cone.isBacktested).toBe(false);

@@ -15,6 +15,8 @@
 import { CandlestickData } from '../../types';
 
 export interface QuantileForecast {
+  p10?: number;
+  p90?: number;
   p5: number;
   p15: number;
   p25: number;

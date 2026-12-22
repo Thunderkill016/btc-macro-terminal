@@ -1,6 +1,6 @@
+import { ledgerEvidence } from './ledgerEvidence';
 import React, { useMemo, useState } from 'react';
 import {
-  Activity,
   Award,
   CalendarClock,
   CheckCircle2,
@@ -16,7 +16,6 @@ import type {
 } from '../../infrastructure/api/edgeQuantClient';
 import {
   FormulaDisclosure,
-  MetricKpiCard,
   SectionCard,
   TrafficLightBadge,
   type SignalTone,
@@ -80,6 +79,7 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
   const rowsDesc = trackRecord?.rows ?? [];
   const bearTraps = trackRecord?.bearTrapEvents ?? [];
   const signalPerformance = trackRecord?.signalPerformance ?? [];
+  const accumPerf = signalPerformance.find(p => p.tierId === 'ALL_ACCUMULATION');
 
   // Ascending chronological series for SVG probability-cone chart (cap at latest 45 sessions)
   const chartRows = useMemo(() => {
@@ -198,8 +198,6 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
     };
   }, [chartRows, summary?.liveSpotUsd]);
 
-  const accumPerf = signalPerformance.find((p) => p.tierId === 'ALL_ACCUMULATION') ?? null;
-
   return (
     <div className="space-y-5" data-testid="live-track-record-panel">
       {/* Section Header + 4-Card Live Proof-of-Alpha Scorecard */}
@@ -209,19 +207,16 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
             <Award className="w-4 h-4 text-[#16865C]" aria-hidden="true" />
             <span>
               {isVi
-                ? 'Bảng Thành Tích Thực Chiến Minh Bạch (Live Proof-of-Alpha)'
-                : 'Live Proof-of-Alpha Track Record (Realized Out-of-Sample Settlements)'}
+                ? 'Đối soát sổ dự báo' : 'Forecast ledger reconciliation'}
             </span>
           </span>
         }
-        subtitle={
-          isVi
-            ? 'Tự động đối chiếu toàn bộ các dự báo đã niêm phong SHA-256 trên Cloudflare D1 với giá thị trường thực tế tại T+7D, T+30D, T+90D và thời gian thực (Live MTM) — tuyệt đối không sửa lịch sử, không nội suy kết quả chưa đáo hạn.'
-            : 'Automatically settles every SHA-256 sealed D1 forecast against actual market closes at T+7D, T+30D, T+90D, and real-time Mark-to-Market (MTM) — zero retroactive edits, zero fabricated immature windows.'
-        }
+        subtitle={isVi
+          ? 'D1 lưu P5, P15, P50, P85, P95 ở 30 và 90 ngày. Mốc 7 ngày chỉ theo dõi giá. Chưa kiểm chứng độ phủ.'
+          : 'D1 stores P5, P15, P50, P85 and P95 at 30 and 90 days. Day 7 tracks price only. Coverage unverified.'}
         action={
           summary ? (
-            <TrafficLightBadge tone="positive">
+            <TrafficLightBadge tone="info">
               {isVi
                 ? `Spot MTM ${fmtUsd(summary.liveSpotUsd)} · ${summary.asOfDateUtc}`
                 : `MTM Spot ${fmtUsd(summary.liveSpotUsd)} · ${summary.asOfDateUtc}`}
@@ -241,150 +236,22 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
           </div>
         ) : (
           <div className="space-y-5">
-            {/* 4 Scorecard KPI Tiles */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-              <MetricKpiCard
-                label={isVi ? 'Đã Tất Toán Thực Tế T+7D' : 'Matured T+7D Settlements'}
-                value={
-                  summary.settled7dCount > 0
-                    ? `${summary.settled7dCount} / ${summary.totalSealedEntries}`
-                    : `0 / ${summary.totalSealedEntries}`
-                }
-                delta={
-                  summary.settled7dCount > 0
-                    ? `${isVi ? 'Lãi TB 7D' : 'Avg 7D'}: ${fmtPct(summary.avgReturn7dPct)} · ${isVi ? 'Dải 90%' : 'P5–P95'}: ${summary.hitRate7dInP5P95Pct ?? 0}%`
-                    : isVi
-                    ? 'Đang chờ tròn 7 ngày'
-                    : 'Awaiting 7D maturity'
-                }
-                tone={
-                  summary.settled7dCount > 0 && (summary.hitRate7dInP5P95Pct ?? 0) >= 80
-                    ? 'positive'
-                    : 'info'
-                }
-                badgeText={
-                  summary.settled7dCount > 0
-                    ? isVi
-                      ? `Trúng P15–P85: ${summary.hitRate7dInP15P85Pct ?? 0}%`
-                      : `P15–P85 Hit: ${summary.hitRate7dInP15P85Pct ?? 0}%`
-                    : isVi
-                    ? 'Chưa đáo hạn 7D'
-                    : 'Pending 7D'
-                }
-                plainExplanation={
-                  isVi
-                    ? 'Số phiên đã khóa SHA-256 trôi qua đủ 7 ngày và được đối soát với giá đóng cửa thực tế trên D1.'
-                    : 'Sealed SHA-256 sessions matured past 7 days and settled against realized D1 close prices.'
-                }
-              />
-
-              <MetricKpiCard
-                label={isVi ? 'Tất Toán Chuẩn T+30D' : 'Official T+30D Maturity'}
-                value={
-                  summary.settled30dCount > 0
-                    ? `${summary.settled30dCount} ${isVi ? 'phiên' : 'settled'}`
-                    : summary.daysUntilNext30dSettlement !== null
-                    ? isVi
-                      ? `Còn ${summary.daysUntilNext30dSettlement} ngày`
-                      : `${summary.daysUntilNext30dSettlement}d left`
-                    : '0'
-                }
-                delta={
-                  summary.settled30dCount > 0
-                    ? `${isVi ? 'Lãi TB 30D' : 'Avg 30D'}: ${fmtPct(summary.avgReturn30dPct)} · P15–P85: ${summary.hitRate30dInP15P85Pct ?? 0}%`
-                    : summary.next30dSettlementDateUtc
-                    ? `${isVi ? 'Mở khóa đầu tiên' : 'First maturity'}: ${summary.next30dSettlementDateUtc}`
-                    : undefined
-                }
-                tone={summary.settled30dCount > 0 ? 'positive' : 'info'}
-                badgeText={
-                  summary.settled30dCount > 0
-                    ? isVi
-                      ? 'Đã có dữ liệu OOS 30D'
-                      : '30D OOS Live'
-                    : isVi
-                    ? 'Trung thực chờ 30D'
-                    : 'Zero Look-Ahead'
-                }
-                plainExplanation={
-                  isVi
-                    ? summary.settled30dCount > 0
-                      ? 'Phiên đầu tiên đã tròn 30 ngày kể từ lúc niêm phong và được chấm điểm dải dự báo.'
-                      : `Phiên #1 niêm phong ngày ${summary.firstSealedDateUtc ?? '—'} sẽ tự động tất toán chuẩn 30 ngày vào ${summary.next30dSettlementDateUtc ?? '—'}.`
-                    : summary.settled30dCount > 0
-                    ? 'Sealed sessions have officially matured past 30 calendar days.'
-                    : `Entry #1 sealed on ${summary.firstSealedDateUtc ?? '—'} officially matures on ${summary.next30dSettlementDateUtc ?? '—'}.`
-                }
-              />
-
-              <MetricKpiCard
-                label={isVi ? 'Độ Phủ Nón Xác Suất (Live MTM)' : 'Live MTM Cone Coverage'}
-                value={
-                  summary.mtmInP15P85Pct !== null ? `${summary.mtmInP15P85Pct.toFixed(1)}%` : '—'
-                }
-                delta={
-                  summary.mtmInP5P95Pct !== null
-                    ? `[P5–P95]: ${summary.mtmInP5P95Pct.toFixed(1)}% · MTM TB: ${fmtPct(summary.avgMtmReturnPct)}`
-                    : undefined
-                }
-                tone={
-                  (summary.mtmInP15P85Pct ?? 0) >= 65
-                    ? 'positive'
-                    : (summary.mtmInP5P95Pct ?? 0) >= 85
-                    ? 'warning'
-                    : 'negative'
-                }
-                badgeText={
-                  isVi
-                    ? `${summary.mtmEvaluatedCount} phiên đang theo dõi`
-                    : `${summary.mtmEvaluatedCount} tracked`
-                }
-                plainExplanation={
-                  isVi
-                    ? 'Tỷ lệ các phiên đã khóa mà giá BTC hiện tại đang nằm gọn trong dải lõi 30D [P15–P85] và dải rộng [P5–P95].'
-                    : 'Share of sealed sessions whose pre-committed 30D [P15–P85] core band currently contains live BTC Spot.'
-                }
-              />
-
-              <MetricKpiCard
-                label={isVi ? 'Hiệu Suất Tín Hiệu Mua Gom (≥ 60)' : 'Accumulation Signal Perf (≥ 60)'}
-                value={
-                  accumPerf
-                    ? accumPerf.avgReturn7dPct !== null
-                      ? fmtPct(accumPerf.avgReturn7dPct)
-                      : fmtPct(accumPerf.avgMtmReturnPct)
-                    : '—'
-                }
-                delta={
-                  accumPerf
-                    ? `${accumPerf.totalSignals} ${isVi ? 'tín hiệu' : 'signals'} · ${
-                        accumPerf.settled7dCount > 0
-                          ? `Win 7D: ${accumPerf.winRate7dPct ?? 0}% (${accumPerf.settled7dCount})`
-                          : `MTM Win: ${accumPerf.mtmWinRatePct ?? 0}%`
-                      }`
-                    : undefined
-                }
-                tone={
-                  accumPerf &&
-                  ((accumPerf.avgReturn7dPct ?? accumPerf.avgMtmReturnPct ?? 0) >= 0)
-                    ? 'positive'
-                    : 'warning'
-                }
-                badgeText={
-                  accumPerf && accumPerf.settled7dCount > 0
-                    ? isVi
-                      ? 'Thực tế T+7D'
-                      : 'Realized T+7D'
-                    : 'Live MTM'
-                }
-                plainExplanation={
-                  isVi
-                    ? 'Lợi nhuận thực tế trung bình khi hành động theo các phiên có Điểm Hội Tụ ≥ 60 (Mua Gom Giá Trị & Tích Lũy Mạnh).'
-                    : 'Realized average return across sealed sessions with Confluence Score ≥ 60 (Value DCA & Strong Buy).'
-                }
-              />
+            <div data-testid="ledger-evidence" className="space-y-3 text-xs leading-relaxed">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {ledgerEvidence(rowsDesc, summary.asOfDateUtc).map(r =>
+                  <div className="rounded-xl border border-[var(--border-card)] p-3" key={r.days}>
+                    <strong>T+{r.days}D · {r.matched}/{r.due}</strong>
+                    <div>{isVi ? 'Giá đúng ngày / đã qua ngày đích UTC' : 'Date matches / past UTC target day'}</div>
+                    <div>{isVi ? 'Còn chờ' : 'Pending'} {r.pending} · {isVi ? 'Ngày lỗi' : 'Invalid'} {r.invalid}</div>
+                  </div>)}
+              </div>
+              <p>{rowsDesc.length} {isVi ? 'phiên' : 'entries'} · {summary.firstSealedDateUtc} – {summary.latestSealedDateUtc} · UTC {summary.asOfDateUtc}</p>
+              <p>{isVi
+                ? 'Chưa chấm P15–P85 hay P5–P95. Thiếu chứng cứ công bố trước hạn cho từng dòng và nguồn giá đóng cửa cùng giờ. MTM chỉ so với một giá tham chiếu, có thể từ cache. Không dùng MTM làm kết quả đáo hạn.'
+                : 'P15–P85 and P5–P95 unscored. Per-row publication proof and matching close metadata are missing. MTM compares with a single reference, possibly cached. It is not a settlement.'}</p>
             </div>
-
+            <details className="text-sm">
+              <summary className="cursor-pointer font-semibold">{isVi ? 'Biến động theo nhóm · snapshot tham khảo' : 'Tier returns · reference snapshots'}</summary>
             {/* Signal Tier Breakdown Strip */}
             {signalPerformance.length > 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -441,6 +308,7 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
               </div>
             )}
 
+            </details>
             {/* Interactive SVG Chart: Pre-Committed SHA-256 Probability Cone vs Realized Prices */}
             {chartGeom && (
               <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)]/60 p-4 space-y-3">
@@ -450,14 +318,14 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
                       <Target className="w-3.5 h-3.5 text-[#2563EB]" aria-hidden="true" />
                       <span>
                         {isVi
-                          ? 'Nón Xác Suất Đã Khóa (SHA-256) vs Giá Thực Tế T+7D / Live Spot'
-                          : 'Pre-Committed SHA-256 30D Probability Cone vs Realized Prices'}
+                          ? 'Dải 30 ngày và các snapshot tham khảo'
+                          : '30-day bands and reference snapshots'}
                       </span>
                     </h3>
                     <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
                       {isVi
-                        ? 'Di chuột hoặc chạm vào từng phiên để đối chiếu dải dự báo đã niêm phong với giá thị trường thực tế.'
-                        : 'Hover or tap any sealed session to compare its pre-committed Student-t quantile cone against realized prices.'}
+                        ? 'Chọn phiên để xem dải 30 ngày đã lưu và giá tham khảo. Biểu đồ không đo độ phủ.'
+                        : 'Select a session to inspect stored 30-day bands and reference prices. This chart does not measure coverage.'}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-secondary)]">
@@ -475,7 +343,7 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <span className="w-2.5 h-2.5 rounded-full bg-[#16865C] ring-2 ring-[#16865C]/25" />
-                      <span>{isVi ? 'Thực tế T+7D' : 'Settled T+7D'}</span>
+                      <span>{isVi ? 'Thực tế T+7D' : 'Price at T+7D'}</span>
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <span className="w-4 border-t-2 border-dashed border-[#D97706]" />
@@ -575,7 +443,7 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
                       </g>
                     ))}
 
-                    {/* Outer 90% [P5-P95] Student-t envelope */}
+                    {/* Outer nominal 90% [P5-P95] envelope */}
                     <polygon
                       points={chartGeom.p5p95Poly}
                       fill="#2563EB"
@@ -659,11 +527,7 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
                       const isActive = activeChartIdx === i;
                       const cy7d = row.settled7dPrice !== null ? chartGeom.yAt(row.settled7dPrice) : null;
                       const cy30d = row.settled30dPrice !== null ? chartGeom.yAt(row.settled30dPrice) : null;
-                      const dot7Color = row.in30dP15P85At7d
-                        ? '#16865C'
-                        : row.in30dP5P95At7d
-                        ? '#D97706'
-                        : '#DC5757';
+                      const dot7Color = '#64748B';
 
                       return (
                         <g key={row.index}>
@@ -760,8 +624,8 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
                       {
                         id: 'settled_7d' as TrackFilterTab,
                         label: isVi
-                          ? `Đã tất toán T+7D (${summary.settled7dCount})`
-                          : `Settled T+7D (${summary.settled7dCount})`,
+                          ? `Có giá T+7D (${summary.settled7dCount})`
+                          : `Price at T+7D (${summary.settled7dCount})`,
                       },
                       {
                         id: 'accumulation' as TrackFilterTab,
@@ -841,7 +705,7 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
                           <th className="py-2.5 px-3 text-right">1H Drop</th>
                           <th className="py-2.5 px-3 text-right">T+7D</th>
                           <th className="py-2.5 px-3 text-right">T+30D</th>
-                          <th className="py-2.5 px-3 text-right">Live MTM</th>
+                          <th className="py-2.5 px-3 text-right">MTM</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--border-card)]">
@@ -912,7 +776,7 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
                         <th className="py-2.5 px-3 text-right">30D [P15–P85]</th>
                         <th className="py-2.5 px-3 text-right">{isVi ? 'Thực Tế T+7D' : 'Realized T+7D'}</th>
                         <th className="py-2.5 px-3 text-right">{isVi ? 'Thực Tế T+30D' : 'Realized T+30D'}</th>
-                        <th className="py-2.5 px-3 text-right">Live MTM</th>
+                        <th className="py-2.5 px-3 text-right">MTM</th>
                         <th className="py-2.5 px-3 text-center">{isVi ? 'Kiểm Định Dải' : 'Cone Audit'}</th>
                       </tr>
                     </thead>
@@ -967,7 +831,7 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
                                     {fmtPct(row.return7dPct)}
                                   </span>
                                   <div className="text-[10px] text-[var(--text-muted)]">
-                                    {fmtUsd(row.settled7dPrice)}
+                                    {fmtUsd(row.settled7dPrice)} · {row.settled7dDateUtc ?? "—"}
                                   </div>
                                 </div>
                               ) : (
@@ -989,7 +853,7 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
                                     {fmtPct(row.return30dPct)}
                                   </span>
                                   <div className="text-[10px] text-[var(--text-muted)]">
-                                    {fmtUsd(row.settled30dPrice)}
+                                    {fmtUsd(row.settled30dPrice)} · {row.settled30dDateUtc ?? "—"}
                                   </div>
                                 </div>
                               ) : (
@@ -1026,31 +890,10 @@ export const LiveTrackRecordPanel: React.FC<LiveTrackRecordPanelProps> = ({
               )}
             </div>
 
-            <FormulaDisclosure
-              summary={
-                isVi
-                  ? 'Quy tắc đối soát công bằng & bảo toàn toàn vẹn SHA-256 (Zero-Mutation Settlement)'
-                  : 'Fair settlement methodology & SHA-256 zero-mutation guarantee'
-              }
-            >
-              <div className="space-y-1.5 text-xs text-[var(--text-secondary)]">
-                <p>
-                  <Activity className="w-3.5 h-3.5 inline mr-1 text-[#2563EB]" aria-hidden="true" />
-                  {isVi
-                    ? '1. Mọi điểm vào (Entry Spot), Điểm Hội Tụ (Confluence Score) và Nón Xác Suất [P5–P95] đều được lấy nguyên bản từ bản ghi đã niêm phong SHA-256 vào 00:05 UTC trên Cloudflare D1 — hệ thống không bao giờ ghi đè cột dữ liệu quá khứ.'
-                    : '1. Entry Spot, Confluence Score, and Student-t [P5–P95] quantile bands are read untouched from SHA-256 sealed D1 rows; historical rows are never mutated.'}
-                </p>
-                <p>
-                  {isVi
-                    ? '2. Đối soát T+7D / T+30D / T+90D chỉ kích hoạt khi ngày mục tiêu đã qua trong thực tế UTC (Zero Look-Ahead) và đối chiếu trực tiếp với giá đóng cửa thực tế trong bảng daily_metrics / forecast_ledger.'
-                    : '2. T+7D, T+30D, and T+90D outcomes settle strictly once the target UTC calendar date arrives (Zero Look-Ahead), matched against realized D1 close prices.'}
-                </p>
-                <p>
-                  {isVi
-                    ? '3. Live MTM (Mark-to-Market) phản ánh hiệu suất tạm tính so với giá Spot hiện tại để minh bạch hoàn toàn ngay cả trong giai đoạn chờ tròn 30 ngày đầu tiên.'
-                    : '3. Live Mark-to-Market (MTM) continuously tracks interim performance against live Spot while early entries accumulate toward 30D and 90D maturity.'}
-                </p>
-              </div>
+            <FormulaDisclosure summary={isVi ? 'Nguồn giá và giới hạn' : 'Price sources and limitations'}>
+              <p className="text-xs leading-relaxed">{isVi
+                ? 'daily_metrics.close_price lưu snapshot có thể thay đổi trong ngày. API cũ có thể thế bằng giá sổ D1, giá muộn đến 3 ngày hoặc spot. Bảng giữ ngày đối soát do API trả về. Hash của lô mới nhất không chứng minh thời điểm phát hành toàn bộ lịch sử.'
+                : 'daily_metrics.close_price is an intraday snapshot. Legacy responses may use ledger spot, up to three days later, or current spot. Dates below come from the API. A recent batch hash cannot prove publication of all history.'}</p>
             </FormulaDisclosure>
           </div>
         )}

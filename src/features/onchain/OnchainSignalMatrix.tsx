@@ -1,3 +1,4 @@
+import { matrixEligibility, soprStatus } from './observation';
 import React, { useMemo } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import type {
@@ -8,6 +9,8 @@ import { SectionCard, SignalTone, TrafficLightBadge } from '../../shared/ui/Inst
 
 interface OnchainSignalMatrixProps {
   isVi: boolean;
+  now?: number;
+  freshSpot?: boolean;
   onchainData: HybridOnchainResponse | null;
   flows: InstitutionalOnchainFlowsResponse | null;
   livePrice: number;
@@ -24,7 +27,7 @@ interface MatrixRow {
   currentText: string;
   bottomRule: string;
   topRule: string;
-  status: 'VALUE' | 'NEUTRAL' | 'PRESSURE' | 'OVERHEAT';
+  status: 'EXCLUDED' | 'VALUE' | 'NEUTRAL' | 'PRESSURE' | 'OVERHEAT';
   statusLabelOverrideVi?: string;
   statusLabelOverrideEn?: string;
   triggers30d: string;
@@ -34,6 +37,7 @@ interface MatrixRow {
 }
 
 const STATUS_STROKE: Record<MatrixRow['status'], string> = {
+  EXCLUDED: '#64748B',
   VALUE: '#16865C',
   OVERHEAT: '#DC5757',
   PRESSURE: '#D97706',
@@ -105,18 +109,16 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
   liveNuplPct,
   trueMarketMean,
   sthCostBasis,
-  onAskAi,
+  onAskAi, now = Date.now(), freshSpot = false,
 }) => {
+  const info = soprStatus(onchainData, now, isVi);
   const rows = useMemo<MatrixRow[]>(() => {
     const metrics = onchainData?.metrics || [];
     const hist30 = (onchainData?.history || []).slice(-30);
     const findVal = (key: string) => metrics.find((m) => m.key === key)?.value ?? null;
 
     const mvrvZ = findVal('mvrv_zscore');
-    const latestHistPuell =
-      [...hist30].reverse().find((h) => h.puell_multiple != null)?.puell_multiple ?? null;
-    const puell = findVal('puell_multiple') ?? findVal('miner_reserve_btc') ?? latestHistPuell;
-    const sopr = findVal('sopr');
+    const puell = findVal('puell_multiple') ?? findVal('miner_reserve_btc');
     const aviv =
       onchainData?.cointime_utxo?.avivRatio ??
       (livePrice > 0 && trueMarketMean > 0 ? Number((livePrice / trueMarketMean).toFixed(2)) : null);
@@ -128,16 +130,12 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
     const mvrv30dHits = hist30.filter((h) => h.mvrv_zscore < 0.5).length;
     const nupl30dHits = hist30.filter((h) => h.nupl < 0.25).length;
     const puell30dHits = hist30.filter((h) => h.puell_multiple != null && h.puell_multiple < 0.7).length;
-    const sopr30dHits = hist30.filter((h) => h.sopr != null && h.sopr < 1.0).length;
     const n30 = hist30.length || 30;
 
     const mvrvSpark = hist30.map((h) => h.mvrv_zscore).filter(Number.isFinite);
     const nuplSpark = hist30.map((h) => h.nupl * 100).filter(Number.isFinite);
     const puellSpark = hist30
       .map((h) => h.puell_multiple)
-      .filter((v): v is number => v != null && Number.isFinite(v));
-    const soprSpark = hist30
-      .map((h) => h.sopr)
       .filter((v): v is number => v != null && Number.isFinite(v));
     const avivSpark =
       trueMarketMean > 0
@@ -162,7 +160,7 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
             .filter((v): v is number => v != null && Number.isFinite(v))
         : [];
 
-    return [
+    const candidates: MatrixRow[] = [
       {
         id: 'mvrv_z',
         nameVi: 'MVRV Z-Score (1Y Rolling — Nội bộ đối chiếu)',
@@ -204,16 +202,15 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
       },
       {
         id: 'sopr',
-        nameVi: 'SOPR (Áp Lực Cắt Lỗ / Chốt Lời)',
-        nameEn: 'Spent Output Profit Ratio (SOPR)',
-        currentText: sopr != null ? sopr.toFixed(4) : '—',
-        bottomRule: '< 1.000',
-        topRule: '> 1.050',
-        status: sopr != null && sopr < 1.0 ? 'VALUE' : sopr != null && sopr > 1.05 ? 'OVERHEAT' : 'NEUTRAL',
-        triggers30d: `${sopr30dHits}/${n30}d`,
-        sparkline: soprSpark,
-        noteVi: 'Dưới 1.0 phản ánh xả cắt lỗ ngắn hạn (tín hiệu rửa cung)',
-        noteEn: 'Below 1.0 marks loss-realization flushes & weak-hand reset',
+        nameVi: info.proxy ? 'Proxy Δ vốn thực hiện' : 'SOPR toàn mạng',
+        nameEn: info.proxy ? 'Realized cap Δ proxy' : 'Network SOPR',
+        currentText: info.value?.toFixed(4) ?? '—',
+        bottomRule: info.eligible ? '< 1.000' : '—',
+        topRule: info.eligible ? '> 1.050' : '—',
+        status: info.status,
+        triggers30d: '—',
+        sparkline: [],
+        noteVi: info.detail, noteEn: info.detail,
       },
       {
         id: 'aviv',
@@ -288,8 +285,15 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
         noteEn: 'Relative global stablecoin purchasing power vs BTC cap',
       },
     ];
-  }, [onchainData, flows, livePrice, liveNuplPct, trueMarketMean, sthCostBasis, isVi]);
+    const eligible = matrixEligibility(onchainData, flows, now, freshSpot);
+    return candidates.map((row, index) => eligible[index] ? row : {
+      ...row, status: 'EXCLUDED', currentText: row.id === 'sopr' ? row.currentText : '—',
+      statusLabelOverrideVi: 'Không tính', statusLabelOverrideEn: 'Excluded',
+      noteVi: 'Thiếu, trễ hoặc chưa xác minh', noteEn: 'Missing, delayed or unverified',
+    });
+  }, [now, freshSpot, info.detail, info.status, info.eligible, info.proxy, info.value, onchainData, flows, livePrice, liveNuplPct, trueMarketMean, sthCostBasis, isVi]);
 
+  const included = rows.filter(r => r.status !== 'EXCLUDED').length;
   const valueCount = rows.filter((r) => r.status === 'VALUE').length;
   const overheatCount = rows.filter((r) => r.status === 'OVERHEAT').length;
 
@@ -308,16 +312,19 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
       action={
         <div className="flex flex-wrap items-center gap-1.5">
           <TrafficLightBadge tone={valueCount >= 4 ? 'positive' : 'info'} showDot={false}>
-            <ShieldCheck className="w-3 h-3" /> {valueCount}/8 {isVi ? 'Vùng Giá Trị' : 'Value Signals'}
+            <ShieldCheck className="w-3 h-3" /> {included ? valueCount + '/' + included : '—'} {isVi ? 'Vùng Giá Trị' : 'Value Signals'}
           </TrafficLightBadge>
           <TrafficLightBadge tone={overheatCount >= 3 ? 'negative' : 'neutral'} showDot={false}>
-            {overheatCount}/8 {isVi ? 'Cảnh Báo Nóng' : 'Top Warnings'}
+            {included ? overheatCount + '/' + included : '—'} {isVi ? 'Cảnh Báo Nóng' : 'Top Warnings'}
           </TrafficLightBadge>
         </div>
       }
       onAskAi={onAskAi}
       askAiLabel={isVi ? 'Hỏi AI' : 'Ask AI'}
     >
+      <div data-testid="sopr-status" className="mb-3 text-xs leading-relaxed break-words">
+        <strong>{included}/8 {isVi ? 'đủ điều kiện' : 'eligible'}</strong> · {info.detail}
+      </div>
       <div className="quant-table-wrapper">
         <table
           data-testid="onchain-sparkline-table"

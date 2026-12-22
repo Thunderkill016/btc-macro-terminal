@@ -132,8 +132,8 @@ async function fetchWithTimeout(url: string, options: RequestInit = {}, timeoutM
 export async function fetchHistoricalDailyKlines(limit = 1000): Promise<BinanceRawKline[]> {
   const cacheKey = `binance_daily_klines_${limit}`;
   const cached = getCached<BinanceRawKline[]>(cacheKey);
-  if (cached && cached.length > 0) {
-    return cached;
+  if (cached?.length && cached[0].receivedAt && cached[0].receivedAt <= Date.now()) {
+    return cached.map(k => ({ ...k, fromCache: true }));
   }
 
   return dedupeInFlight(cacheKey, async () => {
@@ -143,11 +143,13 @@ export async function fetchHistoricalDailyKlines(limit = 1000): Promise<BinanceR
       if (!res.ok) throw new Error(`Binance HTTP ${res.status}`);
       const rawArray: any[][] = await res.json();
 
+      const receivedAt = Date.now();
       const parsed: BinanceRawKline[] = rawArray.map((row) => {
         const openTime = Number(row[0]);
         const date = new Date(openTime);
         const timeStr = date.toISOString().slice(0, 10);
         return {
+          receivedAt,
           openTime,
           open: parseFloat(row[1]),
           high: parseFloat(row[2]),
@@ -163,7 +165,12 @@ export async function fetchHistoricalDailyKlines(limit = 1000): Promise<BinanceR
         };
       });
 
-      if (parsed.length > 0) {
+      if (parsed.length > 0 && parsed.every((bar, i) =>
+        bar.openTime % 86400000 === 0 && bar.openTime <= receivedAt &&
+        (i === 0 || bar.openTime - parsed[i - 1].openTime === 86400000) &&
+        [bar.open, bar.high, bar.low, bar.close, bar.volume].every(Number.isFinite) &&
+        bar.low > 0 && bar.low <= Math.min(bar.open, bar.close) &&
+        bar.high >= Math.max(bar.open, bar.close) && bar.volume >= 0)) {
         setCached(cacheKey, parsed);
         return parsed;
       }
