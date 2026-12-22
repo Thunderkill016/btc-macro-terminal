@@ -1045,3 +1045,16 @@ html.clean-capture .institutional-workspace {
 html.clean-capture #main-content {
   max-width: 100% !important;
 }
+
+/* Mobile readability floor: prevent sub-12px micro text across badges, captions & labels */
+@media (max-width: 767px) {
+  [class*="text-[8px]"],
+  [class*="text-[9px]"],
+  [class*="text-[9.5px]"],
+  [class*="text-[10px]"],
+  [class*="text-[10.5px]"],
+  [class*="text-[11px]"] {
+    font-size: 0.75rem !important; /* 12px minimum */
+    line-height: 1.35 !important;
+  }
+}
