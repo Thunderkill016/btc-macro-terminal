@@ -1,3 +1,5 @@
+import { OnDemandDialogs } from './components/modals/OnDemandDialogs';
+import { ModuleBoundary } from './shared/ui/ModuleBoundary';
 import React, { useEffect, Suspense, lazy } from 'react';
 import { useTerminalStore } from './store/useTerminalStore';
 import { CryptoWebSocketManager } from './infrastructure/websocket/binanceWebSocket';
@@ -9,7 +11,7 @@ import { CatalystDossierHost } from './components/modals/CatalystDossierHost';
 import { useRouteSync } from './lib/router';
 import { schedulePrioritizedTask } from './lib/modernScheduler';
 
-// 7 Secondary route views loaded lazily for fast initial `/` paint
+// 8 Secondary route views loaded lazily for fast initial `/` paint
 const MarketAnalyticsPage = lazy(() =>
   import('./features/market/MarketAnalyticsPage').then((m) => ({
     default: m.MarketAnalyticsPage,
@@ -51,33 +53,6 @@ const SettingsSystemPage = lazy(() =>
   }))
 );
 
-// Lazy-loaded on-demand dialogs & modals
-const ShareCardModal = lazy(() =>
-  import('./components/modals/ShareCardModal').then((m) => ({ default: m.ShareCardModal }))
-);
-const TelegramAlertModal = lazy(() =>
-  import('./components/modals/TelegramAlertModal').then((m) => ({ default: m.TelegramAlertModal }))
-);
-const SelfCustodySwapModal = lazy(() =>
-  import('./components/modals/SelfCustodySwapModal').then((m) => ({ default: m.SelfCustodySwapModal }))
-);
-const BinanceApiModal = lazy(() =>
-  import('./components/modals/BinanceApiModal').then((m) => ({ default: m.BinanceApiModal }))
-);
-const AddTransactionModal = lazy(() =>
-  import('./components/modals/AddTransactionModal').then((m) => ({ default: m.AddTransactionModal }))
-);
-const InstitutionalPlaybookModal = lazy(() =>
-  import('./components/modals/InstitutionalPlaybookModal').then((m) => ({
-    default: m.InstitutionalPlaybookModal,
-  }))
-);
-const ForecastLedgerModal = lazy(() =>
-  import('./components/modals/ForecastLedgerModal').then((m) => ({
-    default: m.ForecastLedgerModal,
-  }))
-);
-
 export const App: React.FC = () => {
   useRouteSync();
 
@@ -90,8 +65,6 @@ export const App: React.FC = () => {
   const addLiquidation = useTerminalStore((s) => s.addLiquidation);
   const updateMempool = useTerminalStore((s) => s.updateMempool);
   const fetchBinancePortfolio = useTerminalStore((s) => s.fetchBinancePortfolio);
-  const forecastLedgerModalOpen = useTerminalStore((s) => s.forecastLedgerModalOpen);
-  const setForecastLedgerModalOpen = useTerminalStore((s) => s.setForecastLedgerModalOpen);
   const isVi = locale === 'vi';
 
   // Auto-sync Binance Portfolio (if client keys exist) & defer secondary chunk prefetching
@@ -164,83 +137,34 @@ export const App: React.FC = () => {
     </div>
   );
 
-  const renderActiveRoute = () => {
-    switch (activeTab) {
-      case 'valuation':
-        return <OverviewPage />;
-      case 'candles':
-        return (
-          <Suspense fallback={routeFallback}>
-            <MarketAnalyticsPage />
-          </Suspense>
-        );
-      case 'models':
-        return (
-          <Suspense fallback={routeFallback}>
-            <OnchainCyclesPage />
-          </Suspense>
-        );
-      case 'derivatives':
-        return (
-          <Suspense fallback={routeFallback}>
-            <DerivativesRiskPage />
-          </Suspense>
-        );
-      case 'quant':
-        return (
-          <Suspense fallback={routeFallback}>
-            <QuantModelsPage />
-          </Suspense>
-        );
-      case 'research':
-        return (
-          <Suspense fallback={routeFallback}>
-            <ResearchMacroPage />
-          </Suspense>
-        );
-      case 'verify':
-        return (
-          <Suspense fallback={routeFallback}>
-            <VerifyProofPage />
-          </Suspense>
-        );
-      case 'portfolio':
-        return (
-          <Suspense fallback={routeFallback}>
-            <PortfolioCustodyPage />
-          </Suspense>
-        );
-      case 'settings':
-        return (
-          <Suspense fallback={routeFallback}>
-            <SettingsSystemPage />
-          </Suspense>
-        );
-      default:
-        return <OverviewPage />;
-    }
+  const pages = {
+    valuation: OverviewPage,
+    candles: MarketAnalyticsPage,
+    models: OnchainCyclesPage,
+    derivatives: DerivativesRiskPage,
+    quant: QuantModelsPage,
+    research: ResearchMacroPage,
+    verify: VerifyProofPage,
+    portfolio: PortfolioCustodyPage,
+    settings: SettingsSystemPage,
   };
+  const Page = pages[activeTab] ?? OverviewPage;
 
   return (
     <>
-      <WorkspaceShell>{renderActiveRoute()}</WorkspaceShell>
+      <WorkspaceShell>
+        <ModuleBoundary key={activeTab} vi={isVi}>
+          <Suspense fallback={routeFallback}>
+            <Page />
+          </Suspense>
+        </ModuleBoundary>
+      </WorkspaceShell>
 
       <CommandPalette />
       <GlossaryHost />
       <CatalystDossierHost />
 
-      <Suspense fallback={null}>
-        <ShareCardModal />
-        <TelegramAlertModal />
-        <SelfCustodySwapModal />
-        <BinanceApiModal />
-        <AddTransactionModal />
-        <InstitutionalPlaybookModal />
-        <ForecastLedgerModal
-          isOpen={forecastLedgerModalOpen}
-          onClose={() => setForecastLedgerModalOpen(false)}
-        />
-      </Suspense>
+      <OnDemandDialogs />
     </>
   );
 };

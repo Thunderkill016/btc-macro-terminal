@@ -30,14 +30,15 @@ export const MacroCatalystStrip: React.FC<MacroCatalystStripProps> = ({
     <section
       data-testid="macro-catalyst-strip"
       aria-label={isVi ? 'Lịch sự kiện vĩ mô sắp tới' : 'Upcoming Macro Catalysts'}
-      className={`rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] px-3.5 py-2 shadow-card flex flex-wrap items-center justify-between gap-2 ${className}`}
+      className={`rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] px-3.5 py-2 shadow-card flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 ${className}`}
     >
       <div className="flex items-center gap-1.5 text-[11px] font-bold text-[var(--text-primary)] shrink-0">
         <CalendarClock className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-hidden="true" />
         <span>{isVi ? 'Lịch Sự Kiện Vĩ Mô:' : 'Macro Catalysts:'}</span>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+      <div tabIndex={0} role="group" aria-label={isVi ? 'Cuộn ngang để xem các sự kiện' : 'Scroll for upcoming events'}
+        className="flex overflow-x-auto sm:overflow-visible sm:flex-wrap items-center gap-2 min-w-0 sm:flex-1 pb-1 sm:pb-0">
         {items.map((cat) => {
           const daysLeft = getCatalystCountdownDays(cat.dateIso);
           const countdownText =
@@ -58,7 +59,7 @@ export const MacroCatalystStrip: React.FC<MacroCatalystStripProps> = ({
               key={cat.id}
               data-testid={`macro-catalyst-item-${cat.id}`}
               title={`${cat.dateIso}: ${isVi ? cat.btcImplicationVi : cat.btcImplicationEn}`}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] cursor-help"
+              className="inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] cursor-help"
             >
               <span className="font-mono font-bold text-[var(--text-secondary)] tabular-nums">
                 {formatDayMonth(cat.dateIso)}
@@ -76,7 +77,7 @@ export const MacroCatalystStrip: React.FC<MacroCatalystStripProps> = ({
                 {cat.impact}
               </span>
               <span
-                className={`font-mono text-[10px] font-semibold tabular-nums ${
+                className={`font-mono text-[10px] shrink-0 font-semibold tabular-nums ${
                   daysLeft <= 2 && daysLeft >= 0
                     ? 'text-rose-600 dark:text-rose-400'
                     : 'text-[var(--text-muted)]'

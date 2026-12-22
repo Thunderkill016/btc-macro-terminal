@@ -246,6 +246,9 @@ export function createRealtimeQuantActions(
                 priceUsd: currentPrice,
                 ...(verifiedTmm ? { trueMarketMeanPrice: verifiedTmm } : {}),
                 ...(verifiedSth ? { sthRealizedPrice: verifiedSth } : {}),
+            sthRealizedPriceDate: cointimeUtxo && cointimeUtxo.source !== 'd1_cached_cointime' &&
+              cointimeUtxo.source !== 'unavailable' && cointimeUtxo.sthRealizedPriceUtxoUsd === verifiedSth
+              ? cointimeUtxo.sthRealizedPriceDate : null,
                 time:
                   payload.coinMetrics.length > 0
                     ? payload.coinMetrics[payload.coinMetrics.length - 1].time

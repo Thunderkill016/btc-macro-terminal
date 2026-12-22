@@ -155,7 +155,7 @@ export const CatalystAnalysisDrawer: React.FC<Props> = ({ item, onClose }) => {
       `Phân tích sâu tác động của tin sau tới Bitcoin và chiến lược giải ngân hiện tại:`,
       `Tiêu đề: "${displayTitle}"`,
       `Nguồn: ${sourcesList.join(', ')} (${item.category || 'BITCOIN_MARKET'} · ${item.sentiment || 'NEUTRAL'})`,
-      `Dữ liệu thực Terminal: Spot $${Math.round(ticker.price).toLocaleString('en-US')} (${formatSignedPct(ticker.change24h)}), Score ${canonicalScore}/100, MVRV ${mvrv?.toFixed(2) ?? 'N/A'}, ETF 7N ${etf7d.toFixed(1)}M USD, OI $${(oiUsd / 1e9).toFixed(2)}B, Funding 8h ${funding8hPct?.toFixed(4) ?? 'N/A'}%.`,
+      `Dữ liệu thực Terminal: Spot $${Math.round(ticker.price).toLocaleString('en-US')} (${formatSignedPct(ticker.change24h)}), Score ${canonicalScore}/100, MVRV ${mvrv?.toFixed(2) ?? 'N/A'}, ETF 7N ${etf7d == null ? 'N/A' : etf7d.toFixed(1) + 'M USD'}, OI $${(oiUsd / 1e9).toFixed(2)}B, Funding 8h ${funding8hPct?.toFixed(4) ?? 'N/A'}%.`,
     ].join('\n');
     onClose();
     openAiWithPrompt(prompt);
@@ -324,8 +324,8 @@ export const CatalystAnalysisDrawer: React.FC<Props> = ({ item, onClose }) => {
                 <div className="text-[10px] text-[var(--text-muted)]">
                   {isVi && !isPro ? 'Quỹ ETF Mỹ (7 ngày)' : 'US Spot ETF 7N'}
                 </div>
-                <div className={`font-bold ${etf7d >= 0 ? 'text-[#16865C]' : 'text-[#DC5757]'}`}>
-                  {etf7d >= 0 ? `+$${etf7d.toFixed(1)}M` : `-$${Math.abs(etf7d).toFixed(1)}M`}
+                <div className={`font-bold ${etf7d == null ? 'text-[var(--text-muted)]' : etf7d >= 0 ? 'text-[#16865C]' : 'text-[#DC5757]'}`}>
+                  {etf7d == null ? '—' : etf7d >= 0 ? `+$${etf7d.toFixed(1)}M` : `-$${Math.abs(etf7d).toFixed(1)}M`}
                 </div>
               </div>
               <div className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)]">

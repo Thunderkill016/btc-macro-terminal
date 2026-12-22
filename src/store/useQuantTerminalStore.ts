@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { etfGateObservation, selectEtfObservation } from '../domain/quant/dataContractGuards';
 import {
   ActiveTab,
   BacktestParams,
@@ -103,7 +104,6 @@ import {
   fetchLiveCointimeUtxo,
   fetchLiveEtfFlows,
   readCachedCointimeUtxo,
-  readCachedEtf7dFlowMillions,
 } from '../infrastructure/api/institutionalQuantClient';
 import {
   saveEncryptedBinanceVault,
@@ -225,7 +225,8 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
   const cachedModernSuite = readCachedModernForecastSuite() ?? cachedOverviewSwr?.modernForecastSuite ?? null;
   const cachedWalkForwardAudit = readCachedWalkForwardAudit();
   const cachedEdgeMacro = readCachedEdgeMacroSnapshot();
-  const cachedEtf7d = cachedOverviewSwr?.etfNetInflow7dUsd ?? readCachedEtf7dFlowMillions();
+  // Legacy numeric caches and seeds carry no observation date or provider.
+  const bootstrapEtf = selectEtfObservation(undefined, ssrSnap?.etfObservation);
   const cachedCointime = readCachedCointimeUtxo();
   const cachedFng = readCachedFearAndGreed(30);
   const cachedDailyKlines = readCachedDailyKlines(1000);
@@ -250,11 +251,8 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
       : cachedEdgeMacro?.fred?.usM2YoYPct != null
       ? { globalM2YoY: cachedEdgeMacro.fred.usM2YoYPct }
       : {}),
-    ...(cachedEtf7d != null
-      ? { etfNetInflow7dUsd: cachedEtf7d }
-      : ssrSnap?.etf7dUsdM != null
-      ? { etfNetInflow7dUsd: ssrSnap.etf7dUsdM }
-      : {}),
+    etfObservation: bootstrapEtf && { ...bootstrapEtf, fromSnapshot: true },
+    etfNetInflow7dUsd: etfGateObservation(bootstrapEtf).flow7d,
     ...(ssrSnap?.fngValue != null && Number.isFinite(ssrSnap.fngValue)
       ? {
           fearGreedIndex: ssrSnap.fngValue,
@@ -724,6 +722,9 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
             ...(verifiedRp ? { realizedPrice: verifiedRp } : {}),
             ...(verifiedTmm ? { trueMarketMeanPrice: verifiedTmm } : {}),
             ...(verifiedSth ? { sthRealizedPrice: verifiedSth } : {}),
+            sthRealizedPriceDate: cointimeUtxo && cointimeUtxo.source !== 'd1_cached_cointime' &&
+              cointimeUtxo.source !== 'unavailable' && cointimeUtxo.sthRealizedPriceUtxoUsd === verifiedSth
+              ? cointimeUtxo.sthRealizedPriceDate : null,
           } as any;
         } else if (verifiedTmm || verifiedSth || verifiedRp) {
           liveCoinMetricsData = {
@@ -736,6 +737,9 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
             ...(verifiedRp ? { realizedPrice: verifiedRp } : {}),
             ...(verifiedTmm ? { trueMarketMeanPrice: verifiedTmm } : {}),
             ...(verifiedSth ? { sthRealizedPrice: verifiedSth } : {}),
+            sthRealizedPriceDate: cointimeUtxo && cointimeUtxo.source !== 'd1_cached_cointime' &&
+              cointimeUtxo.source !== 'unavailable' && cointimeUtxo.sthRealizedPriceUtxoUsd === verifiedSth
+              ? cointimeUtxo.sthRealizedPriceDate : null,
           } as any;
         }
 
@@ -775,23 +779,17 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           prices?.btcUsd ||
           (updatedCandles.length > 0 ? updatedCandles[updatedCandles.length - 1].close : 75925);
         const edgeFx = edgeMacro?.vietnamFx;
-        const usdtVndRate = edgeFx?.p2pUsdtVnd || prices?.usdtVnd || 25603;
-        const officialVndRate = edgeFx?.officialUsdVnd || prices?.officialUsdVnd || 25450;
-        const spreadPct =
-          edgeFx?.p2pSpreadPercent !== undefined
-            ? edgeFx.p2pSpreadPercent
-            : prices?.p2pSpreadPercent !== undefined
-            ? prices.p2pSpreadPercent
-            : parseFloat(
-                (((usdtVndRate - officialVndRate) / officialVndRate) * 100).toFixed(2)
-              );
-
-        // FX refreshes can contain a seed or an old kline, never a new spot observation.
-        useTickerStore.getState().updateTicker({
-          p2pUsdtVndRate: usdtVndRate,
-          officialUsdVndRate: officialVndRate,
-          p2pPremiumPercent: spreadPct,
-        });
+        // Failed ancillary requests return static benchmarks. Keep the last quote and its source.
+        if (edgeFx && edgeFx.source && edgeFx.source !== 'fallback_model' &&
+            Number.isFinite(edgeFx.p2pUsdtVnd) && edgeFx.p2pUsdtVnd > 20000 &&
+            Number.isFinite(edgeFx.officialUsdVnd) && edgeFx.officialUsdVnd > 20000) {
+          useTickerStore.getState().updateTicker({
+            p2pUsdtVndRate: edgeFx.p2pUsdtVnd,
+            p2pSource: edgeFx.source,
+            officialUsdVndRate: edgeFx.officialUsdVnd,
+            p2pPremiumPercent: Number(((edgeFx.p2pUsdtVnd / edgeFx.officialUsdVnd - 1) * 100).toFixed(2)),
+          });
+        }
 
         const updatedDerivatives: DerivativesData = {
           ...state.derivatives,
@@ -919,6 +917,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
 
         // Alternative.me returns descending order: [0] is TODAY, [length - 1] is 30 days ago
         const latestFg = state.quantFearGreed[0];
+        const etfObservation = selectEtfObservation(state.macro.etfObservation, liveEtfFlows);
         const macro: MacroData = {
           ...state.macro,
           fearGreedIndex: latestFg?.value ?? state.macro.fearGreedIndex,
@@ -930,10 +929,8 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           dxy: state.macro.dxy,
           dxyChange30d: nextFredMacro?.dxy30dChangePct ?? state.macro.dxyChange30d,
           globalM2YoY: nextFredMacro?.usM2YoYPct ?? state.macro.globalM2YoY,
-          etfNetInflow7dUsd:
-            liveEtfFlows?.flow7dMillionsUSD != null
-              ? liveEtfFlows.flow7dMillionsUSD
-              : state.macro.etfNetInflow7dUsd,
+          etfObservation,
+          etfNetInflow7dUsd: etfGateObservation(etfObservation).flow7d,
           btcGoldRatio: prices?.btcGoldRatio || 18.3,
           btcGoldSma200D: prices?.btcGoldSma200D || 17.09,
           btcGoldMayer: prices?.btcGoldMayer || 1.07,

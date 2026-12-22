@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
+import { etfGateObservation } from '../../domain/quant/dataContractGuards';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { useUnifiedMetrics } from '../../lib/metricsSelector';
 import {
@@ -59,6 +60,7 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
   }, []);
 
   const isLiveEtf = Boolean(liveEtf && liveEtf.source !== 'unavailable');
+  const usableUsdFlow = etfGateObservation(liveEtf).flow7d != null;
   const activeLatestDateShort = liveEtf?.latestDateLabel
     ? liveEtf.latestDateLabel.slice(0, 5)
     : '18/11';
@@ -296,22 +298,22 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
 
       {/* Data Provenance Transparency Notice */}
       <div className={`mt-3.5 p-3 rounded-xl border flex items-start gap-2.5 text-xs text-[var(--text-secondary)] ${
-        isLiveEtf
+        usableUsdFlow
           ? 'bg-emerald-500/10 border-emerald-500/25'
           : 'bg-amber-500/10 border-amber-500/25'
       }`}>
         <ShieldCheck
           className={`w-4 h-4 shrink-0 mt-0.5 ${
-            isLiveEtf ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
+            usableUsdFlow ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
           }`}
           aria-hidden="true"
         />
         <div className="leading-relaxed">
           <span className={`font-semibold font-mono ${
-            isLiveEtf ? 'text-emerald-800 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'
+            usableUsdFlow ? 'text-emerald-800 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'
           }`}>
             {isLiveEtf && liveEtf
-              ? `[Auto-Live ETF Pipeline • ${
+              ? `[ETF · ${
                   liveEtf.source === 'farside_etf_live'
                     ? 'Farside Investors'
                     : liveEtf.source === 'bitbo_etf_live'
@@ -323,11 +325,14 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
           <span>
             {isLiveEtf && liveEtf
               ? isVi
-                ? `Dòng tiền 20 phiên gần nhất và từng quỹ ETF được đồng bộ tự động qua Cloudflare Edge + D1 (${ETF_AGGREGATE_SUMMARY.totalBtcHeld.toLocaleString('en-US')} BTC lưu ký tổng; AUM tính theo giá live BTC SSOT).`
-                : `Trailing 20-session and per-fund ETF flows stream automatically via Cloudflare Edge + D1 (${ETF_AGGREGATE_SUMMARY.totalBtcHeld.toLocaleString('en-US')} BTC custody baseline; live AUM marked to SSOT BTC spot).`
-              : isVi
-                ? `Bảng hiển thị dữ liệu khảo sát chuẩn Farside & Arkham (${ETF_AGGREGATE_SUMMARY.totalBtcHeld.toLocaleString('en-US')} BTC trên ${activeFunds.length} quỹ US Spot ETF; AUM tính theo giá live BTC SSOT).`
-                : `Displays benchmark custody snapshot (${ETF_AGGREGATE_SUMMARY.totalBtcHeld.toLocaleString('en-US')} BTC across all ${activeFunds.length} US Spot ETFs; live AUM marked to current SSOT BTC price).`}
+                ? liveEtf.source === 'bgeometrics_btc_live'
+                  ? 'Nguồn ghi nhận BTC. USD quy đổi theo một giá tham chiếu, không dùng làm tín hiệu dòng tiền USD.'
+                  : (usableUsdFlow ? 'Dòng tiền USD theo các phiên đã công bố.' : 'Dữ liệu cũ hoặc thiếu. Chỉ để tham khảo.')
+                : liveEtf.source === 'bgeometrics_btc_live'
+                  ? 'BTC flows converted at a single reference price. Excluded from USD signals.'
+                  : (usableUsdFlow ? 'USD flows from published sessions.' : 'Stale or incomplete data. Reference only.')
+              : isVi ? 'Dữ liệu tham khảo từ bản lưu Farside và Arkham.' : 'Archived Farside and Arkham references.'}
+            {' '}{isVi ? 'AUM ước tính từ lượng BTC lưu ký tham chiếu.' : 'AUM estimated from benchmark BTC holdings.'}
           </span>
         </div>
       </div>
@@ -364,11 +369,11 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
 
         <div className="min-w-0 p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-col justify-between gap-1.5">
           <span
-            title={isVi ? 'Tổng AUM (Giá Live)' : 'Total ETF AUM (Live)'}
+            title={isVi ? 'Tổng AUM ước tính' : 'Estimated ETF AUM'}
             className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5 min-w-0"
           >
             <TrendingUp className="w-3.5 h-3.5 text-[#7C3AED] dark:text-[#C4B5FD] shrink-0" aria-hidden="true" />
-            <span className="truncate">{isVi ? 'Tổng AUM (Giá Live)' : 'Total ETF AUM (Live)'}</span>
+            <span className="truncate">{isVi ? 'Tổng AUM ước tính' : 'Estimated ETF AUM'}</span>
           </span>
           <div
             title={`$${dynamicTotalAumB}B`}

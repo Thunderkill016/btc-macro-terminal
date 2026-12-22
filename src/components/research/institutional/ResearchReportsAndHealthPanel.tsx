@@ -1,3 +1,4 @@
+import { useObservationClock } from '../../../shared/ui/SourceSummary';
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import {
   FileText,
@@ -89,19 +90,18 @@ export const ResearchReportsAndHealthPanel: React.FC = () => {
   const risk = useMemo(() => computeInstitutionalRiskSuite(candles, 180, 100000), [candles]);
   const volumeProfile = useMemo(() => computePriceVolumeProfile(candles.slice(-180), 14), [candles]);
 
+  const now = useObservationClock();
   const dqAudit = useMemo(() => {
     const secondarySpot =
       health?.cross_exchange_consistency?.coinbase_spot_usd ??
-      health?.cross_exchange_consistency?.okx_spot_usd ??
-      (realFutures?.markPrice && realFutures.markPrice > 1000 ? realFutures.markPrice : null) ??
-      (derivatives?.markPrice && derivatives.markPrice > 1000 ? derivatives.markPrice : null);
+      health?.cross_exchange_consistency?.okx_spot_usd ?? null;
     return runDataQualityAudit({
       candles,
-      primarySpotPrice: ticker.price || candles[candles.length - 1]?.close || 68000,
+      primarySpotPrice: ticker.price,
       secondarySpotPrice: secondarySpot,
-      lastUpdatedMs: ticker.lastUpdated || Date.now(),
+      lastUpdatedMs: ticker.spotEventAt,
     });
-  }, [candles, ticker.price, ticker.lastUpdated, health, realFutures?.markPrice, derivatives?.markPrice]);
+  }, [candles, ticker.price, ticker.spotEventAt, health, now]);
 
   const handleSaveReport = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();

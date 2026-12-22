@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import { ModuleBoundary } from './shared/ui/ModuleBoundary';
 import './index.css';
 import { schedulePrioritizedTask } from './lib/modernScheduler';
 import {
@@ -10,7 +11,9 @@ import {
 
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
-    <App />
+    <ModuleBoundary vi={document.documentElement.lang !== 'en'}>
+      <App />
+    </ModuleBoundary>
   </React.StrictMode>
 );
 

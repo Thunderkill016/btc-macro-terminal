@@ -44,7 +44,7 @@ export const WeeklyOnchainAndCorrelationReport: React.FC = () => {
   const sma200w = unified.floorSma200w;
   const etf7d = macro.etfNetInflow7dUsd;
   const weeklyMinerSupplyUsdM = (3150 * ticker.price) / 1e6; // ~450 BTC/day post-halving
-  const etfVsMinerRatio = weeklyMinerSupplyUsdM > 0 ? etf7d / weeklyMinerSupplyUsdM : null;
+  const etfVsMinerRatio = etf7d != null && weeklyMinerSupplyUsdM > 0 ? etf7d / weeklyMinerSupplyUsdM : null;
   const oiUsd = instDerivatives?.summary?.aggregated_oi_usd ?? derivatives.openInterestUsd;
   const funding8hPct =
     instDerivatives?.summary?.avg_funding_8h_pct ??
@@ -83,12 +83,12 @@ export const WeeklyOnchainAndCorrelationReport: React.FC = () => {
         sthCostBasis != null
           ? `, trong khi giá vốn nhóm nắm giữ ngắn hạn (STH) quanh $${Math.round(sthCostBasis).toLocaleString('en-US')} (${ticker.price >= sthCostBasis ? 'vùng hỗ trợ lời ngắn hạn' : 'vùng kháng cự hòa vốn ngắn hạn'}).`
           : '.'
-      } Trong 7 ngày qua, dòng tiền US Spot ETF đạt ${etf7d >= 0 ? '+' : ''}${etf7d.toFixed(1)}M USD so với ~3.150 BTC phát hành thợ đào (~$${weeklyMinerSupplyUsdM.toFixed(0)}M/tuần)${
+      } ${etf7d == null ? 'Chưa xác nhận dòng tiền ETF 7 ngày.' : `Trong 7 ngày qua, dòng tiền US Spot ETF đạt ${etf7d >= 0 ? '+' : ''}${etf7d.toFixed(1)}M USD so với ~3.150 BTC phát hành thợ đào (~$${weeklyMinerSupplyUsdM.toFixed(0)}M/tuần)${
         etfVsMinerRatio != null
           ? ` — tỷ lệ hấp thụ ETF/Thợ đào là ${etfVsMinerRatio.toFixed(2)}×.`
           : '.'
-      }`
-    : `MVRV sits at ${mvrv?.toFixed(2) ?? '—'}× with 7D US Spot ETF flows at ${etf7d.toFixed(1)}M USD vs ~$${weeklyMinerSupplyUsdM.toFixed(0)}M/week in miner issuance.`;
+      }`}`
+    : `MVRV sits at ${mvrv?.toFixed(2) ?? '—'}× with 7D US Spot ETF flows at ${etf7d == null ? 'N/A' : etf7d.toFixed(1) + 'M USD'} vs ~$${weeklyMinerSupplyUsdM.toFixed(0)}M/week in miner issuance.`;
 
   const derivativesParagraph = isVi
     ? `Tổng Open Interest hợp nhất đạt $${(oiUsd / 1e9).toFixed(2)}B, Funding Rate trung bình 8h là ${

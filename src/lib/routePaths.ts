@@ -27,8 +27,8 @@ export const TERMINAL_ROUTES: readonly RouteDefinition[] = [
     shortLabelEn: 'Overview',
     titleVi: 'Tổng Quan & Hành Động Hôm Nay | BTC Quant Analytics',
     titleEn: 'Overview & Daily Action | BTC Quant Analytics',
-    descriptionVi: 'Giá, tuổi dữ liệu và kịch bản ngân sách',
-    descriptionEn: 'Spot, observation times and budget scenarios',
+    descriptionVi: 'Hôm nay Bitcoin đang đắt hay rẻ, và nên mua tích lũy bao nhiêu?',
+    descriptionEn: 'Where Bitcoin stands today and how much to allocate with discipline.',
   },
   {
     tab: 'models',

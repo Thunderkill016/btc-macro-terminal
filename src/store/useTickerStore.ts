@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { EdgeSsrBootstrapSnapshot, TickerData } from '../types';
 import { VIETNAM_FINANCIAL_BENCHMARKS } from '../data/historicalSeed';
+import { CLOCK_SKEW_TOLERANCE_MS } from '../lib/spotStatus';
 
 export interface TickerState {
   ticker: TickerData;
@@ -76,13 +77,17 @@ function loadInitialTickerState(): { ticker: TickerData; isSpotHydrated: boolean
   // Priority 1: Edge SSR D1/Worker Snapshot injected into <head>
   const ssr = readSsrBootstrapSnapshot();
   if (ssr) {
-    const p2pRate = ssr.p2pUsdtVndRate > 20000 ? ssr.p2pUsdtVndRate : P2P_RATE;
+    const validP2p = Number.isFinite(ssr.p2pUsdtVndRate) && ssr.p2pUsdtVndRate > 20000;
+    const p2pRate = validP2p ? ssr.p2pUsdtVndRate : P2P_RATE;
     const officialRate = ssr.officialUsdVndRate > 20000 ? ssr.officialUsdVndRate : OFFICIAL_RATE;
     return {
       isSpotHydrated: true,
       ticker: {
         price: ssr.price,
         spotSource: 'ssr',
+        spotVenues: Array.isArray(ssr.spotSources) ? ssr.spotSources.filter(v => typeof v === 'string') : [],
+        p2pSource: validP2p && ssr.p2pSource !== 'fallback_model'
+          ? (typeof ssr.p2pSource === 'string' ? ssr.p2pSource : 'snapshot') : 'fallback_model',
         priceVnd: Math.round(ssr.price * p2pRate),
         p2pUsdtVndRate: p2pRate,
         officialUsdVndRate: officialRate,
@@ -108,7 +113,8 @@ function loadInitialTickerState(): { ticker: TickerData; isSpotHydrated: boolean
         saved.price > 1000 &&
         Math.round(saved.price) !== LEGACY_SEED_PRICE &&
         typeof saved?.lastUpdated === 'number' &&
-        saved.lastUpdated <= Date.now() && Date.now() - saved.lastUpdated < 24 * 3600_000
+        saved.lastUpdated <= Date.now() + CLOCK_SKEW_TOLERANCE_MS &&
+        Math.max(0, Date.now() - saved.lastUpdated) < 24 * 3600_000
       ) {
         const p2pRate =
           typeof saved.p2pUsdtVndRate === 'number' && saved.p2pUsdtVndRate > 20000
@@ -124,6 +130,8 @@ function loadInitialTickerState(): { ticker: TickerData; isSpotHydrated: boolean
             ...COLD_UNHYDRATED_TICKER_DATA,
             price: saved.price,
             spotSource: 'local_cache',
+            p2pSource: 'local_cache',
+            cachedFeed: saved.spotSource === 'binance_ws' || saved.spotSource === 'binance_rest' ? saved.spotSource : undefined,
             spotEventAt: saved.spotEventAt,
             priceVnd: Math.round(saved.price * p2pRate),
             p2pUsdtVndRate: p2pRate,
@@ -176,9 +184,18 @@ export const useTickerStore = create<TickerState>((set, get) => ({
     const received = tickerUpdate.lastUpdated ?? Date.now();
     const event = tickerUpdate.spotEventAt;
     const fromFeed = tickerUpdate.spotSource === 'binance_ws' || tickerUpdate.spotSource === 'binance_rest';
-    if (fromFeed && event !== undefined && (!Number.isSafeInteger(event) || event <= 0 || event > received + 30_000)) return;
-    if (fromFeed && event && previous.spotEventAt && previous.spotEventAt <= received &&
-        event < previous.spotEventAt) return;
+    if (
+      fromFeed &&
+      event !== undefined &&
+      (!Number.isSafeInteger(event) || event <= 0 || event > received + CLOCK_SKEW_TOLERANCE_MS)
+    ) return;
+    if (
+      fromFeed &&
+      event &&
+      previous.spotEventAt &&
+      previous.spotEventAt <= received + CLOCK_SKEW_TOLERANCE_MS &&
+      event < previous.spotEventAt
+    ) return;
     const newPrice = tickerUpdate.price ?? oldPrice;
     const direction: 'up' | 'down' | 'neutral' =
       oldPrice > 0 && newPrice > oldPrice
@@ -226,6 +243,7 @@ export const useTickerStore = create<TickerState>((set, get) => ({
           LAST_LIVE_TICKER_KEY,
           JSON.stringify({
             price: nextTicker.price,
+            spotSource: nextTicker.spotSource,
             change24h: nextTicker.change24h,
             high24h: nextTicker.high24h,
             low24h: nextTicker.low24h,

@@ -1,5 +1,5 @@
 import { useObservationClock } from '../../shared/ui/SourceSummary';
-import { spotStatus } from '../../lib/spotStatus';
+import { quoteText, spotStatus } from '../../lib/spotStatus';
 import { SectionNavigator } from './SectionNavigator';
 import './workspace.css';
 import React, { useEffect, useRef, useState } from 'react';
@@ -316,8 +316,8 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
 
   const formattedSpot = hasValidLiveSpot
     ? currency === 'VND'
-      ? `${((livePrice * p2pRate) / 1e9).toFixed(2)} tỷ ₫`
-      : `$${Math.round(livePrice).toLocaleString('en-US')}`
+      ? `≈${((livePrice * p2pRate) / 1e9).toFixed(2)} tỷ ₫`
+      : quoteText(currentSpot)
     : '';
 
   const visibleRoutes = getVisibleSidebarRoutes(isPro ? 'pro' : 'simple');
@@ -582,6 +582,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
         <div className="p-3 border-t border-[var(--border-card)] shrink-0">
           {!sidebarCollapsed ? (
             <div className="rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] p-3 space-y-2">
+              {activeTab !== 'valuation' && <>
               <div className="flex items-center justify-between text-[11px]">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
                   {feed ? (ticker.spotSource === 'binance_ws' ? 'Binance WS' : 'Binance REST') : hasValidLiveSpot ? 'BTC · Snapshot' : 'BTC · —'}
@@ -596,6 +597,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                   {floor200w > 0 ? `$${Math.round(floor200w).toLocaleString('en-US')}` : '—'}
                 </span>
               </div>
+              </>}
               <button
                 type="button"
                 onClick={() => setTelegramModalOpen(true)}
@@ -670,7 +672,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
           {/* Mobile Drawer Controls: Spot Price + USD/VND + VI/EN + Theme + Alerts */}
           <div className="p-3 border-t border-[var(--border-card)] space-y-2.5 shrink-0">
             <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)]">
-              <span className="text-[11px] font-semibold text-[var(--text-muted)]">BTC/USDT</span>
+              <span className="text-[11px] font-semibold text-[var(--text-muted)]">{currentSpot.unit ? 'BTC/' + currentSpot.unit : 'BTC'}</span>
               {hasValidLiveSpot ? (
                 <span className="text-xs font-mono font-extrabold text-[var(--text-primary)] tabular-nums">
                   {formattedSpot}{' '}
@@ -762,7 +764,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
               >
                 <Menu className="w-4 h-4" />
               </button>
-              <SectionNavigator key={activeTab} vi={isVi} />
+              {activeTab !== 'valuation' && <SectionNavigator key={activeTab} vi={isVi} />}
               <div className="hidden lg:block min-w-0">
                 <div className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] tracking-tight truncate">
                   {isVi ? currentRoute.labelVi : currentRoute.labelEn}
@@ -776,15 +778,14 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
             {/* Right: Live Spot + Mode Toggle + Compact Controls + Ask AI */}
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               {/* Live BTC Price Indicator (Desktop/Tablet inline; Mobile shown cleanly in sub-bar below) */}
-              <LiveSpotHeaderPill
+              {(activeTab !== 'valuation' || feed) && <LiveSpotHeaderPill
                 feed={feed}
                 isHydrated={hasValidLiveSpot}
                 formattedSpot={formattedSpot}
                 change24h={change24h}
-                lastUpdated={ticker.lastUpdated}
+                lastUpdated={currentSpot.event ? ticker.spotEventAt! : currentSpot.received ? ticker.lastUpdated : 0}
                 isVi={isVi}
-              />
-
+              />}
 
               {/* Global Simple vs Pro Mode Pill */}
               <div
@@ -958,7 +959,9 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
           {/* Mobile Compact Ticker & Currency/Locale Strip (<640px) */}
           <div className="sm:hidden border-t border-[var(--border-card)] bg-[var(--bg-elevated)]/70 px-3 py-1.5 flex items-center justify-between gap-2">
             <div className="inline-flex items-center gap-1.5 min-w-0">
-              {hasValidLiveSpot ? (
+              {activeTab === 'valuation' && !feed ? (
+                <span className="text-sm font-bold">{isVi ? 'Tổng quan' : 'Overview'}</span>
+              ) : hasValidLiveSpot ? (
                 <>
                   <Activity
                     className={`w-3.5 h-3.5 shrink-0 ${
@@ -1007,9 +1010,10 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
         {/* Main Workspace Canvas */}
         <main
           id="main-content"
+          data-route={currentRoute.path}
           className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-6 focus:outline-none"
         >
-          <div className="lg:hidden text-base font-bold tracking-tight" data-testid="mobile-route-title">
+          <div className={activeTab === 'valuation' && !feed ? 'hidden sm:block lg:hidden text-base font-bold' : 'lg:hidden text-base font-bold tracking-tight'} data-testid="mobile-route-title">
             {isVi ? currentRoute.labelVi : currentRoute.labelEn}
           </div>
           <BearTrapBanner />

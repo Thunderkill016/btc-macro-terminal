@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useId, useRef } from 'react';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { formatUSD, formatVND } from '../../lib/formatters';
-import { useUnifiedMetrics } from '../../lib/metricsSelector';
 import {
   resolveSsotVndRate,
   convertUsdToVndSsot,
@@ -24,16 +23,17 @@ export const AddTransactionModal: React.FC = () => {
   const addTransaction = useTerminalStore((s) => s.addTransaction);
   const editTransaction = useTerminalStore((s) => s.editTransaction);
   const locale = useTerminalStore((s) => s.locale);
-  const metrics = useUnifiedMetrics();
-
   const isVi = locale === 'vi';
-  const livePrice = metrics.livePrice;
-  const p2pRate = resolveSsotVndRate(metrics.p2pRate);
+  const rawRate = useTerminalStore((s) => s.ticker.p2pUsdtVndRate);
+  const p2pRate = resolveSsotVndRate(rawRate);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const feeInputRef = useRef<HTMLInputElement>(null);
 
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const amountUnit = useRef<'BTC' | 'USD'>('BTC');
   const [amountBtc, setAmountBtc] = useState('');
   const [amountUsd, setAmountUsd] = useState('');
-  const [priceUsd, setPriceUsd] = useState(livePrice.toString());
+  const [priceUsd, setPriceUsd] = useState('');
   const [storageLocation, setStorageLocation] = useState<
     'binance_spot' | 'binance_earn' | 'cold_wallet'
   >('binance_spot');
@@ -42,6 +42,7 @@ export const AddTransactionModal: React.FC = () => {
   const [fieldErrors, setFieldErrors] = useState<{
     btc?: string;
     price?: string;
+    fee?: string;
   }>({});
 
   const btcInputRef = useRef<HTMLInputElement | null>(null);
@@ -57,6 +58,7 @@ export const AddTransactionModal: React.FC = () => {
   const errorSummaryId = useId();
 
   useEffect(() => {
+    amountUnit.current = 'BTC';
     if (editingTx) {
       setDate(editingTx.date);
       setAmountBtc(editingTx.amountBtc.toString());
@@ -69,31 +71,30 @@ export const AddTransactionModal: React.FC = () => {
       setDate(new Date().toISOString().split('T')[0]);
       setAmountBtc('');
       setAmountUsd('');
-      setPriceUsd(livePrice ? Math.round(livePrice).toString() : '75925');
+      setPriceUsd('');
       setFeeUsd('');
       setNotes('');
       setStorageLocation('binance_spot');
     }
     setFieldErrors({});
-  }, [editingTx, isOpen, livePrice]);
+  }, [editingTx, isOpen]);
 
-  useEffect(() => {
-    if (!isOpen) return;
+  React.useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!isOpen || !dialog) return;
+    const previousOverflow = document.body.style.overflow;
+    dialog.showModal();
     document.body.style.overflow = 'hidden';
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsOpen(false);
-    };
-    window.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.body.style.overflow = 'unset';
-      window.removeEventListener('keydown', handleKeyDown);
+      dialog.close();
+      document.body.style.overflow = previousOverflow;
     };
-  }, [isOpen, setIsOpen]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
   const validateBtc = (val: string): string | undefined => {
-    const num = parseFloat(val);
+    const num = Number(val);
     if (!Number.isFinite(num) || num <= 0) {
       return isVi ? 'Vui lòng nhập số lượng BTC lớn hơn 0.' : 'Enter a valid BTC amount (> 0).';
     }
@@ -101,78 +102,65 @@ export const AddTransactionModal: React.FC = () => {
   };
 
   const validatePrice = (val: string): string | undefined => {
-    const num = parseFloat(val);
+    const num = Number(val);
     if (!Number.isFinite(num) || num <= 0) {
       return isVi ? 'Vui lòng nhập giá khớp USD lớn hơn 0.' : 'Enter a valid USD price (> 0).';
     }
     return undefined;
   };
 
-  const handleBtcChange = (val: string) => {
-    setAmountBtc(val);
-    if (fieldErrors.btc && !validateBtc(val)) {
-      setFieldErrors((prev) => ({ ...prev, btc: undefined }));
-    }
-    const btc = parseFloat(val);
-    const pr = parseFloat(priceUsd) || livePrice;
-    if (!isNaN(btc) && btc > 0 && pr > 0) {
-      setAmountUsd((btc * pr).toFixed(2));
-    } else {
-      setAmountUsd('');
-    }
-  };
-
-  const handleUsdChange = (val: string) => {
-    setAmountUsd(val);
-    const usd = parseFloat(val);
-    const pr = parseFloat(priceUsd) || livePrice;
-    if (!isNaN(usd) && usd > 0 && pr > 0) {
-      const nextBtc = (usd / pr).toFixed(6);
-      setAmountBtc(nextBtc);
-      if (fieldErrors.btc) {
-        setFieldErrors((prev) => ({ ...prev, btc: undefined }));
-      }
-    } else {
-      setAmountBtc('');
+  // Recalculate the derived field only. A user can enter either amount before the fill price.
+  const updateAmounts = (unit: 'BTC' | 'USD', amount: string, price: string) => {
+    amountUnit.current = unit;
+    const pr = Number(price);
+    const value = Number(amount);
+    const valid = Number.isFinite(value) && value > 0 && Number.isFinite(pr) && pr > 0;
+    const btc = unit === 'BTC' ? amount : valid ? (value / pr).toFixed(8) : '';
+    const usd = unit === 'USD' ? amount : valid ? (value * pr).toFixed(2) : '';
+    setAmountBtc(btc);
+    setAmountUsd(usd);
+    if (fieldErrors.btc && !validateBtc(btc)) {
+      setFieldErrors(prev => ({ ...prev, btc: undefined }));
     }
   };
 
   const handlePriceChange = (val: string) => {
     setPriceUsd(val);
     if (fieldErrors.price && !validatePrice(val)) {
-      setFieldErrors((prev) => ({ ...prev, price: undefined }));
+      setFieldErrors(prev => ({ ...prev, price: undefined }));
     }
-    const pr = parseFloat(val);
-    const btc = parseFloat(amountBtc);
-    if (!isNaN(pr) && pr > 0 && !isNaN(btc) && btc > 0) {
-      setAmountUsd((btc * pr).toFixed(2));
-    }
+    updateAmounts(amountUnit.current, amountUnit.current === 'BTC' ? amountBtc : amountUsd, val);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const btcErr = validateBtc(amountBtc);
-    const priceErr = validatePrice(priceUsd);
-    if (btcErr || priceErr) {
-      setFieldErrors({ btc: btcErr, price: priceErr });
+    const priceErr = validatePrice(priceUsd) || (!btcErr && !Number.isFinite(Number(amountBtc) * Number(priceUsd))
+      ? (isVi ? 'Giá trị giao dịch quá lớn.' : 'Transaction value is too large.') : undefined);
+    const feeErr = Number.isFinite(Number(feeUsd)) && Number(feeUsd) >= 0
+      ? undefined : isVi ? 'Phí phải là số không âm.' : 'Enter a non-negative fee.';
+    if (btcErr || priceErr || feeErr) {
+      setFieldErrors({ btc: btcErr, price: priceErr, fee: feeErr });
       if (priceErr) {
         priceInputRef.current?.focus();
       } else if (btcErr) {
         btcInputRef.current?.focus();
+      } else {
+        feeInputRef.current?.focus();
       }
       return;
     }
 
-    const btc = parseFloat(amountBtc);
-    const pr = parseFloat(priceUsd);
-    const calculatedFee = feeUsd
-      ? parseFloat(feeUsd)
-      : Math.round(btc * pr * 0.001 * 100) / 100;
+    const btc = Number(amountBtc);
+    const pr = Number(priceUsd);
+    const calculatedFee = feeUsd.trim()
+      ? Number(feeUsd)
+      : Math.round(btc * pr / 10) / 100;
 
     if (editingTx) {
       editTransaction(editingTx.id, {
         date,
-        type: 'BUY',
+        type: editingTx.type,
         amountBtc: btc,
         priceUsd: pr,
         feeUsd: calculatedFee,
@@ -193,8 +181,8 @@ export const AddTransactionModal: React.FC = () => {
     setIsOpen(false);
   };
 
-  const btcNum = parseFloat(amountBtc) || 0;
-  const priceNum = parseFloat(priceUsd) || 0;
+  const btcNum = Number(amountBtc) || 0;
+  const priceNum = Number(priceUsd) || 0;
   const totalUsd = btcNum * priceNum;
   const totalVnd = convertUsdToVndSsot(totalUsd, p2pRate);
 
@@ -224,17 +212,19 @@ export const AddTransactionModal: React.FC = () => {
     },
   ];
 
-  const errorMessage = fieldErrors.price || fieldErrors.btc;
+  const errorMessage = fieldErrors.price || fieldErrors.btc || fieldErrors.fee;
 
   return (
-    <div
+    <dialog
+      ref={dialogRef}
+      onCancel={e => { e.preventDefault(); setIsOpen(false); }}
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
       onClick={(e) => {
         if (e.target === e.currentTarget) setIsOpen(false);
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-sm animate-fadeIn text-xs"
+      className="fixed inset-0 m-auto w-full max-w-[34rem] max-h-[92dvh] overflow-y-auto p-3 bg-transparent text-[var(--text-primary)] backdrop:bg-slate-950/65 backdrop:backdrop-blur-sm text-xs"
     >
       <div className="bg-[var(--bg-surface)] border border-[var(--border-card)] rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl relative space-y-4">
         <button
@@ -270,8 +260,8 @@ export const AddTransactionModal: React.FC = () => {
             </h2>
             <p className="text-xs text-[var(--text-muted)] font-medium mt-0.5">
               {isVi
-                ? 'Ghi nhận vào sổ cái nội bộ 100% riêng tư trên trình duyệt'
-                : 'Stored locally in your private browser ledger'}
+                ? 'Ghi vào sổ trên trình duyệt. Không gửi lệnh lên sàn.'
+                : 'Recorded in this browser. No exchange order is sent.'}
             </p>
           </div>
         </div>
@@ -327,7 +317,7 @@ export const AddTransactionModal: React.FC = () => {
                 required
                 aria-invalid={Boolean(fieldErrors.price)}
                 aria-describedby={fieldErrors.price ? errorSummaryId : undefined}
-                placeholder="75925"
+                placeholder={isVi ? 'Nhập giá khớp' : 'Execution price'}
                 value={priceUsd}
                 onChange={(e) => handlePriceChange(e.target.value)}
                 onBlur={() => {
@@ -359,7 +349,7 @@ export const AddTransactionModal: React.FC = () => {
                 aria-describedby={fieldErrors.btc ? errorSummaryId : undefined}
                 placeholder="0.025"
                 value={amountBtc}
-                onChange={(e) => handleBtcChange(e.target.value)}
+                onChange={(e) => updateAmounts('BTC', e.target.value, priceUsd)}
                 onBlur={() => {
                   if (amountBtc.trim().length > 0) {
                     setFieldErrors((prev) => ({ ...prev, btc: validateBtc(amountBtc) }));
@@ -385,7 +375,7 @@ export const AddTransactionModal: React.FC = () => {
                 inputMode="decimal"
                 placeholder="1898.12"
                 value={amountUsd}
-                onChange={(e) => handleUsdChange(e.target.value)}
+                onChange={(e) => updateAmounts('USD', e.target.value, priceUsd)}
                 className="w-full min-h-[44px] bg-[var(--bg-elevated)] border border-[var(--border-card)] rounded-xl px-3 py-2 text-[var(--text-primary)] text-sm font-mono focus:outline-none focus:border-[var(--brand-accent)]"
               />
             </div>
@@ -436,16 +426,22 @@ export const AddTransactionModal: React.FC = () => {
                 htmlFor={feeId}
                 className="text-[11px] text-[var(--text-secondary)] font-semibold block"
               >
-                {isVi ? 'Phí giao dịch (USD)' : 'Trading fee (USD)'}
+                {isVi ? 'Phí USD · để trống tính 0,1%' : 'Fee USD · blank assumes 0.1%'}
               </label>
               <input
                 id={feeId}
+                ref={feeInputRef}
+                aria-invalid={Boolean(fieldErrors.fee)}
+                aria-describedby={fieldErrors.fee ? errorSummaryId : undefined}
                 name="feeUsd"
                 type="text"
                 inputMode="decimal"
                 placeholder={totalUsd > 0 ? (totalUsd * 0.001).toFixed(2) : '0.1%'}
                 value={feeUsd}
-                onChange={(e) => setFeeUsd(e.target.value)}
+                onChange={(e) => {
+                  setFeeUsd(e.target.value);
+                  setFieldErrors(prev => ({ ...prev, fee: undefined }));
+                }}
                 className="w-full min-h-[44px] bg-[var(--bg-elevated)] border border-[var(--border-card)] rounded-xl px-3 py-2 text-[var(--text-primary)] text-sm font-mono focus:outline-none focus:border-[var(--brand-accent)]"
               />
             </div>
@@ -473,7 +469,7 @@ export const AddTransactionModal: React.FC = () => {
           {totalUsd > 0 && (
             <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-card)] flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="text-[var(--text-muted)]">
-                {isVi ? 'Quy đổi vốn SSOT:' : 'SSOT capital value:'}
+                {isVi ? 'Giá trị trước phí' : 'Value before fees'}
               </span>
               <span className="font-bold text-[var(--text-primary)] font-mono tabular-nums">
                 {formatUSD(totalUsd)}{' '}
@@ -512,6 +508,6 @@ export const AddTransactionModal: React.FC = () => {
           </div>
         </form>
       </div>
-    </div>
+    </dialog>
   );
 };

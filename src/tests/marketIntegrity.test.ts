@@ -83,7 +83,13 @@ describe('observation time and fallback', () => {
     expect(spotStatus(ticker, now + 31000, false).fresh).toBe(false);
     expect(spotStatus({ ...ticker, spotSource: 'local_cache' }, now, false).fresh).toBe(false);
     expect(spotStatus({ ...ticker, spotEventAt: undefined }, now, true).delay).toBeNull();
-    expect(ageAt(now + 1, now, 60_000)).toBeNull();
+    // Tolerate minor NTP clock drift (<=10s), while still rejecting truly future timestamps.
+    expect(ageAt(now + 500, now, 60_000)).toMatchObject({ seconds: 0, stale: false });
+    expect(spotStatus({ ...ticker, spotEventAt: now + 500, lastUpdated: now }, now, true)).toMatchObject({
+      fresh: true,
+      delay: 0,
+    });
+    expect(ageAt(now + 15_000, now, 60_000)).toBeNull();
     expect(ageAt(NaN, now, 60_000)).toBeNull();
   });
 

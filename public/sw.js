@@ -81,7 +81,28 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Immutable hashed assets & local icons: stale-while-revalidate
+  // A missing chunk can resolve to an HTML shell during a release. Never reuse that
+  // response as executable content. Versioned script/style URLs are immutable.
+  if (/^\/assets\/.+\.(?:js|css)$/.test(url.pathname)) {
+    const mime = url.pathname.endsWith('.css')
+      ? /^text\/css(?:;|$)/i
+      : /^(?:text|application)\/(?:java|ecma)script(?:;|$)/i;
+    const valid = (response) => response?.status === 200 && mime.test(response.headers.get('content-type') || '');
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE_VERSION).catch(() => null);
+      const saved = await cache?.match(request).catch(() => null);
+      if (valid(saved)) return saved;
+      let response = await fetch(request);
+      if (response.ok && !valid(response)) response = await fetch(request, { cache: 'reload' });
+      if (valid(response) && cache) {
+        await cache.put(request, response.clone()).catch(() => undefined);
+      }
+      return response;
+    })());
+    return;
+  }
+
+  // Other static assets & local icons: stale-while-revalidate
   const isStaticResource =
     url.pathname.startsWith('/assets/') ||
     url.pathname.startsWith('/icons/') ||

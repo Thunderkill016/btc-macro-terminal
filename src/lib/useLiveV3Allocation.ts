@@ -6,7 +6,8 @@ import {
 } from '../domain/quant/quantEngine';
 import { computeSharedAllocation } from '../domain/quant/v3/sharedAllocationKernel';
 import { buildEffectiveGate } from '../domain/quant/effectiveGateBuilder';
-import { DEFAULT_MAX_AGE_MS } from '../domain/quant/dataContractGuards';
+import { useObservationClock } from '../shared/ui/SourceSummary';
+import { DEFAULT_MAX_AGE_MS, etfGateObservation, staleSthBasis } from '../domain/quant/dataContractGuards';
 import { selectUnifiedMetrics } from './metricsSelector';
 
 /**
@@ -75,6 +76,16 @@ export function useLiveV3Allocation() {
   );
 
   const livePrice = unified.livePrice;
+  // Coarse 60s clock avoids recomputing quant pipelines every 5s (ETF/STH/OI TTLs are 30m–72h).
+  const now = useObservationClock(60_000);
+  const etf = etfGateObservation(macro?.etfObservation, now);
+  const sthStale = unified.sthCostBasisIsEstimate || staleSthBasis(liveCoinMetrics, now);
+  const oiTime = Date.parse(institutionalDerivatives?.ingested_at ?? '');
+  const oiStale =
+    !Number.isFinite(oiTime) ||
+    oiTime > now + 10_000 ||
+    Math.max(0, now - oiTime) > DEFAULT_MAX_AGE_MS.oi_aggregated ||
+    !((institutionalDerivatives?.summary?.aggregated_oi_usd ?? 0) > 0);
 
   const periodBaseBudget =
     dcaFrequency === 'daily'
@@ -86,7 +97,7 @@ export function useLiveV3Allocation() {
   const requireCompleteLiveInputs = !isOverviewSwrHydrated && !isLiveDataSettled;
 
   const rawV3Allocation = useMemo(() => {
-    const etf7dUsdM = macro?.etfNetInflow7dUsd ?? null;
+    const etf7dUsdM = etf.flow7d;
     const etfAbsorb7dRatio =
       etf7dUsdM !== null && livePrice > 1000
         ? Number(((etf7dUsdM * 1_000_000) / livePrice / (7 * 450)).toFixed(2))
@@ -111,7 +122,7 @@ export function useLiveV3Allocation() {
       null;
     const oiChange3dPct = institutionalDerivatives?.summary?.oi_change_3d_pct ?? null;
     const funding8hPct = institutionalDerivatives?.summary?.avg_funding_8h_pct ?? null;
-    const usSpotPremiumPct = onchainFlows?.coinbasePremium?.currentPct ?? null;
+    const usSpotPremiumPct = oiStale ? null : onchainFlows?.coinbasePremium?.currentPct ?? null;
 
     // Causal trailing 4Y (1,460D) MVRV percentile rank when >= 365 real bars exist
     const mvrvHistory = realCyclePoints
@@ -164,7 +175,7 @@ export function useLiveV3Allocation() {
     baseInstDesk.regimeResult.regime,
     baseInstDesk.regimeResult.probabilityPct,
     baseInstDesk.regimeResult.probabilities,
-    macro?.etfNetInflow7dUsd,
+    etf.flow7d, oiStale,
     fredMacro?.vixIndex,
     fredMacro?.fedNetLiquidity4wRocPct,
     deribitOptions?.putCall25DeltaSkewPct,
@@ -203,21 +214,6 @@ export function useLiveV3Allocation() {
           ? Number((baseInstDesk.regimeResult.probabilityPct / 100).toFixed(3))
           : 0.25;
 
-    const oiIngestedMs = institutionalDerivatives?.ingested_at
-      ? Date.parse(institutionalDerivatives.ingested_at)
-      : NaN;
-    const oiStale =
-      isLiveDataSettled &&
-      (!Number.isFinite(oiIngestedMs) ||
-        Date.now() - oiIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated);
-
-    const sthDateRaw = onchainFlows?.coinbasePremium ? undefined : undefined;
-    void sthDateRaw;
-    const sthDateIso = (liveCoinMetrics as { sthRealizedPriceDate?: string | null } | null)?.sthRealizedPriceDate;
-    const sthDateMs = sthDateIso ? Date.parse(`${sthDateIso}T00:00:00Z`) : NaN;
-    const sthStale =
-      Number.isFinite(sthDateMs) && Date.now() - sthDateMs > DEFAULT_MAX_AGE_MS.sth_realized_price;
-
     const gate = buildEffectiveGate({
       spotPrice: livePrice,
       mvrv: unified.mvrv,
@@ -228,9 +224,10 @@ export function useLiveV3Allocation() {
       oiStale,
       sma200w: unified.floorSma200w,
       powerLawFairValue: unified.powerLawFairValue,
-      etfNetFlow7dUsdM: macro?.etfNetInflow7dUsd ?? null,
+      etfNetFlow7dUsdM: etf.flow7d,
+      etfStale: etf.flow7d == null,
       etfNetFlow30dUsdM: null,
-      coinbasePremiumPct: onchainFlows?.coinbasePremium?.currentPct ?? null,
+      coinbasePremiumPct: oiStale ? null : onchainFlows?.coinbasePremium?.currentPct ?? null,
       fedNetLiquidity4wRocPct: fredMacro?.fedNetLiquidity4wRocPct ?? null,
       vixIndex: fredMacro?.vixIndex ?? null,
       yieldCurve10y2y: fredMacro?.yieldCurve10y2yBps ?? null,
@@ -251,21 +248,19 @@ export function useLiveV3Allocation() {
     unified.sthCostBasis,
     unified.floorSma200w,
     unified.powerLawFairValue,
-    macro?.etfNetInflow7dUsd,
+    etf.flow7d, oiStale, sthStale,
     onchainFlows?.coinbasePremium?.currentPct,
     fredMacro?.fedNetLiquidity4wRocPct,
     fredMacro?.vixIndex,
     fredMacro?.yieldCurve10y2yBps,
     modernForecastSuite?.bmaConsensus?.bmaProbUpPct,
     modernForecastSuite?.bmaConsensus?.consensusBias,
-    institutionalDerivatives?.ingested_at,
-    liveCoinMetrics,
-    isLiveDataSettled,
     instDesk.regimeResult.probabilities,
     instDesk.regimeResult.regime,
     instDesk.regimeResult.probabilityPct,
     instDesk.kellyMultiplier,
     quantData.dcaMultiplier,
+    quantData.capitulationUnlocked,
     locale,
   ]);
 
