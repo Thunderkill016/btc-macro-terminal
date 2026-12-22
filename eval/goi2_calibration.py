@@ -116,8 +116,6 @@ def run_delayed_aci_on_scores(
             continue
 
         # Update alpha using the newly resolved outcome from t - delay_days
-        if eval_indices and (t - delay_days) in set(eval_indices[-delay_days - 2 :]):
-            pass
         last_resolved_pos = t - delay_days
         if last_resolved_pos >= warmup + delay_days:
             # Find previous prediction threshold for last_resolved_pos
@@ -288,6 +286,9 @@ def evaluate_goi2(seed: int = 20261221, bootstrap_draws: int = 300) -> Dict[str,
         "schema_version": "goi-2.calibration.v1",
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "code_commit_sha": wf.get_git_short_sha(),
+        "evaluator_sha256": wf.sha256_file(Path(__file__)),
+        "daily_rows": len(rows),
+        "candles_sha256": wf.sha256_file(wf.CANDLES_PATH),
         "horizon_days": HORIZON_DAYS,
         "n_eval_days": len(pinballs["rw_ewma_vol"]),
         "n_eff_non_overlapping": max(1, len(pinballs["rw_ewma_vol"]) // HORIZON_DAYS),

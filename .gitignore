@@ -19,3 +19,5 @@ BTC_QUANT_FULL_PROJECT_REPORT.md
 BTC_Quant_*.pdf
 BTC_Quant_*.zip
 *.exe
+
+__pycache__/

@@ -31,7 +31,7 @@ import random
 import re
 import subprocess
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -100,22 +100,29 @@ def get_git_short_sha() -> str:
 
 def load_candles(path: Path = CANDLES_PATH) -> List[CandleRow]:
     text = path.read_text(encoding="utf-8")
-    # Match array tuples like ['2011-08-18', 10.9, 10.9, 10.9, 10.9, 0]
-    pat = re.compile(
-        r"\['(\d{4}-\d{2}-\d{2})',\s*([0-9eE.+-]+),\s*([0-9eE.+-]+),\s*([0-9eE.+-]+),\s*([0-9eE.+-]+),\s*([0-9eE.+-]+)\]"
+    # Daily and weekly arrays live in the SAME file. Weekly bars are labelled
+    # with the start of their week, so even sorting/deduplicating would leak.
+    blocks = re.findall(
+        r"^export const RAW_HISTORICAL_DAILY\s*:\s*RawCandleTuple\[\]\s*=\s*\[(.*?)\]\s*;",
+        text, flags=re.M | re.S,
     )
+    if len(blocks) != 1:
+        raise ValueError("Expected exactly one RAW_HISTORICAL_DAILY array")
+    tuples = json.loads("[" + blocks[0].rstrip().removesuffix(",").replace("'", '"') + "]")
     rows: List[CandleRow] = []
-    for m in pat.finditer(text):
-        d, o, h, l, c, v = m.groups()
-        close = float(c)
-        high = float(h)
-        low = float(l)
-        if close <= 0:
-            continue
-        rows.append(CandleRow(d, float(o), high, low if low > 0 else close, close, float(v)))
+    previous = None
+    for d, o, h, low, c, v in tuples:
+        day = date.fromisoformat(d)
+        if day.isoformat() != d or (previous is not None and (day - previous).days != 1):
+            raise ValueError(f"Missing, duplicate or unordered daily bar at {d} after {previous}")
+        if not all(type(x) in (int, float) and math.isfinite(x) for x in (o, h, low, c, v)):
+            raise ValueError(f"Non-numeric candle at {d}")
+        if not (0 < low <= min(o, c) <= max(o, c) <= h and v >= 0):
+            raise ValueError(f"Invalid daily OHLCV at {d}")
+        rows.append(CandleRow(d, float(o), float(h), float(low), float(c), float(v)))
+        previous = day
     if len(rows) < 2000:
-        raise ValueError(f"Expected >=2000 candles from {path}, parsed {len(rows)}")
-    rows.sort(key=lambda r: r.date)
+        raise ValueError(f"Expected >=2000 daily candles from {path}, parsed {len(rows)}")
     return rows
 
 
@@ -1058,7 +1065,7 @@ def generate_model_card(cfg: EvalConfig = EvalConfig()) -> Dict[str, object]:
         "P(R90 > 0)", idx_90, t90["up"], 90, cfg.full_min_train_days, ewma_vols, candle_specs, cfg, reference_model="dist_200w_ma"
     )
     track_a_dd90 = _run_track(
-        "P(MaxDD90 < -20%)",
+        "P(min low 1..90 / close at origin - 1 < -20%)",
         idx_90,
         t90["dd_hit"],
         90,
@@ -1167,12 +1174,14 @@ def generate_model_card(cfg: EvalConfig = EvalConfig()) -> Dict[str, object]:
         "schema_version": "goi-1.model-card.v1",
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "code_commit_sha": get_git_short_sha(),
+        "evaluator_sha256": sha256_file(Path(__file__)),
         "config_hash": config_hash(cfg),
         "config": cfg.__dict__,
         "datasets": {
             "candles": {
                 "path": "src/data/historicalMultiCycleCandles.ts",
                 "sha256": sha256_file(CANDLES_PATH),
+                "series": "RAW_HISTORICAL_DAILY",
                 "rows": len(rows),
                 "start": rows[0].date,
                 "end": rows[-1].date,
@@ -1192,7 +1201,7 @@ def generate_model_card(cfg: EvalConfig = EvalConfig()) -> Dict[str, object]:
             "bootstrap": "Circular moving-block bootstrap (block_len = horizon, B = 500)",
             "multiple_testing": "Holm-Bonferroni step-down adjustment across models per track",
             "anti_overfitting": "n_configs_tried = 1 (frozen pre-registered config; no search performed)",
-            "targets": ["P(R30 > 0)", "P(R90 > 0)", "P(MaxDD90 < -20%)", "Quantiles R30/R90/R180"],
+            "targets": ["P(R30 > 0)", "P(R90 > 0)", "P(min low 1..90 / close at origin - 1 < -20%)", "Quantiles R30/R90/R180"],
         },
         "honest_verdict": {
             "ui_language_tier": verdict,
@@ -1215,6 +1224,8 @@ def generate_model_card(cfg: EvalConfig = EvalConfig()) -> Dict[str, object]:
         "quantile_cones_full_cycle": quantiles,
         "leakage_checks": leakage,
         "limitations": [
+            "The dd_hit target is a breach below the origin close, not peak-to-trough maximum drawdown.",
+            "Track B uses lagged inputs. Source vintage availability has not been independently verified.",
             "Bitcoin has only ~4 full halving cycles, so effective non-overlapping sample size n_eff is small.",
             "Structural regime break after US Spot BTC ETF launch (2024) limits stationarity of 2011-2023 statistics.",
             "Full-cycle Track A omits CoinMetrics MVRV prior to 2021, so 6-pillar vs MVRV ablation runs strictly on Track B (2021-2026 PiT).",
