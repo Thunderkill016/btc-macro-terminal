@@ -654,6 +654,26 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
       set({ isLoadingRealData: true });
       try {
         get().fetchOrderbookLiquidity();
+        const mergeFreshCandles = (current: CandlestickData[], incoming: CandlestickData[]) => {
+          const batch = incoming[incoming.length - 1];
+          const previous = current[current.length - 1];
+          // A failed request also resolves with the static seed. Never roll a newer batch back.
+          if (
+            !batch?.receivedAt ||
+            batch.receivedAt < (previous?.receivedAt ?? 0) ||
+            (previous && batch.time < previous.time)
+          ) {
+            return null;
+          }
+          const byDate = new Map(current.map((c) => [c.time, c]));
+          for (const c of incoming) byDate.set(c.time, c);
+          return [...byDate.values()].sort((a, b) => a.time.localeCompare(b.time));
+        };
+        const fastCandlesPromise = fetchRealBinanceCandles().then((res) => {
+          const merged = mergeFreshCandles(get().candles, res.dailyCandles);
+          if (merged) set({ candles: merged });
+          return res;
+        });
         const [
           candlesData,
           futuresData,
@@ -668,7 +688,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
           instDerivResult,
           instFlowsResult,
         ] = await Promise.allSettled([
-          fetchRealBinanceCandles(),
+          fastCandlesPromise,
           fetchRealFuturesData(),
           fetchRealMempoolMiningData(),
           fetchRealFxAndPrices(),
@@ -744,16 +764,8 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
         }
 
         if (candlesData.status === 'fulfilled') {
-          const incoming = candlesData.value.dailyCandles;
-          const batch = incoming[incoming.length - 1];
-          const previous = state.candles[state.candles.length - 1];
-          // A failed request also resolves with the static seed. Never roll a newer batch back.
-          if (batch?.receivedAt && batch.receivedAt >= (previous?.receivedAt ?? 0) &&
-              (!previous || batch.time >= previous.time)) {
-            const byDate = new Map(state.candles.map(c => [c.time, c]));
-            for (const c of incoming) byDate.set(c.time, c);
-            updatedCandles = [...byDate.values()].sort((a, b) => a.time.localeCompare(b.time));
-          }
+          const merged = mergeFreshCandles(state.candles, candlesData.value.dailyCandles);
+          if (merged) updatedCandles = merged;
           updatedCyclePoints = candlesData.value.cyclePoints;
           latestMetrics = candlesData.value.latestMetrics;
         }

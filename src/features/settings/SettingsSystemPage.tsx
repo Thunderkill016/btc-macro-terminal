@@ -419,12 +419,18 @@ export const SettingsSystemPage: React.FC = () => {
             <div className="font-bold text-[var(--text-primary)]">
               {isVi ? 'Điểm cuối công khai (Chỉ đọc GET/POST):' : 'Public Read-Only Endpoints:'}
             </div>
-            <div className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] font-mono text-[11px] break-all space-y-1">
-              <div>
-                <span className="text-[#16865C] font-bold">MCP JSON-RPC:</span> {mcpEndpointUrl}
+            <div className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] font-mono text-[11px] space-y-2 min-w-0">
+              <div className="space-y-0.5 min-w-0">
+                <div className="text-[#16865C] font-bold">MCP JSON-RPC</div>
+                <div className="overflow-x-auto whitespace-nowrap text-[var(--text-secondary)]">
+                  {mcpEndpointUrl}
+                </div>
               </div>
-              <div>
-                <span className="text-[#2563EB] font-bold">Public Snapshot:</span> {publicSnapshotUrl}
+              <div className="space-y-0.5 min-w-0">
+                <div className="text-[#2563EB] font-bold">Public Snapshot</div>
+                <div className="overflow-x-auto whitespace-nowrap text-[var(--text-secondary)]">
+                  {publicSnapshotUrl}
+                </div>
               </div>
             </div>
           </div>

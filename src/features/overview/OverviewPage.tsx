@@ -27,13 +27,18 @@ import { describeCycleScore } from '../../lib/plainQuantCopy';
 import { navigateToTab } from '../../lib/router';
 import { openCatalystDossier } from '../../lib/catalystEvents';
 import { buildDualHorizonSynthesis } from '../../domain/quant/dualHorizonSynthesis';
-import { InvalidationBox } from '../../components/shared/InvalidationBox';
 import { MacroCatalystStrip } from '../../components/shared/MacroCatalystStrip';
 import {
   SectionCard,
   SignalTone,
   TrafficLightBadge,
 } from '../../shared/ui/InstitutionalPrimitives';
+
+const InvalidationBox = lazy(() =>
+  import('../../components/shared/InvalidationBox').then((m) => ({
+    default: m.InvalidationBox,
+  }))
+);
 
 const OverviewSecondaryDetails = lazy(() =>
   import('./OverviewSecondaryDetails').then((m) => ({
@@ -465,7 +470,11 @@ export const OverviewPage: React.FC = () => {
                           data-testid="indicator-health-banner"
                           className="mt-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10.5px] text-amber-800 dark:text-amber-300 leading-snug"
                         >
-                          <strong>{isVi ? 'Loại nguồn trễ:' : 'Excluded stale:'}</strong>{' '}
+                          <strong>
+                            {isPro
+                              ? isVi ? 'Sức khỏe chỉ báo v6.1:' : 'Indicator Health v6.1:'
+                              : isVi ? 'Loại nguồn trễ:' : 'Excluded stale:'}
+                          </strong>{' '}
                           {isPro
                             ? isVi
                               ? v61HardGate.indicatorHealth.alertTextVi
@@ -615,19 +624,21 @@ export const OverviewPage: React.FC = () => {
 
             {/* Risk Guard & Invalidation Conditions */}
             {canRenderModel && measuredDvol != null && (
-              <InvalidationBox
-                isVi={isVi}
-                isPro={isPro}
-                spotPrice={livePrice}
-                realizedPrice={unified.realizedPrice}
-                sma200w={unified.floorSma200w}
-                dvolPct={measuredDvol}
-                us10yYieldPct={fredMacro?.us10yYieldPct ?? macro?.us10y ?? null}
-                etfFlow7dUsdM={sources.etf.flow7d}
-                headwindIndex={v3Allocation.headwindIndex}
-                daysSinceAth={daysSinceAth}
-                sthDiscountPct={unified.sthDiscountPct}
-              />
+              <Suspense fallback={null}>
+                <InvalidationBox
+                  isVi={isVi}
+                  isPro={isPro}
+                  spotPrice={livePrice}
+                  realizedPrice={unified.realizedPrice}
+                  sma200w={unified.floorSma200w}
+                  dvolPct={measuredDvol}
+                  us10yYieldPct={fredMacro?.us10yYieldPct ?? macro?.us10y ?? null}
+                  etfFlow7dUsdM={sources.etf.flow7d}
+                  headwindIndex={v3Allocation.headwindIndex}
+                  daysSinceAth={daysSinceAth}
+                  sthDiscountPct={unified.sthDiscountPct}
+                />
+              </Suspense>
             )}
 
             <div className="border-t border-[var(--border-card)] pt-3 text-xs flex flex-wrap items-center justify-between gap-2">
