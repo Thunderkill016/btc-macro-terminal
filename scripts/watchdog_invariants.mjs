@@ -6,11 +6,11 @@
  * Usage:
  *   node scripts/watchdog_invariants.mjs
  * Optional env:
- *   EDGE_BASE_URL=https://btc-macro-edge-worker.thunderkill016.workers.dev
+ *   EDGE_BASE_URL=https://btc.thunderkill016.workers.dev
  *   TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=...
  */
 
-const EDGE_BASE = (process.env.EDGE_BASE_URL || 'https://btc-macro-edge-worker.thunderkill016.workers.dev').replace(/\/+$/, '');
+const EDGE_BASE = (process.env.EDGE_BASE_URL || 'https://btc.thunderkill016.workers.dev').replace(/\/+$/, '');
 const FRONTEND_BASE = (process.env.FRONTEND_BASE_URL || 'https://btc.thunderkill016.workers.dev').replace(/\/+$/, '');
 
 const EXPECTED_SCHEMA = '2026-12-21.v1';

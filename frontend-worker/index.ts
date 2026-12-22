@@ -33,8 +33,9 @@ export interface EdgeSsrBootstrapSnapshot {
   source: 'edge_ssr_d1' | 'edge_ssr_api';
 }
 
-const EDGE_TERMINAL_STATE_URL =
-  'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/terminal-state';
+const PUBLIC_ORIGIN = 'https://btc.thunderkill016.workers.dev';
+const EDGE_WORKER_FALLBACK_ORIGIN = 'https://btc-macro-edge-worker.thunderkill016.workers.dev';
+const EDGE_TERMINAL_STATE_URL = `${EDGE_WORKER_FALLBACK_ORIGIN}/api/terminal-state`;
 
 function safeJsonForHtmlScript(obj: unknown): string {
   return JSON.stringify(obj)
@@ -439,8 +440,8 @@ export function renderCrawlerDigestHtml(
     `<li><strong>As-of từng chỉ báo:</strong> Spot ${escapeHtml(updatedUtc)} · OI ${escapeHtml(ext.deriv?.ingested_at ?? '—')}${oiStale ? ' (STALE >30m — loại khỏi Gate)' : ''} · ETF ${escapeHtml(ext.etf?.latestDateIso ?? '—')} · FedLiq ${escapeHtml(fred?.fedNetLiquidityUpdatedAt ?? fred?.fedWalclDate ?? '—')} · VIX ${escapeHtml(fred?.vixDate ?? '—')} · Hash Ribbons ${escapeHtml(mp?.fetchedAtUtc ?? '—')} · NUPL ${escapeHtml(nuplMetric?.observed_at ?? '—')} · Gate ${escapeHtml(ledgerInfo.latestGateUtc ?? '—')}</li>`,
     '</ul></section>',
     '<section><h2>7. Nguồn dữ liệu máy đọc (AI / API / MCP)</h2><ul>',
-    '<li><a href="https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/brief?format=markdown">BTC Quant Brief (Markdown)</a></li>',
-    '<li><a href="https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/public/snapshot">BTC Quant Public Snapshot (JSON)</a></li>',
+    '<li><a href="https://btc.thunderkill016.workers.dev/api/v1/brief?format=markdown">BTC Quant Brief (Markdown)</a></li>',
+    '<li><a href="https://btc.thunderkill016.workers.dev/api/v1/public/snapshot">BTC Quant Public Snapshot (JSON)</a></li>',
     '<li><a href="https://btc.thunderkill016.workers.dev/llms.txt">/llms.txt</a> · <a href="https://btc.thunderkill016.workers.dev/rss.xml">/rss.xml</a> · <a href="https://btc.thunderkill016.workers.dev/verify">/verify</a></li>',
     '<li>Companion: <a href="https://thunderfeed.thunderkill016.workers.dev/api/v1/brief?format=markdown">ThunderFeed Macro Brief (Markdown)</a></li>',
     '</ul></section>',
@@ -657,10 +658,14 @@ async function readEdgeSsrBundle(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 2500);
     try {
-      const apiRes = await fetch(EDGE_TERMINAL_STATE_URL, {
-        signal: controller.signal,
-        headers: { Accept: 'application/json' },
-      });
+      const apiRes = env.EDGE_WORKER
+        ? await env.EDGE_WORKER.fetch('https://edge.internal/api/terminal-state', {
+            headers: { Accept: 'application/json' },
+          })
+        : await fetch(EDGE_TERMINAL_STATE_URL, {
+            signal: controller.signal,
+            headers: { Accept: 'application/json' },
+          });
       if (apiRes.ok) {
         const apiJson = await apiRes.json();
         const snap = buildSnapshotFromTerminalPayload(
@@ -736,12 +741,12 @@ const FULL_BTC_LLMS_TXT = [
   '',
   '## BTC Macro Terminal',
   '- Web UI: https://btc.thunderkill016.workers.dev/',
-  '- Briefing API (JSON): https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/brief',
-  '- Briefing API (Markdown): https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/brief?format=markdown',
-  '- Public Snapshot (JSON): https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/public/snapshot',
-  '- Multi-Source Catalyst Wire (JSON): https://btc-macro-edge-worker.thunderkill016.workers.dev/api/news',
-  '- ThunderFeed Macro Bridge Cache (JSON): https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/macro-bridge',
-  '- MCP Server (JSON-RPC 2.0, read-only): https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/mcp',
+  '- Briefing API (JSON): https://btc.thunderkill016.workers.dev/api/v1/brief',
+  '- Briefing API (Markdown): https://btc.thunderkill016.workers.dev/api/v1/brief?format=markdown',
+  '- Public Snapshot (JSON): https://btc.thunderkill016.workers.dev/api/v1/public/snapshot',
+  '- Multi-Source Catalyst Wire (JSON): https://btc.thunderkill016.workers.dev/api/news',
+  '- ThunderFeed Macro Bridge Cache (JSON): https://btc.thunderkill016.workers.dev/api/v1/macro-bridge',
+  '- MCP Server (JSON-RPC 2.0, read-only): https://btc.thunderkill016.workers.dev/api/v1/mcp',
   '- RSS 2.0 Feed: https://btc.thunderkill016.workers.dev/rss.xml',
   '- SHA-256 Proof Verification: https://btc.thunderkill016.workers.dev/verify',
   '',
@@ -762,6 +767,13 @@ const FULL_BTC_LLMS_TXT = [
 export default {
   async fetch(request: Request, env: FrontendWorkerEnv): Promise<Response> {
     const reqUrl = new URL(request.url);
+    if (reqUrl.pathname.startsWith('/api/')) {
+      if (env.EDGE_WORKER) {
+        return env.EDGE_WORKER.fetch(request);
+      }
+      const fallbackUrl = `${EDGE_WORKER_FALLBACK_ORIGIN}${reqUrl.pathname}${reqUrl.search}`;
+      return fetch(new Request(fallbackUrl, request));
+    }
     if (request.method === 'GET' && reqUrl.pathname === '/llms.txt') {
       return new Response(FULL_BTC_LLMS_TXT, {
         status: 200,
@@ -781,7 +793,7 @@ export default {
               headers: { Accept: 'application/json' },
             })
           : await fetch(
-              'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/public/snapshot',
+              `${EDGE_WORKER_FALLBACK_ORIGIN}/api/v1/public/snapshot`,
               { signal: AbortSignal.timeout(6000) }
             );
         if (res.ok) snap = await res.json();
@@ -964,12 +976,12 @@ export default {
         {
           '@type': 'DataDownload',
           encodingFormat: 'text/markdown',
-          contentUrl: 'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/brief?format=markdown',
+          contentUrl: `${PUBLIC_ORIGIN}/api/v1/brief?format=markdown`,
         },
         {
           '@type': 'DataDownload',
           encodingFormat: 'application/json',
-          contentUrl: 'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/public/snapshot',
+          contentUrl: `${PUBLIC_ORIGIN}/api/v1/public/snapshot`,
         },
       ],
       variableMeasured: [
@@ -981,8 +993,8 @@ export default {
 
     const headInjection = [
       `<script type="application/json" id="btc-ssr-snapshot">${safeJsonForHtmlScript(ssrSnapshot)}</script>`,
-      `<link rel="alternate" type="text/markdown" title="BTC Quant Live AI Brief" href="https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/brief?format=markdown" />`,
-      `<link rel="alternate" type="application/json" title="BTC Quant Public Snapshot API" href="https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/public/snapshot" />`,
+      `<link rel="alternate" type="text/markdown" title="BTC Quant Live AI Brief" href="${PUBLIC_ORIGIN}/api/v1/brief?format=markdown" />`,
+      `<link rel="alternate" type="application/json" title="BTC Quant Public Snapshot API" href="${PUBLIC_ORIGIN}/api/v1/public/snapshot" />`,
       `<script type="application/ld+json">${safeJsonForHtmlScript(jsonLd)}</script>`,
     ].join('\n');
     const noscriptDigestHtml = renderCrawlerDigestHtml(ssrSnapshot, ssrExt);

@@ -51,8 +51,8 @@ export const SettingsSystemPage: React.FC = () => {
   const [copiedMcp, setCopiedMcp] = useState(false);
   const { livePrice, unified, v61HardGate } = useLiveV3Allocation();
 
-  const mcpEndpointUrl = 'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/mcp';
-  const publicSnapshotUrl = 'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/public/snapshot';
+  const mcpEndpointUrl = 'https://btc.thunderkill016.workers.dev/api/v1/mcp';
+  const publicSnapshotUrl = 'https://btc.thunderkill016.workers.dev/api/v1/public/snapshot';
   const mcpConfigJson = JSON.stringify(
     {
       mcpServers: {

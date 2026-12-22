@@ -7,8 +7,9 @@ import {
   type SignedLedgerV2Record,
 } from '../../domain/quant/ledgerV2Ed25519';
 
-const EDGE_LEDGER_V2_URL =
-  'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/ledger/v2?format=jsonl&limit=30';
+import { EDGE_WORKER_BASE } from '../../lib/edgeConfig';
+
+const EDGE_LEDGER_V2_URL = `${EDGE_WORKER_BASE}/api/v1/ledger/v2?format=jsonl&limit=30`;
 
 interface VerificationState {
   checked: number;

@@ -24,7 +24,7 @@ import { readStrategyGateEvents } from './strategyGateLedgerService';
 
 export const COMPANION_THUNDERFEED_URL = 'https://thunderfeed.thunderkill016.workers.dev';
 export const BTC_FRONTEND_URL = 'https://btc.thunderkill016.workers.dev';
-export const BTC_WORKER_URL = 'https://btc-macro-edge-worker.thunderkill016.workers.dev';
+export const BTC_WORKER_URL = BTC_FRONTEND_URL;
 
 export interface McpToolDefinition {
   name: string;

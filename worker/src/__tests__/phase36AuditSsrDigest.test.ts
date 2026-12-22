@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
+import frontendWorker, {
   buildBtcInvalidationRules,
   renderCrawlerDigestHtml,
   type EdgeSsrBootstrapSnapshot,
@@ -119,8 +119,46 @@ describe('BTC Quant Non-JS SSR Crawler Digest (Audit Fix)', () => {
     expect(html).toContain('0.9915');
     expect(html).toContain('920 EH/s');
     expect(html).toContain('Fed Net Liquidity');
-    expect(html).toContain('https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/brief?format=markdown');
+    expect(html).toContain('https://btc.thunderkill016.workers.dev/api/v1/brief?format=markdown');
     expect(html).not.toContain('undefined');
+  });
+
+  it('proxies /api/* requests through env.EDGE_WORKER Service Binding preserving method, headers & query', async () => {
+    let capturedReq: Request | null = null;
+    const mockEdge = {
+      async fetch(req: Request) {
+        capturedReq = req;
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    } as unknown as Fetcher;
+    const mockAssets = {
+      async fetch() {
+        return new Response('should-not-hit-assets', { status: 404 });
+      },
+    } as unknown as Fetcher;
+
+    const incoming = new Request('https://btc.thunderkill016.workers.dev/api/v1/mcp?mode=ro', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '203.0.113.42',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+
+    const res = await frontendWorker.fetch(incoming, {
+      ASSETS: mockAssets,
+      EDGE_WORKER: mockEdge,
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(capturedReq).not.toBeNull();
+    expect(capturedReq!.url).toBe('https://btc.thunderkill016.workers.dev/api/v1/mcp?mode=ro');
+    expect(capturedReq!.method).toBe('POST');
+    expect(capturedReq!.headers.get('CF-Connecting-IP')).toBe('203.0.113.42');
   });
 
   it('Round 2: uses honest unconfirmed zone label instead of Đáy Chu Kỳ Xác Nhận', () => {

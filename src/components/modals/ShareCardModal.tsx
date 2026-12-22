@@ -110,7 +110,11 @@ export const ShareCardModal: React.FC = () => {
   };
 
   const handleCopyOgCard = () => {
-    navigator.clipboard.writeText(ogCardUrl);
+    const absUrl =
+      ogCardUrl.startsWith('/') && typeof window !== 'undefined'
+        ? `${window.location.origin}${ogCardUrl}`
+        : ogCardUrl;
+    navigator.clipboard.writeText(absUrl);
     setCopiedOg(true);
     setTimeout(() => setCopiedOg(false), 2000);
   };
