@@ -109,11 +109,11 @@ export async function computeEdgeV3AllocationPlan(
     {
       dateUtc: new Date().toISOString().slice(0, 10),
       spotPrice: live.price,
-      realizedPrice: snap.realizedPrice,
+      realizedPrice: snap.realizedPrice ?? snap.sma200w,
       trueMarketMeanPrice: snap.trueMarketMean,
       sthRealizedPrice: snap.sth155dVwap,
       sma200w: snap.sma200w,
-      mvrvRatio: snap.mvrv,
+      mvrvRatio: snap.mvrv ?? 1.0,
       rsi14w: snap.rsi14,
       pillarMultiplier: Number(snap.conf.multiplier.toFixed(2)),
       kellyMultiplier: Number(snap.institutional.kellyMultiplier.toFixed(2)),
@@ -260,7 +260,7 @@ export function renderV3ExecutionPlanFromState(
       `• <b>Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> | <b>Confluence:</b> <code>${snap.conf.scoreExact.toFixed(1)}/100</code>\n` +
       `• <b>Kernel Sizing:</b> Gốc <code>$${periodBaseBudget}</code> (${fmtFreqVi(dcaFrequency)}) × <b>${v3Decision.valuationMultiplier.toFixed(2)}x</b> = <b>$${Math.round(v3Decision.totalBudgetUsd).toLocaleString()}</b> (~${totalVnd})\n` +
       `• <b>Headwind H(t):</b> <code>${headwindPct}%</code> | <b>Cap Gate:</b> ${gateTextVi}\n` +
-      `• <b>Sàn 3 Lớp:</b> 200W MA <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · TMM <code>$${Math.round(snap.trueMarketMean).toLocaleString()}</code> · RP <code>$${Math.round(snap.realizedPrice).toLocaleString()}</code>\n\n` +
+      `• <b>Sàn 3 Lớp:</b> 200W <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · TMM <code>$${Math.round(snap.trueMarketMean).toLocaleString()}</code> · RP <code>${snap.realizedPrice != null ? `$${Math.round(snap.realizedPrice).toLocaleString()}` : '—'}</code>\n\n` +
       `<b>Thang Chia Lệnh 3 Tầng (Hiệu lực 14D):</b>\n` +
       `• <b>T1 Market (${w1}%):</b> <b>$${Math.round(t1.amountUsd).toLocaleString()}</b> @ <code>$${t1.limitPriceUsd.toLocaleString()}</code>\n` +
       `• <b>T2 Limit Nhịp Rũ (${w2}%):</b> <b>$${Math.round(t2.amountUsd).toLocaleString()}</b> @ <code>$${t2.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t2.limitPriceUsd)})\n` +
@@ -275,7 +275,7 @@ export function renderV3ExecutionPlanFromState(
     `• <b>Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> | <b>Confluence:</b> <code>${snap.conf.scoreExact.toFixed(1)}/100</code>\n` +
     `• <b>Kernel Sizing:</b> Base <code>$${periodBaseBudget}</code> (${fmtFreqEn(dcaFrequency)}) × <b>${v3Decision.valuationMultiplier.toFixed(2)}x</b> = <b>$${Math.round(v3Decision.totalBudgetUsd).toLocaleString()}</b>\n` +
     `• <b>Headwind H(t):</b> <code>${headwindPct}%</code> | <b>Cap Gate:</b> ${gateTextEn}\n` +
-    `• <b>3-Layer Floors:</b> 200W MA <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · TMM <code>$${Math.round(snap.trueMarketMean).toLocaleString()}</code> · RP <code>$${Math.round(snap.realizedPrice).toLocaleString()}</code>\n\n` +
+    `• <b>3-Layer Floors:</b> 200W MA <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · TMM <code>$${Math.round(snap.trueMarketMean).toLocaleString()}</code> · RP <code>${snap.realizedPrice != null ? `$${Math.round(snap.realizedPrice).toLocaleString()}` : '—'}</code>\n\n` +
     `<b>3-Tier Order Ladder (14D GTC):</b>\n` +
     `• <b>T1 Market (${w1}%):</b> <b>$${Math.round(t1.amountUsd).toLocaleString()}</b> @ <code>$${t1.limitPriceUsd.toLocaleString()}</code>\n` +
     `• <b>T2 Tactical Dip (${w2}%):</b> <b>$${Math.round(t2.amountUsd).toLocaleString()}</b> @ <code>$${t2.limitPriceUsd.toLocaleString()}</code> (${pctDiff(t2.limitPriceUsd)})\n` +

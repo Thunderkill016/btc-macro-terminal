@@ -120,7 +120,7 @@ function buildTelegramAiTelemetry(state: EdgeTelegramState) {
       ou90dP50: snap.institutional.cone90d.p50,
       ou90dP90: snap.institutional.cone90d.p90,
       trueMarketMean: Math.round(snap.trueMarketMean),
-      realizedPrice: Math.round(snap.realizedPrice),
+      realizedPrice: snap.realizedPrice != null ? Math.round(snap.realizedPrice) : 0,
       kellyMultiplier: snap.institutional.kellyMultiplier,
       payoffRatio: snap.institutional.payoffRatio,
     },

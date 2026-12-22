@@ -368,11 +368,11 @@ export async function loadEdgeTelegramState(
     {
       dateUtc: new Date(live.timestamp || now).toISOString().slice(0, 10),
       spotPrice: live.price,
-      realizedPrice: snap.realizedPrice,
+      realizedPrice: snap.realizedPrice ?? snap.sma200w,
       trueMarketMeanPrice: snap.trueMarketMean,
       sthRealizedPrice: snap.sth155dVwap,
       sma200w: snap.sma200w,
-      mvrvRatio: snap.mvrv,
+      mvrvRatio: snap.mvrv ?? 1.0,
       rsi14w: snap.rsi14w ?? snap.rsi14,
       pillarMultiplier: Number(snap.conf.multiplier.toFixed(2)),
       kellyMultiplier: Number(snap.institutional.kellyMultiplier.toFixed(2)),

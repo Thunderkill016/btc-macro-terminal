@@ -22,7 +22,7 @@ export interface IndicatorHealthStatus {
 
 export interface V61HardGateInput {
   spotPrice: number;
-  mvrv: number;
+  mvrv: number | null;
   realizedPrice?: number | null;
   trueMarketMean?: number | null;
   sthCostBasis?: number | null;
@@ -120,7 +120,8 @@ export function evaluateIndicatorHealth(params: {
  */
 export function evaluateV61HardGate(input: V61HardGateInput): V61HardGateDecision {
   const spot = Math.max(1, Number.isFinite(input.spotPrice) ? input.spotPrice : 68000);
-  const mvrv = Number.isFinite(input.mvrv) && input.mvrv > 0 ? input.mvrv : 1.25;
+  const mvrvMissing = input.mvrv === null || !Number.isFinite(input.mvrv) || input.mvrv <= 0;
+  const mvrv = !mvrvMissing ? (input.mvrv as number) : 1.0;
   const rawKelly = Number(clamp(Number.isFinite(input.rawKellyMultiplier) ? input.rawKellyMultiplier : 1.0, 0, 2.5).toFixed(2));
   const rawPillar = Number(clamp(Number.isFinite(input.rawPillarMultiplier) ? input.rawPillarMultiplier : 1.0, 0, 2.5).toFixed(2));
 
@@ -219,7 +220,19 @@ export function evaluateV61HardGate(input: V61HardGateInput): V61HardGateDecisio
   let reasonVi: string;
   let reasonEn: string;
 
-  if (layer1Valuation === 'OVERHEATED') {
+  // Fail-closed: if Realized Price / MVRV is unavailable from both upstream feeds, NEVER unlock >0.8x sizing.
+  if (mvrvMissing) {
+    gateState = 'DEEP_DISCOUNT_UNCONFIRMED';
+    labelVi = 'Khóa an toàn — Thiếu dữ liệu Realized Price / MVRV';
+    labelEn = 'Safety Lock — Realized Price / MVRV Unavailable';
+    badgeTone = 'warning';
+    minMultiplier = 0.5;
+    maxMultiplier = 0.8;
+    appliedMultiplier = Number(clamp(Math.min(rawKelly, 0.8), 0.5, 0.8).toFixed(2));
+    isHardGateLocked = true;
+    reasonVi = `Cả hai nguồn Realized Price đều lỗi (không dùng giá cứng thay thế) — Khóa giải ngân tại ${appliedMultiplier.toFixed(2)}× cho tới khi có dữ liệu thật.`;
+    reasonEn = `Both Realized Price feeds unavailable (no hardcoded fallback) — sizing locked at ${appliedMultiplier.toFixed(2)}x until live data returns.`;
+  } else if (layer1Valuation === 'OVERHEATED') {
     gateState = 'DISTRIBUTION_TAKE_PROFIT';
     labelVi = 'Vùng mở rộng / Phân phối';
     labelEn = 'Expansion / Distribution Zone';

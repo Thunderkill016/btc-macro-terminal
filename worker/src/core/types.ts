@@ -167,11 +167,11 @@ export interface EdgeQuantSnapshot {
   legacyAhr999: number;
   mayer: number;
   modAhr999: number;
-  realizedPrice: number;
+  realizedPrice: number | null;
   trueMarketMean: number;
   sth155dVwap: number;
   realizedVolPct: number;
-  mvrv: number;
+  mvrv: number | null;
   avivRatio: number;
   conf: ConfluenceResult;
   institutional: InstitutionalCommandDeskResult;

@@ -105,23 +105,28 @@ export function buildEdgeQuantSnapshot(
   const legacyAhr999 = computeLegacyAhr999Index(live.price, geom200d, daysSince);
   const mayer = sma200d > 0 ? parseFloat((live.price / sma200d).toFixed(2)) : 1.04;
 
-  const realizedPrice =
+  const realizedPrice: number | null =
     cointimeOverrides?.realizedPriceUtxoUsd && cointimeOverrides.realizedPriceUtxoUsd > 10000
       ? Math.round(cointimeOverrides.realizedPriceUtxoUsd)
       : live.coinMetricsRealizedPrice && live.coinMetricsRealizedPrice > 10000
         ? live.coinMetricsRealizedPrice
-        : 53950;
+        : null;
+  const realizedPriceInternal = realizedPrice ?? Math.round(geom200d);
   const trueMarketMean =
     cointimeOverrides?.trueMarketMeanUsd && cointimeOverrides.trueMarketMeanUsd > 10000
       ? Math.round(cointimeOverrides.trueMarketMeanUsd)
-      : Math.round(0.72 * (realizedPrice * 1.185) + 0.28 * geom200d);
+      : Math.round(0.72 * (realizedPriceInternal * 1.185) + 0.28 * geom200d);
   const sth155dVwap =
     cointimeOverrides?.sthRealizedPriceUsd && cointimeOverrides.sthRealizedPriceUsd > 10000
       ? Math.round(cointimeOverrides.sthRealizedPriceUsd)
       : live.sth155dVwap && live.sth155dVwap > 10000
         ? live.sth155dVwap
         : Math.round(geom200d * 1.003);
-  const mvrv = Number((live.price / Math.max(realizedPrice, 1)).toFixed(2));
+  const mvrv: number | null =
+    realizedPrice !== null && realizedPrice > 0
+      ? Number((live.price / realizedPrice).toFixed(2))
+      : null;
+  const mvrvInternal = mvrv ?? 1.0;
   const avivRatio = Number((live.price / Math.max(trueMarketMean, 1)).toFixed(2));
   const fundingRateAprPct = Number((live.fundingRate * 3 * 365 * 100).toFixed(2));
   const oiZScore = Number(
@@ -154,9 +159,9 @@ export function buildEdgeQuantSnapshot(
     geom200d,
     fairValue,
     sma200w,
-    realizedPrice,
+    realizedPrice: realizedPriceInternal,
     trueMarketMean,
-    mvrv,
+    mvrv: mvrvInternal,
     avivRatio,
     timestampMs,
   });
@@ -171,11 +176,11 @@ export function buildEdgeQuantSnapshot(
 
   const instInput = buildDefaultInstitutionalInput({
     spotPrice: live.price,
-    realizedPrice,
+    realizedPrice: realizedPriceInternal,
     trueMarketMeanPrice: trueMarketMean,
     powerLawFairValue: fairValue,
     sthCostBasis: sth155dVwap,
-    mvrv,
+    mvrv: mvrvInternal,
     avivRatio,
     annualizedVol,
     impliedVolDvol: normalizedDvol,
@@ -722,7 +727,7 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       p2pPremiumPercent: 0,
       dailyCloses: [],
       weeklyCloses: [],
-      coinMetricsRealizedPrice: 53950,
+      coinMetricsRealizedPrice: undefined,
       realizedVol30d: 0.45,
       timestamp: now,
     };

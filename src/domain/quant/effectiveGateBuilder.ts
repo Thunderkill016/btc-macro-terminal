@@ -165,10 +165,15 @@ export function buildEffectiveGate(input: EffectiveGateBuilderInput): EffectiveG
   if (etfMissingOrStale && input.etfStale) {
     excludedStaleMetrics.push('etf_flows_7d');
   }
+  const mvrvUnavailable =
+    input.mvrv === null || input.mvrv === undefined || !Number.isFinite(input.mvrv) || input.mvrv <= 0;
+  if (mvrvUnavailable) {
+    excludedStaleMetrics.push('realized_price_mvrv');
+  }
 
   const v61Input: V61HardGateInput = {
     spotPrice: safeSpot,
-    mvrv: typeof input.mvrv === 'number' && Number.isFinite(input.mvrv) ? input.mvrv : 1.0,
+    mvrv: !mvrvUnavailable ? (input.mvrv as number) : null,
     realizedPrice: input.realizedPrice ?? null,
     trueMarketMean: input.trueMarketMean ?? null,
     sthCostBasis: effectiveSthCostBasis,

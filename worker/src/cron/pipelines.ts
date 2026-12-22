@@ -364,6 +364,15 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   const cbPremForGate = !oiStale
     ? cachedDerivForGate?.data?.coinbase_premium?.coinbasePremiumPct ?? null
     : null;
+  const etfAsOfForGate =
+    (cachedEtfForGate?.data as any)?.latestDateIso ?? (cachedEtfForGate?.data as any)?.latestDate ?? null;
+  const etfAsOfMsForGate = etfAsOfForGate ? Date.parse(String(etfAsOfForGate)) : NaN;
+  const etfStaleForGate =
+    !Number.isFinite(etfAsOfMsForGate) || Date.now() - etfAsOfMsForGate > DEFAULT_MAX_AGE_MS.etf_flows;
+  const hmmBearishProbForGate =
+    typeof activeSnap.institutional?.regimeResult?.probabilities?.DISTRIBUTION_BEAR === 'number'
+      ? activeSnap.institutional.regimeResult.probabilities.DISTRIBUTION_BEAR / 100
+      : null;
   const terminalEffectiveGate = buildEffectiveGate({
     spotPrice: live.price,
     mvrv: activeSnap.mvrv,
@@ -372,6 +381,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     sthCostBasis: activeSnap.sth155dVwap,
     sthStale,
     oiStale,
+    etfStale: etfStaleForGate,
     sma200w,
     powerLawFairValue: fairValue,
     etfNetFlow7dUsdM: cachedEtfForGate?.data?.flow7dMillionsUSD ?? null,
@@ -380,6 +390,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     fedNetLiquidity4wRocPct: cachedMacroForGate?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
     vixIndex: cachedMacroForGate?.data?.fred?.vixIndex ?? null,
     yieldCurve10y2y: cachedMacroForGate?.data?.fred?.yieldCurve10y2yBps ?? null,
+    hmmBearishProb: hmmBearishProbForGate,
     rawPillarMultiplier: conf.multiplier,
     rawKellyMultiplier: institutional?.kellyMultiplier ?? conf.multiplier,
     rawCapitulationUnlocked: Boolean(conf.capitulationUnlocked),
@@ -552,7 +563,10 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         etfNetFlow30dUsdM: cachedEtf?.data?.flow30dMillionsUSD ?? null,
         etfStale,
         coinbasePremiumPct: typeof cbPrem === 'number' && Number.isFinite(cbPrem) ? cbPrem : null,
+        vixIndex: cachedMacroForGate?.data?.fred?.vixIndex ?? null,
+        fedNetLiquidity4wRocPct: cachedMacroForGate?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
         bmaProbUpPct: null,
+        hmmBearishProb: hmmBearishProbForGate,
         rawKellyMultiplier: activeSnap.institutional?.kellyMultiplier ?? conf.multiplier,
         rawPillarMultiplier: conf.multiplier,
       });

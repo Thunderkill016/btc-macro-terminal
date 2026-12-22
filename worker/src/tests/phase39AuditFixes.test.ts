@@ -13,7 +13,8 @@ import { buildEffectiveGate } from '../../../src/domain/quant/effectiveGateBuild
 import { assertCanonicalOiInvariant } from '../../../contracts/invariants';
 import { buildPublicSnapshotData, deduplicateEconomicCalendar, scoreMaturedForecastLedger30d } from '../services/mcpServerService';
 import { evaluateV61HardGate } from '../../../src/domain/quant/v61HardGateEngine';
-import { shouldTransitionStrategyGate } from '../services/strategyGateLedgerService';
+import { recordStrategyGateTransition, shouldTransitionStrategyGate } from '../services/strategyGateLedgerService';
+import { buildEdgeQuantSnapshot } from '../services/marketSnapshot';
 import {
   classifyCatalystCategory,
   classifyNewsSentiment,
@@ -527,5 +528,176 @@ describe('Phase 39 Audit Fixes: Liquidity Parity, Fixed OI Venue IDs, True as_of
     ]);
     expect(clustered).toHaveLength(1);
     expect(clustered[0].sourcesCount).toBe(3);
+  });
+
+  it('Phase 41 Claude PR: asymmetric tightening (1.25x -> 0.8x), hash purity, VIX/FedLiq/HMM, and no 53950 fallback', async () => {
+    const recentTs = new Date(Date.now() - 30 * 60_000).toISOString(); // 30m ago (<6h dwell!)
+    const at125 = {
+      new_gate_state: 'ACCUMULATION_STABILIZING' as const,
+      timestamp_utc: recentTs,
+      applied_multiplier: 1.25,
+      etf_7d_usd_m: 180,
+      coinbase_premium_pct: 0.02,
+      event_hash: 'a'.repeat(64),
+    };
+
+    // 1a. Tightening from 1.25x -> 0.8x when ETF goes null MUST happen immediately (even <6h dwell)
+    const tightenOnNull = shouldTransitionStrategyGate({
+      latest: at125,
+      candidateState: 'DEEP_DISCOUNT_UNCONFIRMED',
+      candidateMultiplier: 0.8,
+      etfNetFlow7dUsdM: null,
+      coinbasePremiumPct: 0.01,
+    });
+    expect(tightenOnNull.allow).toBe(true);
+    expect(tightenOnNull.reason).toBe('safety_override');
+
+    // 1b. Tightening from 1.25x -> 0.8x on -$900M outflow inside 6h dwell MUST happen immediately
+    const tightenOnOutflow = shouldTransitionStrategyGate({
+      latest: at125,
+      candidateState: 'DEEP_DISCOUNT_UNCONFIRMED',
+      candidateMultiplier: 0.8,
+      etfNetFlow7dUsdM: -900,
+      coinbasePremiumPct: 0.02,
+    });
+    expect(tightenOnOutflow.allow).toBe(true);
+    expect(tightenOnOutflow.reason).toBe('safety_override');
+
+    // 1c. recordStrategyGateTransition MUST NOT backfill old ETF=180 into hash-chained row when ETF is null!
+    let insertedArgs: any[] = [];
+    const gateDb = {
+      prepare(sql: string) {
+        return {
+          bind(...args: any[]) {
+            if (sql.includes('INSERT INTO strategy_gate_events')) insertedArgs = args;
+            return this;
+          },
+          async first() {
+            if (sql.includes('FROM strategy_gate_events')) return at125;
+            return null;
+          },
+          async run() {
+            return { success: true };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    const resNull = await recordStrategyGateTransition(gateDb, {
+      spotPrice: 45100,
+      mvrv: 0.9,
+      realizedPrice: 49900,
+      trueMarketMean: 70000,
+      sthCostBasis: 61000,
+      sma200w: 68800,
+      powerLawFairValue: 92000,
+      etfNetFlow7dUsdM: null,
+      etfNetFlow30dUsdM: null,
+      coinbasePremiumPct: null,
+      bmaProbUpPct: null,
+      rawKellyMultiplier: 1.4,
+      rawPillarMultiplier: 2.1,
+    });
+    expect(resNull.inserted).toBe(true);
+    expect(resNull.gateState).toBe('DEEP_DISCOUNT_UNCONFIRMED');
+    expect(resNull.appliedMultiplier).toBeLessThanOrEqual(0.8);
+    expect(insertedArgs[8]).toBeNull(); // etf_7d_usd_m column MUST stay null (never copied 180!)
+    expect(insertedArgs[7]).toBeNull(); // coinbase_premium_pct column MUST stay null!
+
+    // 2. VIX >= 28 or Fed Net Liq 4W RoC <= -2.0% tightens gate immediately even with positive ETF!
+    const resVix = await recordStrategyGateTransition(gateDb, {
+      spotPrice: 45100,
+      mvrv: 0.9,
+      realizedPrice: 49900,
+      trueMarketMean: 70000,
+      sthCostBasis: 61000,
+      sma200w: 68800,
+      powerLawFairValue: 92000,
+      etfNetFlow7dUsdM: 250,
+      etfNetFlow30dUsdM: 600,
+      coinbasePremiumPct: 0.08,
+      vixIndex: 31.5,
+      fedNetLiquidity4wRocPct: 0.5,
+      bmaProbUpPct: null,
+      hmmBearishProb: 0.2,
+      rawKellyMultiplier: 1.5,
+      rawPillarMultiplier: 1.8,
+    });
+    expect(resVix.gateState).toBe('DEEP_DISCOUNT_UNCONFIRMED');
+    expect(resVix.appliedMultiplier).toBeLessThanOrEqual(0.8);
+
+    // 3. With bmaProbUpPct=null, hmmBearishProb < 0.35 + positive ETF/CB unlocks CONFIRMED_INFLOW_ACCUMULATION!
+    const unlockedDb = {
+      prepare() {
+        return {
+          bind() {
+            return this;
+          },
+          async first() {
+            return null;
+          },
+          async run() {
+            return { success: true };
+          },
+        };
+      },
+    } as unknown as D1Database;
+    const resConfirmed = await recordStrategyGateTransition(unlockedDb, {
+      spotPrice: 56000,
+      mvrv: 0.95,
+      realizedPrice: 59000,
+      trueMarketMean: 70000,
+      sthCostBasis: 61000,
+      sma200w: 52000,
+      powerLawFairValue: 92000,
+      etfNetFlow7dUsdM: 380,
+      etfNetFlow30dUsdM: 1200,
+      coinbasePremiumPct: 0.12,
+      vixIndex: 17.5,
+      fedNetLiquidity4wRocPct: 1.2,
+      bmaProbUpPct: null,
+      hmmBearishProb: 0.18,
+      rawKellyMultiplier: 1.55,
+      rawPillarMultiplier: 1.8,
+    });
+    expect(resConfirmed.gateState).toBe('CONFIRMED_INFLOW_ACCUMULATION');
+    expect(resConfirmed.appliedMultiplier).toBeGreaterThanOrEqual(1.25);
+
+    // 4. Missing Realized Price from both sources MUST return null (NEVER 53950) & lock gate!
+    const snapNoRp = buildEdgeQuantSnapshot({
+      price: 45100,
+      priceChange24h: -1,
+      high24h: 46000,
+      low24h: 44500,
+      volume24h: 25000,
+      fundingRate: 0.00005,
+      mempool: { fastestFee: 2, halfHourFee: 2, economyFee: 1 },
+      fearGreed: { value: 20, labelVi: 'Sợ Hãi', labelEn: 'Fear' },
+      p2pUsdtVnd: 26300,
+      officialUsdVnd: 26000,
+      p2pPremiumPercent: 1.1,
+      dailyCloses: Array.from({ length: 220 }, () => 50000),
+      weeklyCloses: Array.from({ length: 220 }, () => 55000),
+      coinMetricsRealizedPrice: undefined,
+      realizedVol30d: 0.45,
+      timestamp: Date.now(),
+    });
+    expect(snapNoRp.realizedPrice).toBeNull();
+    expect(snapNoRp.mvrv).toBeNull();
+
+    const gateNoMvrv = buildEffectiveGate({
+      spotPrice: 45100,
+      mvrv: null,
+      realizedPrice: null,
+      sma200w: 68800,
+      etfNetFlow7dUsdM: 400,
+      coinbasePremiumPct: 0.15,
+      hmmBearishProb: 0.1,
+      rawKellyMultiplier: 1.5,
+      rawPillarMultiplier: 2.0,
+    });
+    expect(gateNoMvrv.isHardGateLocked).toBe(true);
+    expect(gateNoMvrv.appliedMultiplier).toBeLessThanOrEqual(0.8);
+    expect(gateNoMvrv.excludedStaleMetrics).toContain('realized_price_mvrv');
   });
 });

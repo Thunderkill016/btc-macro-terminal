@@ -1,6 +1,8 @@
-# BTC Spot Accumulation & Macro Intelligence Terminal (v5.1 Calibrated)
+# BTC Spot Accumulation & Macro Intelligence Terminal (v6.7 — Valuation & Risk Context)
 
-> Institutional-grade Single-Page Financial Terminal designed for long-term Bitcoin (BTC) Spot accumulators. Synthesizes Technical Analysis, On-Chain Valuation, Macro Liquidity, and Geopolitical Shock Detection into an automated **0–100 Confluence Score**, **Calibrated Probabilistic Forecasting Engine**, **Dynamic Half-Kelly DCA Engine**, and **Vietnam-Localized Real-Return Backtester**.
+> **Honesty & Status Notice (2026-12-22):** This public terminal is a **valuation & risk-management research dashboard** (`VALUATION_AND_CONTEXT_ONLY`). Walk-forward out-of-sample tests (`P(R30>0)` / `P(R90>0)`) currently have 95% block-bootstrap BSS confidence intervals **overlapping 0** (`+0.029` legacy 30D proxy, negative on strict zero-lookahead horizons with small independent `n_eff`), and the live SHA-256 forecast ledger has not yet proven statistically significant excess alpha. Raw scores and Kelly fractions are context only; live sizing is gated by the fail-closed Hard Gate v6.1 (`effective_gate.applied_multiplier`). **Not financial advice.**
+
+> Single-Page Financial Terminal synthesizing Technical Analysis, On-Chain Valuation, Derivatives, Macro Liquidity, and Multi-Source News Catalysts into a **Single Unified Gateway** (`https://btc.thunderkill016.workers.dev`), **Fail-Closed Hard Gate v6.1**, **SHA-256 / OpenTimestamps Forecast Ledger**, and **Vietnam-Localized Real-Return Backtester**.
 
 ---
 
@@ -17,13 +19,8 @@
    - **4-Phase Macro Regimes:** Classifies market state into Deep Accumulation ($P_{50} = +24.8\%$), Momentum Expansion ($P_{50} = +18.2\%$), Distribution Caution ($P_{50} = +3.5\%$), and High-Risk Defense ($P_{50} = -14.2\%$) based on Confluence Score and 7D momentum slope.
    - **Mixture Volatility:** 40% GARCH(1,1)/EWMA sample variance + 60% Deribit 30-Day DVOL Options Implied Volatility with asymmetric skew ($1.15\times$ Put IV, $0.92\times$ Call IV) and heavy-tailed Student-$t$ distribution ($df=5$).
    - **Zero Directional Drift Overfitting:** Evaluates candidates against strict Baseline 0 (Random Walk GBM $\mu=0$) and Baseline 1 (Legacy Cone).
-   - **Isotonic Regression (PAVA):** Replaces uncalibrated logistic sigmoid curves ($p=66.5\%$) with non-parametric monotonic PAVA regression, yielding true out-of-sample win probability ($p=64.2\%$) for current score $71.4$.
-   - **Brier Skill Score (BSS):** $+0.165 > 0$ proving verified out-of-sample edge over the 61.5% base climatology rate.
-   - **Walk-Forward Validated Coverage (2015–2026):** 70% confidence interval coverage achieves **71.2%** (95% Bootstrap CI: $[67.8\%, 74.6\%]$), strictly satisfying the 65%–75% acceptance criteria.
-   - **Measured Radar Recall & CoinGlass Blindspot Audit:** Peak Radar achieves 75.0% recall on blow-off tops; Downside Risk Radar achieves 80.0% recall on >25% drops. Explicitly discloses October 2025 CoinGlass blindspot (>30% drop despite 0/30 on-chain peak signals).
-   - **3-Tier Failure Mode Disclosures:** Every pillar card discloses "When does this model fail?" failure conditions.
-   - **Anti-Duplicate Telegram Alerts:** Hash key deduplication (`dedupKey`) and 6-hour cooldown prevention.
-   - **Smart DCA Bounded Multipliers:** Half-Kelly tactical sizing clamped in $[0.50, 1.50]$, achieving +14.2% out-of-sample alpha over flat DCA.
+   - **Isotonic Calibration & Walk-Forward Honesty (v6.7 Audit):** Legacy v5.1 claims (`BSS +0.165`, `p=64.2%`) are **superseded and deprecated**. Strict purge/embargo walk-forward audits report `VALUATION_AND_CONTEXT_ONLY` because 95% circular block-bootstrap CIs on directional BSS still cross `0` (`n_eff` is small across ~4 halving cycles). See live metrics at `/methodology` and `/api/v1/public/snapshot`.
+   - **Smart DCA / Hard Gate v6.1:** Legacy `+14.2%` out-of-sample alpha claims are **deprecated**. Live sizing is strictly governed by the fail-closed Hard Gate (`0.50×–0.80×` when unconfirmed or missing ETF/MVRV data; tightens immediately on outflows/stress, applies 6h hysteresis only when loosening). Public API hides uncalibrated Kelly % and win-probability figures while BSS CI overlaps `0`.
    - **Public Append-Only Cryptographic Ledger:** SHA-256 hash-chained forecast ledger preventing post-hoc curve fitting.
    - See [MODEL_CARD.md](file:///C:/Users/thund/.gemini/antigravity/scratch/btc-macro-terminal/MODEL_CARD.md) and [DATA_SOURCES.md](file:///C:/Users/thund/.gemini/antigravity/scratch/btc-macro-terminal/DATA_SOURCES.md) for full scientific documentation.
 

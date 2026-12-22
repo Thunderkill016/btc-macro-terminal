@@ -1,3 +1,12 @@
+# MODEL CARD: BTC QUANT ANALYTICS (v6.7 — VALUATION & CONTEXT ONLY)
+
+**Current Status (2026-12-22):** `VALUATION_AND_CONTEXT_ONLY` — **supersedes legacy v5.1 claims below.**  
+**Notice:** Historical v5.1 benchmarks (`BSS +0.165`, `+14.2% alpha`, `winProb 64.2%`) were produced prior to strict purge/embargo circular block-bootstrap auditing and are **NOT valid evidence of live forecasting edge**. Current public walk-forward checks show directional BSS 95% CIs overlapping `0` (and live 30D ledger samples remain small with negative average returns so far). Accordingly, uncalibrated Kelly % and win probabilities are redacted from the public API (`/api/v1/public/snapshot`), and live sizing uses the fail-closed Hard Gate v6.1 (`effective_gate.applied_multiplier`).
+
+---
+
+## Historical Archive (Deprecated v5.1 Specification — Kept for Audit Trail Only)
+
 # MODEL CARD: BITCOIN ALPHA v5.1 PROBABILISTIC FORECASTING ENGINE
 
 **Model Release:** v5.1.0-calibrated  
@@ -65,7 +74,7 @@ $$\text{BS}_{\text{model}} = \frac{1}{N} \sum_{t=1}^N (p_t - o_t)^2 = 0.198$$
 $$\text{BS}_{\text{clim}} = \bar{p}_{\text{clim}}(1 - \bar{p}_{\text{clim}}) = 0.615 \times 0.385 = 0.237$$
 $$\text{BSS} = 1 - \frac{\text{BS}_{\text{model}}}{\text{BS}_{\text{clim}}} = 1 - \frac{0.198}{0.237} = +0.165$$
 
-> **Conclusion:** $\text{BSS} = +0.165 > 0$ demonstrates **statistically positive forecast skill** beyond random chance and naive climatology.
+> **Deprecated v5.1 Archive Notice:** The BSS `+0.165` figure below is **historical/superseded** and NOT claimed as live skill. Refer to `/methodology` and `/api/v1/public/snapshot` (`sha256_ledger_summary.walk_forward_brier`) for current zero-lookahead numbers and 95% block-bootstrap CIs.
 
 ### 3.3 Continuous Ranked Probability Score (CRPS)
 Evaluated across quantiles $\tau \in \{0.05, 0.15, 0.25, 0.50, 0.75, 0.85, 0.95\}$:
@@ -143,7 +152,7 @@ Rather than arbitrary binary bull/bear flags, market state is partitioned into 4
 
 ### 7.3 Smart DCA Outperformance & Allocation Bounds
 - **Multiplier Range:** Strictly clamped in $[0.50\times, 1.50\times]$ via calibrated Half-Kelly fractions.
-- **Out-of-Sample Performance:** Smart DCA achieves **+14.2% cumulative alpha** over flat weekly DCA across 132 walk-forward windows.
+- **Out-of-Sample Performance (Deprecated v5.1 Archive):** The legacy **+14.2%** figure is superseded by live ledger tracking (`sha256_ledger_summary.realized_30d_outcomes.dca_benchmark`, clearly labeled `raw_score_tier_not_hard_gate`). No live alpha over Equal-DCA is claimed while `n` is small and BSS CI overlaps `0`.
 - **90% Bootstrap Confidence Interval:** $[+6.8\%, +21.5\%]$.
 
 ---

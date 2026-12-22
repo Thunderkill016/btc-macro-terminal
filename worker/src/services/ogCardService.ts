@@ -153,9 +153,9 @@ export async function collectOgCardSnapshot(env: Env): Promise<OgCardSnapshot> {
     spotUsd = live.price;
     change24hPct = live.priceChange24h;
     score = snap.conf.scoreExact;
-    mvrv = snap.mvrv;
+    mvrv = snap.mvrv ?? 0;
     sma200wUsd = snap.sma200w;
-    realizedPriceUsd = snap.realizedPrice;
+    realizedPriceUsd = snap.realizedPrice ?? 0;
     const liveEffective = buildEffectiveGate({
       spotPrice: live.price,
       mvrv: snap.mvrv,

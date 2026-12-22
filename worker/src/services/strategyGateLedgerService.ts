@@ -88,6 +88,15 @@ async function ensureStrategyGateTable(db: D1Database | undefined): Promise<void
 
 export const GATE_HYSTERESIS_DWELL_MS = 6 * 3600_000;
 
+const GATE_RISK_RANK: Record<string, number> = {
+  DISTRIBUTION_TAKE_PROFIT: 0,
+  DEEP_DISCOUNT_UNCONFIRMED: 1,
+  FAIR_VALUE_CAUTIOUS: 1,
+  FAIR_VALUE_DISCIPLINED: 2,
+  ACCUMULATION_STABILIZING: 3,
+  CONFIRMED_INFLOW_ACCUMULATION: 4,
+};
+
 export function shouldTransitionStrategyGate(params: {
   latest: {
     new_gate_state: string;
@@ -95,12 +104,13 @@ export function shouldTransitionStrategyGate(params: {
     applied_multiplier: number;
   } | null;
   candidateState: V61GateState;
+  candidateMultiplier?: number;
   etfNetFlow7dUsdM: number | null;
   etfStale?: boolean;
   coinbasePremiumPct: number | null;
   nowMs?: number;
 }): { allow: boolean; reason: 'initial' | 'same_state' | 'missing_data_freeze' | 'hysteresis_hold' | 'safety_override' | 'transition' } {
-  const { latest, candidateState, etfNetFlow7dUsdM, etfStale, coinbasePremiumPct } = params;
+  const { latest, candidateState, candidateMultiplier, etfNetFlow7dUsdM, etfStale, coinbasePremiumPct } = params;
   const nowMs = params.nowMs ?? Date.now();
   if (!latest) return { allow: true, reason: 'initial' };
   if (latest.new_gate_state === candidateState) return { allow: false, reason: 'same_state' };
@@ -108,14 +118,24 @@ export function shouldTransitionStrategyGate(params: {
   if (candidateState === 'DISTRIBUTION_TAKE_PROFIT') {
     return { allow: true, reason: 'safety_override' };
   }
-  // Missing/Stale-Data Freeze (fail-closed): NEVER flip/loosen gate state when ETF 7D flow is null/stale
+  // Asymmetric tightening: ALWAYS allow immediate tightening (lowering multiplier or risk rank),
+  // even during <6h hysteresis dwell or when ETF data is missing/stale!
+  const isTightening =
+    (typeof candidateMultiplier === 'number' &&
+      Number.isFinite(candidateMultiplier) &&
+      candidateMultiplier < Number(latest.applied_multiplier) - 1e-6) ||
+    (GATE_RISK_RANK[candidateState] ?? 9) < (GATE_RISK_RANK[latest.new_gate_state] ?? 9);
+  if (isTightening) {
+    return { allow: true, reason: 'safety_override' };
+  }
+  // Missing/Stale-Data Freeze (fail-closed): NEVER loosen gate state when ETF 7D flow is null/stale
   // OR when both flow sensors transiently report null.
   const etfMissingOrStale =
     etfNetFlow7dUsdM === null || !Number.isFinite(etfNetFlow7dUsdM) || Boolean(etfStale);
   if (etfMissingOrStale || (etfNetFlow7dUsdM === null && coinbasePremiumPct === null)) {
     return { allow: false, reason: 'missing_data_freeze' };
   }
-  // Hysteresis Dwell Guard: require >= 6 hours since last transition before flipping again
+  // Hysteresis Dwell Guard: require >= 6 hours since last transition before loosening again
   const lastMs = Date.parse(latest.timestamp_utc || '');
   if (Number.isFinite(lastMs) && nowMs - lastMs < GATE_HYSTERESIS_DWELL_MS) {
     return { allow: false, reason: 'hysteresis_hold' };
@@ -127,8 +147,8 @@ export async function recordStrategyGateTransition(
   db: D1Database | undefined,
   params: {
     spotPrice: number;
-    mvrv: number;
-    realizedPrice: number;
+    mvrv: number | null;
+    realizedPrice: number | null;
     trueMarketMean: number;
     sthCostBasis: number;
     sma200w: number;
@@ -137,7 +157,10 @@ export async function recordStrategyGateTransition(
     etfNetFlow30dUsdM: number | null;
     etfStale?: boolean;
     coinbasePremiumPct: number | null;
+    vixIndex?: number | null;
+    fedNetLiquidity4wRocPct?: number | null;
     bmaProbUpPct: number | null;
+    hmmBearishProb?: number | null;
     rawKellyMultiplier: number;
     rawPillarMultiplier: number;
   }
@@ -154,7 +177,10 @@ export async function recordStrategyGateTransition(
     etfNetFlow30dUsdM: params.etfNetFlow30dUsdM,
     etfStale: params.etfStale,
     coinbasePremiumPct: params.coinbasePremiumPct,
+    vixIndex: params.vixIndex ?? null,
+    fedNetLiquidity4wRocPct: params.fedNetLiquidity4wRocPct ?? null,
     bmaProbUpPct: params.bmaProbUpPct,
+    hmmBearishProb: params.hmmBearishProb ?? null,
     rawKellyMultiplier: params.rawKellyMultiplier,
     rawPillarMultiplier: params.rawPillarMultiplier,
     isVi: true,
@@ -184,14 +210,10 @@ export async function recordStrategyGateTransition(
     }>()
     .catch(() => null);
 
-  const effectiveEtf7d =
-    params.etfNetFlow7dUsdM !== null ? params.etfNetFlow7dUsdM : latest?.etf_7d_usd_m ?? null;
-  const effectiveCbPrem =
-    params.coinbasePremiumPct !== null ? params.coinbasePremiumPct : latest?.coinbase_premium_pct ?? null;
-
   const transitionCheck = shouldTransitionStrategyGate({
     latest,
     candidateState: decision.gateState,
+    candidateMultiplier: decision.appliedMultiplier,
     etfNetFlow7dUsdM: params.etfNetFlow7dUsdM,
     etfStale: params.etfStale,
     coinbasePremiumPct: params.coinbasePremiumPct,
@@ -204,12 +226,8 @@ export async function recordStrategyGateTransition(
       appliedMultiplier: Number(latest.applied_multiplier ?? decision.appliedMultiplier),
     };
   }
-  // Keep effective flow values in the canonical record
-  params = {
-    ...params,
-    etfNetFlow7dUsdM: effectiveEtf7d,
-    coinbasePremiumPct: effectiveCbPrem,
-  };
+  // Hash purity: NEVER backfill stale ETF/Coinbase values into the immutable SHA-256 event log!
+  // Record the exact raw observed values at decision time (null stays null).
 
   const latestLedger = await db
     .prepare('SELECT entry_hash FROM forecast_ledger ORDER BY idx DESC LIMIT 1')
@@ -223,13 +241,14 @@ export async function recordStrategyGateTransition(
   const prevGateState = latest?.new_gate_state ?? null;
   const anchorLedgerHash = latestLedger?.entry_hash ?? null;
 
+  const mvrvForAudit = params.mvrv !== null && Number.isFinite(params.mvrv) ? params.mvrv : -1;
   const payload = buildCanonicalStrategyGatePayload({
     timestampUtc,
     prevEventHash,
     prevGateState,
     newGateState: decision.gateState,
     spotPrice: params.spotPrice,
-    mvrv: params.mvrv,
+    mvrv: mvrvForAudit,
     coinbasePremiumPct: params.coinbasePremiumPct,
     etf7dUsdM: params.etfNetFlow7dUsdM,
     bmaProbUpPct: params.bmaProbUpPct,
@@ -254,7 +273,7 @@ export async function recordStrategyGateTransition(
       decision.gateState,
       decision.labelVi,
       Number(params.spotPrice.toFixed(2)),
-      Number(params.mvrv.toFixed(4)),
+      Number(mvrvForAudit.toFixed(4)),
       params.coinbasePremiumPct !== null ? Number(params.coinbasePremiumPct.toFixed(4)) : null,
       params.etfNetFlow7dUsdM !== null ? Number(params.etfNetFlow7dUsdM.toFixed(2)) : null,
       params.bmaProbUpPct !== null ? Number(params.bmaProbUpPct.toFixed(2)) : null,

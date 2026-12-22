@@ -126,10 +126,10 @@ export function renderHomeDashboard(
       `🏛️ <b>@AtorynBot QUANT TERMINAL</b> · ${modeBadge(mode, lang)}\n` +
       `━━━━━━━━━━━━━━━━━━\n` +
       `• <b>BTC Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%) · P2P ${live.p2pUsdtVnd.toLocaleString()}₫\n` +
-      `• <b>6-Pillar SSOT:</b> ${scoreToneEmoji(snap.conf.score)} <b>${snap.conf.scoreExact.toFixed(1)}/100</b> (${snap.conf.zoneVi}) · Mod-AHR999 <code>${snap.modAhr999.toFixed(2)}</code> · MVRV <code>${snap.mvrv.toFixed(2)}x</code>\n` +
+      `• <b>6-Pillar SSOT:</b> ${scoreToneEmoji(snap.conf.score)} <b>${snap.conf.scoreExact.toFixed(1)}/100</b> (${snap.conf.zoneVi}) · Mod-AHR999 <code>${snap.modAhr999.toFixed(2)}</code> · MVRV <code>${snap.mvrv != null ? `${snap.mvrv.toFixed(2)}x` : '—'}</code>\n` +
       `• <b>Kernel v3.0 (${fmtFreqVi(freq)}):</b> <code>$${periodBaseBudget}</code> × <b>${v3Decision.valuationMultiplier.toFixed(2)}x</b> = <b>$${suggestedUsd.toLocaleString()}</b> · Headwind <code>${hwPct}%</code>\n` +
       `• <b>Markov & OU 90D:</b> ${regime.labelVi} (${regime.probabilityPct.toFixed(1)}%) · P50 <code>$${cone.p50.toLocaleString()}</code>\n` +
-      `• <b>Sàn 3 Lớp:</b> 200W <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · TMM <code>$${Math.round(snap.trueMarketMean).toLocaleString()}</code> · RP <code>$${Math.round(snap.realizedPrice).toLocaleString()}</code>\n` +
+      `• <b>Sàn 3 Lớp:</b> 200W <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · TMM <code>$${Math.round(snap.trueMarketMean).toLocaleString()}</code> · RP <code>${snap.realizedPrice != null ? `$${Math.round(snap.realizedPrice).toLocaleString()}` : '—'}</code>\n` +
       portfolioLine
     );
   }
@@ -138,10 +138,10 @@ export function renderHomeDashboard(
     `🏛️ <b>@AtorynBot QUANT TERMINAL</b> · ${modeBadge(mode, lang)}\n` +
     `━━━━━━━━━━━━━━━━━━\n` +
     `• <b>BTC Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
-    `• <b>6-Pillar SSOT:</b> ${scoreToneEmoji(snap.conf.score)} <b>${snap.conf.scoreExact.toFixed(1)}/100</b> (${snap.conf.zoneEn}) · Mod-AHR999 <code>${snap.modAhr999.toFixed(2)}</code> · MVRV <code>${snap.mvrv.toFixed(2)}x</code>\n` +
+    `• <b>6-Pillar SSOT:</b> ${scoreToneEmoji(snap.conf.score)} <b>${snap.conf.scoreExact.toFixed(1)}/100</b> (${snap.conf.zoneEn}) · Mod-AHR999 <code>${snap.modAhr999.toFixed(2)}</code> · MVRV <code>${snap.mvrv != null ? `${snap.mvrv.toFixed(2)}x` : '—'}</code>\n` +
     `• <b>Kernel v3.0 (${fmtFreqEn(freq)}):</b> <code>$${periodBaseBudget}</code> × <b>${v3Decision.valuationMultiplier.toFixed(2)}x</b> = <b>$${suggestedUsd.toLocaleString()}</b> · H(t) <code>${hwPct}%</code>\n` +
     `• <b>Markov & 90D OU:</b> ${regime.labelEn} (${regime.probabilityPct.toFixed(1)}%) · P50 <code>$${cone.p50.toLocaleString()}</code>\n` +
-    `• <b>3-Layer Floors:</b> 200W <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · TMM <code>$${Math.round(snap.trueMarketMean).toLocaleString()}</code> · RP <code>$${Math.round(snap.realizedPrice).toLocaleString()}</code>\n` +
+    `• <b>3-Layer Floors:</b> 200W <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · TMM <code>$${Math.round(snap.trueMarketMean).toLocaleString()}</code> · RP <code>${snap.realizedPrice != null ? `$${Math.round(snap.realizedPrice).toLocaleString()}` : '—'}</code>\n` +
     portfolioLine
   );
 }
@@ -271,9 +271,9 @@ export function renderCycleRadarView(state: EdgeTelegramState, profile: UserProf
       `• <b>Điểm Hợp Lưu:</b> <b>${snap.conf.scoreExact.toFixed(1)}/100</b> — ${snap.conf.zoneVi}\n` +
       `• <b>Trạng thái Markov:</b> ${regime.labelVi} (${regime.probabilityPct.toFixed(1)}%)\n` +
       `• <b>Mod-AHR999:</b> <code>${snap.modAhr999.toFixed(2)}</code> | <b>Mayer:</b> <code>${snap.mayer.toFixed(2)}</code> | <b>W-RSI14:</b> <code>${snap.rsi14.toFixed(1)}</code>\n` +
-      `• <b>MVRV / AVIV:</b> <code>${snap.mvrv.toFixed(2)}x</code> / <code>${snap.avivRatio.toFixed(2)}x</code>\n` +
+      `• <b>MVRV / AVIV:</b> <code>${snap.mvrv != null ? `${snap.mvrv.toFixed(2)}x` : '—'}</code> / <code>${snap.avivRatio.toFixed(2)}x</code>\n` +
       `• <b>Power-Law Fair:</b> <code>$${Math.round(snap.fairValue).toLocaleString()}</code> (${distFairPct >= 0 ? '+' : ''}${distFairPct.toFixed(1)}%)\n` +
-      `• <b>Mốc 200W / STH / Realized:</b> <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · <code>$${Math.round(snap.sth155dVwap).toLocaleString()}</code> · <code>$${Math.round(snap.realizedPrice).toLocaleString()}</code>`
+      `• <b>Mốc 200W / STH / Realized:</b> <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · <code>$${Math.round(snap.sth155dVwap).toLocaleString()}</code> · <code>${snap.realizedPrice != null ? `$${Math.round(snap.realizedPrice).toLocaleString()}` : '—'}</code>`
     );
   }
 
@@ -283,9 +283,9 @@ export function renderCycleRadarView(state: EdgeTelegramState, profile: UserProf
     `• <b>Confluence Score:</b> <b>${snap.conf.scoreExact.toFixed(1)}/100</b> — ${snap.conf.zoneEn}\n` +
     `• <b>Markov Regime:</b> ${regime.labelEn} (${regime.probabilityPct.toFixed(1)}%)\n` +
     `• <b>Mod-AHR999:</b> <code>${snap.modAhr999.toFixed(2)}</code> | <b>Mayer:</b> <code>${snap.mayer.toFixed(2)}</code> | <b>W-RSI14:</b> <code>${snap.rsi14.toFixed(1)}</code>\n` +
-    `• <b>MVRV / AVIV:</b> <code>${snap.mvrv.toFixed(2)}x</code> / <code>${snap.avivRatio.toFixed(2)}x</code>\n` +
+    `• <b>MVRV / AVIV:</b> <code>${snap.mvrv != null ? `${snap.mvrv.toFixed(2)}x` : '—'}</code> / <code>${snap.avivRatio.toFixed(2)}x</code>\n` +
     `• <b>Power-Law Fair:</b> <code>$${Math.round(snap.fairValue).toLocaleString()}</code> (${distFairPct >= 0 ? '+' : ''}${distFairPct.toFixed(1)}%)\n` +
-    `• <b>200W / STH / Realized:</b> <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · <code>$${Math.round(snap.sth155dVwap).toLocaleString()}</code> · <code>$${Math.round(snap.realizedPrice).toLocaleString()}</code>`
+    `• <b>200W / STH / Realized:</b> <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · <code>$${Math.round(snap.sth155dVwap).toLocaleString()}</code> · <code>${snap.realizedPrice != null ? `$${Math.round(snap.realizedPrice).toLocaleString()}` : '—'}</code>`
   );
 }
 
@@ -321,7 +321,7 @@ export function renderDerivativesStressView(
       `• <b>Cấu trúc thị trường:</b> ${escapeTelegramHtml(summary?.divergence_label_vi || 'Trung tính')}\n` +
       `• <b>Options Skew 25Δ:</b> <code>${skew25dPct != null ? `${skew25dPct.toFixed(1)}%` : 'N/A'}</code>${ivSlopeTag} | <b>Long Magnet:</b> <code>${longMagnetUsd ? `$${Math.round(longMagnetUsd).toLocaleString()}` : 'N/A'}</code>\n` +
       `• <b>Nón OU 90 Ngày:</b> P10 <code>$${cone.p10.toLocaleString()}</code> · P50 <code>$${cone.p50.toLocaleString()}</code> · P90 <code>$${cone.p90.toLocaleString()}</code>\n` +
-      `• <b>Kịch bản Sốc ${shockPct}%:</b> Spot về <code>$${shockedPrice.toLocaleString()}</code> (${shockedPrice < snap.realizedPrice ? 'Dưới Realized Price — Chiết khấu Cực Đại' : 'Kiểm định vùng Hỗ Trợ'})`
+      `• <b>Kịch bản Sốc ${shockPct}%:</b> Spot về <code>$${shockedPrice.toLocaleString()}</code> (${snap.realizedPrice == null ? 'Chờ Realized Price live' : shockedPrice < snap.realizedPrice ? 'Dưới Realized Price — Chiết khấu Cực Đại' : 'Kiểm định vùng Hỗ Trợ'})`
     );
   }
 
@@ -333,7 +333,7 @@ export function renderDerivativesStressView(
     `• <b>Regime Divergence:</b> ${escapeTelegramHtml(summary?.divergence_label_en || 'Neutral')}\n` +
     `• <b>Options 25Δ Skew:</b> <code>${skew25dPct != null ? `${skew25dPct.toFixed(1)}%` : 'N/A'}</code>${ivSlopeTag} | <b>Long Magnet:</b> <code>${longMagnetUsd ? `$${Math.round(longMagnetUsd).toLocaleString()}` : 'N/A'}</code>\n` +
     `• <b>90D OU Cone:</b> P10 <code>$${cone.p10.toLocaleString()}</code> · P50 <code>$${cone.p50.toLocaleString()}</code> · P90 <code>$${cone.p90.toLocaleString()}</code>\n` +
-    `• <b>Shock ${shockPct}% Test:</b> Spot at <code>$${shockedPrice.toLocaleString()}</code> (${shockedPrice < snap.realizedPrice ? 'Below Realized Price — Max Discount' : 'Structural Support Retest'})`
+    `• <b>Shock ${shockPct}% Test:</b> Spot at <code>$${shockedPrice.toLocaleString()}</code> (${snap.realizedPrice == null ? 'Awaiting live Realized Price' : shockedPrice < snap.realizedPrice ? 'Below Realized Price — Max Discount' : 'Structural Support Retest'})`
   );
 }
 
@@ -349,10 +349,10 @@ export function renderExitLadderView(
     realTotalBtc: totalBtc,
     realAvgBuyPriceUsd: avgCost,
     livePriceUsd: state.live.price,
-    realizedPriceUsd: state.snap.realizedPrice,
+    realizedPriceUsd: state.snap.realizedPrice ?? state.snap.sma200w,
     trueMarketMeanUsd: state.snap.trueMarketMean,
     sthRealizedPriceUsd: state.snap.sth155dVwap,
-    mvrvRatio: state.snap.mvrv,
+    mvrvRatio: state.snap.mvrv ?? undefined,
     ssotP2pRate: state.live.p2pUsdtVnd,
     preset: 'my_portfolio',
     filter: 'all',
@@ -374,7 +374,7 @@ export function renderExitLadderView(
       `📈 <b>THANG CHỐT LỜI CHU KỲ 5 TẦNG</b>\n` +
       `<i>Giữ lại 15% trong ví lạnh · Không bán toàn bộ</i>\n` +
       `━━━━━━━━━━━━━━━━━━\n` +
-      `• <b>MVRV hiện tại:</b> <code>${state.snap.mvrv.toFixed(2)}x</code> | <b>Realized Price:</b> <code>$${Math.round(state.snap.realizedPrice).toLocaleString()}</code>\n\n` +
+      `• <b>MVRV hiện tại:</b> <code>${state.snap.mvrv != null ? `${state.snap.mvrv.toFixed(2)}x` : '—'}</code> | <b>Realized Price:</b> <code>${state.snap.realizedPrice != null ? `$${Math.round(state.snap.realizedPrice).toLocaleString()}` : '—'}</code>\n\n` +
       `${rows.join('\n')}\n\n` +
       (totalBtc > 0
         ? `💼 <i>Vị thế hiện tại: <code>${totalBtc.toFixed(5)} BTC</code> · Giá vốn <code>$${Math.round(avgCost).toLocaleString()}</code></i>`
@@ -386,7 +386,7 @@ export function renderExitLadderView(
     `📈 <b>5-TIER CYCLE SCALE-OUT LADDER</b>\n` +
     `<i>Retains 15% permanent cold-storage core</i>\n` +
     `━━━━━━━━━━━━━━━━━━\n` +
-    `• <b>Live MVRV:</b> <code>${state.snap.mvrv.toFixed(2)}x</code> | <b>Realized Price:</b> <code>$${Math.round(state.snap.realizedPrice).toLocaleString()}</code>\n\n` +
+    `• <b>Live MVRV:</b> <code>${state.snap.mvrv != null ? `${state.snap.mvrv.toFixed(2)}x` : '—'}</code> | <b>Realized Price:</b> <code>${state.snap.realizedPrice != null ? `$${Math.round(state.snap.realizedPrice).toLocaleString()}` : '—'}</code>\n\n` +
     `${rows.join('\n')}`
   );
 }
@@ -552,7 +552,7 @@ export function renderSystemStatusView(state: EdgeTelegramState, profile: UserPr
   const { live, snap, effectiveGate, fromCache, cacheAgeMin } = state;
   const spotStr = Math.round(live.price).toLocaleString('en-US');
   const ma200wStr = Math.round(snap.sma200w).toLocaleString('en-US');
-  const rpStr = Math.round(snap.realizedPrice).toLocaleString('en-US');
+  const rpStr = state.snap.realizedPrice != null ? Math.round(state.snap.realizedPrice).toLocaleString('en-US') : '—';
   const gateMult = effectiveGate.appliedMultiplier.toFixed(2);
   const gateBadge = effectiveGate.isHardGateLocked
     ? isVi
