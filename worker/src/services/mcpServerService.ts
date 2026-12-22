@@ -11,9 +11,12 @@ import {
   normalizePublicFomcOdds,
 } from '../../../src/domain/quant/dataContractGuards';
 import {
+  classifyNewsSentiment,
   filterNewsItems,
   NEWS_CACHE_KEY,
+  normalizeInstitutionalNewsList,
   passesStrictCatalystFilter,
+  sanitizeTranslatedHeadlineVi,
   THUNDERFEED_BRIDGE_CACHE_KEY,
   type InstitutionalNewsItem,
 } from './newsFeed';
@@ -423,6 +426,69 @@ export function scoreMaturedForecastLedger30d(
   };
 }
 
+export function deduplicateEconomicCalendar<T extends Record<string, any>>(items: T[]): T[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const familyOf = (c: Record<string, any>): string => {
+    const text = `${String(c?.id || '')} ${String(c?.title || '')}`.toLowerCase();
+    const regionRaw = String(c?.region || '').toUpperCase();
+    const region =
+      regionRaw ||
+      (/\b(us|u\.s\.|usd|mỹ|fed)\b/i.test(text)
+        ? 'US'
+        : /\b(vn|việt nam)\b/i.test(text)
+        ? 'VN'
+        : /\b(jp|jpy|boj|nhật)\b/i.test(text)
+        ? 'JP'
+        : /\b(cad|ca)\b/i.test(text)
+        ? 'CA'
+        : 'GLB');
+    if (/(?:core\s*pce|us-pce|\bpce\b)/i.test(text)) return `${region}:core_pce`;
+    if (/(?:\bcpi\b|giá tiêu dùng)/i.test(text)) return `${region}:cpi`;
+    if (/(?:\bnfp\b|việc làm|thất nghiệp|payroll)/i.test(text)) return `${region}:nfp`;
+    if (/(?:\bgdp\b|tăng trưởng)/i.test(text)) return `${region}:gdp`;
+    if (/(?:\bfomc\b|lãi suất điều hành)/i.test(text)) return `${region}:fomc`;
+    const slug = String(c?.title || c?.id || '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, '_')
+      .replace(/^_|_$/g, '');
+    return `${region}:${slug}`;
+  };
+
+  const kept: T[] = [];
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') continue;
+    const fam = familyOf(raw);
+    const ts = Date.parse(String(raw.releaseAt || ''));
+    const existingIdx = kept.findIndex((k) => {
+      if (familyOf(k) !== fam) return false;
+      const kTs = Date.parse(String(k.releaseAt || ''));
+      if (Number.isFinite(ts) && Number.isFinite(kTs)) {
+        return Math.abs(ts - kTs) <= 10 * 86400_000;
+      }
+      return String(k.period || '') === String(raw.period || '');
+    });
+
+    if (existingIdx < 0) {
+      kept.push({ ...raw });
+      continue;
+    }
+
+    const cur = kept[existingIdx] as Record<string, any>;
+    const preferIncomingOfficial =
+      /BEA|BLS|Fed/i.test(String(raw.source || '')) && !/BEA|BLS|Fed/i.test(String(cur.source || ''));
+    const primary = preferIncomingOfficial ? { ...raw } : { ...cur };
+    const secondary = preferIncomingOfficial ? cur : raw;
+    if (primary.expected == null && secondary.expected != null) primary.expected = secondary.expected;
+    if (primary.prior == null && secondary.prior != null) primary.prior = secondary.prior;
+    if (!primary.unit && secondary.unit) primary.unit = secondary.unit;
+    if (primary.source && secondary.source && primary.source !== secondary.source) {
+      primary.source = `${primary.source} / ${secondary.source}`;
+    }
+    kept[existingIdx] = primary as T;
+  }
+  return kept;
+}
+
 export async function buildPublicSnapshotData(env: Env): Promise<Record<string, unknown>> {
   const [term, deriv, macro, etf, cointime, gateEvents, newsCached, bridgeCached, wfCached, ledgerRowsRes, otsRow, mempoolCached, onchainCached] = await Promise.all([
     readD1EdgeCache<any>(env.DB, 'terminal_state_v4').catch(() => null),
@@ -460,7 +526,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
       }
     : null;
 
-  const allNews = Array.isArray(newsCached?.data) ? newsCached.data : [];
+  const allNews = normalizeInstitutionalNewsList(Array.isArray(newsCached?.data) ? newsCached.data : []);
   const newsTop5 = allNews.slice(0, 5);
   const newsFull = allNews.slice(0, 25);
   const rawDerivSummary = deriv?.data?.summary ?? null;
@@ -495,16 +561,41 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
                   String(ev?.summary ?? ev?.description ?? '')
                 )
               )
+              .map((ev: any) => {
+                const title =
+                  sanitizeTranslatedHeadlineVi(String(ev?.title ?? ''), String(ev?.title ?? '')) ||
+                  String(ev?.title ?? '');
+                const summary =
+                  sanitizeTranslatedHeadlineVi(String(ev?.summary ?? ''), String(ev?.summary ?? '')) ||
+                  ev?.summary;
+                return {
+                  ...ev,
+                  title,
+                  summary,
+                  sentiment: classifyNewsSentiment(`${title} ${summary || ''}`),
+                };
+              })
               .slice(0, 8)
           : [],
         upcomingCalendar: Array.isArray(bridgeRaw.economicCalendar)
-          ? bridgeRaw.economicCalendar.filter((c: any) => c.status === 'upcoming' || c.actual === null).slice(0, 10)
+          ? deduplicateEconomicCalendar(
+              bridgeRaw.economicCalendar.filter((c: any) => c.status === 'upcoming' || c.actual === null)
+            ).slice(0, 10)
           : [],
       }
     : null;
 
   const latestGate = gateEvents[0] ?? null;
   const termQuant = term?.data?.quant ?? null;
+  const oiAsOf = deriv?.data?.ingested_at ?? null;
+  const oiFreshness = evaluateFreshnessRecord({
+    metric: 'oi_aggregated',
+    asOf: oiAsOf,
+    maxAgeMs: DEFAULT_MAX_AGE_MS.oi_aggregated,
+    source: 'multi_venue_canonical_set',
+    license: 'public_api_cached',
+    excludedWhenStale: true,
+  });
   const unifiedGate = buildEffectiveGate({
     spotPrice: term?.data?.live?.price ?? null,
     mvrv: termQuant?.mvrv ?? null,
@@ -512,11 +603,12 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     trueMarketMean: cointime?.data?.trueMarketMeanUtxoUsd ?? termQuant?.trueMarketMean ?? null,
     sthCostBasis: cointime?.data?.sthRealizedPriceUtxoUsd ?? termQuant?.sth155dVwap ?? null,
     sthStale: Boolean(cointime?.data?.sthStale),
+    oiStale: oiFreshness.stale,
     sma200w: termQuant?.sma200w ?? null,
     powerLawFairValue: termQuant?.powerLawFairValue ?? null,
     etfNetFlow7dUsdM: etf?.data?.flow7dMillionsUSD ?? null,
     etfNetFlow30dUsdM: etf?.data?.flow30dMillionsUSD ?? null,
-    coinbasePremiumPct: onchainCached?.data?.coinbasePremium?.currentPct ?? null,
+    coinbasePremiumPct: !oiFreshness.stale ? onchainCached?.data?.coinbasePremium?.currentPct ?? null : null,
     fedNetLiquidity4wRocPct: macro?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
     vixIndex: macro?.data?.fred?.vixIndex ?? null,
     yieldCurve10y2y: macro?.data?.fred?.yieldCurve10y2yBps ?? null,
@@ -554,12 +646,29 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     holdPct: macroFred?.fomcOdds?.holdPct ?? bridgeRaw?.fomc_odds?.hold_pct ?? null,
     cut25bpPct: macroFred?.fomcOdds?.cut25bpPct ?? bridgeRaw?.fomc_odds?.cut_25bp_pct ?? null,
     terminalRatePct: macroFred?.fomcOdds?.terminalRatePct ?? bridgeRaw?.fomc_odds?.terminal_rate ?? null,
-    effectiveRatePct: macroFred?.fomcOdds?.effectiveRatePct ?? bridgeRaw?.fomc_odds?.effective_rate_pct ?? bridgeRaw?.fomc_odds?.effective_rate ?? null,
-    targetLowPct: macroFred?.fomcOdds?.targetLowPct ?? macroFred?.fedTargetLowerPct ?? bridgeRaw?.fomc_odds?.target_low_pct ?? null,
-    targetHighPct: macroFred?.fomcOdds?.targetHighPct ?? macroFred?.fedTargetUpperPct ?? bridgeRaw?.fomc_odds?.target_high_pct ?? null,
+    effectiveRatePct:
+      macroFred?.fomcOdds?.effectiveRatePct ??
+      macroFred?.fomcOdds?.currentEffectivePct ??
+      macroFred?.fedEffectivePct ??
+      bridgeRaw?.fomc_odds?.effective_rate_pct ??
+      bridgeRaw?.fomc_odds?.effective_rate ??
+      null,
+    targetLowPct:
+      macroFred?.fomcOdds?.targetLowPct ??
+      macroFred?.fomcOdds?.currentTargetLowerPct ??
+      macroFred?.fedTargetLowerPct ??
+      bridgeRaw?.fomc_odds?.target_low_pct ??
+      null,
+    targetHighPct:
+      macroFred?.fomcOdds?.targetHighPct ??
+      macroFred?.fomcOdds?.currentTargetUpperPct ??
+      macroFred?.fedTargetUpperPct ??
+      bridgeRaw?.fomc_odds?.target_high_pct ??
+      null,
     contractsCount:
       macroFred?.fomcOdds?.contractsCount ??
       liveZqMeetingsCount ??
+      (Array.isArray(macroFred?.fomcOdds?.meetings) ? macroFred.fomcOdds.meetings.length : null) ??
       bridgeRaw?.fomc_odds?.contracts_used ??
       bridgeRaw?.fomc_odds?.contracts_count ??
       null,
@@ -574,7 +683,6 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
       macroFred?.fomcOdds?.asOf ??
       macroFred?.fomcOdds?.updatedAtUtc ??
       bridgeRaw?.fomc_odds?.as_of ??
-      macro?.data?.fetchedAtUtc ??
       null,
     source: macroFred?.fomcOdds?.source ?? bridgeRaw?.fomc_odds?.source ?? 'yahoo_zq_unofficial',
   });
@@ -700,13 +808,26 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
   const nuplMetric = Array.isArray(onchainCached?.data?.metrics)
     ? onchainCached.data.metrics.find((m: any) => m?.key === 'nupl')
     : null;
+  const spotAsOf =
+    typeof term?.data?.live?.timestamp === 'number' && Number.isFinite(term.data.live.timestamp)
+      ? new Date(term.data.live.timestamp).toISOString()
+      : term?.data?.updatedAt
+      ? new Date(term.data.updatedAt).toISOString()
+      : null;
+  const etfAsOf = etf?.data?.latestDateIso ?? etf?.data?.latestDate ?? null;
+  const fedLiqAsOf = macroFred?.fedNetLiquidityUpdatedAt ?? macroFred?.fedWalclDate ?? null;
   const asOf = {
-    spot_utc: term?.data?.updatedAt ? new Date(term.data.updatedAt).toISOString() : null,
+    spot_utc: spotAsOf,
+    oi_utc: oiAsOf,
+    fed_liquidity_date: fedLiqAsOf,
+    nfci_date: creditStress.nfci_date ?? null,
     vix_date: macroFred?.vixDate ?? null,
-    fomc_utc: macroFred?.fomcOdds?.updatedAtUtc ?? bridgeRaw?.generatedAtUtc ?? null,
+    fomc_utc: fomcOdds.as_of ?? null,
     hash_ribbons_utc: mempoolCached?.data?.fetchedAtUtc ?? null,
+    sth_date: cointime?.data?.sthRealizedPriceDate ?? null,
+    tmm_date: cointime?.data?.trueMarketMeanUtxoDate ?? null,
     nupl_date: nuplMetric?.observed_at ?? null,
-    etf_date: etf?.data?.latestDate ?? null,
+    etf_date: etfAsOf,
     gate_utc: latestGate?.timestamp_utc ?? null,
   };
 
@@ -753,7 +874,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     freshness_registry: [
       evaluateFreshnessRecord({
         metric: 'spot_usd',
-        asOf: term?.updatedAt ?? null,
+        asOf: spotAsOf ?? term?.updatedAt ?? null,
         maxAgeMs: DEFAULT_MAX_AGE_MS.spot,
         source: 'composite_binance_vision_okx_coinbase_kraken',
         license: 'public_api_cached',
@@ -775,14 +896,14 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
       }),
       evaluateFreshnessRecord({
         metric: 'etf_flows_7d',
-        asOf: etf?.data?.latestDateIso ?? etf?.updatedAt ?? null,
+        asOf: etfAsOf,
         maxAgeMs: DEFAULT_MAX_AGE_MS.etf_flows,
         source: etf?.data?.source ?? 'farside_investors',
         license: 'attribution_required_verify_tos',
       }),
       evaluateFreshnessRecord({
         metric: 'fed_net_liquidity',
-        asOf: macroFred?.fedNetLiquidityUpdatedAt ?? macroFred?.fedWalclDate ?? null,
+        asOf: fedLiqAsOf,
         maxAgeMs: DEFAULT_MAX_AGE_MS.fed_net_liquidity,
         source: macroFred?.fedNetLiquiditySource ?? 'fred_h41',
         license: 'public_domain_fed_treasury',
@@ -794,13 +915,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
         source: 'fred_chicago_fed_nfci',
         license: 'public_citation_required',
       }),
-      evaluateFreshnessRecord({
-        metric: 'oi_aggregated',
-        asOf: deriv?.updatedAt ?? null,
-        maxAgeMs: DEFAULT_MAX_AGE_MS.oi_aggregated,
-        source: 'multi_venue_canonical_set',
-        license: 'public_api_cached',
-      }),
+      oiFreshness,
     ],
     data_license_matrix: {
       hy_oas_ice_bofa: 'internal_only_not_published',

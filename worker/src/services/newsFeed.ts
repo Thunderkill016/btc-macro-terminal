@@ -25,10 +25,15 @@ export const STRICT_TOPIC_RULES = {
   ),
 };
 
+const BILATERAL_GSP_NOISE_REGEX = uw(
+  'hệ thống ưu đãi thuế quan phổ cập|ưu đãi thuế quan phổ cập|xuất khẩu phi dầu mỏ'
+);
+
 export function passesStrictCatalystFilter(title: string, description = ''): boolean {
   const combined = `${title || ''} ${description || ''}`.trim();
   if (!combined) return false;
   if (NOISE_DENY_REGEX.test(combined)) return false;
+  if (BILATERAL_GSP_NOISE_REGEX.test(combined)) return false;
   return (
     STRICT_TOPIC_RULES.bitcoin.test(combined) ||
     STRICT_TOPIC_RULES.macro_global.test(combined)
@@ -98,13 +103,19 @@ const RSS_SOURCES: Array<{ name: string; url: string; tier: 1 | 2 }> = [
 
 export function classifyNewsSentiment(rawText: string): 'BULLISH' | 'BEARISH' | 'NEUTRAL' {
   const fullText = String(rawText || '').toLowerCase();
+  // Strip tax/tariff-relief, rate-cut & cost-reduction phrases before matching bearish verbs like "giảm".
+  // Note: Must use Unicode word boundaries (?<![\p{L}\p{N}]) instead of ASCII \b because Vietnamese words like "thuế" end in non-ASCII letters.
+  const sanitizedForBearish = fullText.replace(
+    /(?<![\p{L}\p{N}])(?:giảm(?: hoặc miễn)? thuế|miễn thuế|ưu đãi thuế(?: quan)?|cắt giảm lãi suất|giảm lãi suất|cắt giảm chi phí|giảm chi phí|giảm áp lực|giảm lạm phát|tax\s+(?:cut|cuts|relief|exemption)|tariff\s+(?:cut|cuts|relief|exemption|reduction)|lower\s+tariffs?|duty[- ]free)(?![\p{L}\p{N}])/giu,
+    ' '
+  );
   let sentimentScore = 0;
   if (
     /\b(record outflow|largest outflow|heavy outflow|net outflow|flash crash|market crash|sell-off|selloff|price drop|drops below|falls below|slips below|sinks below|dips below|breaks below|wipes?\s+out|erases?\s+(?:weekend\s+)?gains?|khủng hoảng|bán tháo|lao dốc|giảm xuống dưới|rơi xuống dưới|xóa sạch đà tăng)\b/i.test(
-      fullText
+      sanitizedForBearish
     ) ||
     /\b(rally|gains?|surge|bounce|rebound)\b.{0,24}\b(fades?|faded|fading|vanishes?|vanished|evaporat\w*|fizzl\w*|revers\w*|erased|wiped|biến mất|hụt hơi)\b/i.test(
-      fullText
+      sanitizedForBearish
     )
   ) {
     sentimentScore -= 3;
@@ -125,7 +136,7 @@ export function classifyNewsSentiment(rawText: string): 'BULLISH' | 'BEARISH' | 
   }
   if (
     /\b(drop|drops|fall|falls|fell|slip|slips|dip|dips|sink|sinks|retreat|retreats|tumble|tumbles|fade|fades|faded|pullback|crash|crashes|dump|dumps|outflow|outflows|fear|ban|bans|banned|lawsuit|hack|hacked|exploit|plunge|plunges|hike|hikes|liquidat\w*|panic|collapse|recession|decline|declines|slump|loss|losses|sụt giảm|giảm|rơi xuống|thanh lý|tấn công|kiện|rút ròng|suy thoái|biến mất|hụt hơi)\b/i.test(
-      fullText
+      sanitizedForBearish
     )
   ) {
     sentimentScore -= 1;
@@ -645,8 +656,13 @@ export function sanitizeTranslatedHeadlineVi(origEn: string, translatedVi: strin
       fixed = fixed.replace(/^Chiến lược\b/, 'Strategy');
     }
   }
-  if (/\brall(?:y|ies|ied|ying)\b/i.test(orig) || /cuộc biểu tình/i.test(fixed)) {
-    fixed = fixed.replace(/cuộc biểu tình/gi, 'nhịp tăng');
+  if ((/\brall(?:y|ies|ied|ying)\b/i.test(orig) || (!/\bprotest/i.test(orig) && /\bbiểu tình\b/i.test(fixed)))) {
+    fixed = fixed
+      .replace(/cuộc\s+biểu\s+tình/gi, 'nhịp tăng')
+      .replace(/(?<![\p{L}\p{N}])biểu\s+tình(?![\p{L}\p{N}])/giu, 'nhịp tăng');
+  }
+  if (/\bpower\s+games?\b/i.test(orig) || /trò\s+chơi\s+điện/i.test(fixed)) {
+    fixed = fixed.replace(/trò\s+chơi\s+điện(?:\s+lực)?/gi, 'cuộc chơi quyền lực');
   }
   return fixed.slice(0, 160);
 }
@@ -670,10 +686,16 @@ async function translateItemsWithWorkersAi(
     const key = normalizeTranslationKey(item.title);
     const hit = dict[key];
     if (hit?.titleVi) {
+      const cleanTitleVi = sanitizeTranslatedHeadlineVi(item.title, hit.titleVi) || hit.titleVi;
+      const cleanDescVi = hit.descriptionVi
+        ? sanitizeTranslatedHeadlineVi(item.description, hit.descriptionVi) || hit.descriptionVi
+        : hit.descriptionVi;
       return {
         ...item,
-        titleVi: item.titleVi || hit.titleVi,
-        descriptionVi: item.descriptionVi || hit.descriptionVi,
+        titleVi: item.titleVi ? sanitizeTranslatedHeadlineVi(item.title, item.titleVi) || item.titleVi : cleanTitleVi,
+        descriptionVi: item.descriptionVi
+          ? sanitizeTranslatedHeadlineVi(item.description, item.descriptionVi) || item.descriptionVi
+          : cleanDescVi,
       };
     }
     return item;
@@ -891,11 +913,52 @@ export async function refreshInstitutionalNewsFeed(
   return enriched;
 }
 
+export function normalizeInstitutionalNewsItem(item: InstitutionalNewsItem): InstitutionalNewsItem {
+  const nextSentiment = classifyNewsSentiment(
+    `${item.title || ''} ${item.description || ''} ${item.titleVi || ''}`
+  );
+  const nextTitleVi = item.titleVi
+    ? sanitizeTranslatedHeadlineVi(item.title, item.titleVi) || item.titleVi
+    : item.titleVi;
+  const nextDescVi = item.descriptionVi
+    ? sanitizeTranslatedHeadlineVi(item.description, item.descriptionVi) || item.descriptionVi
+    : item.descriptionVi;
+  if (
+    nextSentiment === item.sentiment &&
+    nextTitleVi === item.titleVi &&
+    nextDescVi === item.descriptionVi
+  ) {
+    return item;
+  }
+  const patched: InstitutionalNewsItem = {
+    ...item,
+    sentiment: nextSentiment,
+    titleVi: nextTitleVi,
+    descriptionVi: nextDescVi,
+  };
+  return nextSentiment !== item.sentiment
+    ? { ...patched, quantAxes: evaluateBtcCatalystAxes(patched) }
+    : patched;
+}
+
+export function normalizeInstitutionalNewsList(items: InstitutionalNewsItem[]): InstitutionalNewsItem[] {
+  if (!Array.isArray(items)) return [];
+  return items
+    .map(normalizeInstitutionalNewsItem)
+    .filter((item) =>
+      passesStrictCatalystFilter(
+        `${item.title || ''} ${item.titleVi || ''}`,
+        `${item.description || ''} ${item.descriptionVi || ''}`
+      )
+    );
+}
+
 export function filterNewsItems(
   items: InstitutionalNewsItem[],
   requestUrl?: URL
 ): InstitutionalNewsItem[] {
-  if (!requestUrl) return items;
+  const cleaned = normalizeInstitutionalNewsList(items);
+  if (!requestUrl) return cleaned;
   const cat = (requestUrl.searchParams.get('category') || '').trim().toUpperCase();
   const origin = (requestUrl.searchParams.get('origin') || '').trim().toLowerCase();
   const source = (requestUrl.searchParams.get('source') || '').trim().toLowerCase();
@@ -903,38 +966,8 @@ export function filterNewsItems(
   const limitRaw = Number(requestUrl.searchParams.get('limit') || '40');
   const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(50, Math.floor(limitRaw))) : 40;
 
-  return items
-    .map((item) => {
-      const nextSentiment = classifyNewsSentiment(
-        `${item.title || ''} ${item.description || ''} ${item.titleVi || ''}`
-      );
-      const nextTitleVi = item.titleVi
-        ? sanitizeTranslatedHeadlineVi(item.title, item.titleVi) || item.titleVi
-        : item.titleVi;
-      const nextDescVi = item.descriptionVi
-        ? sanitizeTranslatedHeadlineVi(item.description, item.descriptionVi) || item.descriptionVi
-        : item.descriptionVi;
-      if (
-        nextSentiment === item.sentiment &&
-        nextTitleVi === item.titleVi &&
-        nextDescVi === item.descriptionVi
-      ) {
-        return item;
-      }
-      const patched: InstitutionalNewsItem = {
-        ...item,
-        sentiment: nextSentiment,
-        titleVi: nextTitleVi,
-        descriptionVi: nextDescVi,
-      };
-      return nextSentiment !== item.sentiment
-        ? { ...patched, quantAxes: evaluateBtcCatalystAxes(patched) }
-        : patched;
-    })
+  return cleaned
     .filter((item) => {
-      if (!passesStrictCatalystFilter(`${item.title} ${item.titleVi || ''}`, `${item.description} ${item.descriptionVi || ''}`)) {
-        return false;
-      }
       if (cat && cat !== 'ALL' && item.category !== cat) return false;
       if (origin && origin !== 'all' && item.origin !== origin) return false;
       if (source && !item.sources.some((s) => s.toLowerCase().includes(source)) && !item.source.toLowerCase().includes(source)) {

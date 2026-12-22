@@ -1,4 +1,5 @@
 import { PUBLIC_SNAPSHOT_SCHEMA_VERSION } from '../src/domain/quant/effectiveGateBuilder';
+import { normalizeOiVenueId } from '../src/domain/quant/dataContractGuards';
 
 export interface QuantileBand {
   p10: number;
@@ -262,8 +263,8 @@ export function assertFreshnessInvariant(record: FreshnessRecordInput): Invarian
  * Invariant: Active OI venue set must contain canonical set, otherwise oi_change must be null.
  */
 export function assertCanonicalOiInvariant(input: OiVenueInvariantInput): InvariantCheckResult {
-  const active = new Set(input.activeVenues.map((v) => v.toLowerCase()));
-  const coversAll = input.canonicalVenues.every((v) => active.has(v.toLowerCase()));
+  const active = new Set(input.activeVenues.map((v) => normalizeOiVenueId(v)).filter(Boolean));
+  const coversAll = input.canonicalVenues.every((v) => active.has(normalizeOiVenueId(v)));
   if (!coversAll && input.oiChange !== null) {
     return {
       ok: false,

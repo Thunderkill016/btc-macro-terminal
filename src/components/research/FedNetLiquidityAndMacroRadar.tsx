@@ -1038,7 +1038,7 @@ export const FedNetLiquidityAndMacroRadar: React.FC = () => {
           <div className="space-y-1.5 text-xs text-[var(--text-secondary)]">
             <p>
               <Activity className="w-3.5 h-3.5 inline mr-1 text-[#2563EB]" aria-hidden="true" />
-              <code>Net Liquidity = WALCL (H.4.1 Total Assets) − TGA (RESPPLLDT_N.WW) − Reverse Repos (RESPPLLR_N.WW / RRPONTSYD)</code>
+              <code>Net Liquidity = WALCL (H.4.1 Total Assets) − TGA (WTREGEN / RESPPLLDT_N.WW) − ON RRP (RRPONTSYD / NY Fed Markets)</code>
             </p>
             <p>
               {isVi

@@ -6,6 +6,7 @@ import {
   fetchCoinGeckoBtcDerivativesFallback,
   fetchOi30dDivergenceComparison,
 } from './globalOiEnrichmentService';
+import { normalizeOiVenueId } from '../../../src/domain/quant/dataContractGuards';
 import { fetchLiveEstimatedLiquidationHeatmap } from './liquidationHeatmapService';
 import {
   extractKeyLiquidationLevels,
@@ -382,8 +383,10 @@ export async function handleInstitutionalDerivativesEndpoint(
   const okxLsRatio = Number(okxLsRes?.data?.[0]?.[1]);
 
   const deribitBook = deribitPerpRes?.result;
+  // Prefer BTC-PERPETUAL direct OI (~$0.8B) cleanly without silently jumping to CoinGecko multi-contract sum (~$1.7B);
+  // per-venue LKG cache below bridges transient direct hiccups on consistent contract scope.
   const deribitCg = cgMap['Deribit'];
-  const deribitOiUsd = Number(deribitBook?.open_interest) || deribitCg?.openInterestUsd || 0;
+  const deribitOiUsd = Number(deribitBook?.open_interest) || 0;
   const deribitFunding = Number.isFinite(Number(deribitBook?.funding_8h))
     ? Number(deribitBook?.funding_8h)
     : deribitCg?.funding8hPct != null
@@ -391,6 +394,7 @@ export async function handleInstitutionalDerivativesEndpoint(
     : NaN;
   const deribitMark = Number(deribitBook?.mark_price);
 
+  const bitgetCg = cgMap['Bitget Futures'] ?? cgMap['Bitget'];
   const bitgetRow = bitgetTickerRes?.data?.[0];
   const bitgetMark = Number(bitgetRow?.markPrice);
   const bitgetHoldBtc =
@@ -399,8 +403,12 @@ export async function handleInstitutionalDerivativesEndpoint(
   const bitgetOiUsd =
     Number.isFinite(bitgetHoldBtc) && bitgetHoldBtc > 0
       ? bitgetHoldBtc * (Number.isFinite(bitgetMark) && bitgetMark > 1000 ? bitgetMark : spot)
-      : 0;
-  const bitgetFunding = Number(bitgetRow?.fundingRate);
+      : bitgetCg?.openInterestUsd || 0;
+  const bitgetFunding = Number.isFinite(Number(bitgetRow?.fundingRate))
+    ? Number(bitgetRow?.fundingRate)
+    : bitgetCg?.funding8hPct != null
+    ? bitgetCg.funding8hPct / 100
+    : NaN;
 
   const gateMark = Number(gateContractRes?.mark_price);
   const gateMult = Number(gateContractRes?.quanto_multiplier) || 0.0001;
@@ -534,6 +542,7 @@ export async function handleInstitutionalDerivativesEndpoint(
   const dydxFunding8h = Number.isFinite(dydxFunding1h) ? dydxFunding1h * 8 : NaN;
 
   type ExchangeVenueRow = {
+    venue_id?: string;
     exchange: string;
     venue_category: 'cex' | 'onchain' | 'institutional';
     status: string;
@@ -552,9 +561,14 @@ export async function handleInstitutionalDerivativesEndpoint(
     build: () => ExchangeVenueRow
   ): ExchangeVenueRow => {
     try {
-      return build();
+      const row = build();
+      return {
+        ...row,
+        venue_id: row.venue_id || normalizeOiVenueId(row.exchange),
+      };
     } catch {
       return {
+        venue_id: normalizeOiVenueId(exchange),
         exchange,
         venue_category,
         status: 'degraded',
@@ -902,8 +916,8 @@ export async function handleInstitutionalDerivativesEndpoint(
       : []),
   ];
 
-  // D1 180s per-venue resilience cache: if a previously live non-geo venue hits a transient timeout,
-  // retain its <180s observation cleanly so /derivatives avoids spurious N/A flickers.
+  // D1 15m per-venue resilience cache: bridges transient API/rate-limit blips across cron cycles
+  // on consistent contract scopes while staying well inside the 30m OI freshness threshold.
   if (env.DB) {
     type CachedEx = (typeof exchanges)[number];
     const cachedVenues = await readD1EdgeCache<Record<string, CachedEx>>(
@@ -911,19 +925,40 @@ export async function handleInstitutionalDerivativesEndpoint(
       'deriv_venues_180s_v1'
     ).catch(() => null);
     const freshCache =
-      cachedVenues && Date.now() - cachedVenues.updatedAt <= 180_000 ? cachedVenues.data : null;
+      cachedVenues && Date.now() - cachedVenues.updatedAt <= 900_000 ? cachedVenues.data : null;
     const nextCacheMap: Record<string, CachedEx> = { ...(freshCache || {}) };
+
+    // Keep Bybit contract-scope consistent if Bybit Inverse leg had a single-request timeout
+    const bybitEx = exchanges.find((e) => e.exchange === 'Bybit Futures');
+    const cachedBybitUsd = freshCache?.['Bybit Futures']?.open_interest_usd ?? 0;
+    if (
+      bybitEx &&
+      bybitInverseUsd === 0 &&
+      bybitEx.open_interest_usd != null &&
+      cachedBybitUsd > bybitEx.open_interest_usd * 1.25
+    ) {
+      bybitEx.open_interest_usd = cachedBybitUsd;
+      bybitEx.open_interest_btc = Math.round(cachedBybitUsd / spot);
+    }
 
     for (let i = 0; i < exchanges.length; i++) {
       const ex = exchanges[i];
+      if (!ex.venue_id) ex.venue_id = normalizeOiVenueId(ex.exchange);
       if (ex.status === 'live' && ex.open_interest_usd !== null) {
         nextCacheMap[ex.exchange] = ex;
       } else if (ex.status !== 'maintenance_geo' && freshCache?.[ex.exchange]?.open_interest_usd) {
-        exchanges[i] = freshCache[ex.exchange];
+        exchanges[i] = {
+          ...freshCache[ex.exchange],
+          venue_id: freshCache[ex.exchange].venue_id || normalizeOiVenueId(ex.exchange),
+        };
       }
     }
     if (Object.keys(nextCacheMap).length > 0) {
       await writeD1EdgeCache(env.DB, 'deriv_venues_180s_v1', nextCacheMap).catch(() => {});
+    }
+  } else {
+    for (const ex of exchanges) {
+      if (!ex.venue_id) ex.venue_id = normalizeOiVenueId(ex.exchange);
     }
   }
 

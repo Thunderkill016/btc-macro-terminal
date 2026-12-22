@@ -42,6 +42,7 @@ export interface EffectiveGateBuilderInput {
   rawZoneVi?: string | null;
   rawZoneEn?: string | null;
   sthStale?: boolean;
+  oiStale?: boolean;
   persistedGate?: PersistedStrategyGateSnapshot | null;
   isVi?: boolean;
 }
@@ -152,6 +153,9 @@ export function buildEffectiveGate(input: EffectiveGateBuilderInput): EffectiveG
   if (input.sthStale && input.sthCostBasis != null) {
     excludedStaleMetrics.push('sth_realized_price');
   }
+  if (input.oiStale) {
+    excludedStaleMetrics.push('oi_aggregated');
+  }
 
   const v61Input: V61HardGateInput = {
     spotPrice: safeSpot,
@@ -179,6 +183,20 @@ export function buildEffectiveGate(input: EffectiveGateBuilderInput): EffectiveG
   };
 
   const v61Decision = evaluateV61HardGate(v61Input);
+  if (input.oiStale) {
+    const oiWarnVi = 'Open Interest (OI) đã quá 30 phút (stale) — đã tự loại khỏi Gate để tránh sai số.';
+    const oiWarnEn = 'Aggregated OI is stale (>30m) — excluded from Hard Gate decisions.';
+    v61Decision.indicatorHealth = {
+      ...v61Decision.indicatorHealth,
+      alertTextVi: v61Decision.indicatorHealth.alertTextVi
+        ? `${v61Decision.indicatorHealth.alertTextVi} · ${oiWarnVi}`
+        : oiWarnVi,
+      alertTextEn: v61Decision.indicatorHealth.alertTextEn
+        ? `${v61Decision.indicatorHealth.alertTextEn} · ${oiWarnEn}`
+        : oiWarnEn,
+    };
+  }
+  v61Decision.excludedStaleMetrics = excludedStaleMetrics;
   const persisted = input.persistedGate;
   const hasPersisted =
     persisted != null &&

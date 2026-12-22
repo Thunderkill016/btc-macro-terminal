@@ -99,7 +99,13 @@ async function main() {
   const fomc = snap?.fomc_odds;
   if (fomc) {
     if (fomc.probabilities_valid === false) errors.push('fomc_odds.probabilities_valid=false');
-    if (fomc.effective_rate_valid === false) errors.push('fomc_odds.effective_rate_valid=false');
+    if (fomc.effective_rate_valid === false) {
+      if (fomc.effective_rate_pct !== null) {
+        errors.push(`fomc_odds leaked out-of-band effective_rate_pct=${fomc.effective_rate_pct}`);
+      } else {
+        warnings.push(fomc.effective_rate_warning || 'fomc_odds.effective_rate_valid=false (withheld)');
+      }
+    }
     if (
       typeof fomc.contracts_used === 'number' &&
       typeof fomc.contracts_expected === 'number' &&
@@ -116,8 +122,8 @@ async function main() {
       if (entry.stale) {
         staleMetrics.push(`${entry.metric}(as_of=${entry.as_of ?? 'null'},excluded=${Boolean(entry.excluded_from_gate)})`);
       }
-      if (entry.metric === 'sth_realized_price' && entry.stale && !entry.excluded_from_gate) {
-        errors.push('Stale sth_realized_price MUST have excluded_from_gate=true');
+      if ((entry.metric === 'sth_realized_price' || entry.metric === 'oi_aggregated') && entry.stale && !entry.excluded_from_gate) {
+        errors.push(`Stale ${entry.metric} MUST have excluded_from_gate=true`);
       }
     }
   }

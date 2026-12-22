@@ -629,13 +629,29 @@ export const OverviewPage: React.FC = () => {
                           : `Tốc độ giải ngân đang ổn định ở ${mult.toFixed(2)}× mức chuẩn.`
                         : v61HardGate.reasonEn}
                     </div>
-                    {isPro && v61HardGate.indicatorHealth.alertTextVi && (
+                    {(isPro
+                      ? Boolean(v61HardGate.indicatorHealth.alertTextVi)
+                      : (v61HardGate.excludedStaleMetrics?.length ?? 0) > 0) && (
                       <div
                         data-testid="indicator-health-banner"
                         className="mt-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10.5px] text-amber-800 dark:text-amber-300 leading-snug"
                       >
-                        <strong>{isVi ? 'Sức khỏe chỉ báo v6.1:' : 'Indicator Health v6.1:'}</strong>{' '}
-                        {isVi ? v61HardGate.indicatorHealth.alertTextVi : v61HardGate.indicatorHealth.alertTextEn}
+                        <strong>
+                          {isVi
+                            ? isPro
+                              ? 'Sức khỏe chỉ báo v6.1:'
+                              : 'Cảnh báo dữ liệu trễ:'
+                            : 'Indicator Health v6.1:'}
+                        </strong>{' '}
+                        {isPro
+                          ? isVi
+                            ? v61HardGate.indicatorHealth.alertTextVi
+                            : v61HardGate.indicatorHealth.alertTextEn
+                          : isVi
+                          ? v61HardGate.excludedStaleMetrics?.includes('oi_aggregated')
+                            ? 'Dữ liệu Open Interest (OI) đã quá 30 phút nên tạm loại khỏi bộ phanh Gate.'
+                            : 'Một số chỉ báo on-chain trễ (STH >3 ngày) đã tự loại khỏi bộ phanh Gate.'
+                          : 'Stale feeds excluded from Hard Gate sizing.'}
                       </div>
                     )}
                   </div>

@@ -60,6 +60,7 @@ export interface V61HardGateDecision {
   indicatorHealth: IndicatorHealthStatus;
   legacyRegressionWeightPct: number;
   v61CompositeScore: number;
+  excludedStaleMetrics?: string[];
   reasonVi: string;
   reasonEn: string;
 }
@@ -309,6 +310,7 @@ export function evaluateV61HardGate(input: V61HardGateInput): V61HardGateDecisio
     indicatorHealth,
     legacyRegressionWeightPct: indicatorHealth.legacyRegressionWeightPct,
     v61CompositeScore,
+    excludedStaleMetrics: [],
     reasonVi,
     reasonEn,
   };

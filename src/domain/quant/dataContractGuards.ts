@@ -6,6 +6,18 @@
  *  - Freshness registry & max_age / stale helpers
  */
 
+export const CANONICAL_OI_VENUE_IDS = [
+  'binance_futures',
+  'bybit_linear',
+  'okx_usdt_swap',
+  'bitget_futures',
+  'gate_futures',
+  'deribit_perp',
+  'cme_bitcoin_futures',
+] as const;
+
+export type CanonicalOiVenueId = (typeof CANONICAL_OI_VENUE_IDS)[number];
+
 export const CANONICAL_OI_VENUES = [
   'Binance Futures',
   'Bybit Linear',
@@ -15,6 +27,63 @@ export const CANONICAL_OI_VENUES = [
   'Deribit Perp',
   'CME Bitcoin Futures',
 ] as const;
+
+const VENUE_ID_EXACT_ALIASES: Record<string, CanonicalOiVenueId> = {
+  binance: 'binance_futures',
+  'binance futures': 'binance_futures',
+  'binance (futures)': 'binance_futures',
+  'binance usdt-futures': 'binance_futures',
+  'binance perp': 'binance_futures',
+  binance_futures: 'binance_futures',
+
+  bybit: 'bybit_linear',
+  'bybit futures': 'bybit_linear',
+  'bybit (futures)': 'bybit_linear',
+  'bybit linear': 'bybit_linear',
+  'bybit usdt-perp': 'bybit_linear',
+  bybit_linear: 'bybit_linear',
+
+  okx: 'okx_usdt_swap',
+  'okx usdt-swap': 'okx_usdt_swap',
+  'okx swap': 'okx_usdt_swap',
+  'okx futures': 'okx_usdt_swap',
+  'okx perp': 'okx_usdt_swap',
+  okx_usdt_swap: 'okx_usdt_swap',
+
+  bitget: 'bitget_futures',
+  'bitget futures': 'bitget_futures',
+  'bitget usdt-futures': 'bitget_futures',
+  'bitget usdt-perp': 'bitget_futures',
+  bitget_futures: 'bitget_futures',
+
+  gate: 'gate_futures',
+  'gate.io': 'gate_futures',
+  'gate futures': 'gate_futures',
+  'gate.io futures': 'gate_futures',
+  'gate.io usdt-futures': 'gate_futures',
+  gate_futures: 'gate_futures',
+
+  deribit: 'deribit_perp',
+  'deribit perp': 'deribit_perp',
+  'deribit perpetual': 'deribit_perp',
+  deribit_perp: 'deribit_perp',
+
+  cme: 'cme_bitcoin_futures',
+  'cme futures': 'cme_bitcoin_futures',
+  'cme bitcoin futures': 'cme_bitcoin_futures',
+  'cme btc futures': 'cme_bitcoin_futures',
+  cme_bitcoin_futures: 'cme_bitcoin_futures',
+};
+
+/**
+ * Normalizes any exchange display label or alias into a fixed immutable venue ID.
+ */
+export function normalizeOiVenueId(rawName: string): string {
+  const clean = String(rawName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!clean) return '';
+  if (VENUE_ID_EXACT_ALIASES[clean]) return VENUE_ID_EXACT_ALIASES[clean];
+  return clean.replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+}
 
 export const DEFAULT_MAX_AGE_MS = {
   spot: 10 * 60_000,
@@ -31,30 +100,32 @@ export const DEFAULT_MAX_AGE_MS = {
 
 export interface OiCoverageSummary {
   canonical_venues: string[];
+  canonical_venue_ids?: string[];
   canonical_count: number;
   active_canonical_count: number;
   active_total_count: number;
   missing_canonical_venues: string[];
+  missing_canonical_venue_ids?: string[];
   same_venue_comparable: boolean;
   coverage_pct: number;
 }
 
-const CANONICAL_VENUE_ALIASES: Record<string, readonly string[]> = {
-  'Binance Futures': ['Binance Futures', 'Binance USDT-Futures', 'Binance Perp'],
-  'Bybit Linear': ['Bybit Linear', 'Bybit Futures', 'Bybit USDT-Perp'],
-  'OKX USDT-SWAP': ['OKX USDT-SWAP', 'OKX Swap', 'OKX Futures'],
-  'Bitget Futures': ['Bitget Futures', 'Bitget USDT-Futures'],
-  'Gate.io Futures': ['Gate.io Futures', 'Gate.io USDT-Futures'],
-  'Deribit Perp': ['Deribit Perp', 'Deribit Perpetual'],
-  'CME Bitcoin Futures': ['CME Bitcoin Futures', 'CME Futures'],
-};
-
-function resolveVenueValue(map: Record<string, number> | null | undefined, canonicalVenue: string): number | null {
+export function resolveVenueValueById(
+  map: Record<string, number> | null | undefined,
+  venueOrId: string
+): number | null {
   if (!map) return null;
-  const aliases = CANONICAL_VENUE_ALIASES[canonicalVenue] ?? [canonicalVenue];
-  for (const key of aliases) {
-    const val = map[key];
-    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+  const direct = map[venueOrId];
+  if (typeof direct === 'number' && Number.isFinite(direct) && direct > 0) {
+    return direct;
+  }
+  const targetId = normalizeOiVenueId(venueOrId);
+  if (!targetId) return null;
+  if (typeof map[targetId] === 'number' && Number.isFinite(map[targetId]) && map[targetId] > 0) {
+    return map[targetId];
+  }
+  for (const [key, val] of Object.entries(map)) {
+    if (normalizeOiVenueId(key) === targetId && typeof val === 'number' && Number.isFinite(val) && val > 0) {
       return val;
     }
   }
@@ -67,20 +138,28 @@ export function evaluateCanonicalOiCoverage(
   canonicalVenues: readonly string[] = CANONICAL_OI_VENUES
 ): OiCoverageSummary {
   const missing: string[] = [];
+  const missingIds: string[] = [];
   let activeCanonical = 0;
 
   for (const venue of canonicalVenues) {
-    const curOk = resolveVenueValue(currentVenueOiMap, venue) !== null;
-    const baseOk = baselineVenueOiMap ? resolveVenueValue(baselineVenueOiMap, venue) !== null : true;
+    const venueId = normalizeOiVenueId(venue);
+    const curOk = resolveVenueValueById(currentVenueOiMap, venue) !== null;
+    const baseOk = baselineVenueOiMap ? resolveVenueValueById(baselineVenueOiMap, venue) !== null : true;
     if (curOk) activeCanonical++;
     if (!curOk || !baseOk) {
       missing.push(venue);
+      if (venueId) missingIds.push(venueId);
     }
   }
 
-  const activeTotalCount = Object.values(currentVenueOiMap).filter(
-    (v) => typeof v === 'number' && Number.isFinite(v) && v > 0
-  ).length;
+  const activeIds = new Set<string>();
+  for (const [key, val] of Object.entries(currentVenueOiMap || {})) {
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      const id = normalizeOiVenueId(key);
+      if (id) activeIds.add(id);
+    }
+  }
+  const activeTotalCount = activeIds.size;
   const sameVenueComparable = missing.length === 0;
   const coveragePct =
     canonicalVenues.length > 0
@@ -89,10 +168,12 @@ export function evaluateCanonicalOiCoverage(
 
   return {
     canonical_venues: [...canonicalVenues],
+    canonical_venue_ids: canonicalVenues.map((v) => normalizeOiVenueId(v)),
     canonical_count: canonicalVenues.length,
     active_canonical_count: activeCanonical,
     active_total_count: activeTotalCount,
     missing_canonical_venues: missing,
+    missing_canonical_venue_ids: missingIds,
     same_venue_comparable: sameVenueComparable,
     coverage_pct: coveragePct,
   };

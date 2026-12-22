@@ -42,6 +42,7 @@ import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from '../services/marke
 import { evaluateCustomAlertsCron } from './alerts';
 import { recordStrategyGateTransition, readStrategyGateEvents } from '../services/strategyGateLedgerService';
 import { buildEffectiveGate } from '../../../src/domain/quant/effectiveGateBuilder';
+import { DEFAULT_MAX_AGE_MS } from '../../../src/domain/quant/dataContractGuards';
 import { getUserProfile } from '../telegram/userRepo';
 import {
   buildDailyLimitAnchor,
@@ -310,12 +311,12 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   }
 
   // Unified Effective Gate builder (single source of truth across terminal_state_v4, JSON, HTML, brief, Telegram)
-  const [cachedEtfForGate, cachedDerivForGate, cachedMacroForGate, existingGateEvents] = await Promise.all([
+  const [cachedEtfForGate, cachedDerivForGate, cachedMacroForGate, cachedCointimeForGate, existingGateEvents] = await Promise.all([
     readD1EdgeCache<{ flow7dMillionsUSD?: number | null; flow30dMillionsUSD?: number | null }>(
       env.DB,
       'etf_flows_live_v4'
     ).catch(() => null),
-    readD1EdgeCache<{ coinbase_premium?: { coinbasePremiumPct?: number | null } }>(
+    readD1EdgeCache<{ ingested_at?: string | null; coinbase_premium?: { coinbasePremiumPct?: number | null } }>(
       env.DB,
       'derivatives_inst_live_v9'
     ).catch(() => null),
@@ -323,16 +324,32 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       env.DB,
       'macro_live_v9'
     ).catch(() => null),
+    readD1EdgeCache<{ sthStale?: boolean; sthRealizedPriceDate?: string | null }>(
+      env.DB,
+      'cointime_utxo_v3'
+    ).catch(() => null),
     readStrategyGateEvents(env.DB, 1).catch(() => []),
   ]);
   const latestPersistedGate = existingGateEvents[0] ?? null;
-  const cbPremForGate = cachedDerivForGate?.data?.coinbase_premium?.coinbasePremiumPct ?? null;
+  const derivIngestedMs = cachedDerivForGate?.data?.ingested_at
+    ? Date.parse(cachedDerivForGate.data.ingested_at)
+    : NaN;
+  const oiStale =
+    !cachedDerivForGate?.data ||
+    !Number.isFinite(derivIngestedMs) ||
+    Date.now() - derivIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
+  const sthStale = Boolean(cachedCointimeForGate?.data?.sthStale);
+  const cbPremForGate = !oiStale
+    ? cachedDerivForGate?.data?.coinbase_premium?.coinbasePremiumPct ?? null
+    : null;
   const terminalEffectiveGate = buildEffectiveGate({
     spotPrice: live.price,
     mvrv: activeSnap.mvrv,
     realizedPrice: activeSnap.realizedPrice,
     trueMarketMean: activeSnap.trueMarketMean,
     sthCostBasis: activeSnap.sth155dVwap,
+    sthStale,
+    oiStale,
     sma200w,
     powerLawFairValue: fairValue,
     etfNetFlow7dUsdM: cachedEtfForGate?.data?.flow7dMillionsUSD ?? null,
@@ -359,8 +376,9 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
 
   // Cache state for frontend
   const terminalStatePayload = {
-    updatedAt: Date.now(),
+    updatedAt: live.timestamp || Date.now(),
     live: {
+      timestamp: live.timestamp || Date.now(),
       price: live.price,
       priceVnd: Math.round(live.price * live.p2pUsdtVnd),
       p2pUsdtVnd: live.p2pUsdtVnd,
@@ -404,6 +422,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         gateState: terminalEffectiveGate.gateState,
         appliedMultiplier: terminalEffectiveGate.appliedMultiplier,
         isHardGateLocked: terminalEffectiveGate.isHardGateLocked,
+        excludedStaleMetrics: terminalEffectiveGate.excludedStaleMetrics,
         labelVi: terminalEffectiveGate.labelVi,
         labelEn: terminalEffectiveGate.labelEn,
         decisionDateUtc: terminalEffectiveGate.decisionDateUtc,
@@ -548,9 +567,12 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     }
   }
 
-  // Stagger heavy institutional pre-warms across 3 dedicated 10-minute slots
-  // so every cron invocation stays well within Cloudflare Workers' subrequest, CPU & AI budgets
-  const cronSlot = Math.floor(new Date().getUTCMinutes() / 10) % 3;
+  // Stagger heavy institutional pre-warms across 6 dedicated 5-minute slots:
+  //  - Derivatives runs ALONE in slots 1 & 4 (every 15m, <35 subrequests -> never hits 50-subrequest limit or 30m stale!)
+  //  - News & OTS run in slots 3 & 5 (every 15m -> news never lags >30m)
+  //  - Macro + ETF + DataHealth run in slot 0 (:00, :30)
+  //  - On-Chain Hybrid runs ALONE in slot 2 (:10, :40)
+  const cronSlot = Math.floor(new Date().getUTCMinutes() / 5) % 6;
 
   ctx.waitUntil(
     (async () => {
@@ -667,8 +689,8 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         } catch (e) {
           console.error('Pre-warm data_health / walk_forward failed:', e);
         }
-      } else if (cronSlot === 1) {
-        // Slot 1 (:10, :40): On-Chain Hybrid + Multi-Venue Derivatives Institutional (dedicated budget)
+      } else if (cronSlot === 2) {
+        // Slot 2 (:10, :40): On-Chain Hybrid ONLY (dedicated subrequest budget)
         try {
           const onchainRes = await handleHybridOnchainEndpoint(
             env,
@@ -713,8 +735,10 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         } catch (e) {
           console.error('Pre-warm onchain_hybrid_live_v7 failed:', e);
         }
-
+      } else if (cronSlot === 1 || cronSlot === 4) {
+        // Slots 1 & 4 (:05, :20, :35, :50): Multi-Venue Derivatives Institutional ALONE (every 15m, <35 subrequests)
         try {
+          const prevDeriv = await readD1EdgeCache<any>(env.DB, 'derivatives_inst_live_v9').catch(() => null);
           const derivRes = await handleInstitutionalDerivativesEndpoint(
             env,
             new URL('https://btc-macro-terminal.internal/api/v1/derivatives/institutional?mode=live'),
@@ -722,6 +746,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
             DEFAULT_CORS_HEADERS
           );
           const drvJson = (await derivRes.json()) as {
+            ingested_at?: string;
             summary?: {
               aggregated_oi_usd?: number | null;
               tracked_venues_count?: number;
@@ -744,6 +769,17 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
               top_short_magnet?: { priceUsd?: number; distancePct?: number; estLiqUsd?: number } | null;
             } | null;
           };
+          if (
+            prevDeriv?.data &&
+            Date.now() - prevDeriv.updatedAt <= 2 * 3600_000
+          ) {
+            if ((drvJson?.options_surface?.total_options_oi_btc ?? 0) <= 0 && prevDeriv.data.options_surface?.total_options_oi_btc > 0) {
+              drvJson.options_surface = prevDeriv.data.options_surface;
+            }
+            if ((drvJson?.liquidation_heatmap?.candle_hours ?? 0) < 24 && prevDeriv.data.liquidation_heatmap?.candle_hours >= 24) {
+              drvJson.liquidation_heatmap = prevDeriv.data.liquidation_heatmap;
+            }
+          }
           if (
             (drvJson?.summary?.aggregated_oi_usd ?? 0) > 10e9 &&
             (drvJson?.summary?.tracked_venues_count ?? 0) >= 8 &&
@@ -792,10 +828,10 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
             }
           }
         } catch (e) {
-          console.error('Pre-warm derivatives_inst_live_v5 failed:', e);
+          console.error('Pre-warm derivatives_inst_live_v9 failed:', e);
         }
       } else {
-        // Slot 2 (:20, :50): OpenTimestamps Auto-Upgrade + Institutional News Feed (dedicated budget)
+        // Slots 3 & 5 (:15, :25, :45, :55): OpenTimestamps Auto-Upgrade + Institutional News Feed
         await upgradePendingOtsAnchors(env.DB).catch(() => null);
 
         // Pre-warm multi-source Bitcoin/Macro/ThunderFeed catalyst wire (<= 4 sockets/batch)

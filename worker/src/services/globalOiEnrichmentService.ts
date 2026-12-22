@@ -3,6 +3,8 @@ import { fetchJsonWithRetry } from './instSharedHelpers';
 import {
   CANONICAL_OI_VENUES,
   evaluateCanonicalOiCoverage,
+  normalizeOiVenueId,
+  resolveVenueValueById,
   type OiCoverageSummary,
 } from '../../../src/domain/quant/dataContractGuards';
 
@@ -251,6 +253,8 @@ const CMC_TIER1_EXCHANGE_MAP: Record<string, string> = {
   KuCoin: 'KuCoin Futures',
   'KuCoin Futures': 'KuCoin Futures',
   BitMEX: 'BitMEX',
+  Bitget: 'Bitget Futures',
+  'Bitget Futures': 'Bitget Futures',
   Bybit: 'Bybit (Futures)',
   'Coinbase Derivatives Exchange': 'Coinbase Derivatives',
   'Crypto.com Exchange': 'Crypto.com Exchange',
@@ -405,6 +409,7 @@ interface OiRingPoint {
   ts: number;
   totalUsd: number;
   venues: Record<string, number>;
+  venueIds?: Record<string, number>;
 }
 
 /**
@@ -428,11 +433,19 @@ export async function computeOi24hChanges(
   const ringCached = await readD1EdgeCache<OiRingPoint[]>(db, OI_24H_RING_CACHE_KEY).catch(() => null);
   let ring: OiRingPoint[] = Array.isArray(ringCached?.data) ? ringCached.data : [];
 
+  const currentById: Record<string, number> = {};
+  for (const [k, v] of Object.entries(venueOiMap || {})) {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      const id = normalizeOiVenueId(k);
+      if (id) currentById[id] = v;
+    }
+  }
+
   const lastPt = ring[ring.length - 1];
   if (!lastPt || nowMs - lastPt.ts >= 45 * 60_000) {
     ring = [
       ...ring.filter((p) => nowMs - p.ts <= 48 * 3600_000),
-      { ts: nowMs, totalUsd: Math.round(currentTotalUsd), venues: venueOiMap },
+      { ts: nowMs, totalUsd: Math.round(currentTotalUsd), venues: venueOiMap, venueIds: currentById },
     ].slice(-36);
     await writeD1EdgeCache(db, OI_24H_RING_CACHE_KEY, ring).catch(() => {});
   }
@@ -458,22 +471,25 @@ export async function computeOi24hChanges(
 
   let totalChange24hPct: number | null = null;
   const venueChanges24hPct: Record<string, number | null> = {};
+  const baseMap = baseline
+    ? { ...(baseline.venues || {}), ...(baseline.venueIds || {}) }
+    : null;
   const coverage = evaluateCanonicalOiCoverage(
-    venueOiMap,
-    baseline?.venues ?? null,
+    { ...venueOiMap, ...currentById },
+    baseMap,
     CANONICAL_OI_VENUES
   );
 
   if (baseline && baseline.totalUsd > 0) {
-    // Only compute aggregate 24h OI change across the EXACT same canonical venue set.
-    // If any canonical venue (e.g. Bitget Futures) drops out, oi_change must be null.
+    // Only compute aggregate 24h OI change across the EXACT same canonical venue IDs.
+    // If any canonical venue (e.g. bitget_futures) drops out, oi_change must be null.
     if (coverage.same_venue_comparable) {
       const curCanonicalSum = CANONICAL_OI_VENUES.reduce(
-        (sum, v) => sum + (venueOiMap[v] || 0),
+        (sum, v) => sum + (resolveVenueValueById(venueOiMap, v) || 0),
         0
       );
       const baseCanonicalSum = CANONICAL_OI_VENUES.reduce(
-        (sum, v) => sum + (baseline!.venues?.[v] || 0),
+        (sum, v) => sum + (resolveVenueValueById(baseMap, v) || 0),
         0
       );
       if (baseCanonicalSum > 0 && curCanonicalSum > 0) {
@@ -483,7 +499,7 @@ export async function computeOi24hChanges(
       }
     }
     for (const [venue, curUsd] of Object.entries(venueOiMap)) {
-      const prevUsd = baseline.venues?.[venue];
+      const prevUsd = resolveVenueValueById(baseMap, venue);
       venueChanges24hPct[venue] =
         typeof prevUsd === 'number' && prevUsd > 0 && curUsd > 0
           ? Number((((curUsd - prevUsd) / prevUsd) * 100).toFixed(2))

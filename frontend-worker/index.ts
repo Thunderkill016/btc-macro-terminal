@@ -1,5 +1,5 @@
 import { buildEffectiveGate } from '../src/domain/quant/effectiveGateBuilder';
-import { normalizePublicFomcOdds } from '../src/domain/quant/dataContractGuards';
+import { DEFAULT_MAX_AGE_MS, normalizePublicFomcOdds } from '../src/domain/quant/dataContractGuards';
 
 interface FrontendWorkerEnv {
   ASSETS: Fetcher;
@@ -252,18 +252,47 @@ export function renderCrawlerDigestHtml(
   const etf30d = ext.etf?.flow30dMillionsUSD ?? null;
 
   const fomcRaw = fred?.fomcOdds ?? bridge?.fomc_odds ?? {};
+  const fomcMeetingsCount = Array.isArray(fomcRaw?.meetings)
+    ? fomcRaw.meetings.filter((m: any) => m && typeof m.futuresPrice === 'number' && Number.isFinite(m.futuresPrice)).length
+    : null;
   const fomc = normalizePublicFomcOdds({
     nextMeeting: fomcRaw?.nextMeeting ?? fomcRaw?.next_meeting ?? null,
     hike25bpPct: fomcRaw?.hike25bpPct ?? fomcRaw?.hike_25bp_pct ?? null,
     holdPct: fomcRaw?.holdPct ?? fomcRaw?.hold_pct ?? null,
     cut25bpPct: fomcRaw?.cut25bpPct ?? fomcRaw?.cut_25bp_pct ?? null,
     terminalRatePct: fomcRaw?.terminalRatePct ?? fomcRaw?.terminal_rate ?? null,
-    effectiveRatePct: fomcRaw?.effectiveRatePct ?? fomcRaw?.effective_rate_pct ?? fomcRaw?.effective_rate ?? null,
-    targetLowPct: fomcRaw?.targetLowPct ?? fred?.fedTargetLowerPct ?? fomcRaw?.target_low_pct ?? null,
-    targetHighPct: fomcRaw?.targetHighPct ?? fred?.fedTargetUpperPct ?? fomcRaw?.target_high_pct ?? null,
-    contractsCount: fomcRaw?.contractsCount ?? fomcRaw?.contracts_used ?? fomcRaw?.contracts_count ?? null,
-    contractsExpected: fomcRaw?.contractsExpected ?? fomcRaw?.contracts_expected ?? 6,
-    asOf: fomcRaw?.asOf ?? fomcRaw?.as_of ?? fred?.fetchedAtUtc ?? null,
+    effectiveRatePct:
+      fomcRaw?.effectiveRatePct ??
+      fomcRaw?.currentEffectivePct ??
+      fred?.fedEffectivePct ??
+      fomcRaw?.effective_rate_pct ??
+      fomcRaw?.effective_rate ??
+      null,
+    targetLowPct:
+      fomcRaw?.targetLowPct ??
+      fomcRaw?.currentTargetLowerPct ??
+      fred?.fedTargetLowerPct ??
+      fomcRaw?.target_low_pct ??
+      null,
+    targetHighPct:
+      fomcRaw?.targetHighPct ??
+      fomcRaw?.currentTargetUpperPct ??
+      fred?.fedTargetUpperPct ??
+      fomcRaw?.target_high_pct ??
+      null,
+    contractsCount:
+      fomcRaw?.contractsCount ??
+      fomcMeetingsCount ??
+      (Array.isArray(fomcRaw?.meetings) ? fomcRaw.meetings.length : null) ??
+      fomcRaw?.contracts_used ??
+      fomcRaw?.contracts_count ??
+      null,
+    contractsExpected:
+      fomcRaw?.contractsExpected ??
+      (Array.isArray(fomcRaw?.meetings) && fomcRaw.meetings.length > 0 ? fomcRaw.meetings.length : null) ??
+      fomcRaw?.contracts_expected ??
+      6,
+    asOf: fomcRaw?.asOf ?? fomcRaw?.updatedAtUtc ?? fomcRaw?.as_of ?? null,
     source: fomcRaw?.source ?? 'yahoo_zq_unofficial',
   });
   const nfciVal = fred?.nfci ?? bridge?.credit_stress?.nfci ?? null;
@@ -301,15 +330,20 @@ export function renderCrawlerDigestHtml(
 
   const ledgerInfo = ext.ledger ?? { totalEntries: 0, firstDate: null, lastDate: null, otsAnchors: 0 };
   const cone90 = termQuant?.institutional?.cone90d ?? null;
+  const oiIngestedMs = ext.deriv?.ingested_at ? Date.parse(ext.deriv.ingested_at) : NaN;
+  const oiStale = !Number.isFinite(oiIngestedMs) || Date.now() - oiIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
+  const sthStale = Boolean(ext.cointime?.sthStale);
   const unifiedGate = buildEffectiveGate({
     spotPrice: snap.price,
     mvrv: snap.mvrv,
     realizedPrice: snap.realizedPrice,
     trueMarketMean: snap.trueMarketMean,
     sthCostBasis: snap.sthCostBasis,
+    sthStale,
+    oiStale,
     sma200w: snap.sma200w,
     etfNetFlow7dUsdM: snap.etf7dUsdM,
-    coinbasePremiumPct: ext.deriv?.coinbase_premium?.coinbasePremiumPct ?? null,
+    coinbasePremiumPct: !oiStale ? ext.deriv?.coinbase_premium?.coinbasePremiumPct ?? null : null,
     fedNetLiquidity4wRocPct: ext.macro?.fred?.fedNetLiquidity4wRocPct ?? null,
     vixIndex: ext.macro?.fred?.vixIndex ?? ext.macro?.fred?.vix ?? null,
     rawPillarMultiplier: termQuant?.raw_recommended_multiplier ?? termQuant?.recommendedMultiplier ?? null,
@@ -399,10 +433,10 @@ export function renderCrawlerDigestHtml(
     '</ul></section>',
     '<section><h2>6. Bối cảnh Vĩ mô Đồng bộ (ThunderFeed SSOT)</h2><ul>',
     `<li><strong>Fed Net Liquidity:</strong> ${escapeHtml(fedNetLiqT != null ? `$${fedNetLiqT.toFixed(2)}T` : '—')} (WALCL ${escapeHtml(fmtNum(fred?.fedWalclTrillions, 2, 'T'))} · TGA ${escapeHtml(fmtNum(fred?.fedTgaBillions, 1, 'B'))} · ON RRP ${escapeHtml(fmtNum(fred?.fedRrpBillions, 2, 'B'))})</li>`,
-    `<li><strong>Lãi suất Fed:</strong> ${escapeHtml(fedFunds)} · <strong>FOMC kế tiếp (${escapeHtml(fomc.next_meeting ?? '—')}):</strong> +25bp ${escapeHtml(fmtNum(fomc.hike_25bp_pct, 1, '%'))} · Giữ nguyên ${escapeHtml(fmtNum(fomc.hold_pct, 1, '%'))} · Cắt 25bp ${escapeHtml(fmtNum(fomc.cut_25bp_pct, 1, '%'))} · Đỉnh ${escapeHtml(fomc.terminal_rate != null ? `${fomc.terminal_rate.toFixed(2)}%` : `ẩn (thiếu hợp đồng ${fomc.contracts_used ?? '?'}/${fomc.contracts_expected})`)} [${escapeHtml(fomc.source)}]</li>`,
+    `<li><strong>Lãi suất Fed:</strong> ${escapeHtml(fedFunds)}${fomc.effective_rate_valid ? '' : ` · <em>Cảnh báo EFFR: ${escapeHtml(fomc.effective_rate_warning || 'ngoài dải mục tiêu')}</em>`} · <strong>FOMC kế tiếp (${escapeHtml(fomc.next_meeting ?? '—')}):</strong> +25bp ${escapeHtml(fmtNum(fomc.hike_25bp_pct, 1, '%'))} · Giữ nguyên ${escapeHtml(fmtNum(fomc.hold_pct, 1, '%'))} · Cắt 25bp ${escapeHtml(fmtNum(fomc.cut_25bp_pct, 1, '%'))} · Đỉnh ${escapeHtml(fomc.terminal_rate != null ? `${fomc.terminal_rate.toFixed(2)}%` : `ẩn (thiếu hợp đồng ${fomc.contracts_used ?? '?'}/${fomc.contracts_expected})`)} (${escapeHtml(fomc.contracts_used ?? '?')}/${escapeHtml(fomc.contracts_expected)} hợp đồng) [${escapeHtml(fomc.source)}]</li>`,
     `<li><strong>TPCP Mỹ 10Y:</strong> ${escapeHtml(fmtNum(snap.us10y, 2, '%'))} · <strong>Real Yield 10Y:</strong> ${escapeHtml(fmtNum(real10y, 2, '%'))} · <strong>Chicago Fed NFCI:</strong> ${escapeHtml(fmtNum(nfciVal, 2))}</li>`,
     `<li><strong>ICE DXY (Spot 6 cặp):</strong> ${escapeHtml(fmtNum(iceDxy, 2))} · <strong>FRED Broad USD (DTWEXBGS):</strong> ${escapeHtml(fmtNum(broadDxy, 2))} · <strong>VIX:</strong> ${escapeHtml(fmtNum(vixVal, 2))} · <strong>Brent:</strong> ${escapeHtml(brentVal != null ? `$${Number(brentVal).toFixed(2)}` : '—')}</li>`,
-    `<li><strong>As-of từng chỉ báo:</strong> Spot ${escapeHtml(updatedUtc)} · VIX ${escapeHtml(fred?.vixDate ?? '—')} · Hash Ribbons ${escapeHtml(mp?.fetchedAtUtc ?? '—')} · NUPL ${escapeHtml(nuplMetric?.observed_at ?? '—')} · Gate ${escapeHtml(ledgerInfo.latestGateUtc ?? '—')}</li>`,
+    `<li><strong>As-of từng chỉ báo:</strong> Spot ${escapeHtml(updatedUtc)} · OI ${escapeHtml(ext.deriv?.ingested_at ?? '—')}${oiStale ? ' (STALE >30m — loại khỏi Gate)' : ''} · ETF ${escapeHtml(ext.etf?.latestDateIso ?? '—')} · FedLiq ${escapeHtml(fred?.fedNetLiquidityUpdatedAt ?? fred?.fedWalclDate ?? '—')} · VIX ${escapeHtml(fred?.vixDate ?? '—')} · Hash Ribbons ${escapeHtml(mp?.fetchedAtUtc ?? '—')} · NUPL ${escapeHtml(nuplMetric?.observed_at ?? '—')} · Gate ${escapeHtml(ledgerInfo.latestGateUtc ?? '—')}</li>`,
     '</ul></section>',
     '<section><h2>7. Nguồn dữ liệu máy đọc (AI / API / MCP)</h2><ul>',
     '<li><a href="https://btc-macro-edge-worker.thunderkill016.workers.dev/api/v1/brief?format=markdown">BTC Quant Brief (Markdown)</a></li>',
@@ -772,6 +806,8 @@ export default {
         multiplier_parity_ok: Boolean(parityOk),
         hy_oas_redacted: snap?.credit_stress?.hy_oas_pct === null,
         fomc_contracts: fomc ? `${fomc.contracts_used ?? '—'}/${fomc.contracts_expected ?? 6}` : null,
+        fomc_effective_rate_valid: fomc?.effective_rate_valid ?? null,
+        fomc_effective_rate_warning: fomc?.effective_rate_warning ?? null,
         freshness,
         error: fetchError,
       };
@@ -813,7 +849,12 @@ export default {
           ).first<{ payload_json: string }>();
           if (row?.payload_json) {
             const parsed = JSON.parse(row.payload_json);
-            if (Array.isArray(parsed)) items = parsed;
+            if (Array.isArray(parsed)) {
+              items = parsed.filter((n) => {
+                const txt = `${String(n?.title || '')} ${String(n?.description || '')} ${String(n?.titleVi || '')}`;
+                return !/hệ thống ưu đãi thuế quan phổ cập|xuất khẩu phi dầu mỏ/i.test(txt);
+              });
+            }
           }
         } catch {
           items = [];
@@ -822,7 +863,10 @@ export default {
       const rowsXml = items.slice(0, 30).map((n) => {
         const ts = Number(n?.timeMs);
         const pubDate = Number.isFinite(ts) && ts > 0 ? new Date(ts).toUTCString() : new Date().toUTCString();
-        const title = n?.titleVi || n?.title || '';
+        const rawTitle = String(n?.titleVi || n?.title || '');
+        const title = rawTitle
+          .replace(/trò\s+chơi\s+điện(?:\s+lực)?/gi, 'cuộc chơi quyền lực')
+          .replace(/cuộc\s+biểu\s+tình/gi, 'nhịp tăng');
         const srcs = Array.isArray(n?.sources) ? n.sources.join(', ') : String(n?.source || '');
         const desc = `${n?.descriptionVi || n?.description || title} [${n?.category || ''} · ${n?.sentiment || ''} · ${srcs}]`;
         return [
@@ -879,12 +923,16 @@ export default {
     const routeMeta = ROUTE_OG_MAP[reqUrl.pathname] ?? ROUTE_OG_MAP['/'];
     const liveSpotText = `$${Math.round(ssrSnapshot.price).toLocaleString('en-US')}`;
     const mvrvText = ssrSnapshot.mvrv != null ? ` · MVRV ${ssrSnapshot.mvrv.toFixed(2)}×` : '';
+    const ogOiIngestedMs = ssrExt.deriv?.ingested_at ? Date.parse(ssrExt.deriv.ingested_at) : NaN;
+    const ogOiStale = !Number.isFinite(ogOiIngestedMs) || Date.now() - ogOiIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
     const ogGate = buildEffectiveGate({
       spotPrice: ssrSnapshot.price,
       mvrv: ssrSnapshot.mvrv,
       realizedPrice: ssrSnapshot.realizedPrice,
       trueMarketMean: ssrSnapshot.trueMarketMean,
       sthCostBasis: ssrSnapshot.sthCostBasis,
+      sthStale: Boolean(ssrExt.cointime?.sthStale),
+      oiStale: ogOiStale,
       sma200w: ssrSnapshot.sma200w,
       etfNetFlow7dUsdM: ssrSnapshot.etf7dUsdM,
       rawPillarMultiplier:

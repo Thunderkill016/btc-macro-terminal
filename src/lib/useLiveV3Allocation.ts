@@ -6,6 +6,7 @@ import {
 } from '../domain/quant/quantEngine';
 import { computeSharedAllocation } from '../domain/quant/v3/sharedAllocationKernel';
 import { buildEffectiveGate } from '../domain/quant/effectiveGateBuilder';
+import { DEFAULT_MAX_AGE_MS } from '../domain/quant/dataContractGuards';
 import { selectUnifiedMetrics } from './metricsSelector';
 
 /**
@@ -202,12 +203,29 @@ export function useLiveV3Allocation() {
           ? Number((baseInstDesk.regimeResult.probabilityPct / 100).toFixed(3))
           : 0.25;
 
+    const oiIngestedMs = institutionalDerivatives?.ingested_at
+      ? Date.parse(institutionalDerivatives.ingested_at)
+      : NaN;
+    const oiStale =
+      isLiveDataSettled &&
+      (!Number.isFinite(oiIngestedMs) ||
+        Date.now() - oiIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated);
+
+    const sthDateRaw = onchainFlows?.coinbasePremium ? undefined : undefined;
+    void sthDateRaw;
+    const sthDateIso = (liveCoinMetrics as { sthRealizedPriceDate?: string | null } | null)?.sthRealizedPriceDate;
+    const sthDateMs = sthDateIso ? Date.parse(`${sthDateIso}T00:00:00Z`) : NaN;
+    const sthStale =
+      Number.isFinite(sthDateMs) && Date.now() - sthDateMs > DEFAULT_MAX_AGE_MS.sth_realized_price;
+
     const gate = buildEffectiveGate({
       spotPrice: livePrice,
       mvrv: unified.mvrv,
       realizedPrice: unified.realizedPrice,
       trueMarketMean: unified.trueMarketMeanPrice,
       sthCostBasis: unified.sthCostBasis,
+      sthStale,
+      oiStale,
       sma200w: unified.floorSma200w,
       powerLawFairValue: unified.powerLawFairValue,
       etfNetFlow7dUsdM: macro?.etfNetInflow7dUsd ?? null,
@@ -240,6 +258,9 @@ export function useLiveV3Allocation() {
     fredMacro?.yieldCurve10y2yBps,
     modernForecastSuite?.bmaConsensus?.bmaProbUpPct,
     modernForecastSuite?.bmaConsensus?.consensusBias,
+    institutionalDerivatives?.ingested_at,
+    liveCoinMetrics,
+    isLiveDataSettled,
     instDesk.regimeResult.probabilities,
     instDesk.regimeResult.regime,
     instDesk.regimeResult.probabilityPct,

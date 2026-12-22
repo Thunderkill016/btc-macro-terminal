@@ -5,6 +5,166 @@ export interface FredObservation {
   value: number;
 }
 
+/**
+ * Parses official New York Fed Markets Reverse Repo Search JSON into Billions USD daily ON RRP.
+ * Filters strictly to domestic Reverse Repo operations (never H.4.1 foreign-pool RESPPLLR_N.WW).
+ */
+export function parseNyFedOnRrpJson(rawJson: string): FredObservation[] {
+  if (!rawJson) return [];
+  try {
+    const parsed = JSON.parse(rawJson) as {
+      repo?: {
+        operations?: Array<{
+          operationDate?: string;
+          operationType?: string;
+          totalAmtAccepted?: number | string;
+        }>;
+      };
+    };
+    const ops = parsed?.repo?.operations;
+    if (!Array.isArray(ops) || ops.length === 0) return [];
+    const byDate = new Map<string, number>();
+    for (const op of ops) {
+      const date = typeof op?.operationDate === 'string' ? op.operationDate.slice(0, 10) : '';
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      const opType = String(op?.operationType || '').toLowerCase();
+      if (opType && !opType.includes('reverse')) continue;
+      const amtUsd = Number(op?.totalAmtAccepted);
+      if (!Number.isFinite(amtUsd) || amtUsd < 0) continue;
+      byDate.set(date, (byDate.get(date) ?? 0) + amtUsd);
+    }
+    return [...byDate.entries()]
+      .map(([date, sumUsd]) => ({
+        date,
+        value: Number((sumUsd / 1_000_000_000).toFixed(3)),
+      }))
+      .sort((a, b) => a.date.localeCompare(b.date));
+  } catch {
+    return [];
+  }
+}
+
+export interface NyFedEffrSnapshot {
+  date: string;
+  ratePct: number;
+  targetLowPct: number | null;
+  targetHighPct: number | null;
+}
+
+/**
+ * Parses official New York Fed Unsecured EFFR JSON (`api/rates/unsecured/effr/last/N.json`).
+ */
+export function parseNyFedEffrJson(rawJson: string): NyFedEffrSnapshot | null {
+  if (!rawJson) return null;
+  try {
+    const parsed = JSON.parse(rawJson) as {
+      refRates?: Array<{
+        effectiveDate?: string;
+        type?: string;
+        percentRate?: number | string;
+        targetRateFrom?: number | string;
+        targetRateTo?: number | string;
+      }>;
+    };
+    const rows = parsed?.refRates;
+    if (!Array.isArray(rows)) return null;
+    const effrRows = rows
+      .filter((r) => String(r?.type || '').toUpperCase() === 'EFFR' && typeof r?.effectiveDate === 'string')
+      .map((r) => ({
+        date: String(r.effectiveDate).slice(0, 10),
+        ratePct: Number(r.percentRate),
+        targetLowPct: Number.isFinite(Number(r.targetRateFrom)) ? Number(r.targetRateFrom) : null,
+        targetHighPct: Number.isFinite(Number(r.targetRateTo)) ? Number(r.targetRateTo) : null,
+      }))
+      .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.date) && Number.isFinite(r.ratePct))
+      .sort((a, b) => a.date.localeCompare(b.date));
+    return effrRows.length > 0 ? effrRows[effrRows.length - 1] : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reconciles Net Liquidity 52W history with the headline WALCL - TGA - RRP figure so:
+ *  1) 4W RoC is computed on a homogeneous historical series (avoiding weekly-avg vs Wed TGA drift), and
+ *  2) the final history observation stays within <= $0.05T of headline fedNetLiquidityTrillions.
+ *  If headline net liquidity is null (true ON RRP missing), returns empty history & null RoC (never fakes).
+ */
+export function reconcileNetLiquidityHistoryAndHeadline(params: {
+  history52W: NetLiquidityPoint[];
+  headlineNetLiqTrillions: number | null;
+  headlineWalclTrillions: number | null;
+  headlineTgaBillions: number | null;
+  headlineRrpBillions: number | null;
+  headlineDate: string | null;
+}): {
+  history52W: NetLiquidityPoint[];
+  netLiqTrillions: number | null;
+  roc4wPct: number | null;
+} {
+  const {
+    history52W,
+    headlineNetLiqTrillions,
+    headlineWalclTrillions,
+    headlineTgaBillions,
+    headlineRrpBillions,
+    headlineDate,
+  } = params;
+
+  if (headlineNetLiqTrillions === null || !Number.isFinite(headlineNetLiqTrillions)) {
+    return { history52W: [], netLiqTrillions: null, roc4wPct: null };
+  }
+
+  let homogeneousRocPct: number | null = null;
+  if (history52W.length >= 5) {
+    const latestRaw = history52W[history52W.length - 1];
+    const prev4w = history52W[history52W.length - 5];
+    if (prev4w.netLiqTrillions > 1) {
+      homogeneousRocPct = Number(
+        (((latestRaw.netLiqTrillions - prev4w.netLiqTrillions) / prev4w.netLiqTrillions) * 100).toFixed(2)
+      );
+    }
+  }
+
+  const nextHistory = history52W.map((p) => ({ ...p }));
+  if (nextHistory.length > 0 && headlineDate && /^\d{4}-\d{2}-\d{2}$/.test(headlineDate)) {
+    const lastIdx = nextHistory.length - 1;
+    const lastPt = nextHistory[lastIdx];
+    const driftT = Math.abs(lastPt.netLiqTrillions - headlineNetLiqTrillions);
+    const calibratedPt: NetLiquidityPoint = {
+      date: headlineDate >= lastPt.date ? headlineDate : lastPt.date,
+      netLiqTrillions: headlineNetLiqTrillions,
+      walclTrillions:
+        headlineWalclTrillions != null && Number.isFinite(headlineWalclTrillions)
+          ? headlineWalclTrillions
+          : lastPt.walclTrillions,
+      tgaBillions:
+        headlineTgaBillions != null && Number.isFinite(headlineTgaBillions)
+          ? Number(headlineTgaBillions.toFixed(1))
+          : lastPt.tgaBillions,
+      rrpBillions:
+        headlineRrpBillions != null && Number.isFinite(headlineRrpBillions)
+          ? Number(headlineRrpBillions.toFixed(2))
+          : lastPt.rrpBillions,
+      bankReservesTrillions: lastPt.bankReservesTrillions,
+    };
+    if (headlineDate === lastPt.date) {
+      nextHistory[lastIdx] = calibratedPt;
+    } else if (headlineDate > lastPt.date) {
+      nextHistory.push(calibratedPt);
+      if (nextHistory.length > 52) nextHistory.shift();
+    } else if (driftT > 0.05) {
+      nextHistory[lastIdx] = calibratedPt;
+    }
+  }
+
+  return {
+    history52W: nextHistory,
+    netLiqTrillions: headlineNetLiqTrillions,
+    roc4wPct: homogeneousRocPct,
+  };
+}
+
 export type MacroStressRegime =
   | 'LIQUIDITY_TAILWIND'
   | 'NEUTRAL_BALANCED'
@@ -118,6 +278,8 @@ export interface LiveFredMacroSnapshot {
   fedTargetLowerPct?: number | null;
   fedTargetUpperPct?: number | null;
   fedTargetRangeLabel?: string | null;
+  fedEffectivePct?: number | null;
+  fedEffectiveDate?: string | null;
   iceDxyIndex?: number | null;
   iceDxyChangePct?: number | null;
   brentUsd?: number | null;
@@ -612,11 +774,16 @@ export interface ThunderFeedMacroCoreResponse {
     cut25bpPct?: number | null;
     terminalRatePct?: number | null;
     effectiveRatePct?: number | null;
+    currentEffectivePct?: number | null;
     targetLowPct?: number | null;
+    currentTargetLowerPct?: number | null;
     targetHighPct?: number | null;
+    currentTargetUpperPct?: number | null;
     contractsCount?: number | null;
     contractsExpected?: number | null;
+    meetings?: Array<Record<string, unknown>> | null;
     asOf?: string | null;
+    updatedAtUtc?: string | null;
     source?: string | null;
   } | null;
   vietnamLiquidity?: {
@@ -747,16 +914,11 @@ export async function fetchLiveFredMacroSeries(
       ),
     ]);
 
-    let h41RrpFallback: FredObservation[] = [];
     if (h41Csv) {
       const h41Walcl = parseFedBoardDdpColumn(h41Csv, 'RESPPMA_N.WW');
       const h41Tga = parseFedBoardDdpColumn(h41Csv, 'RESPPLLDT_N.WW');
-      // IMPORTANT (Patch 1.1): Prefer domestic ON RRP (RRPONTSYD from FRED) over H.4.1 RESPPLLR_N.WW,
-      // keeping RESPPLLR_N.WW only as a last-resort fallback if FRED RRPONTSYD is unavailable.
-      h41RrpFallback = parseFedBoardDdpColumn(h41Csv, 'RESPPLLR_N.WW').map((r) => ({
-        date: r.date,
-        value: Number((r.value / 1000).toFixed(3)),
-      }));
+      // NEVER substitute H.4.1 total reverse repos (RESPPLLR_N.WW, which includes foreign official pool)
+      // for domestic ON RRP (RRPONTSYD). Only true domestic ON RRP series are permitted.
       const h41Res = parseFedBoardDdpColumn(h41Csv, 'RESPPLLDD_N.WW');
       if (walclRows.length === 0 && h41Walcl.length > 0) walclRows = h41Walcl;
       if (wtregenRows.length === 0 && h41Tga.length > 0) wtregenRows = h41Tga;
@@ -766,20 +928,33 @@ export async function fetchLiveFredMacroSeries(
       }
     }
 
-    // Dedicated keyless FRED RRPONTSYD CSV fallback whenever FRED JSON didn't return ON RRP
+    // Dedicated domestic ON RRP fallbacks when FRED JSON failed:
+    //  1) Official NY Fed Markets ON RRP operations JSON (keyless, fast, exact domestic ON RRP)
+    //  2) Keyless FRED RRPONTSYD CSV fallback
+    // If neither yields data, leave rrpRows empty and return null (never approximate with RESPPLLR_N.WW).
     if (rrpRows.length === 0) {
-      const rrpCsv = await fetchTextSafe(
-        'https://fred.stlouisfed.org/graph/fredgraph.csv?id=RRPONTSYD&cosd=2025-01-01',
-        4500
-      );
-      if (rrpCsv) {
-        const parsedRrpCsv = parseFredCsvSeries(rrpCsv);
-        if (parsedRrpCsv.length > 0) rrpRows = parsedRrpCsv;
+      const endIso = new Date().toISOString().slice(0, 10);
+      const startIso = new Date(Date.now() - 400 * 86400_000).toISOString().slice(0, 10);
+      const [nyFedJson, rrpCsv] = await Promise.all([
+        fetchTextSafe(
+          `https://markets.newyorkfed.org/api/rp/reverserepo/propositions/search.json?startDate=${startIso}&endDate=${endIso}`,
+          5500
+        ),
+        fetchTextSafe(
+          'https://fred.stlouisfed.org/graph/fredgraph.csv?id=RRPONTSYD&cosd=2025-01-01',
+          4500
+        ),
+      ]);
+      const parsedNyFed = nyFedJson ? parseNyFedOnRrpJson(nyFedJson) : [];
+      const parsedRrpCsv = rrpCsv ? parseFredCsvSeries(rrpCsv) : [];
+      if (parsedRrpCsv.length > 0) {
+        rrpRows = parsedRrpCsv;
+      } else if (parsedNyFed.length > 0) {
+        rrpRows = parsedNyFed;
+        apiStatus = `${apiStatus}|nyfed_onrrp=ok`;
+      } else {
+        apiStatus = `${apiStatus}|onrrp=unavailable`;
       }
-    }
-
-    if (rrpRows.length === 0 && h41RrpFallback.length > 0) {
-      rrpRows = h41RrpFallback;
     }
 
     if (netLiqMethod === 'unavailable' && walclRows.length > 0 && wtregenRows.length > 0 && rrpRows.length > 0) {
@@ -1233,6 +1408,11 @@ export async function fetchLiveFredMacroSeries(
   let vietnamLiquidity: ThunderFeedMacroCoreResponse['vietnamLiquidity'] | null = null;
   let macroCoreSsotSynced = false;
 
+  const fedLiquidityAnchorDate = (walclDate?: string | null, tgaDate?: string | null) => {
+    if (walclDate && tgaDate) return walclDate <= tgaDate ? walclDate : tgaDate;
+    return walclDate || tgaDate || null;
+  };
+
   if (ssotCore) {
     macroCoreSsotSynced = true;
     const liq = ssotCore.liquidity;
@@ -1247,16 +1427,32 @@ export async function fetchLiveFredMacroSeries(
     }
     if (liq?.onRrpBillions != null && Number.isFinite(liq.onRrpBillions)) {
       fedRrpBillions = Number(liq.onRrpBillions.toFixed(2));
+    } else if (rrpRows.length === 0) {
+      fedRrpBillions = null;
     }
     if (
       liq?.walclBillions != null &&
       liq?.tgaBillions != null &&
-      liq?.onRrpBillions != null
+      fedRrpBillions != null
     ) {
-      const exactNetB = liq.walclBillions - liq.tgaBillions - liq.onRrpBillions;
+      const exactNetB = liq.walclBillions - liq.tgaBillions - fedRrpBillions;
       fedNetLiquidityTrillions = Number((exactNetB / 1_000).toFixed(3));
       fedNetLiquiditySource = 'fred_live';
-      fedNetLiquidityUpdatedAt = liq.onRrpDate || liq.walclDate || fedNetLiquidityUpdatedAt;
+      fedNetLiquidityUpdatedAt =
+        fedLiquidityAnchorDate(liq.walclDate, liq.tgaDate) || fedWalclDate || fedNetLiquidityUpdatedAt;
+      const reconciled = reconcileNetLiquidityHistoryAndHeadline({
+        history52W: netLiquidityHistory52W,
+        headlineNetLiqTrillions: fedNetLiquidityTrillions,
+        headlineWalclTrillions: fedWalclTrillions,
+        headlineTgaBillions: fedTgaBillions,
+        headlineRrpBillions: fedRrpBillions,
+        headlineDate: fedNetLiquidityUpdatedAt,
+      });
+      netLiquidityHistory52W.length = 0;
+      netLiquidityHistory52W.push(...reconciled.history52W);
+      if (reconciled.roc4wPct !== null) {
+        fedNetLiquidity4wRocPct = reconciled.roc4wPct;
+      }
       fedNetLiquidityMeta = {
         value: fedNetLiquidityTrillions,
         deltaPct: fedNetLiquidity4wRocPct ?? null,
@@ -1265,6 +1461,11 @@ export async function fetchLiveFredMacroSeries(
         isStale: false,
       };
       if (source === 'fallback_model') source = 'fred_live_api';
+    } else if (fedRrpBillions === null) {
+      fedNetLiquidityTrillions = null;
+      fedNetLiquidity4wRocPct = null;
+      fedNetLiquiditySource = 'unavailable';
+      netLiquidityHistory52W.length = 0;
     }
     if (rv?.fedTargetLowerPct != null) fedTargetLowerPct = rv.fedTargetLowerPct;
     if (rv?.fedTargetUpperPct != null) fedTargetUpperPct = rv.fedTargetUpperPct;
@@ -1326,13 +1527,67 @@ export async function fetchLiveFredMacroSeries(
     apiStatus = `${apiStatus}|ssot_core=ok`;
   }
 
+  let fedEffectivePct: number | null =
+    ssotCore?.fomcOdds?.effectiveRatePct ??
+    ssotCore?.fomcOdds?.currentEffectivePct ??
+    null;
+  let fedEffectiveDate: string | null = null;
+  const effOutOfBand =
+    fedEffectivePct === null ||
+    (fedTargetLowerPct != null && fedTargetUpperPct != null &&
+      (fedEffectivePct < fedTargetLowerPct - 0.1 || fedEffectivePct > fedTargetUpperPct + 0.1));
+  if (effOutOfBand) {
+    const nyFedEffrJson = await fetchTextSafe(
+      'https://markets.newyorkfed.org/api/rates/unsecured/effr/last/5.json',
+      4000
+    );
+    const nyFedEffr = nyFedEffrJson ? parseNyFedEffrJson(nyFedEffrJson) : null;
+    if (nyFedEffr) {
+      const fitsTarget =
+        fedTargetLowerPct == null ||
+        fedTargetUpperPct == null ||
+        (nyFedEffr.ratePct >= fedTargetLowerPct - 0.1 && nyFedEffr.ratePct <= fedTargetUpperPct + 0.1);
+      if (fitsTarget) {
+        fedEffectivePct = nyFedEffr.ratePct;
+        fedEffectiveDate = nyFedEffr.date;
+        if (fomcOdds) {
+          fomcOdds = {
+            ...fomcOdds,
+            effectiveRatePct: nyFedEffr.ratePct,
+            currentEffectivePct: nyFedEffr.ratePct,
+          };
+        }
+        apiStatus = `${apiStatus}|nyfed_effr=ok`;
+      }
+    }
+  }
+
   // Ensure RRP never shows stale multi-hundred-billion foreign repo values if latest RRPONTSYD is available
   if (!macroCoreSsotSynced && rrpRows.length > 0) {
     fedRrpBillions = Number(rrpRows[rrpRows.length - 1].value.toFixed(2));
     if (fedWalclTrillions > 0 && typeof fedTgaBillions === 'number') {
       const walclB = fedWalclTrillions * 1_000;
       fedNetLiquidityTrillions = Number(((walclB - fedTgaBillions - fedRrpBillions) / 1_000).toFixed(3));
+      const reconciled = reconcileNetLiquidityHistoryAndHeadline({
+        history52W: netLiquidityHistory52W,
+        headlineNetLiqTrillions: fedNetLiquidityTrillions,
+        headlineWalclTrillions: fedWalclTrillions,
+        headlineTgaBillions: fedTgaBillions,
+        headlineRrpBillions: fedRrpBillions,
+        headlineDate: fedNetLiquidityUpdatedAt,
+      });
+      netLiquidityHistory52W.length = 0;
+      netLiquidityHistory52W.push(...reconciled.history52W);
+      if (reconciled.roc4wPct !== null) {
+        fedNetLiquidity4wRocPct = reconciled.roc4wPct;
+      }
     }
+  } else if (!macroCoreSsotSynced && rrpRows.length === 0) {
+    fedRrpBillions = null;
+    fedNetLiquidityTrillions = null;
+    fedNetLiquidity4wRocPct = null;
+    fedNetLiquiditySource = 'unavailable';
+    netLiquidityHistory52W.length = 0;
   }
 
   const macroStressRegime = classifyMacroStressRegime({
@@ -1451,6 +1706,8 @@ export async function fetchLiveFredMacroSeries(
     fedTargetLowerPct,
     fedTargetUpperPct,
     fedTargetRangeLabel,
+    fedEffectivePct,
+    fedEffectiveDate,
     iceDxyIndex,
     iceDxyChangePct,
     brentUsd,

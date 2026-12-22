@@ -237,8 +237,10 @@ export default {
     }
     if (url.pathname === '/rss.xml' && request.method === 'GET') {
       const { renderBtcRssXml } = await import('./services/mcpServerService');
+      const { normalizeInstitutionalNewsList } = await import('./services/newsFeed');
       const cachedNews = await readD1EdgeCache<InstitutionalNewsItem[]>(env.DB, NEWS_CACHE_KEY).catch(() => null);
-      return new Response(renderBtcRssXml(Array.isArray(cachedNews?.data) ? cachedNews.data : []), {
+      const cleanNews = normalizeInstitutionalNewsList(Array.isArray(cachedNews?.data) ? cachedNews.data : []);
+      return new Response(renderBtcRssXml(cleanNews), {
         headers: {
           ...corsHeaders,
           'Content-Type': 'application/rss+xml; charset=utf-8',
@@ -1004,7 +1006,7 @@ export default {
               isStale: false,
             };
             ctx.waitUntil(writeD1EdgeCache(env.DB, fedNetLiqLkgKey, lkgPayload));
-          } else {
+          } else if (fred.fedRrpBillions != null && fred.fedNetLiquiditySource !== 'unavailable') {
             const cachedLkg = await readD1EdgeCache<MacroMetricValue>(env.DB, fedNetLiqLkgKey);
             const fallbackVal = resolveFedNetLiquidity({
               fedNetLiquidity: fred.fedNetLiquidityTrillions,

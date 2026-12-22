@@ -1918,6 +1918,7 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     expect(parsedCurve.dgs10[1]).toEqual({ date: '2026-11-23', value: 4.92 });
     expect(Math.round((parsedCurve.dgs10[1].value - parsedCurve.dgs2[1].value) * 100)).toBe(29);
 
+    // 1) When true domestic ON RRP (RRPONTSYD / NY Fed) is unavailable, NEVER substitute H.4.1 RESPPLLR_N.WW (330B)
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -1932,14 +1933,44 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
       })
     );
 
+    const macroNoRrp = await fetchLiveFredMacroSeries();
+    expect(macroNoRrp.source).toBe('fed_board_live_ddp');
+    expect(macroNoRrp.fedNetLiquiditySource).toBe('unavailable');
+    expect(macroNoRrp.fedRrpBillions).toBeNull();
+    expect(macroNoRrp.fedNetLiquidityTrillions).toBeNull();
+
+    // 2) When NY Fed domestic ON RRP API provides true ON RRP (e.g. $10.0B), use it cleanly (never RESPPLLR_N.WW 330B)
+    const nyFedSample = JSON.stringify({
+      repo: {
+        operations: [
+          { operationDate: '2026-10-21', operationType: 'Reverse Repo', totalAmtAccepted: 10_000_000_000 },
+          { operationDate: '2026-11-18', operationType: 'Reverse Repo', totalAmtAccepted: 10_000_000_000 },
+        ],
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.includes('rel=H41')) return new Response(h41Sample, { status: 200 });
+        if (u.includes('rel=H15')) return new Response(h15Sample, { status: 200 });
+        if (u.includes('rel=H6')) return new Response(h6Sample, { status: 200 });
+        if (u.includes('rel=H10')) return new Response(h10Sample, { status: 200 });
+        if (u.includes('daily-treasury-rates.csv')) return new Response(treasurySample, { status: 200 });
+        if (u.includes('VIX_History.csv')) return new Response(vixCsvSample, { status: 200 });
+        if (u.includes('markets.newyorkfed.org/api/rp/reverserepo')) return new Response(nyFedSample, { status: 200 });
+        return new Response('', { status: 404 });
+      })
+    );
+
     const macro = await fetchLiveFredMacroSeries();
     expect(macro.source).toBe('fed_board_live_ddp');
     expect(macro.fedNetLiquiditySource).toBe('fed_h41_live');
     expect(macro.fedTgaBillions).toBeCloseTo(880.8, 1);
-    expect(macro.fedRrpBillions).toBeCloseTo(330.0, 1);
+    expect(macro.fedRrpBillions).toBeCloseTo(10.0, 1);
     expect(macro.fedBankReservesTrillions).toBeCloseTo(2.981, 3);
-    // Latest 2026-11-18: (6762 - 880.764 - 330) / 1000 = 5.551
-    expect(macro.fedNetLiquidityTrillions).toBeCloseTo(5.551, 3);
+    // Latest 2026-11-18: (6762 - 880.764 - 10) / 1000 = 5.871
+    expect(macro.fedNetLiquidityTrillions).toBeCloseTo(5.871, 3);
     expect(macro.netLiquidityHistory52W).toHaveLength(5);
     expect(macro.us2yYieldPct).toBeCloseTo(4.63, 2);
     expect(macro.us3mYieldPct).toBeCloseTo(4.37, 2);
