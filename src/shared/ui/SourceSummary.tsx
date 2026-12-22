@@ -25,8 +25,11 @@ export function useSourceSummary(vi: boolean) {
   const last = candles[candles.length - 1];
   const rows = [
     ['Spot · ' + spot.source, describeAge(spot.event, vi), spot.fresh],
-    [vi ? 'Nến ngày · lúc nhận' : 'Daily bar · receipt', last?.receivedAt
-      ? describeAge(ageAt(last.receivedAt, now, 900000), vi) : (last?.time ?? '—') + ' · archive',
+    [last?.receivedAt ? (vi ? 'Nến ngày · lúc nhận' : 'Daily bars · receipt')
+      : (vi ? 'Nến ngày · lưu trữ' : 'Daily bars · archive'),
+      last?.receivedAt ? describeAge(ageAt(last.receivedAt, now, 900000), vi)
+        : last?.time ? ((vi ? 'Ngày cuối kho: ' : 'Last archive date: ') + last.time)
+          : (vi ? 'Chưa có nến' : 'No bars available'),
       !!last?.receivedAt && ageAt(last.receivedAt, now, 900000)?.stale === false],
     ['Fed · ' + (fred?.fedNetLiquiditySource ?? '—'), describeAge(fedAge, vi), fedOk],
     ['ETF 7D', vi ? 'Chưa có giờ quan sát riêng' : 'Observation time unavailable', false],

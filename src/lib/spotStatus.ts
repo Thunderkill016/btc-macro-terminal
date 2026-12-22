@@ -28,7 +28,7 @@ export function spotStatus(ticker: TickerData, now: number, vi: boolean) {
     scenario: vi ? 'Mô phỏng' : 'Simulation',
   };
   return {
-    price, feed, received, event, delay,
+    price, feed, received, event, delay, sourceCode: source,
     source: source ? label[source] : '—',
     fresh: !!(price && feed && received && !received.stale && event && !event.stale && delay !== null),
   };
