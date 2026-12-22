@@ -1,20 +1,21 @@
 // npm run build && node scripts/preview-overview.mjs
-// Loopback only. The server reads just one public BTC QUANT endpoint, no account credentials.
+// Loopback only. Public BTC QUANT snapshot and the read-only STH reference.
 import { build } from 'esbuild';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 
 const compiled = await build({ entryPoints: ['frontend-worker/index.ts'], write: false, bundle: true,
   format: 'esm', platform: 'neutral', target: 'es2022' });
-const { buildSnapshotFromTerminalPayload } = await import(
+const { default: frontend, buildSnapshotFromTerminalPayload } = await import(
   'data:text/javascript;base64,' + Buffer.from(compiled.outputFiles[0].contents).toString('base64')
 );
 
-const port = 4188;
+const port = 4189;
 const origin = 'http://127.0.0.1:' + port;
 const resource = '/api/v1/public/snapshot';
 let cache;
 let expires = 0;
+let reference;
 async function readPublic() {
   if (cache && Date.now() < expires) return cache;
   try {
@@ -38,6 +39,14 @@ createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Security-Policy', "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'");
   try {
+    if (path === '/api/overview/sth-reference') {
+      if (req.headers.referer?.includes('?empty=1')) return res.writeHead(503).end();
+      if (!reference || Date.now() >= reference.expires) {
+        const reply = await frontend.fetch(new Request(url), {});
+        reference = { status: reply.status, body: await reply.text(), expires: Date.now() + (reply.ok ? 600000 : 60000) };
+      }
+      return res.writeHead(reference.status, { 'Content-Type':'application/json' }).end(reference.body);
+    }
     if (path === resource) {
       if (req.headers.referer?.includes('?empty=1')) return res.writeHead(503).end();
       const data = await readPublic();

@@ -6,7 +6,7 @@ import { DEFAULT_MAX_AGE_MS } from '../domain/quant/dataContractGuards';
 const at = Date.parse('2026-11-04T10:00:00Z');
 const live = { timestamp: at, price: 45523.19, spotSources: ['Kraken'] };
 const quant = { realizedPrice: 49715, mvrv: 0.92, sma200w: 68928, confluenceScore: 88, powerLawFairValue: 91864 };
-const cointime = { realizedPriceUtxoUsd: 49715, realizedPriceDate: '2026-11-03', sthRealizedPriceDate: '2026-10-20' };
+const cointime = { source: 'bgeometrics_cointime_cdn', realizedPriceUtxoUsd: 49715, realizedPriceDate: '2026-11-03', sthRealizedPriceDate: '2026-10-20' };
 
 it('preserves quote time, zero scores and the distinct 10-minute snapshot policy', () => {
   const snap = bootstrapValuation({ price: live.price, lastUpdated: at, score: 0, spotSources: ['Kraken'] }, at)!;
@@ -23,7 +23,7 @@ it('normalizes server bootstrap and API valuation to the same observation', () =
   }, cointime_utxo: { ...cointime, sthStale: true } }, at);
   expect(bootstrapValuation(fromHtml, at)).toEqual(api);
   expect(api).toMatchObject({ at, price: live.price, realizedDate: '2026-11-03',
-    realized: 49715, powerLaw: 91864, weekly: 68928, sthDate: '2026-10-20', sthStale: true });
+    realized: 49715, powerLaw: 91864, weekly: 68928, sthDate: '2026-10-20', sthSource: cointime.source, sthStale: true });
 });
 
 it('does not borrow the date or price from a different UTXO cache vintage', () => {

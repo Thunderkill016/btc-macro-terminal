@@ -1,0 +1,11 @@
+# Kiểm định thanh khoản, dòng vốn và biến động BTC
+
+## Quy tắc chốt trước khi đọc giá đối soát mới
+
+Ngày 22/12/2026, lấy mô hình C dùng Bitview trong [kiểm định thợ đào](miner-replay.md) làm mốc. Không sửa trọng số trực tiếp, không tối ưu theo kỳ, không dùng nhãn chưa chín. Chỉ nghiên cứu xác suất giá BTC/USD cuối ngày UTC cao hơn sau đúng 30, 90, 180 ngày.
+
+1. Chấm lại kết quả có đích tới hết 07/11/2026, đối chiếu từng xác suất C với tệp nghiên cứu trước. Tách riêng các đích từ 08/11 đến 20/12/2026. Chốt dự báo có ngày gốc tới 07/11 trước khi nạp giá đích mới. Chốt thêm ngày gốc 08–20/11 cho kỳ 30 ngày trước khi nạp giá sau 20/11. Không coi lịch sử tái dựng là dự báo đã phát hành. Điểm cuối nằm sau mốc cũ, nhưng phần lớn cửa sổ 90 và 180 ngày nằm trong giai đoạn từng xem. Các ngày gốc mới hoàn toàn chỉ đủ ở kỳ 30.
+2. C không đổi. Học bằng các nhãn có ngày đáo hạn nhỏ hơn ngày gốc, cần 365 nhãn. D là trung bình đều của xác suất C và bốn dự báo riêng từ tăng trưởng cung stablecoin neo USD 30 ngày, thay đổi vốn hóa thực hiện BTC 30 ngày, tỷ số biến động BTC 30/90 ngày và tăng trưởng M2 Mỹ cùng kỳ. Dùng tỷ lệ thay đổi cho hai chuỗi dương, đơn vị M2 là phần trăm, biến động tính từ độ lệch chuẩn mẫu của lợi suất log giá USD đến cuối ngày dự báo. Stablecoin và vốn hóa lùi hai ngày, thử thêm 1 và 8 ngày, M2 chỉ dùng sau ngày công bố. Không dùng giá trị mặc định cho dữ liệu thiếu.
+3. Mỗi biến của D được xếp hạng lại trên tập học đã đáo hạn từng ngày. Hạng bằng nhau tính nửa, đổi về [−1,1]. Hệ số bằng tổng tích hạng và (nhãn − 0,5) chia tổng bình phương hạng cộng H. Không cố định chiều cho bốn biến. Áp dụng hệ số vào hạng của ngày dự báo, cộng 0,5, chặn trong [0,1]. Giữ nguyên mốc 50%, thêm tần suất tăng và đối chứng co C về 50% cùng trọng số để nhận biết lợi ích do giảm độ tự tin.
+4. Đánh giá thêm dòng ETF nếu xác nhận được đơn vị và chuỗi lịch sử. Chỉ dùng tổng 20 quan sát có báo cáo, ngày cuối khớp ngày nguồn, theo một phép thử riêng. Không gán 0 trước khi có ETF, cuối tuần hoặc ngày thiếu. Không chọn phương án dựa trên kết quả.
+5. Báo Brier, BSS so với 0,25, số ngày và kỳ rời, ngày đầu cuối, chênh lệch cặp với C và mốc cố định. Khoảng 95% dùng 2.000 lần lấy mẫu theo khối H ngày lịch như lượt trước, không báo khi dưới 10 kỳ rời. Chạy lại C bằng phép tính độc lập. Không suy ra hiệu chuẩn hay hiệu quả giao dịch.

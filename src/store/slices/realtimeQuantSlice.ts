@@ -23,6 +23,7 @@ import { calculateHistoricalSpotWinrate180D } from '../../domain/quant/backteste
 import { fetchAllQuantitativeData } from '../../services/api';
 import {
   fetchLiveCointimeUtxo,
+  sthProvenance,
   readCachedCointimeUtxo,
 } from '../../infrastructure/api/institutionalQuantClient';
 import { runLatestQuantWorkerTask, runQuantWorkerTask } from '../../lib/quantWorkerClient';
@@ -246,9 +247,7 @@ export function createRealtimeQuantActions(
                 priceUsd: currentPrice,
                 ...(verifiedTmm ? { trueMarketMeanPrice: verifiedTmm } : {}),
                 ...(verifiedSth ? { sthRealizedPrice: verifiedSth } : {}),
-            sthRealizedPriceDate: cointimeUtxo && cointimeUtxo.source !== 'd1_cached_cointime' &&
-              cointimeUtxo.source !== 'unavailable' && cointimeUtxo.sthRealizedPriceUtxoUsd === verifiedSth
-              ? cointimeUtxo.sthRealizedPriceDate : null,
+                ...sthProvenance(cointimeUtxo, verifiedSth),
                 time:
                   payload.coinMetrics.length > 0
                     ? payload.coinMetrics[payload.coinMetrics.length - 1].time

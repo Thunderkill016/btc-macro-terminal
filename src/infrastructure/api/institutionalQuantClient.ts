@@ -78,6 +78,10 @@ export interface CointimeUtxoPayload {
   avivRatio: number | null;
   sthRealizedPriceUtxoUsd: number | null;
   sthRealizedPriceDate: string | null;
+  sthStale?: boolean;
+  sthIsLkg?: boolean;
+  lthIsLkg?: boolean;
+  rpIsLkg?: boolean;
   lthRealizedPriceUtxoUsd: number | null;
   lthRealizedPriceDate: string | null;
   realizedPriceUtxoUsd?: number | null;
@@ -99,7 +103,22 @@ export interface CointimeUtxoPayload {
   methodologyEn: string;
 }
 
+// A cached or mismatched value cannot inherit the current payload's source and day.
+export function sthProvenance(
+  observation: Pick<CointimeUtxoPayload, 'source' | 'sthRealizedPriceDate' | 'sthRealizedPriceUtxoUsd'> | null | undefined,
+  selectedPrice: unknown,
+) {
+  const match = observation && observation.source !== 'd1_cached_cointime' &&
+    observation.source !== 'unavailable' && observation.sthRealizedPriceUtxoUsd === selectedPrice;
+  return {
+    sthRealizedPriceDate: match ? observation.sthRealizedPriceDate : null,
+    sthSource: match ? observation.source : null,
+  };
+}
+
 export interface HybridOnchainResponse {
+  history_version?: number;
+  observed_count?: number;
   local_cache?: boolean;
   bottom_exhaustion?: {
     sth_sopr?: { value: number; date: string | null; delayed?: boolean | null; cohort?: string; source?: string; is_lkg?: boolean } | null;
@@ -119,7 +138,8 @@ export interface HybridOnchainResponse {
     date: string;
     price_usd?: number | null;
     realized_price_usd?: number | null;
-    mvrv_zscore: number;
+    market_cap_usd?: number;
+    mvrv_zscore: number | null;
     nupl: number;
     puell_multiple?: number | null;
     realized_cap_b: number;

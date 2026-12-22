@@ -882,6 +882,7 @@ export async function fetchRealLiveNews(): Promise<RealNewsItem[]> {
 }
 
 export interface RealCoinMetricsData {
+  sthSource?: string | null;
   sthRealizedPriceDate?: string | null;
   realizedPrice: number;
   mvrv: number;

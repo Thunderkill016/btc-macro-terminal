@@ -1,3 +1,4 @@
+import { cleanCoinDays, rollingMetrics, type CmDay } from '../../../src/domain/quant/onchainDaily';
 import { bgObservation, capDeltaProxy, type BgObservation } from './soprObservation';
 import { getOrRefreshCointimeUtxo } from './cointimeUtxoService';
 import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
@@ -21,30 +22,12 @@ export async function handleHybridOnchainEndpoint(
   // - Supply & Self-Custody: SplyCur, SplyExNtv
   // - Miner Issuance & Puell: IssTotNtv, IssTotUSD, FeeTotNtv
   // Plus BGeometrics Public SOPR API (https://bitcoin-data.com/v1/sopr/last) with 6h isolate cache.
-  const startDate = new Date(Date.now() - 400 * 86400_000).toISOString().slice(0, 10);
-  const cmUrl = `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMrktCurUSD,CapMVRVCur,AdrActCnt,PriceUSD,FlowInExNtv,FlowOutExNtv,FlowInExUSD,FlowOutExUSD,SplyExNtv,SplyCur,IssTotNtv,IssTotUSD,FeeTotNtv&frequency=1d&start_time=${startDate}&page_size=450`;
+  const startDate = new Date(Date.now() - 760 * 86400_000).toISOString().slice(0, 10);
+  const cmUrl = `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMrktCurUSD,CapMVRVCur,AdrActCnt,PriceUSD,FlowInExNtv,FlowOutExNtv,FlowInExUSD,FlowOutExUSD,SplyExNtv,SplyCur,IssTotNtv,IssTotUSD,FeeTotNtv&frequency=1d&start_time=${startDate}&page_size=1000`;
 
   const shouldFetchBg = !cachedBgSopr || Date.now() - cachedBgSopr.fetchedAt > 6 * 3600_000;
   const [cmRes, bgRes, sthSoprRes, ssrrRes] = await Promise.all([
-    fetchJsonTimed<{
-      data?: Array<{
-        time?: string;
-        CapMrktCurUSD?: string | null;
-        CapMVRVCur?: string | null;
-        CapRealUSD?: string | null;
-        AdrActCnt?: string | null;
-        PriceUSD?: string | null;
-        FlowInExNtv?: string | null;
-        FlowOutExNtv?: string | null;
-        FlowInExUSD?: string | null;
-        FlowOutExUSD?: string | null;
-        SplyExNtv?: string | null;
-        SplyCur?: string | null;
-        IssTotNtv?: string | null;
-        IssTotUSD?: string | null;
-        FeeTotNtv?: string | null;
-      }>;
-    }>(cmUrl, 5000),
+    fetchJsonTimed<{ data?: CmDay[] }>(cmUrl, 8000),
     shouldFetchBg
       ? fetchJsonTimed<BgObservation>('https://bitcoin-data.com/v1/sopr/last', 2500)
       : Promise.resolve(null),
@@ -82,64 +65,13 @@ export async function handleHybridOnchainEndpoint(
   const bgPoint = bgObservation(bgRes, 'all');
   if (bgPoint) cachedBgSopr = { ...bgPoint, fetchedAt: Date.now() };
 
-  const rows = (cmRes?.data || [])
-    .map((r) => {
-      const mcap = r.CapMrktCurUSD != null ? Number(r.CapMrktCurUSD) : NaN;
-      const mvrv = r.CapMVRVCur != null ? Number(r.CapMVRVCur) : NaN;
-      const explicitRcap = r.CapRealUSD != null ? Number(r.CapRealUSD) : NaN;
-      const rcap =
-        Number.isFinite(explicitRcap) && explicitRcap > 0
-          ? explicitRcap
-          : Number.isFinite(mcap) && Number.isFinite(mvrv) && mvrv > 0
-          ? mcap / mvrv
-          : NaN;
-      const addr = r.AdrActCnt != null ? Number(r.AdrActCnt) : NaN;
-      const px = r.PriceUSD != null ? Number(r.PriceUSD) : NaN;
-      const flowInBtc = r.FlowInExNtv != null ? Number(r.FlowInExNtv) : NaN;
-      const flowOutBtc = r.FlowOutExNtv != null ? Number(r.FlowOutExNtv) : NaN;
-      const flowInUsd = r.FlowInExUSD != null ? Number(r.FlowInExUSD) : NaN;
-      const flowOutUsd = r.FlowOutExUSD != null ? Number(r.FlowOutExUSD) : NaN;
-      const splyEx = r.SplyExNtv != null ? Number(r.SplyExNtv) : NaN;
-      const splyCur = r.SplyCur != null ? Number(r.SplyCur) : NaN;
-      const issBtc = r.IssTotNtv != null ? Number(r.IssTotNtv) : NaN;
-      const issUsd = r.IssTotUSD != null ? Number(r.IssTotUSD) : NaN;
-      const feeBtc = r.FeeTotNtv != null ? Number(r.FeeTotNtv) : NaN;
-
-      const netflowBtc =
-        Number.isFinite(flowInBtc) && Number.isFinite(flowOutBtc) ? flowInBtc - flowOutBtc : null;
-      const offExSupplyPct =
-        Number.isFinite(splyCur) && splyCur > 0 && Number.isFinite(splyEx) && splyEx >= 0
-          ? ((splyCur - splyEx) / splyCur) * 100
-          : null;
-
-      return {
-        time: r.time || '',
-        mcap: Number.isFinite(mcap) && mcap > 0 ? mcap : null,
-        rcap: Number.isFinite(rcap) && rcap > 0 ? rcap : null,
-        addr: Number.isFinite(addr) && addr > 0 ? addr : null,
-        px: Number.isFinite(px) && px > 0 ? px : null,
-        netflowBtc,
-        flowInUsd: Number.isFinite(flowInUsd) && flowInUsd >= 0 ? flowInUsd : null,
-        flowOutUsd: Number.isFinite(flowOutUsd) && flowOutUsd >= 0 ? flowOutUsd : null,
-        splyEx: Number.isFinite(splyEx) && splyEx > 0 ? splyEx : null,
-        splyCur: Number.isFinite(splyCur) && splyCur > 0 ? splyCur : null,
-        offExSupplyPct,
-        issBtc: Number.isFinite(issBtc) && issBtc > 0 ? issBtc : null,
-        issUsd: Number.isFinite(issUsd) && issUsd > 0 ? issUsd : null,
-        feeBtc: Number.isFinite(feeBtc) && feeBtc >= 0 ? feeBtc : null,
-      };
-    })
-    .filter((r) => r.time && r.mcap !== null && r.rcap !== null && r.rcap > 0);
-
-  const hasCm = rows.length >= 35;
-  const latest = hasCm ? rows[rows.length - 1] : null;
-  const ago30 = hasCm ? rows[Math.max(0, rows.length - 31)] : null;
-
-  const mcapSeries = rows.map((r) => r.mcap as number);
-  const mcapStd = stdDev(mcapSeries);
-  const mvrvZSeries = rows.map((r) =>
-    mcapStd > 0 ? ((r.mcap as number) - (r.rcap as number)) / mcapStd : 0
-  );
+  const rows = cleanCoinDays(Array.isArray(cmRes?.data) ? cmRes.data : [], Date.parse(nowIso));
+  const hasCm = rows.length > 0;
+  const latest = rows.at(-1);
+  const ago30 = rows.at(-31);
+  const windows = rollingMetrics(rows);
+  const mvrvZSeries = windows.map(w => w.z);
+  const validValues = (xs: (number | null)[]) => xs.filter((x): x is number => x != null);
   const nuplSeries = rows.map((r) => ((r.mcap as number) - (r.rcap as number)) / (r.mcap as number));
   const rcapSeries = rows.map((r) => (r.rcap as number) / 1e9);
   const addrSeries = rows.filter((r) => r.addr !== null).map((r) => r.addr as number);
@@ -150,36 +82,23 @@ export async function handleHybridOnchainEndpoint(
     .filter((r) => r.offExSupplyPct !== null)
     .map((r) => r.offExSupplyPct as number);
 
-  // Real Puell Multiple Series from CoinMetrics IssTotUSD / 365-day rolling mean (ZERO synthetic reserve seed)
-  const issUsdRows = rows.filter((r) => r.issBtc !== null && r.issUsd !== null);
-  const puellSeries: number[] = [];
-  if (issUsdRows.length >= 10) {
-    for (let i = 0; i < issUsdRows.length; i++) {
-      const win = issUsdRows.slice(Math.max(0, i - 364), i + 1);
-      const meanIssUsd = win.reduce((s, x) => s + (x.issUsd as number), 0) / win.length;
-      const puell = meanIssUsd > 0 ? (issUsdRows[i].issUsd as number) / meanIssUsd : 1.0;
-      puellSeries.push(Number(puell.toFixed(3)));
-    }
-  }
+  const puellSeries = windows.map(w => w.puell);
 
   // Never splice a cohort, a delayed anchor or a proxy into another series.
   const soprSeries = rows.length >= 10 ? rows.slice(1).map((row, i) => capDeltaProxy(rows[i], row)) : [];
   const activeBgSopr = shouldFetchBg ? bgPoint : cachedBgSopr;
 
-  const latestMvrvZ = hasCm && latest ? Number(mvrvZSeries[mvrvZSeries.length - 1].toFixed(3)) : null;
+  const round = (x: number | null | undefined, places: number) => x == null ? null : Number(x.toFixed(places));
+  const latestMvrvZ = round(windows.at(-1)?.z, 3);
   const latestNupl = hasCm && latest ? Number(nuplSeries[nuplSeries.length - 1].toFixed(4)) : null;
   const latestRcapB = hasCm && latest ? Number(((latest.rcap as number) / 1e9).toFixed(2)) : null;
   const latestAddr = hasCm && latest && latest.addr !== null ? Math.round(latest.addr) : null;
-  const latestNetflow =
-    netflowSeries.length > 0 ? Number(netflowSeries[netflowSeries.length - 1].toFixed(1)) : null;
-  const latestOffExPct =
-    offExPctSeries.length > 0 ? Number(offExPctSeries[offExPctSeries.length - 1].toFixed(2)) : null;
+  const latestNetflow = round(latest?.netflowBtc, 1);
+  const latestOffExPct = round(latest?.offExSupplyPct, 2);
   const latestSplyExM =
     latest?.splyEx != null ? Number((latest.splyEx / 1e6).toFixed(2)) : null;
-  const latestPuell =
-    puellSeries.length > 0 ? Number(puellSeries[puellSeries.length - 1].toFixed(2)) : null;
-  const latestDailyMinedBtc =
-    latest?.issBtc != null ? Number((latest.issBtc + (latest.feeBtc ?? 0)).toFixed(1)) : null;
+  const latestPuell = round(windows.at(-1)?.puell, 2);
+  const latestDailyMinedBtc = round(latest?.issBtc, 1);
   const latestDailyIssuanceM =
     latest?.issUsd != null ? Number((latest.issUsd / 1e6).toFixed(1)) : null;
   const latestSopr = activeBgSopr?.value ?? soprSeries.at(-1) ?? null;
@@ -194,13 +113,12 @@ export async function handleHybridOnchainEndpoint(
       value: latestMvrvZ,
       unit: '365D σ',
       change_30d_pct:
-        latestMvrvZ !== null && ago30
-          ? pctChange(latestMvrvZ, mvrvZSeries[Math.max(0, mvrvZSeries.length - 31)])
-          : null,
-      percentile_1y: latestMvrvZ !== null ? computePercentile(mvrvZSeries.slice(-365), latestMvrvZ) : null,
+        latestMvrvZ !== null && mvrvZSeries.at(-31) != null && ago30 && latest && latest.ms - ago30.ms === 30 * 86400000
+          ? pctChange(latestMvrvZ, mvrvZSeries.at(-31)!) : null,
+      percentile_1y: latestMvrvZ !== null ? computePercentile(validValues(mvrvZSeries.slice(-365)), latestMvrvZ) : null,
       source: 'CoinMetrics Community (T-1 Daily)',
       update_frequency: 'Daily UTC',
-      freshness_status: hasCm ? 'delayed' : 'unavailable',
+      freshness_status: latestMvrvZ != null ? 'delayed' : 'unavailable',
       is_simulated: false,
       observed_at: observedCm,
       ingested_at: nowIso,
@@ -387,14 +305,14 @@ export async function handleHybridOnchainEndpoint(
       change_30d_pct:
         mode === 'simulated'
           ? -8.4
-          : latestPuell !== null && puellSeries.length >= 31
-          ? pctChange(latestPuell, puellSeries[Math.max(0, puellSeries.length - 31)])
+          : latestPuell !== null && puellSeries.at(-31) != null && latest && ago30 && latest.ms - ago30.ms === 30 * 86400000
+          ? pctChange(latestPuell, puellSeries.at(-31)!)
           : null,
       percentile_1y:
         mode === 'simulated'
           ? 28.0
           : latestPuell !== null
-          ? computePercentile(puellSeries.slice(-365), latestPuell)
+          ? computePercentile(validValues(puellSeries.slice(-365)), latestPuell)
           : null,
       source:
         mode === 'simulated'
@@ -488,10 +406,7 @@ export async function handleHybridOnchainEndpoint(
   ];
 
   // Full 365-day On-Chain daily history from CoinMetrics for multi-cycle interactive charts & 30D trigger matrix
-  const puellByTime = new Map<string, number>();
-  for (let i = 0; i < issUsdRows.length && i < puellSeries.length; i++) {
-    puellByTime.set(issUsdRows[i].time, puellSeries[i]);
-  }
+  // Preserve missing values instead of shortening the lookback.
   const sliceLen = Math.min(365, rows.length);
   const history = rows.slice(-sliceLen).map((r, idx) => {
     const absIdx = rows.length - sliceLen + idx;
@@ -504,11 +419,12 @@ export async function handleHybridOnchainEndpoint(
         : null;
     return {
       date: r.time.slice(0, 10),
-      price_usd: r.px !== null ? Math.round(r.px) : null,
+      price_usd: r.px,
+      market_cap_usd: r.mcap,
       realized_price_usd: realizedPriceUsd,
-      mvrv_zscore: Number(mvrvZSeries[absIdx].toFixed(3)),
+      mvrv_zscore: round(mvrvZSeries[absIdx], 3),
       nupl: Number(nuplSeries[absIdx].toFixed(4)),
-      puell_multiple: puellByTime.get(r.time) ?? null,
+      puell_multiple: round(puellSeries[absIdx], 3),
       realized_cap_b: Number(((r.rcap as number) / 1e9).toFixed(2)),
       active_addresses: r.addr !== null ? Math.round(r.addr) : null,
       exchange_netflow_btc: r.netflowBtc !== null ? Number(r.netflowBtc.toFixed(1)) : null,
@@ -527,6 +443,16 @@ export async function handleHybridOnchainEndpoint(
       off_exchange_supply_pct: latestOffExPct,
       miner_reserve_btc: null,
     });
+  }
+
+  for (const metric of metrics) {
+    if (mode === 'simulated') {
+      metric.is_simulated = true;
+      metric.freshness_status = 'simulated';
+    } else if (metric.value == null || !Number.isFinite(metric.value)) {
+      metric.freshness_status = 'unavailable';
+      metric.source = 'Unavailable';
+    }
   }
 
   // Compute an honest On-chain Z-score from verified CoinMetrics metrics only
@@ -554,6 +480,9 @@ export async function handleHybridOnchainEndpoint(
       mode,
       spot_price_usd: live.price,
       ingested_at: nowIso,
+      history_version: 2,
+      observed_count: metrics.filter(m => !m.is_simulated && Number.isFinite(m.value) && m.observed_at &&
+        Date.parse(m.observed_at) <= Date.parse(nowIso)).length,
       live_count: metrics.filter((m) => m.freshness_status === 'live').length,
       unavailable_count: metrics.filter((m) => m.freshness_status === 'unavailable').length,
       simulated_count: metrics.filter((m) => m.freshness_status === 'simulated').length,

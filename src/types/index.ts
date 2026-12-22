@@ -904,6 +904,7 @@ export interface EdgeSsrBootstrapSnapshot {
   valuationRealizedPrice?: number | null;
   valuationRealizedDate?: string | null;
   valuationSthDate?: string | null;
+  valuationSthSource?: string | null;
   valuationSthStale?: boolean;
   powerLawFairValue?: number | null;
   etfObservation?: MacroData['etfObservation'];

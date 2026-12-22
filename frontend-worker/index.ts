@@ -1,3 +1,5 @@
+import { sthReferenceResponse } from './sthReference';
+import { STH_REFERENCE_PATH } from '../src/features/overview/sthReference';
 import { pricePairs30d } from '../src/domain/quant/ledgerMaturity';
 import { buildEffectiveGate } from '../src/domain/quant/effectiveGateBuilder';
 import { computeCanonicalForwardBand } from '../src/domain/quant/canonicalForwardBand';
@@ -30,6 +32,7 @@ export interface EdgeSsrBootstrapSnapshot {
   valuationRealizedPrice?: number | null;
   valuationRealizedDate?: string | null;
   valuationSthDate?: string | null;
+  valuationSthSource?: string | null;
   valuationSthStale?: boolean;
   powerLawFairValue?: number | null;
   etfObservation?: EtfObservation;
@@ -119,6 +122,7 @@ export function buildSnapshotFromTerminalPayload(
     // The terminal and UTXO caches refresh independently. Preserve the model's own denominator.
     valuationRealizedPrice,
     valuationSthDate: typeof cointime?.sthRealizedPriceDate === 'string' ? cointime.sthRealizedPriceDate : null,
+    valuationSthSource: typeof cointime?.source === 'string' ? cointime.source : null,
     valuationSthStale: staleSthBasis(cointime),
     valuationRealizedDate: valuationRealizedPrice != null &&
       valuationRealizedPrice === cointime?.realizedPriceUtxoUsd && typeof cointime.realizedPriceDate === 'string'
@@ -764,6 +768,7 @@ const FULL_BTC_LLMS_TXT = [
 export default {
   async fetch(request: Request, env: FrontendWorkerEnv): Promise<Response> {
     const reqUrl = new URL(request.url);
+    if (reqUrl.pathname === STH_REFERENCE_PATH) return sthReferenceResponse(request);
     if (reqUrl.pathname.startsWith('/api/')) {
       if (env.EDGE_WORKER) {
         return env.EDGE_WORKER.fetch(request);

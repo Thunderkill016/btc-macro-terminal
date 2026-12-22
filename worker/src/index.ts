@@ -936,7 +936,7 @@ export default {
           };
         const [cachedState, cachedOnchain, cachedEtf, cachedDeriv] = await Promise.all([
           readD1EdgeCache<any>(env.DB, 'terminal_state_v4').catch(() => null),
-          readD1EdgeCache<any>(env.DB, 'onchain_hybrid_live_v7').catch(() => null),
+          readD1EdgeCache<any>(env.DB, 'onchain_hybrid_live_v8').catch(() => null),
           readD1EdgeCache<any>(env.DB, 'etf_flows_live_v4').catch(() => null),
           readD1EdgeCache<any>(env.DB, 'derivatives_inst_live_v9').catch(() => null),
         ]);
@@ -1341,7 +1341,7 @@ export default {
                 price_usd?: number | null;
                 realized_price_usd?: number | null;
               }>;
-            }>(env.DB, 'onchain_hybrid_live_v7').catch(() => null),
+            }>(env.DB, 'onchain_hybrid_live_v8').catch(() => null),
           ]);
           const live = await getLiveMarketSnapshot();
           const spotUsd =
@@ -1402,14 +1402,14 @@ export default {
       return serveJsonWithSWR({
         db: env.DB,
         ctx,
-        cacheKey: 'onchain_hybrid_live_v7',
+        cacheKey: 'onchain_hybrid_live_v8',
         freshTtlMs: 300_000,
         maxStaleMs: 12 * 3600_000,
         bypassCache: bypassSwr,
         corsHeaders,
         browserCacheMaxAgeSec: 120,
         shouldCache: (data: any) =>
-          (data?.live_count ?? 0) >= 4 &&
+          (data?.observed_count ?? 0) >= 4 &&
           data?.cointime_utxo?.trueMarketMeanUtxoUsd != null &&
           data?.cointime_utxo?.supplyInProfitPct != null,
         producer: async () => {

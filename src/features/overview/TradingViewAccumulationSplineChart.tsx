@@ -471,7 +471,7 @@ export const TradingViewAccumulationSplineChart: React.FC<
     // True structural trough detector: keep strictly 1 deepest non-colliding marker to prevent overlap
     const markers: SeriesMarker<Time>[] = [];
     const winRadius = 10;
-    let deepestTrough: { time: string; ratio: number } | null = null;
+    let deepestTrough: { time: string; ratio: number; idx: number } | null = null;
     for (let i = winRadius; i < processedData.length - winRadius; i++) {
       const curr = processedData[i];
       if (curr.price > curr.floor200w * 1.02) continue;
@@ -486,17 +486,18 @@ export const TradingViewAccumulationSplineChart: React.FC<
       if (isLocalTrough) {
         const ratio = curr.price / Math.max(1, curr.floor200w);
         if (!deepestTrough || ratio <= deepestTrough.ratio) {
-          deepestTrough = { time: curr.time, ratio };
+          deepestTrough = { time: curr.time, ratio, idx: i };
         }
       }
     }
     if (deepestTrough) {
+      const nearRightEdge = deepestTrough.idx >= processedData.length - 45;
       markers.push({
         time: deepestTrough.time as Time,
-        position: 'aboveBar',
+        position: 'belowBar',
         color: '#10B981',
-        shape: 'arrowDown',
-        text: isVi ? 'Vùng chiết khấu sâu' : 'Deep Discount',
+        shape: 'arrowUp',
+        text: nearRightEdge ? '' : isVi ? 'Chiết khấu sâu' : 'Deep Discount',
       });
     }
     spotSeries.setMarkers(markers);
@@ -595,7 +596,7 @@ export const TradingViewAccumulationSplineChart: React.FC<
             }`}
           >
             <span className="w-2.5 border-t-2 border-dashed border-pink-500" aria-hidden="true" />
-            <span>True Market Mean</span>
+            <span>{isVi ? 'TMM (ước tính)' : 'Est. TMM'}</span>
           </button>
         </div>
 
@@ -659,7 +660,7 @@ export const TradingViewAccumulationSplineChart: React.FC<
             )}
             {showTmmLayer && (
               <span className="font-semibold text-[var(--text-secondary)]">
-                True Market Mean:{' '}
+                {isVi ? 'TMM (ước tính):' : 'Est. TMM:'}{' '}
                 <span className="font-mono text-pink-500 tabular-nums">
                   {displayHud.trueMarketMean != null ? "$" + displayHud.trueMarketMean.toLocaleString("en-US") : "—"}
                 </span>
@@ -701,7 +702,7 @@ export const TradingViewAccumulationSplineChart: React.FC<
               { label: '200D DCA', val: latest.dcaFairValue },
               { label: '200W MA', val: latest.floor200w },
               {
-                label: 'True Market Mean',
+                label: isVi ? 'TMM ước tính' : 'Est. TMM',
                 val: latest.trueMarketMean,
               },
               { label: 'Realized Price', val: latest.realizedPrice },

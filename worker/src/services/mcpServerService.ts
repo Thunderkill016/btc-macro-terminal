@@ -564,7 +564,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
           .catch(() => null)
       : Promise.resolve(null),
     readD1EdgeCache<any>(env.DB, 'network_mempool_v2').catch(() => null),
-    readD1EdgeCache<any>(env.DB, 'onchain_hybrid_live_v7').catch(() => null),
+    readD1EdgeCache<any>(env.DB, 'onchain_hybrid_live_v8').catch(() => null),
   ]);
   const ledgerRows = ledgerRowsRes?.results || [];
   const realized30d = scoreMaturedForecastLedger30d(

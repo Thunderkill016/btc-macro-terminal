@@ -8,7 +8,7 @@ const browser = await chromium.launch({ channel: 'chrome' });
 const index = readFileSync('dist/index.html', 'utf8');
 let failures = 0;
 
-async function check(name, { block, width = 1440, snapshot, path = '/', publicSnapshot }, run) {
+async function check(name, { block, width = 1440, snapshot, path = '/', publicSnapshot, sthReference }, run) {
   const ctx = await browser.newContext({ serviceWorkers: 'block', viewport: { width, height: 844 } });
   const chunks = [];
   let ticker;
@@ -18,6 +18,10 @@ async function check(name, { block, width = 1440, snapshot, path = '/', publicSn
   await ctx.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin !== origin || route.request().method() !== 'GET') return route.abort();
+    if (url.pathname === '/api/overview/sth-reference') {
+      chunks.push(url.pathname);
+      return sthReference ? route.fulfill({ json: sthReference }) : route.fulfill({ status: 503 });
+    }
     if (url.pathname === '/api/v1/public/snapshot' && publicSnapshot) {
       return route.fulfill({ json: publicSnapshot });
     }
@@ -50,6 +54,11 @@ async function check(name, { block, width = 1440, snapshot, path = '/', publicSn
   }
 }
 
+const yesterday = new Date(Date.now() - 86400_000).toISOString().slice(0, 10);
+const reference = {
+  source: 'Explore21', methodVersion: 2, cohortDays: 155, date: yesterday, usdPerBtc: 53876.127,
+  asOfBlock: 970000, license: 'CC BY 4.0',
+};
 const home = page => page.getByTestId('overview-page');
 const openTrade = page => page.getByRole('button', { name: 'Ghi nhận lệnh', exact: true }).click();
 try {
@@ -73,6 +82,64 @@ try {
     assert.match(await panel.innerText(), /25%/);
   });
 
+  await check('Separate cycle indicators, date, score thresholds and keyboard evidence on mobile', {
+    width: 320, snapshot: {
+      price: 45100, lastUpdated: Date.now() - 800000, score: 79, spotSources: ['Kraken'], fngValue: 0,
+    },
+  }, async page => {
+    const panel = page.getByTestId('overview-cycle');
+    await panel.waitFor();
+    const text = await page.getByTestId('cycle-valuation').innerText();
+    assert.match(text, /Chiết khấu/);
+    assert.doesNotMatch(text, /Chiết khấu sâu/);
+    assert.match(text, /UTC · Cũ/);
+    assert.equal(await page.getByTestId('cycle-fear-greed').innerText(), '0/100');
+    assert.match(await page.getByTestId('cycle-reversal').innerText(), /Chưa xác nhận/);
+    const button = page.getByTestId('cycle-open-audit');
+    await button.press('Enter');
+    const modal = page.getByTestId('cycle-audit');
+    await modal.waitFor();
+    assert.match(await modal.innerText(), /6 trụ cột chưa được kiểm chứng/);
+    for (const h of [30, 90, 180, 365]) {
+      const control = modal.getByRole('button', { name: h + ' ngày', exact: true });
+      await control.press('Space');
+      assert.equal(await control.getAttribute('aria-pressed'), 'true');
+      assert.equal(await modal.evaluate(el => el.scrollWidth > el.clientWidth + 1), false);
+      if (h === 90) {
+        assert.match(await modal.innerText(), /13\/18/);
+        assert.match(await modal.innerText(), /BSS -0.110/);
+      }
+    }
+    await modal.locator('summary').last().press('Enter');
+    assert.match(await modal.innerText(), /trượt giá/);
+    await page.keyboard.press('Escape');
+    assert.ok(await button.evaluate(el => el === document.activeElement));
+    await page.getByTestId('cycle-sources').press('Enter');
+    await page.getByTestId('source-summary').waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement.tagName), 'SUMMARY');
+  });
+
+  for (const width of [360, 1440]) await check('Matched C/D/E evidence at width ' + width, {
+    width, snapshot: { price: 45100, lastUpdated: Date.now() - 20000, score: 79, spotSources: ['Kraken'] },
+  }, async page => {
+    const button = page.getByTestId('cycle-open-audit');
+    await button.press('Enter');
+    const modal = page.getByTestId('cycle-audit');
+    await modal.getByRole('button', { name: 'Mô hình C, D, E' }).press('Enter');
+    const panel = page.getByTestId('regime-evidence');
+    await panel.waitFor();
+    for (const [h, value] of [[30, '0,25911'], [90, '0,25614'], [180, '0,24114']]) {
+      await panel.getByRole('button', { name: h + ' ngày', exact: true }).press('Space');
+      assert.ok((await panel.innerText()).includes(value));
+      assert.equal(await modal.evaluate(el => el.scrollWidth > el.clientWidth + 1), false);
+    }
+    assert.match(await panel.innerText(), /chưa ước lượng khoảng 95%/);
+    await panel.locator('summary').press('Enter');
+    assert.match(await panel.innerText(), /Deribit/);
+    await page.keyboard.press('Escape');
+    assert.ok(await button.evaluate(el => el === document.activeElement));
+  });
+
   await check('A missing bootstrap can recover valuation from the public snapshot', {
     publicSnapshot: {
       spot: { price: 50100, timestamp: Date.now() - 70000, spotSources: ['Kraken'] },
@@ -94,15 +161,20 @@ try {
   }, async page => {
     await page.getByTestId('overview-hold').waitFor();
     assert.equal(await page.getByTestId('overview-valuation-score-badge').count(), 0);
+    assert.equal(await page.getByTestId('cycle-fear-greed').innerText(), '—');
+    assert.match(await page.getByTestId('cycle-sources').innerText(), /0\/6/);
     assert.equal(await page.getByTestId('overview-edge-valuation').count(), 0);
     assert.equal(await page.getByTestId('hard-gate-applied-mult').count(), 0);
     assert.doesNotMatch(await home(page).innerText(), /75,925|NaN|Infinity/);
+    await page.getByTestId('sth-reference-state').filter({ hasText: /Chưa lấy được bản mới hợp lệ/ }).waitFor();
+    assert.equal(await page.getByTestId('sth-reference-value').count(), 0);
     await page.getByTestId('overview-hold').getByRole('button').press('Enter');
     await page.getByTestId('source-summary').waitFor();
     assert.equal(await page.evaluate(() => document.activeElement.tagName), 'SUMMARY');
   });
 
-  await check('Stale ETF and STH stay excluded when the spot feed recovers', {
+  await check('Stale ETF and STH stay excluded with a newer Explore21 reading and a recovered quote', {
+    sthReference: reference,
     width: 390, snapshot: {
       price: 43900, lastUpdated: Date.now() - 900000, score: 67, mvrv: 0.8, realizedPrice: 54875,
       valuationSthDate: '2020-12-01', valuationSthStale: true, spotSources: ['Kraken'],
@@ -119,7 +191,41 @@ try {
     await page.getByTestId('overview-hold').getByRole('button').press('Enter');
     const sth = page.getByTestId('source-summary').getByText('Giá vốn STH', { exact: true }).locator('..');
     assert.match(await sth.innerText(), /Chưa xác nhận · Edge · 2020-12-01 · Cũ/);
+    const ref = page.getByTestId('sth-reference');
+    await page.getByTestId('sth-reference-value').waitFor();
+    assert.match(await ref.innerText(), /53,876.13 USD\/BTC/);
+    assert.match(await ref.innerText(), /Không dùng để phân bổ/);
+    assert.equal(await ref.locator('time').getAttribute('datetime'), yesterday);
+    const method = page.getByTestId('sth-method');
+    assert.match(await method.innerText(), /155 ngày/);
+    assert.equal(await method.getByRole('link', { name: 'Explore21' }).getAttribute('href'), 'https://charts.explore21.com/bitcoin-realized-price');
+    assert.match(await method.innerText(), /CC BY 4.0/);
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.innerText), 'Explore21');
     assert.match(await page.getByTestId('overview-edge-valuation').innerText(), /43,900/);
+    assert.equal(await page.getByTestId('overview-single-action-headline').count(), 0);
+  });
+
+  await check('A current primary snapshot skips the second provider without certifying live input', {
+    snapshot: {
+      price: 45000, lastUpdated: Date.now() - 20000, score: 62, spotSources: ['Kraken'],
+      valuationSthDate: yesterday, valuationSthStale: false, valuationSthSource: 'bgeometrics_cointime_cdn',
+    }, sthReference: reference,
+  }, async (page, chunks) => {
+    await page.getByTestId('overview-hold').getByRole('button').press('Enter');
+    const details = page.getByTestId('source-summary');
+    await details.waitFor();
+    assert.ok((await details.innerText()).includes('Chưa xác nhận · BGeometrics · ' + yesterday));
+    assert.equal(chunks.includes('/api/overview/sth-reference'), false);
+    assert.equal(await page.getByTestId('sth-reference').count(), 0);
+    assert.equal(await page.getByTestId('overview-single-action-headline').count(), 0);
+  });
+
+  await check('An unclosed daily observation cannot replace a missing STH source', {
+    width: 320, sthReference: { ...reference, date: new Date().toISOString().slice(0, 10) },
+  }, async page => {
+    await page.getByTestId('sth-reference-state').filter({ hasText: /Chưa lấy được bản mới hợp lệ/ }).waitFor();
+    assert.equal(await page.getByTestId('sth-reference-value').count(), 0);
     assert.equal(await page.getByTestId('overview-single-action-headline').count(), 0);
   });
 

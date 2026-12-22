@@ -102,6 +102,7 @@ import {
   fetchInstitutionalDerivatives,
   fetchInstitutionalOnchainFlows,
   fetchLiveCointimeUtxo,
+  sthProvenance,
   fetchLiveEtfFlows,
   readCachedCointimeUtxo,
 } from '../infrastructure/api/institutionalQuantClient';
@@ -742,9 +743,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
             ...(verifiedRp ? { realizedPrice: verifiedRp } : {}),
             ...(verifiedTmm ? { trueMarketMeanPrice: verifiedTmm } : {}),
             ...(verifiedSth ? { sthRealizedPrice: verifiedSth } : {}),
-            sthRealizedPriceDate: cointimeUtxo && cointimeUtxo.source !== 'd1_cached_cointime' &&
-              cointimeUtxo.source !== 'unavailable' && cointimeUtxo.sthRealizedPriceUtxoUsd === verifiedSth
-              ? cointimeUtxo.sthRealizedPriceDate : null,
+            ...sthProvenance(cointimeUtxo, verifiedSth),
           } as any;
         } else if (verifiedTmm || verifiedSth || verifiedRp) {
           liveCoinMetricsData = {
@@ -757,9 +756,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
             ...(verifiedRp ? { realizedPrice: verifiedRp } : {}),
             ...(verifiedTmm ? { trueMarketMeanPrice: verifiedTmm } : {}),
             ...(verifiedSth ? { sthRealizedPrice: verifiedSth } : {}),
-            sthRealizedPriceDate: cointimeUtxo && cointimeUtxo.source !== 'd1_cached_cointime' &&
-              cointimeUtxo.source !== 'unavailable' && cointimeUtxo.sthRealizedPriceUtxoUsd === verifiedSth
-              ? cointimeUtxo.sthRealizedPriceDate : null,
+            ...sthProvenance(cointimeUtxo, verifiedSth),
           } as any;
         }
 

@@ -575,7 +575,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       const [cachedOc, cachedEtfAlert, cachedDeriv] = await Promise.all([
         readD1EdgeCache<{ metrics?: Record<string, { value?: number | null }> }>(
           env.DB,
-          'onchain_hybrid_live_v7'
+          'onchain_hybrid_live_v8'
         ).catch(() => null),
         readD1EdgeCache<{ dayNetInflowMillionsUSD?: number | null; flow7dMillionsUSD?: number | null }>(
           env.DB,
@@ -739,6 +739,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
             DEFAULT_CORS_HEADERS
           );
           const ocJson = (await onchainRes.json()) as {
+            observed_count?: number;
             live_count?: number;
             metrics?: Record<string, { value?: number | null }>;
             cointime_utxo?: {
@@ -751,9 +752,12 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
               sthSoprUtxo?: number | null;
             } | null;
           };
+          if ((ocJson?.observed_count ?? 0) >= 4 && ocJson?.cointime_utxo?.trueMarketMeanUtxoUsd != null) {
+            await writeD1EdgeCache(env.DB, 'onchain_hybrid_live_v8', ocJson);
+          }
+          // A complete delayed snapshot may be cached, but cannot be recorded as LIVE.
           if ((ocJson?.live_count ?? 0) >= 4 && ocJson?.cointime_utxo?.trueMarketMeanUtxoUsd != null) {
             const nowUtc = new Date().toISOString();
-            await writeD1EdgeCache(env.DB, 'onchain_hybrid_live_v7', ocJson);
             await upsertD1PitFeatureSnapshot(env.DB, {
               featureDate: ocJson.cointime_utxo.trueMarketMeanUtxoDate || nowUtc.slice(0, 10),
               availableAtUtc: nowUtc,
@@ -773,7 +777,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
             });
           }
         } catch (e) {
-          console.error('Pre-warm onchain_hybrid_live_v7 failed:', e);
+          console.error('Pre-warm onchain_hybrid_live_v8 failed:', e);
         }
       } else if (cronSlot === 1 || cronSlot === 4) {
         // Slots 1 & 4 (:05, :20, :35, :50): Multi-Venue Derivatives Institutional ALONE (every 15m, <35 subrequests)

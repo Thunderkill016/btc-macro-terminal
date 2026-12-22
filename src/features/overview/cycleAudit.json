@@ -1,0 +1,196 @@
+{
+  "start": "2018-01-01",
+  "end": "2026-11-07",
+  "count": 3233,
+  "input": "40c08f7dbe1b737141efb4cab24bdbaf2f82b25b27b742662216b2aaccb66a48",
+  "results": [
+    {
+      "h": 30,
+      "first": "2021-10-31",
+      "last": "2026-10-08",
+      "all": {
+        "n": 1804,
+        "wins": 947,
+        "disjoint": 61,
+        "positivePct": 52.4945,
+        "medianPct": 0.6659,
+        "worstDrawdownPct": -40.3453,
+        "singleNetPct": 1.3938,
+        "dailyNetPct": 0.6103
+      },
+      "reclaim": {
+        "n": 19,
+        "wins": 9,
+        "disjoint": 11,
+        "positivePct": 47.3684,
+        "medianPct": -0.2658,
+        "worstDrawdownPct": -26.0299,
+        "singleNetPct": 2.0411,
+        "dailyNetPct": 1.3119
+      },
+      "discount": {
+        "n": 819,
+        "wins": 450,
+        "disjoint": 32,
+        "positivePct": 54.9451,
+        "medianPct": 1.1616,
+        "worstDrawdownPct": -40.3453,
+        "singleNetPct": 0.255,
+        "dailyNetPct": 0.1786
+      },
+      "forecast": {
+        "n": 1409,
+        "first": "2022-11-30",
+        "last": "2026-10-08",
+        "disjoint": 47,
+        "baselineBrier": 0.2667,
+        "trendBrier": 0.287,
+        "trendSkill": -0.0764,
+        "weeklySkill": 0.0153,
+        "discountSkill": -0.0697,
+        "discountBrier": 0.2853
+      }
+    },
+    {
+      "h": 90,
+      "first": "2021-10-31",
+      "last": "2026-08-09",
+      "all": {
+        "n": 1744,
+        "wins": 909,
+        "disjoint": 20,
+        "positivePct": 52.1216,
+        "medianPct": 1.2631,
+        "worstDrawdownPct": -60.0066,
+        "singleNetPct": 5.9979,
+        "dailyNetPct": 3.1218
+      },
+      "reclaim": {
+        "n": 18,
+        "wins": 13,
+        "disjoint": 7,
+        "positivePct": 72.2222,
+        "medianPct": 25.721,
+        "worstDrawdownPct": -31.0145,
+        "singleNetPct": 20.3088,
+        "dailyNetPct": 11.5827
+      },
+      "discount": {
+        "n": 810,
+        "wins": 376,
+        "disjoint": 13,
+        "positivePct": 46.4198,
+        "medianPct": -5.8541,
+        "worstDrawdownPct": -60.0066,
+        "singleNetPct": 5.2102,
+        "dailyNetPct": 2.8823
+      },
+      "forecast": {
+        "n": 1289,
+        "first": "2023-01-29",
+        "last": "2026-08-09",
+        "disjoint": 15,
+        "baselineBrier": 0.2948,
+        "trendBrier": 0.3271,
+        "trendSkill": -0.1097,
+        "weeklySkill": -0.0676,
+        "discountSkill": -0.0975,
+        "discountBrier": 0.3235
+      }
+    },
+    {
+      "h": 180,
+      "first": "2021-10-31",
+      "last": "2026-05-11",
+      "all": {
+        "n": 1654,
+        "wins": 992,
+        "disjoint": 10,
+        "positivePct": 59.9758,
+        "medianPct": 14.0805,
+        "worstDrawdownPct": -62.6844,
+        "singleNetPct": 13.9876,
+        "dailyNetPct": 7.0504
+      },
+      "reclaim": {
+        "n": 18,
+        "wins": 13,
+        "disjoint": 6,
+        "positivePct": 72.2222,
+        "medianPct": 33.9375,
+        "worstDrawdownPct": -62.6844,
+        "singleNetPct": 23.4867,
+        "dailyNetPct": 5.835
+      },
+      "discount": {
+        "n": 720,
+        "wins": 378,
+        "disjoint": 8,
+        "positivePct": 52.5,
+        "medianPct": 4.9381,
+        "worstDrawdownPct": -61.0805,
+        "singleNetPct": 13.2604,
+        "dailyNetPct": 7.2311
+      },
+      "forecast": {
+        "n": 1109,
+        "first": "2023-04-29",
+        "last": "2026-05-11",
+        "disjoint": 7,
+        "baselineBrier": 0.2989,
+        "trendBrier": 0.3396,
+        "trendSkill": -0.1364,
+        "weeklySkill": -0.3187,
+        "discountSkill": -0.1255,
+        "discountBrier": 0.3364
+      }
+    },
+    {
+      "h": 365,
+      "first": "2021-10-31",
+      "last": "2025-11-07",
+      "all": {
+        "n": 1469,
+        "wins": 892,
+        "disjoint": 5,
+        "positivePct": 60.7216,
+        "medianPct": 40.2402,
+        "worstDrawdownPct": -76.2161,
+        "singleNetPct": 43.9989,
+        "dailyNetPct": 21.8222
+      },
+      "reclaim": {
+        "n": 18,
+        "wins": 8,
+        "disjoint": 4,
+        "positivePct": 44.4444,
+        "medianPct": -15.454,
+        "worstDrawdownPct": -68.9582,
+        "singleNetPct": 25.7029,
+        "dailyNetPct": 3.4869
+      },
+      "discount": {
+        "n": 537,
+        "wins": 341,
+        "disjoint": 4,
+        "positivePct": 63.5009,
+        "medianPct": 37.7716,
+        "worstDrawdownPct": -66.9312,
+        "singleNetPct": 42.9245,
+        "dailyNetPct": 23.0849
+      },
+      "forecast": {
+        "n": 739,
+        "first": "2023-10-31",
+        "last": "2025-11-07",
+        "disjoint": 3,
+        "baselineBrier": 0.3681,
+        "trendBrier": 0.5268,
+        "trendSkill": -0.4311,
+        "weeklySkill": -0.2959,
+        "discountSkill": -0.4258,
+        "discountBrier": 0.5249
+      }
+    }
+  ]
+}

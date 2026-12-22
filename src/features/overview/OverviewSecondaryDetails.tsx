@@ -28,6 +28,7 @@ export interface OverviewSecondaryDetailsProps {
   currency: 'USD' | 'VND';
   hasUsableQuote: boolean;
   canRenderModel: boolean;
+  showPrimarySth: boolean;
   score: number;
   fxLabel: string;
   p2pPremiumPct: number;
@@ -47,6 +48,7 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
   currency,
   hasUsableQuote,
   canRenderModel,
+  showPrimarySth,
   score,
   fxLabel,
   p2pPremiumPct,
@@ -69,7 +71,10 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
       : 0;
   const mvrvGainPct = Math.round((unified.mvrv - 1) * 100);
   const nuplPct = Math.round((1 - 1 / Math.max(0.1, unified.mvrv)) * 100);
-  const sthUnderWater = livePrice < unified.sthCostBasis;
+  const sthUnderWater = showPrimarySth && livePrice < unified.sthCostBasis;
+  const sthLabel = showPrimarySth
+    ? 'STH ~$' + Math.round(unified.sthCostBasis).toLocaleString('en-US')
+    : isVi ? 'STH chưa xác nhận' : 'STH unconfirmed';
 
   const formatMoney = (usd: number) =>
     currency === 'VND'
@@ -117,10 +122,10 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
         ? `MVRV − 1: ${formatSignedPct(mvrvGainPct, 0)} · NUPL: ${formatSignedPct(nuplPct, 0)}`
         : mvrvCopy.headline,
       detailVi: canRenderModel
-        ? `MVRV ở ${unified.mvrv.toFixed(2)}× (Realized ~$${Math.round(unified.realizedPrice).toLocaleString('en-US')}), STH${unified.sthCostBasisIsEstimate ? ' (ước tính)' : ''} ~$${Math.round(unified.sthCostBasis).toLocaleString('en-US')}.`
+        ? `MVRV ở ${unified.mvrv.toFixed(2)}× (Realized ~$${Math.round(unified.realizedPrice).toLocaleString('en-US')}), ${sthLabel}.`
         : 'Đang chờ đồng bộ dữ liệu chu kỳ & on-chain.',
       detailEn: canRenderModel
-        ? `MVRV ${unified.mvrv.toFixed(2)}× (Realized ~$${Math.round(unified.realizedPrice).toLocaleString('en-US')}), STH${unified.sthCostBasisIsEstimate ? ' (est.)' : ''} ~$${Math.round(unified.sthCostBasis).toLocaleString('en-US')}.`
+        ? `MVRV ${unified.mvrv.toFixed(2)}× (Realized ~$${Math.round(unified.realizedPrice).toLocaleString('en-US')}), ${sthLabel}.`
         : 'Waiting for cycle and on-chain telemetry.',
       tone: canRenderModel ? (sthUnderWater ? 'warning' : unified.mvrv <= 1.5 ? 'positive' : 'warning') : 'neutral',
       targetTab: 'models',
@@ -142,9 +147,13 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
       qEn: '90-day model range?',
       aVi: canRenderModel
         ? `${formatMoney(instDesk.cone90d.p10)}–${formatMoney(instDesk.cone90d.p90)}`
-        : isVi ? 'Thiếu giá' : 'No quote',
+        : hasUsableQuote
+        ? 'Chờ mô hình'
+        : 'Thiếu giá',
       aEn: canRenderModel
         ? `${formatMoney(instDesk.cone90d.p10)}–${formatMoney(instDesk.cone90d.p90)}`
+        : hasUsableQuote
+        ? 'Syncing model'
         : 'No quote',
       detailVi: 'P10–P90 là dải 80% danh nghĩa từ mô hình OU, P50 là trung vị.',
       detailEn: 'Nominal 80% P10–P90 OU band with P50 median.',
@@ -180,7 +189,7 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
       <div
         role="tablist"
         aria-label={isVi ? 'Chuyên mục tổng quan' : 'Overview sections'}
-        className="flex items-center gap-1 px-3 pt-2.5 pb-2 border-b border-[var(--border-card)] overflow-x-auto"
+        className="flex items-center justify-between sm:justify-start gap-1 px-2 sm:px-3 pt-2.5 pb-2 border-b border-[var(--border-card)] overflow-x-auto"
       >
         {tabs.map((t) => {
           const active = activeTab === t.key;
@@ -191,7 +200,7 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
               role="tab"
               aria-selected={active}
               onClick={() => setActiveTab(t.key)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
                 active
                   ? 'bg-[#2563EB] text-white shadow-sm'
                   : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
@@ -200,7 +209,7 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
               <span>{t.label}</span>
               {t.count && (
                 <span
-                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums ${
+                  className={`px-1 sm:px-1.5 py-0.2 rounded-full text-[9.5px] sm:text-[10px] font-mono tabular-nums ${
                     active ? 'bg-white/20 text-white' : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
                   }`}
                 >
@@ -232,27 +241,62 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-card)]">
-                  {(quantData.recentSignals || []).map((sig, idx) => (
+                  {(quantData.recentSignals || []).map((sig, idx) => {
+                    const pillarNameMap: Record<string, string> = isVi
+                      ? {
+                          'Mod-AHR999 (Power Law)': 'AHR999 điều chỉnh (Power Law)',
+                          'Cointime AVIV & MVRV': 'Cointime AVIV & MVRV',
+                          '4-Level Cost Support': 'Hỗ trợ 4 mốc giá vốn',
+                          'Miner & ARK Exhaustion': 'Áp lực thợ đào & cạn bán',
+                          'Peak-to-Trough Window': 'Chu kỳ đỉnh–đáy (380 ngày)',
+                          'Fear & Global M2': 'Tâm lý F&G & M2',
+                        }
+                      : {};
+                    const statusMap: Record<string, string> = isVi
+                      ? {
+                          '+2.5x BUY': 'Vùng chiết khấu sâu (mô hình)',
+                          'DCA VALUE': 'Vùng tích lũy',
+                          HOLD: 'Trung tính',
+                          UNDERVALUED: 'Dưới giá vốn',
+                          'DCA ZONE': 'Vùng DCA',
+                          WARM: 'Ấm / cao',
+                          CAPITULATION: 'Dưới giá vốn hoạt động',
+                          'FLOOR 200W': 'Gần mốc 200 tuần',
+                          'DCA LAYER': 'Trên mốc hỗ trợ',
+                          EXHAUSTION: 'Tín hiệu cạn bán',
+                          NORMAL: 'Bình thường',
+                          'TROUGH ZONE': 'Gần cửa sổ đáy',
+                          'WAIT WINDOW': 'Chưa tới tâm 380D',
+                          'EXTREME FEAR': 'Sợ hãi tột độ',
+                          INFLOW: 'Dòng tiền vào',
+                          NEUTRAL: 'Trung tính',
+                        }
+                      : {};
+                    const rawReading = (sig.value || '--')
+                      .replace(/(\d)x\b/g, '$1×')
+                      .replace(/\bSMA200:/g, 'MA200D:')
+                      .replace(
+                        /\$(\d{4,})(\.\d+)?M\b/g,
+                        (_m, n: string, d?: string) =>
+                          `$${Number(n).toLocaleString('en-US')}${d || ''}M`
+                      );
+                    const statusLabel =
+                      statusMap[sig.action || ''] ?? (sig.action || '').replace(/(\d)x\b/g, '$1×');
+                    return (
                     <tr key={sig.pillarId || idx} className="hover:bg-[var(--bg-elevated)]/60">
                       <th className="py-2.5 px-3 font-semibold text-[var(--text-primary)] whitespace-nowrap">
-                        {sig.indicator}
+                        {pillarNameMap[sig.indicator] ?? sig.indicator}
                         <span className="ml-1.5 text-[10px] font-mono text-[var(--text-muted)]">
                           ({sig.weightPct ?? 0}%)
                         </span>
                       </th>
                       <td className="py-2.5 px-3 font-mono text-[var(--text-secondary)] tabular-nums">
-                        {(sig.value || '--')
-                          .replace(/(\d)x\b/g, '$1×')
-                          .replace(
-                            /\$(\d{4,})(\.\d+)?M\b/g,
-                            (_m, n: string, d?: string) =>
-                              `$${Number(n).toLocaleString('en-US')}${d || ''}M`
-                          )}
+                        {rawReading}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono font-bold text-[var(--text-primary)] tabular-nums">
                         {Math.round(sig.score ?? 50)}/100
                       </td>
-                      <td className="py-2.5 px-3 text-[var(--text-secondary)]">
+                      <td className="py-2.5 px-3 text-[var(--text-secondary)] whitespace-nowrap">
                         <span className="inline-flex items-center gap-1.5">
                           <CheckCircle2
                             className={`w-3.5 h-3.5 shrink-0 ${
@@ -263,11 +307,12 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
                                 : 'text-[#D97706]'
                             }`}
                           />
-                          <span>{(sig.action || '').replace(/(\d)x\b/g, '$1×')}</span>
+                          <span>{statusLabel}</span>
                         </span>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

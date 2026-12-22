@@ -7,6 +7,7 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
+import { CyclePanel } from './CyclePanel';
 import { EdgeValuationPanel, useEdgeValuation } from './EdgeValuationPanel';
 import {
   PendingAction,
@@ -54,7 +55,6 @@ export const OverviewPage: React.FC = () => {
   const macro = useTerminalStore((s) => s.macro);
   const fredMacro = useTerminalStore((s) => s.fredMacro);
   const realNews = useTerminalStore((s) => s.realNews);
-  const quantMaster = useTerminalStore((s) => s.quantMaster);
   const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
   const isSpotHydrated = useTerminalStore((s) => s.isSpotHydrated);
   const isLoadingRealData = useTerminalStore((s) => s.isLoadingRealData);
@@ -101,17 +101,12 @@ export const OverviewPage: React.FC = () => {
 
   const hasUsableQuote = isSpotHydrated && spot.price != null && spot.price > 0 && livePrice > 0;
   const canRenderModel = hasUsableQuote && isAllocationHydrated;
-  const allFresh = inputs.ready && inputs.spot.fresh && !unified.sthCostBasisIsEstimate;
+  const showPrimarySth = inputs.sthOk && !unified.sthCostBasisIsEstimate;
   const measuredDvol =
     surface?.freshness_status === 'live' && surface.dvol_observed ? surface.dvol_index : null;
 
   const score = Math.round(quantData.masterScore);
   const displayedScore = canRenderModel ? score : valuation?.score ?? null;
-  const scoreSourceLabel = canRenderModel
-    ? allFresh
-      ? isVi ? 'Mô hình trực tiếp' : 'Live model'
-      : isVi ? 'Mô hình · có nguồn trễ' : 'Model · partial feeds'
-    : 'Edge snapshot';
 
   const periodLabelVi =
     dcaFrequency === 'daily' ? 'ngày' : dcaFrequency === 'weekly' ? 'tuần' : 'tháng';
@@ -124,7 +119,7 @@ export const OverviewPage: React.FC = () => {
   const suggestedVnd = Math.round(suggestedUsd * p2pRate);
   const weightPcts = getTrancheWeightPcts(v3Allocation.tranches);
 
-  const fngVal = quantMaster?.axes?.sentimentAndFlow?.fngValue ?? macro?.fearGreedIndex ?? null;
+  const fngVal = canRenderModel ? quantData.fearGreed : valuation?.fearGreed;
   const bmaProbUp = modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? null;
   const feeSat = mempool?.halfHourFee ?? 2;
   const valPct =
@@ -158,25 +153,6 @@ export const OverviewPage: React.FC = () => {
     : missingPrice || time?.stale
     ? 'warning'
     : 'neutral';
-
-  const cycleTempLabel =
-    displayedScore == null
-      ? isVi ? 'Chưa có điểm' : 'Unavailable'
-      : displayedScore >= 75
-      ? isVi ? 'Chiết khấu sâu' : 'Deep Value'
-      : displayedScore >= 55
-      ? isVi ? 'Vùng tích lũy' : 'Accumulate'
-      : displayedScore >= 35
-      ? isVi ? 'Trung tính' : 'Neutral'
-      : isVi ? 'Nóng / rủi ro' : 'Heated';
-  const cycleTempTone: SignalTone =
-    displayedScore == null
-      ? 'neutral'
-      : displayedScore >= 55
-      ? 'positive'
-      : displayedScore >= 35
-      ? 'info'
-      : 'warning';
 
   const dualSynthesis = buildDualHorizonSynthesis({
     cycleScore: score,
@@ -288,58 +264,13 @@ export const OverviewPage: React.FC = () => {
           </div>
         </section>
 
-        {/* Right ~32%: Cycle Temperature + Hard Gate Allocation Rail */}
+        {/* Cycle evidence and the separate allocation plan */}
         <aside
           data-testid="overview-decision-rail"
           className="xl:col-span-4 xl:sticky xl:top-[calc(var(--terminal-header-h,96px)+12px)] rounded-xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-[var(--shadow-card)] p-4 space-y-4 min-w-0"
         >
-          {/* 1. Cycle Temperature Gauge */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                {isVi ? 'Nhiệt độ chu kỳ' : 'Cycle temperature'}
-              </span>
-              <TrafficLightBadge tone={cycleTempTone} showDot={false}>
-                {cycleTempLabel}
-              </TrafficLightBadge>
-            </div>
-            <div className="flex items-baseline justify-between gap-2 tabular-nums">
-              {displayedScore != null ? (
-                <strong
-                  data-testid="overview-valuation-score-badge"
-                  className="text-2xl font-extrabold font-mono text-[var(--text-primary)]"
-                >
-                  {displayedScore}
-                  <small className="ml-0.5 text-sm font-medium text-[var(--text-secondary)]">/100</small>
-                </strong>
-              ) : (
-                <strong className="text-base font-bold text-[var(--text-secondary)]">
-                  {isVi ? 'Chưa có điểm' : 'Unavailable'}
-                </strong>
-              )}
-              <span className="text-[11px] text-[var(--text-secondary)] truncate">{scoreSourceLabel}</span>
-            </div>
-            {/* 4-zone gauge: Heated (0) -> Neutral -> Accumulate -> Deep Value (100) */}
-            <div className="relative pt-1" aria-hidden="true">
-              <div className="grid grid-cols-4 gap-1 h-2.5 rounded-full overflow-hidden">
-                <span className="bg-rose-500/70" />
-                <span className="bg-amber-500/70" />
-                <span className="bg-sky-500/70" />
-                <span className="bg-emerald-500/80" />
-              </div>
-              {displayedScore != null && (
-                <span
-                  className="absolute top-0.5 w-3.5 h-3.5 -ml-[7px] rounded-full bg-[var(--text-primary)] border-2 border-[var(--bg-surface)] shadow"
-                  style={{ left: `${Math.max(4, Math.min(96, displayedScore))}%` }}
-                />
-              )}
-              <div className="mt-1.5 flex justify-between text-[10px] text-[var(--text-muted)]">
-                <span>{isVi ? 'Nóng' : 'Heated'}</span>
-                <span>{isVi ? 'Trung tính' : 'Neutral'}</span>
-                <span>{isVi ? 'Gom sâu' : 'Value'}</span>
-              </div>
-            </div>
-          </div>
+          <CyclePanel vi={isVi} sources={sources} score={displayedScore}
+            fromModel={canRenderModel} valuation={valuation} />
 
           {/* 2. Hard Gate Allocation Plan */}
           <div
@@ -437,7 +368,11 @@ export const OverviewPage: React.FC = () => {
                   {isVi ? 'Mô phỏng ngân sách' : 'Budget simulation'}
                 </strong>
                 <p>
-                  {isVi
+                  {hasUsableQuote
+                    ? isVi
+                      ? 'Đã có giá trực tiếp. Đang chờ đồng bộ xong dữ liệu mô hình để hiển thị kế hoạch 3 tầng.'
+                      : 'Live quote ready. Waiting for model sync to display the 3-tier plan.'
+                    : isVi
                     ? 'Đặt ngân sách hoặc ghi lại lệnh đã khớp. Kế hoạch 3 tầng sẽ hiện khi nhận được báo giá và đồng bộ xong mô hình.'
                     : 'Set a budget or log a trade. The 3-tier plan appears once a valid quote and model sync complete.'}
                 </p>
@@ -486,8 +421,8 @@ export const OverviewPage: React.FC = () => {
               </dd>
             </div>
             <div className="flex items-center justify-between gap-2 py-2">
-              <dt className="font-sans text-[var(--text-secondary)]">{isVi ? 'Tâm lý (F&G)' : 'Fear & Greed'}</dt>
-              <dd className="font-bold text-[var(--text-primary)]">
+              <dt className="font-sans text-[var(--text-secondary)]">{isVi ? 'Tâm lý (F&G)' : 'Fear & Greed'}{fngVal != null && (canRenderModel ? isVi ? ' · Mô hình' : ' · Model' : ' · Edge')}</dt>
+              <dd data-testid="cycle-fear-greed" className="font-bold text-[var(--text-primary)]">
                 {fngVal != null ? `${Math.round(fngVal)}/100` : '—'}
               </dd>
             </div>
@@ -585,9 +520,9 @@ export const OverviewPage: React.FC = () => {
             {canRenderModel ? `${mvrvGainPct >= 0 ? '+' : ''}${mvrvGainPct}%` : '—'}
           </div>
           <div className="text-[11px] text-[var(--text-secondary)] truncate">
-            {canRenderModel
+            {canRenderModel && showPrimarySth
               ? `STH ${unified.sthDiscountPct >= 0 ? '+' : ''}${unified.sthDiscountPct.toFixed(1)}%`
-              : '—'}
+              : isVi ? 'STH chưa xác nhận' : 'STH unconfirmed'}
           </div>
         </button>
 
@@ -597,9 +532,9 @@ export const OverviewPage: React.FC = () => {
           className="text-left rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] hover:border-[#2563EB]/40 shadow-[var(--shadow-card)] p-3.5 transition-colors cursor-pointer min-w-0"
         >
           <div className="text-[11px] font-semibold text-[var(--text-muted)]">
-            {isVi ? '3. Pha thị trường (Markov)' : '3. Markov Regime'}
+            {isVi ? '3. Pha thị trường' : '3. Market Regime'}
           </div>
-          <div className="mt-1 text-sm sm:text-base font-extrabold text-[var(--text-primary)] leading-tight line-clamp-1">
+          <div className="mt-1 text-sm font-extrabold text-[var(--text-primary)] leading-snug line-clamp-2">
             {canRenderModel
               ? isVi ? instDesk.regimeResult.labelVi : instDesk.regimeResult.labelEn
               : '—'}
@@ -673,7 +608,7 @@ export const OverviewPage: React.FC = () => {
                 etfFlow7dUsdM={etf.flow7d}
                 headwindIndex={v3Allocation.headwindIndex}
                 daysSinceAth={daysSinceAth}
-                sthDiscountPct={unified.sthDiscountPct}
+                sthDiscountPct={showPrimarySth ? unified.sthDiscountPct : undefined}
               />
             </Suspense>
           )}
@@ -693,6 +628,7 @@ export const OverviewPage: React.FC = () => {
             currency={currency}
             hasUsableQuote={hasUsableQuote}
             canRenderModel={canRenderModel}
+            showPrimarySth={showPrimarySth}
             score={score}
             fxLabel={fxLabel}
             p2pPremiumPct={p2pPremiumPct}

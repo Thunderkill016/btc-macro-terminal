@@ -61,7 +61,7 @@ export function useObservationClock(intervalMs: 5_000 | 60_000 = FINE_CLOCK_MS) 
   );
 }
 
-export function useSourceSummary(vi: boolean, reference?: { sthDate: string | null; sthStale: boolean } | null) {
+export function useSourceSummary(vi: boolean, reference?: { sthDate: string | null; sthStale: boolean; sthSource?: string | null } | null) {
   const now = useObservationClock();
   const ticker = useTerminalStore(s => s.ticker);
   const fred = useTerminalStore(s => s.fredMacro);
@@ -87,8 +87,11 @@ export function useSourceSummary(vi: boolean, reference?: { sthDate: string | nu
   const sthExpired = sthFromSnapshot
     ? staleSthBasis({ sthRealizedPriceDate: sthDate, sthStale: reference?.sthStale }, now)
     : !sthOk;
+  const sthSource = sthFromSnapshot ? reference?.sthSource : metrics?.sthSource;
+  const sthLabel = sthSource === 'bgeometrics_cointime_cdn' || sthSource === 'bgeometrics_cointime_hybrid'
+    ? 'BGeometrics' : sthSource === 'd1_cached_cointime' ? 'D1' : sthFromSnapshot ? 'Edge' : '';
   const sthDetail = !sthDate ? '—' : [
-    sthFromSnapshot ? 'Edge' : '', sthDate, reference && sthExpired ? (vi ? 'Cũ' : 'Stale') : '',
+    sthLabel, sthDate, sthExpired ? (vi ? 'Cũ' : 'Stale') : '',
   ].filter(Boolean).join(' · ');
   const last = candles[candles.length - 1];
   const rows = [
@@ -113,6 +116,7 @@ export function useSourceSummary(vi: boolean, reference?: { sthDate: string | nu
     etfLabel,
     now,
     sthDate,
+    sthOk,
     sthExpired,
     pendingCount,
     ready: pendingCount === 0,
@@ -122,7 +126,7 @@ export function useSourceSummary(vi: boolean, reference?: { sthDate: string | nu
 export function SourceSummary({ data, vi }: { data: ReturnType<typeof useSourceSummary>; vi: boolean }) {
   return (
     <div
-      className="grid grid-cols-2 md:grid-cols-3 gap-2.5 text-xs"
+      className="grid grid-cols-1 min-[540px]:grid-cols-2 md:grid-cols-3 gap-2 text-xs"
       data-testid="source-summary"
     >
       {data.rows.map(([label, detail, ok]) => (
@@ -130,7 +134,7 @@ export function SourceSummary({ data, vi }: { data: ReturnType<typeof useSourceS
           key={label}
           className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] px-3 py-2 space-y-0.5 min-w-0"
         >
-          <strong className="block font-semibold text-[var(--text-primary)] truncate" title={label}>
+          <strong className="block font-semibold text-[var(--text-primary)] break-words" title={label}>
             {label}
           </strong>
           <span className={`block font-mono text-[11px] tabular-nums break-words ${

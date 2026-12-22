@@ -23,8 +23,15 @@ export function ageAt(time: number | undefined, now: number, ttl: number) {
 
 export function describeAge(age: ReturnType<typeof ageAt>, vi: boolean) {
   if (!age) return vi ? 'Không rõ thời điểm' : 'Unknown time';
-  return [age.utc, age.seconds < 120 ? age.seconds + 's' : Math.floor(age.seconds / 60) + (vi ? ' phút' : ' min'),
-    age.stale ? (vi ? 'Cũ' : 'Stale') : ''].filter(Boolean).join(' · ');
+  const span =
+    age.seconds < 120
+      ? `${age.seconds}s`
+      : age.seconds < 7_200
+      ? `${Math.floor(age.seconds / 60)}${vi ? ' phút' : ' min'}`
+      : age.seconds < 172_800
+      ? `${Math.floor(age.seconds / 3_600)}${vi ? ' giờ' : 'h'}`
+      : `${(age.seconds / 86_400).toFixed(1).replace(/\.0$/, '')}${vi ? ' ngày' : 'd'}`;
+  return [age.utc, span, age.stale ? (vi ? 'Cũ' : 'Stale') : ''].filter(Boolean).join(' · ');
 }
 
 const spotFormatter = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });

@@ -244,19 +244,12 @@ export function detectDynamicCyclePeakMs(
   return peakPrice > 10000 ? peakMs : fallbackPeakMs;
 }
 
-/**
- * Shared 6-pillar canonical Confluence scoring & gated exponential DCA allocator
- * matching `calculateBottomConfluenceAndDCA` / `calculateMasterCycleConfluence` 1:1.
- */
-export function computeWorkerConfluenceScore(params: {
+/** Inputs to the Edge valuation score. The browser can resolve different inputs. */
+export interface CycleValuationInputs {
   currentPrice: number;
   ahr999: number;
   mayer: number;
-  rsi14: number;
-  fundingRate: number;
   fearGreed: number;
-  dxyChange: number;
-  isBearTrap: boolean;
   geom200d?: number;
   fairValue?: number;
   sma200w?: number;
@@ -267,8 +260,11 @@ export function computeWorkerConfluenceScore(params: {
   daysSinceCyclePeak?: number;
   m2YoYPct?: number;
   timestampMs?: number;
-}): WorkerConfluenceResult {
-  const { currentPrice, ahr999, mayer, fearGreed, isBearTrap } = params;
+}
+
+// Shared by the Worker and the historical reconstruction. No allocation or trade inputs.
+export function scoreCycleComponents(params: CycleValuationInputs) {
+  const { currentPrice, ahr999, mayer, fearGreed } = params;
   const timestampMs = params.timestampMs || Date.now();
   const daysSinceGenesis = getDaysSinceGenesis(timestampMs);
   const spot = Math.max(1, currentPrice);
@@ -360,6 +356,19 @@ export function computeWorkerConfluenceScore(params: {
     0.10 * pMacro;
   const scoreExact = Number(clampScalar(rawTotal, 0, 100).toFixed(1));
   const totalScore = Math.round(scoreExact);
+  return { totalScore, scoreExact, modAhr999, legacyAhr999, spot, tmm, fngScore,
+    pVal, pFloor, pCointime, pMiner, pTime, pMacro };
+}
+
+export function computeWorkerConfluenceScore(params: CycleValuationInputs & {
+  rsi14: number;
+  fundingRate: number;
+  dxyChange: number;
+  isBearTrap: boolean;
+}): WorkerConfluenceResult {
+  const { totalScore, scoreExact, modAhr999, legacyAhr999, spot, tmm, fngScore,
+    pVal, pFloor, pMacro } = scoreCycleComponents(params);
+  const { isBearTrap } = params;
 
   // Capitulation Gate: unlock >1.85x leverage only when Spot <= True Market Mean
   const capitulationUnlocked = spot <= tmm;

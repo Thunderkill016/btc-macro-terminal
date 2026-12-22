@@ -355,7 +355,7 @@ export async function runAndPersistDataIntegrityAudit(
         readD1EdgeCache<{
           metrics?: Array<{ key?: string; value?: number | null }>;
           cointime_utxo?: { trueMarketMeanUtxoUsd?: number | null; realizedPriceUtxoUsd?: number | null };
-        }>(env.DB, 'onchain_hybrid_live_v7').catch(() => null),
+        }>(env.DB, 'onchain_hybrid_live_v8').catch(() => null),
         readD1EdgeCache<Layer1AuditInputs['etf']>(env.DB, 'etf_flows_live_v4').catch(() => null),
         readD1EdgeCache<unknown>(env.DB, 'derivatives_inst_live_v9').catch(() => null),
         readD1EdgeCache<{
