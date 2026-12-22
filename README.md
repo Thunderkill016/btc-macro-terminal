@@ -1,8 +1,12 @@
-# BTC Spot Accumulation & Macro Intelligence Terminal (v6.7 — Valuation & Risk Context)
+# BTC Spot · Định giá, rủi ro và tích lũy thủ công
 
-> **Honesty & Status Notice (2026-12-22):** This public terminal is a **valuation & risk-management research dashboard** (`VALUATION_AND_CONTEXT_ONLY`). Walk-forward out-of-sample tests (`P(R30>0)` / `P(R90>0)`) currently have 95% block-bootstrap BSS confidence intervals **overlapping 0** (`+0.029` legacy 30D proxy, negative on strict zero-lookahead horizons with small independent `n_eff`), and the live SHA-256 forecast ledger has not yet proven statistically significant excess alpha. Raw scores and Kelly fractions are context only; live sizing is gated by the fail-closed Hard Gate v6.1 (`effective_gate.applied_multiplier`). **Not financial advice.**
+**Bản review ngày 22/12/2026** · [Kết quả nghiên cứu và cách kiểm tra](./docs/BTC_SPOT_REBUILD.md) · [Kết quả mô hình](./model_card.json) · [Độ phủ dải giá](./goi2_calibration.json)
 
-> Single-Page Financial Terminal synthesizing Technical Analysis, On-Chain Valuation, Derivatives, Macro Liquidity, and Multi-Source News Catalysts into a **Single Unified Gateway** (`https://btc.thunderkill016.workers.dev`), **Fail-Closed Hard Gate v6.1**, **SHA-256 / OpenTimestamps Forecast Ledger**, and **Vietnam-Localized Real-Return Backtester**.
+Bắt đầu ở trang Tổng quan để kiểm tra thời điểm cập nhật, xem lý do giới hạn ngân sách và mô phỏng chi phí theo kỳ. Dữ liệu lỗi hoặc quá hạn sẽ khóa phần mô phỏng phân bổ. Bản này không đặt lệnh.
+
+**VALUATION_AND_CONTEXT_ONLY** · A daily-only rerun found no demonstrated directional edge for the four-feature price model. Brier skill was −0.0112 at 30 days and −0.0072 at 90 days. Both 95% intervals include zero. The 90-day offline EWMA interval covered 67.52% of observations against an 80% target. The live band uses a different specification and has no verified coverage estimate.
+
+Run `npm ci` and `npm run dev` for local development. For repeatable checks and deployment boundaries, read the [review guide](./docs/BTC_SPOT_REBUILD.md). The sections below preserve earlier design notes and operating examples. The current evaluation files and review guide supersede previous performance and calibration claims.
 
 ---
 

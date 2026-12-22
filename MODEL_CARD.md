@@ -1,7 +1,8 @@
-# MODEL CARD: BTC QUANT ANALYTICS (v6.7 — VALUATION & CONTEXT ONLY)
+# BTC Spot model card · 2026-12-22
 
-**Current Status (2026-12-22):** `VALUATION_AND_CONTEXT_ONLY` — **supersedes legacy v5.1 claims below.**  
-**Notice:** Historical v5.1 benchmarks (`BSS +0.165`, `+14.2% alpha`, `winProb 64.2%`) were produced prior to strict purge/embargo circular block-bootstrap auditing and are **NOT valid evidence of live forecasting edge**. Current public walk-forward checks show directional BSS 95% CIs overlapping `0` (and live 30D ledger samples remain small with negative average returns so far). Accordingly, uncalibrated Kelly % and win probabilities are redacted from the public API (`/api/v1/public/snapshot`), and live sizing uses the fail-closed Hard Gate v6.1 (`effective_gate.applied_multiplier`).
+**VALUATION_AND_CONTEXT_ONLY** · [Review guide](./docs/BTC_SPOT_REBUILD.md) · [Machine-readable results](./model_card.json) · [Interval study](./goi2_calibration.json)
+
+The corrected reader accepts only the daily array. It validates 5,562 consecutive candles between 2011-08-18 and 2026-11-08. The four-feature price model's Brier skill versus historical frequency is −0.0112 at 30 days (95% interval −0.1154 to +0.0839) and −0.0072 at 90 days (−0.2570 to +0.2076). Overlapping windows limit inference. The offline EWMA 90-day P10–P90 coverage of 67.52% does not measure the live band. Neither a profitable trading strategy nor calibrated live probabilities have been established.
 
 ---
 
