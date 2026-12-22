@@ -22,7 +22,7 @@
    - **Isotonic Calibration & Walk-Forward Honesty (v6.7 Audit):** Legacy v5.1 claims (`BSS +0.165`, `p=64.2%`) are **superseded and deprecated**. Strict purge/embargo walk-forward audits report `VALUATION_AND_CONTEXT_ONLY` because 95% circular block-bootstrap CIs on directional BSS still cross `0` (`n_eff` is small across ~4 halving cycles). See live metrics at `/methodology` and `/api/v1/public/snapshot`.
    - **Smart DCA / Hard Gate v6.1:** Legacy `+14.2%` out-of-sample alpha claims are **deprecated**. Live sizing is strictly governed by the fail-closed Hard Gate (`0.50×–0.80×` when unconfirmed or missing ETF/MVRV data; tightens immediately on outflows/stress, applies 6h hysteresis only when loosening). Public API hides uncalibrated Kelly % and win-probability figures while BSS CI overlaps `0`.
    - **Public Append-Only Cryptographic Ledger:** SHA-256 hash-chained forecast ledger preventing post-hoc curve fitting.
-   - See [MODEL_CARD.md](file:///C:/Users/thund/.gemini/antigravity/scratch/btc-macro-terminal/MODEL_CARD.md) and [DATA_SOURCES.md](file:///C:/Users/thund/.gemini/antigravity/scratch/btc-macro-terminal/DATA_SOURCES.md) for full scientific documentation.
+   - See [MODEL_CARD.md](./MODEL_CARD.md) and [DATA_SOURCES.md](./DATA_SOURCES.md) for full scientific documentation.
 
 3. **Data Provenance & Transparency (v5.1 P0 Remediation):**
    - 100% transparent labeling across all modules: prominent `[📊 Dữ Liệu Mẫu / Khảo Sát Benchmark - Chưa Có Feed API Trực Tiếp]` tags for US Spot ETF, FRED M2, and SJC Gold.

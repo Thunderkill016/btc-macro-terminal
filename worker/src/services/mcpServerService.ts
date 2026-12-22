@@ -451,6 +451,7 @@ export function scoreMaturedForecastLedger30d(
     // Strictly apples-to-apples alpha over the exact same gate_covered_days window!
     const gateAlpha = gatePnl != null && gateEqPnl != null ? gatePnl - gateEqPnl : null;
     const gateAvgMult = hasGateDca && gateEqInvested > 0 ? Number((gateInvested / gateEqInvested).toFixed(2)) : null;
+    const gateAlphaRounded = gateAlpha != null ? Number(gateAlpha.toFixed(2)) || 0 : null;
     dcaBenchmark = {
       sample_days: sorted.length,
       current_spot_usd: Math.round(refSpot),
@@ -470,10 +471,10 @@ export function scoreMaturedForecastLedger30d(
       gate_dca_total_invested_usd: hasGateDca ? Math.round(gateInvested) : null,
       gate_dca_avg_entry_usd: gateAvgEntry != null ? Math.round(gateAvgEntry) : null,
       gate_dca_pnl_pct: gatePnl != null ? Number(gatePnl.toFixed(2)) : null,
-      gate_alpha_vs_equal_dca_pct: gateAlpha != null ? Number(gateAlpha.toFixed(2)) || 0 : null,
+      gate_alpha_vs_equal_dca_pct: gateAlphaRounded,
       verdict_vi:
-        hasGateDca && gateAlpha != null
-          ? `Hard Gate DCA (cùng ${gateCoveredDays} ngày có log, TB ${gateAvgMult}×): ${gatePnl!.toFixed(2)}% vs Equal-DCA cùng cửa sổ ${gateEqPnl!.toFixed(2)}% (chênh ${gateAlpha >= 0 ? '+' : ''}${gateAlpha.toFixed(2)}%).`
+        hasGateDca && gateAlphaRounded != null
+          ? `Hard Gate DCA (cùng ${gateCoveredDays} ngày có log, TB ${gateAvgMult}×): ${gatePnl!.toFixed(2)}% vs Equal-DCA cùng cửa sổ ${gateEqPnl!.toFixed(2)}% (chênh ${gateAlphaRounded >= 0 ? '+' : ''}${gateAlphaRounded.toFixed(2)}%).`
           : alpha >= 0
           ? `Raw Score-DCA (chưa áp Hard Gate, TB ${avgMult}× so với DCA đều 1×) tạm chênh +${alpha.toFixed(2)}% trên ${sorted.length} phiên — không đo trực tiếp quy tắc Hard Gate hiện tại (0.8×–1.25×).`
           : `Raw Score-DCA (chưa áp Hard Gate, TB ${avgMult}×) đang KÉM Equal-DCA ${alpha.toFixed(2)}% trên ${sorted.length} phiên ledger thật.`,

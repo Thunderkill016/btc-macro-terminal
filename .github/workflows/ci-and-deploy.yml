@@ -34,6 +34,12 @@ jobs:
       - name: TypeScript strict check (Edge Worker)
         run: npx tsc --noEmit --target ES2022 --module ESNext --moduleResolution bundler --strict --skipLibCheck --lib ES2022 --types @cloudflare/workers-types worker/src/index.ts
 
+      - name: TypeScript strict check (Frontend Worker)
+        run: npx tsc --noEmit --target ES2022 --module ESNext --moduleResolution bundler --strict --skipLibCheck --lib ES2022 --types @cloudflare/workers-types frontend-worker/index.ts
+
+      - name: Run Python walk-forward & calibration eval tests
+        run: python3 -m unittest discover -s eval -p "test_*.py" -v
+
       - name: Run Gói 0 Contracts & Invariants CI
         run: npm run test:contracts
 
