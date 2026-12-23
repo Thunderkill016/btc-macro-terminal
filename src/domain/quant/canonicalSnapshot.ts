@@ -1,4 +1,5 @@
-import { DEFAULT_MAX_AGE_MS } from './dataContractGuards';
+import { separateLenses, type LensInputs } from './canonicalLenses';
+import { DEFAULT_MAX_AGE_MS, evaluateFreshnessRecord } from './dataContractGuards';
 
 // Reuse slow candles for at most two scheduled (30-minute) refresh slots.
 export const CANDLE_REUSE_MS = 3600_000;
@@ -32,6 +33,7 @@ export interface CanonicalStrategy {
 
 export interface CanonicalSnapshot {
   schema: 1;
+  lenses?: ReturnType<typeof separateLenses>;
   id: string;
   generatedAt: string;
   spot: Reference | null;
@@ -50,6 +52,7 @@ export type CandleBasis = {
   scheduledReuse?:true;
 };
 type Term = {
+  lenses?: LensInputs;
   live?: { price?: number; timestamp?: number; spotSources?: string[] };
   quant?: { strategy?: CanonicalStrategy; dailyBasis?:CandleBasis; weeklyBasis?:CandleBasis; geom200d?: number; sma200w?: number; effectiveGate?: {
     appliedMultiplier?: number; labelVi?: string; decisionDateUtc?: string | null;
@@ -71,13 +74,27 @@ export function estimateTmm(realized: number, dca: number) {
   return Math.round(.72 * (realized * 1.185) + .28 * dca);
 }
 export function isStale(point: Reference, key: LevelKey | 'sth', now: number) {
+  if (!validTime(point.asOf,now)) return true;
+  if (key === 'tmm' || key === 'sth') return point.cached || now - Date.parse(point.asOf) > displayAge[key];
   // Daily context: distinguish publication lag from the separate v6.1 gate contract.
   const days = Math.floor(now/86400000) - Math.floor(Date.parse(point.asOf)/86400000);
   if (point.scheduledReuse && point.cached && (key === 'dca200d' || key === 'ma200w')) {
     const age = now - Date.parse(point.asOf);
     return !Number.isFinite(age) || age < 0 || age >= CANDLE_REUSE_MS;
   }
-  return point.cached || days > 1 || (key === 'sth' && now - Date.parse(point.asOf) > 86400000);
+  return point.cached || days > 1;
+}
+
+// STH display uses 24 h. Preserve the separate v6.1 gate exclusion predicate.
+const displayAge = {sth:86400000,tmm:DEFAULT_MAX_AGE_MS.true_market_mean};
+export function referenceHealth(key:'tmm'|'sth', point:Reference|null|undefined, now:number) {
+  const entry = evaluateFreshnessRecord({
+    metric:key === 'tmm' ? 'true_market_mean' : 'sth_realized_price',
+    asOf:point?.asOf, nowMs:now, maxAgeMs:displayAge[key],
+    source:point ? (point.estimated ? 'Proxy · ' : '') + point.source : 'unavailable',
+    license:'verify_subscription_and_terms',
+  });
+  return {...entry, stale:!point || isStale(point,key,now)};
 }
 export function buildCanonical(
   term: Term, basis: BasisData | null, now: number,
@@ -118,6 +135,7 @@ export function buildCanonical(
   const tmm = measured ?? keep(proxy,oldTmm);
   const gateAt = gate?.decisionDateUtc ?? at;
   return {
+    lenses: separateLenses(term.lenses ?? {},now),
     schema: 1, id: 'v1-' + now, generatedAt,
     spot: point(live?.price, at, live?.spotSources?.join(', ') || 'Edge'),
     levels: { dca200d, ma200w, realized, tmm }, sth,

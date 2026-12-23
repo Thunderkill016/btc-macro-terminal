@@ -492,6 +492,10 @@ export async function handleHybridOnchainEndpoint(
       mode,
       spot_price_usd: live.price,
       ingested_at: nowIso,
+      research: mode === 'live' && latest ? {
+        at:observedCm, mvrv:latest.rcap > 0 ? latest.mcap / latest.rcap : null,
+        nupl:latestNupl, activity:latestAddr,
+      } : null,
       history_version: 2,
       price_history: prices,
       observed_count: metrics.filter(m => !m.is_simulated && Number.isFinite(m.value) && m.observed_at &&

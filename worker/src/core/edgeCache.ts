@@ -38,7 +38,8 @@ export async function readCacheSet(db: D1Database, keys: string[], view?: 'flash
   // Fixed SQL only. Keep all other consumers on the original, complete payload.
   const payload = view === 'flash' ? `CASE
     WHEN cache_key = 'onchain_hybrid_live_v8' AND json_valid(payload_json) THEN
-      json_object('metrics',json_object('mvrv_zscore',json_extract(payload_json,'$.metrics.mvrv_zscore')))
+      json_patch(json_object('metrics',json_object('mvrv_zscore',json_extract(payload_json,'$.metrics.mvrv_zscore'))),
+        json_object('research',json_extract(payload_json,'$.research')))
     WHEN cache_key = 'derivatives_inst_live_v9' AND json_valid(payload_json) THEN
       json_object('ingested_at',json_extract(payload_json,'$.ingested_at'),
         'options_surface',json_extract(payload_json,'$.options_surface'),

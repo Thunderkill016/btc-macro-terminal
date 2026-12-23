@@ -1,3 +1,4 @@
+import { auditLines } from '../../domain/quant/phase2Audit';
 import { CanonicalLevels, DisplayedGate, usdLevel } from '../../shared/ui/CanonicalLevels';
 import { etfGateObservation } from '../../domain/quant/dataContractGuards';
 import { freshLevel } from '../../domain/quant/canonicalSnapshot';
@@ -236,6 +237,12 @@ export const QuantModelsPage: React.FC = () => {
       </SectionCard>
 
       <CanonicalLevels vi={isVi} />
+      <details data-testid="phase2-audit" className="rounded-xl border border-[var(--border-card)] p-4 text-sm leading-6">
+        <summary className="cursor-pointer font-semibold">
+          {isVi ? 'Kiểm định lịch sử · DSR, PBO và Conformal 80%' : 'Historical evaluation · DSR, PBO and 80% Conformal'}
+        </summary>
+        {auditLines(isVi).map(line => <p className="mt-2 break-words" key={line}>{line}</p>)}
+      </details>
       {/* Block 1.5: Counter-Thesis & Zero-Leverage Invalidation Guard */}
       <InvalidationBox
         isVi={isVi}

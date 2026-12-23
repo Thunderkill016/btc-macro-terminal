@@ -6,7 +6,7 @@ import {
   PUBLIC_SNAPSHOT_SCHEMA_VERSION,
   type EffectiveGateSnapshot,
 } from '../../../src/domain/quant/effectiveGateBuilder';
-import { CANONICAL_KEY, parseCanonical, currentStrategy, gateFields } from '../../../src/domain/quant/canonicalSnapshot';
+import { CANONICAL_KEY, referenceHealth, parseCanonical, currentStrategy, gateFields } from '../../../src/domain/quant/canonicalSnapshot';
 import { computeCanonicalForwardBand } from '../../../src/domain/quant/canonicalForwardBand';
 import {
   DEFAULT_MAX_AGE_MS,
@@ -1002,21 +1002,8 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
         source: venues.length ? 'snapshot: ' + venues.join(', ') : 'unknown',
         license: 'public_api_cached',
       }),
-      { ...evaluateFreshnessRecord({
-        metric: 'sth_realized_price',
-        asOf: cointime?.data?.sthRealizedPriceDate ?? null,
-        maxAgeMs: DEFAULT_MAX_AGE_MS.sth_realized_price,
-        source: 'bgeometrics_open_cdn',
-        license: 'verify_subscription_and_terms',
-        excludedWhenStale: true,
-      }), stale: sthStale, excluded_from_gate: sthStale },
-      evaluateFreshnessRecord({
-        metric: 'true_market_mean',
-        asOf: cointime?.data?.trueMarketMeanUtxoDate ?? null,
-        maxAgeMs: DEFAULT_MAX_AGE_MS.true_market_mean,
-        source: 'bgeometrics_open_cdn',
-        license: 'verify_subscription_and_terms',
-      }),
+      { ...referenceHealth('sth',canonical?.sth,Date.now()), excluded_from_gate:sthStale },
+      referenceHealth('tmm',canonical?.levels.tmm,Date.now()),
       etfFreshness,
       hoseForeignFreshness,
       evaluateFreshnessRecord({

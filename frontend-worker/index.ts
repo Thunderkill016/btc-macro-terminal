@@ -2,7 +2,8 @@ import { sthReferenceResponse } from './sthReference';
 import { STH_REFERENCE_PATH } from '../src/features/overview/sthReference';
 import { pricePairs30d } from '../src/domain/quant/ledgerMaturity';
 
-import { currentGate, currentStrategy, freshLevel, formatReference, parseCanonical, isStale, LEVEL_KEYS, type CanonicalSnapshot } from '../src/domain/quant/canonicalSnapshot';
+import { audit, auditLines } from '../src/domain/quant/phase2Audit';
+import { currentGate, referenceHealth, currentStrategy, freshLevel, formatReference, parseCanonical, isStale, LEVEL_KEYS, type CanonicalSnapshot } from '../src/domain/quant/canonicalSnapshot';
 import { computeCanonicalForwardBand } from '../src/domain/quant/canonicalForwardBand';
 import { DEFAULT_MAX_AGE_MS, normalizePublicFomcOdds, etfGateObservation, selectEtfObservation, type EtfObservation, staleSthBasis } from '../src/domain/quant/dataContractGuards';
 
@@ -160,13 +161,13 @@ export function displaySnapshot(base: EdgeSsrBootstrapSnapshot, s?: CanonicalSna
     valuationSthSource:s.sth?.source ?? null, valuationSthStale:!s.sth || isStale(s.sth,'sth',Date.now())};
 }
 
-function levelsHtml(s: CanonicalSnapshot) {
+function levelsHtml(s: CanonicalSnapshot, now = Date.now()) {
   return LEVEL_KEYS.map(key => {
     const p = s.levels[key];
     const name = { dca200d:'DCA 200D', ma200w:'MA 200W', realized:'Realized Price', tmm:'TMM' }[key];
     return `<li data-level="${key}">${name} · ${p ? formatReference(p) +
       (p.estimated ? ' · Ước tính' : '') + ' · ' + escapeHtml(p.source) + ' · as-of ' + escapeHtml(p.asOf) +
-      (isStale(p,key,Date.now()) ? ' · Trễ' : p.scheduledReuse ? ' · Bản lưu theo lịch' : '') : 'Thiếu dữ liệu'}</li>`;
+      (isStale(p,key,now) ? ' · Trễ' : p.scheduledReuse ? ' · Bản lưu theo lịch' : '') : 'Thiếu dữ liệu'}</li>`;
   }).join('');
 }
 
@@ -820,11 +821,18 @@ export default {
       } catch (e: any) {
         fetchError = String(e?.message || e);
       }
-      const freshness: any[] = Array.isArray(snap?.freshness_registry) ? snap.freshness_registry : [];
+      const checkedAt = Date.now();
+      const registry: any[] = Array.isArray(snap?.freshness_registry) ? snap.freshness_registry : [];
       const eg = snap?.effective_gate ?? null;
       const fomc = snap?.fomc_odds ?? null;
       const canonical = parseCanonical(snap?.canonical_snapshot);
-      const expected = currentGate(canonical,Date.now());
+      const freshness = registry.map(f => {
+        const key = f.metric === 'true_market_mean' ? 'tmm' : f.metric === 'sth_realized_price' ? 'sth' : null;
+        if (!canonical || !key) return f;
+        const point = key === 'sth' ? canonical.sth : canonical.levels.tmm;
+        return {...referenceHealth(key,point,checkedAt),excluded_from_gate:f.excluded_from_gate};
+      });
+      const expected = currentGate(canonical,checkedAt);
       const mirrors = [eg?.applied_multiplier, snap?.applied_multiplier, snap?.valuation?.dcaMultiplier,
         snap?.quant?.recommendedMultiplier];
       const apiOk = expected == null || mirrors.some(v => !Number.isFinite(v)) ? null
@@ -846,10 +854,9 @@ export default {
         · <a href="/">Tổng quan</a> / <a href="/quant">Quant</a>
         <div id="gate-detail">Cần mở cả hai trang trong cùng thẻ và cùng bản chụp.</div>
         </div><script src="/status-parity.js" defer></script>
-        ${canonical ? '<ul>'+levelsHtml(canonical)+'</ul>' : ''}
+        ${canonical ? '<ul>'+levelsHtml(canonical,checkedAt)+'</ul>' : ''}
         <h2>Kiểm định ngoài mẫu</h2>
-        ${['DSR','PBO','Conformal'].map(name=>'<div>'+name+' · Chờ kiểm định Pha 2 (Purged CV)</div>').join('')}
-        <small>Chưa có bộ đếm mẫu hợp lệ và ngưỡng nghiệm thu được xác nhận cho từng phép kiểm.</small>
+        ${auditLines().map(line=>'<div>'+escapeHtml(line)+'</div>').join('')}
         <h2>Cloudflare · Cron</h2>${usageHtml}`;
       const payload = {
         status: !fetchError && apiOk && snap?.credit_stress?.hy_oas_pct === null ? 'healthy' : 'degraded',
@@ -858,6 +865,7 @@ export default {
         applied_multiplier: snap?.applied_multiplier ?? null,
         // Server responses cannot witness a browser render.
         multiplier_parity_ok: apiOk === false ? false : null,
+        offline_audit: audit,
         multiplier_api_ok: apiOk, canonical_snapshot:canonical, cron_usage:usage ?? null,
         hy_oas_redacted: snap?.credit_stress?.hy_oas_pct === null,
         fomc_contracts: fomc ? `${fomc.contracts_used ?? '—'}/${fomc.contracts_expected ?? 6}` : null,

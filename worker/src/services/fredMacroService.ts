@@ -248,6 +248,7 @@ export interface LiveFredMacroSnapshot {
   fedNetLiquidityTrillions?: number | null;
   fedNetLiquidity4wRocPct?: number | null;
   fedNetLiquidityUpdatedAt?: string | null;
+  liquidityVintageSource?: string | null;
   fedNetLiquidityIsStale?: boolean;
   fedNetLiquidityMeta?: MacroMetricValue;
   fedNetLiquiditySource?: 'fred_live' | 'fed_h41_live' | 'unavailable';
@@ -313,6 +314,7 @@ export interface LiveFredMacroSnapshot {
   vixHistory90D?: FredObservation[];
   netLiquidityHistory52W?: NetLiquidityPoint[];
   m2History24M: FredObservation[];
+  m2Source?: string;
   source: 'fred_live_api' | 'fed_board_live_ddp' | 'fred_live_csv' | 'fallback_model';
   apiStatus?: string;
   fetchedAtUtc: string;
@@ -836,6 +838,7 @@ export async function fetchLiveFredMacroSeries(
   const ssotCore = await fetchThunderFeedMacroCore(thunderfeedFetcher);
   const cleanKey = (fredApiKey || '').replace(/[^a-zA-Z0-9]/g, '');
   let m2Rows: FredObservation[] = [];
+  let m2Source: string | undefined;
   let walclRows: FredObservation[] = [];
   let dgs10Rows: FredObservation[] = [];
   let dgs2Rows: FredObservation[] = [];
@@ -868,6 +871,7 @@ export async function fetchLiveFredMacroSeries(
     ]);
     apiStatus = `fred_1a:${m2Res.status}/${walclRes.status}/${tgaRes.status}/${dxyRes.status}`;
     m2Rows = parseFredJsonObservations(m2Res.data).reverse();
+    if (m2Rows.length) m2Source = 'fred_live_api';
     walclRows = parseFredJsonObservations(walclRes.data).reverse();
     wtregenRows = parseFredJsonObservations(tgaRes.data).reverse();
     dxyRows = parseFredJsonObservations(dxyRes.data).reverse();
@@ -1024,7 +1028,10 @@ export async function fetchLiveFredMacroSeries(
           : Promise.resolve(null),
       ]);
 
-      if (h6Csv && m2Rows.length === 0) m2Rows = parseFedBoardDdpColumn(h6Csv, 'M2.M');
+      if (h6Csv && m2Rows.length === 0) {
+        m2Rows = parseFedBoardDdpColumn(h6Csv, 'M2.M');
+        if (m2Rows.length) m2Source = 'fed_board_live_ddp';
+      }
       if (h10Csv && dxyRows.length === 0) dxyRows = parseFedBoardDdpColumn(h10Csv, 'JRXWTFB_N.B');
       if (tgaJsonText && wtregenRows.length === 0) {
         try {
@@ -1077,7 +1084,10 @@ export async function fetchLiveFredMacroSeries(
       fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS10&cosd=2025-06-01', 4500),
       fetchTextSafe('https://fred.stlouisfed.org/graph/fredgraph.csv?id=DTWEXBGS&cosd=2025-06-01', 4500),
     ]);
-    if (m2Rows.length === 0) m2Rows = parseFredCsvSeries(m2Csv || '');
+    if (m2Rows.length === 0) {
+      m2Rows = parseFredCsvSeries(m2Csv || '');
+      if (m2Rows.length) m2Source = 'fred_live_csv';
+    }
     if (walclRows.length === 0) walclRows = parseFredCsvSeries(walclCsv || '');
     if (dgs10Rows.length === 0) dgs10Rows = parseFredCsvSeries(dgs10Csv || '');
     if (dxyRows.length === 0) dxyRows = parseFredCsvSeries(dxyCsv || '');
@@ -1420,6 +1430,7 @@ export async function fetchLiveFredMacroSeries(
   let fomcOdds: ThunderFeedMacroCoreResponse['fomcOdds'] | null = null;
   let vietnamLiquidity: ThunderFeedMacroCoreResponse['vietnamLiquidity'] | null = null;
   let macroCoreSsotSynced = false;
+  let liquidityVintageSource: string | null = fedNetLiquidityUpdatedAt ? fedNetLiquiditySource : null;
 
   const fedLiquidityAnchorDate = (walclDate?: string | null, tgaDate?: string | null) => {
     if (walclDate && tgaDate) return walclDate <= tgaDate ? walclDate : tgaDate;
@@ -1451,6 +1462,8 @@ export async function fetchLiveFredMacroSeries(
       const exactNetB = liq.walclBillions - liq.tgaBillions - fedRrpBillions;
       fedNetLiquidityTrillions = Number((exactNetB / 1_000).toFixed(3));
       fedNetLiquiditySource = 'fred_live';
+      liquidityVintageSource = liq.walclDate && liq.tgaDate
+        ? (liq.onRrpBillions == null ? 'ThunderFeed + FRED RRP' : 'ThunderFeed') : null;
       fedNetLiquidityUpdatedAt =
         fedLiquidityAnchorDate(liq.walclDate, liq.tgaDate) || fedWalclDate || fedNetLiquidityUpdatedAt;
       const reconciled = reconcileNetLiquidityHistoryAndHeadline({
@@ -1766,9 +1779,10 @@ export async function fetchLiveFredMacroSeries(
     fomcOdds,
     vietnamLiquidity,
     macroCoreSsotSynced,
+    liquidityVintageSource: fedNetLiquiditySource === 'unavailable' ? null : liquidityVintageSource,
     vixHistory90D,
     netLiquidityHistory52W,
-    m2History24M,
+    m2History24M, m2Source,
     source,
     apiStatus,
     fetchedAtUtc: new Date().toISOString(),

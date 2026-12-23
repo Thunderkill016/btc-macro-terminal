@@ -42,6 +42,7 @@ import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from '../services/marke
 import { evaluateCustomAlertsCron } from './alerts';
 import { recordStrategyGateTransition, readStrategyGateEvents } from '../services/strategyGateLedgerService';
 import { countCacheCall } from '../core/cronUsage';
+import { recordVintages } from '../services/macroVintages';
 import { buildCanonical, CANDLE_REUSE_MS, CANONICAL_KEY, parseCanonical, currentStrategy, type CanonicalStrategy, type BasisData } from '../../../src/domain/quant/canonicalSnapshot';
 import { buildEffectiveGate } from '../../../src/domain/quant/effectiveGateBuilder';
 import { DEFAULT_MAX_AGE_MS, etfGateObservation, staleSthBasis, type EtfGatePayload } from '../../../src/domain/quant/dataContractGuards';
@@ -102,6 +103,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       coinbase_premium?: { coinbasePremiumPct?: number | null };
       summary?: { avg_funding_8h_pct?: number | null };
       options_surface?: {
+        fetched_at_utc?:string;
         dvol_index?: number | null;
         dvol_observed?: boolean;
         put_call_25d_skew_pct?: number | null;
@@ -470,7 +472,24 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   // Publish independently. A missing series cannot prevent updates to its neighbours.
   const complete = live.dailyCloses.length >= 30 && live.weeklyCloses.length >= 30;
   const prior = read(CANONICAL_KEY);
+  const fredLens = cachedMacro?.data?.fred;
+  const cm = read<{research?:{at:string; mvrv:number; nupl:number; activity:number}}>('onchain_hybrid_live_v8')?.data?.research;
+  const coinDay = {source:'Coin Metrics Community',at:cm?.at,delayed:true};
+  const fxSource = live.p2pSource;
+  const received = (ms:number) => Number.isFinite(new Date(ms).getTime()) ? new Date(ms).toISOString() : null;
   const canonical = buildCanonical({
+    lenses:{
+      macro:{value:fredLens?.fedNetLiquidityTrillions,at:fredLens?.fedNetLiquidityUpdatedAt,
+        source:fredLens?.liquidityVintageSource,
+        delayed:fredLens?.fedNetLiquidityIsStale},
+      flows:{value:etfForGate.flow7d,at:etfForGate.freshness.as_of,source:etfForGate.freshness.source},
+      mvrv:{...coinDay,value:cm?.mvrv}, nupl:{...coinDay,value:cm?.nupl}, activity:{...coinDay,value:cm?.activity},
+      cycle:{value:complete ? conf.scoreExact : null,at:received(live.timestamp),source:'Edge v6.1',received:true},
+      derivatives:{value:liveOptSurface?.dvol_observed ? liveOptSurface.dvol_index : null,
+        source:liveOptSurface?.source,at:liveOptSurface?.fetched_at_utc,received:true},
+      vietnam:{value:fxSource && !fxSource.includes('fallback') ? live.p2pUsdtVnd : null,
+        source:fxSource,at:received(slow?.timestamp ?? live.timestamp),received:true},
+    },
     live:{...terminalStatePayload.live,timestamp:live.timestamp},
     quant:{geom200d:live.dailyCloses.length >= 30 ? geom200d : undefined,
       sma200w:live.weeklyCloses.length ? sma200w : undefined,
@@ -608,6 +627,9 @@ export function scheduledTask(cron: string, scheduledTime: number) {
   const date = new Date(scheduledTime);
   if (date.getUTCHours() === 0 && date.getUTCMinutes() === 0) return 'integrity';
   if (date.getUTCHours() === 0 && date.getUTCMinutes() === 3) return 'daily';
+  // Reuse idle slots of the maintenance trigger. Separate invocations from sealing and alerts.
+  if (date.getUTCMinutes() === 3 && date.getUTCHours() === 2) return 'shadow';
+  if (date.getUTCMinutes() === 3 && date.getUTCHours() === 3 && date.getUTCDay() === 1) return 'drift';
   return maintenanceTask(scheduledTime);
 }
 
@@ -647,6 +669,7 @@ export async function handleMaintenance(env: Env, scheduledTime: number) {
   if (task === 'macro') {
         try {
           const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY, env.THUNDERFEED);
+          await recordVintages(env.DB,'macro',fred);
           const [deribitOptions, stablecoinLiquidity] = await Promise.all([
             fetchLiveDeribitOptionsSurface(live.price, env.DB), fetchLiveStablecoinLiquidity(5000),
           ]);
@@ -706,6 +729,7 @@ export async function handleMaintenance(env: Env, scheduledTime: number) {
   } else if (task === 'etf') {
         try {
           const etfFlows = await fetchLiveUsSpotEtfFlows(live.price);
+          await recordVintages(env.DB,'etf',etfFlows);
           if (
             etfFlows.source !== 'unavailable' &&
             (Math.abs(etfFlows.dayNetInflowMillionsUSD ?? 0) > 0.001 ||
@@ -769,6 +793,7 @@ export async function handleMaintenance(env: Env, scheduledTime: number) {
               sthSoprUtxo?: number | null;
             } | null;
           };
+          await recordVintages(env.DB,'onchain',ocJson);
           if ((ocJson?.observed_count ?? 0) >= 4 && ocJson?.cointime_utxo?.trueMarketMeanUtxoUsd != null) {
             await writeD1EdgeCache(env.DB, 'onchain_hybrid_live_v8', ocJson);
           }

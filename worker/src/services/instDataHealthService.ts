@@ -1,3 +1,4 @@
+import { isStale } from '../../../src/domain/quant/canonicalSnapshot';
 import { readD1EdgeCache, recordD1DataQualityEvent, writeD1EdgeCache } from '../core/edgeCache';
 import { getOrRefreshCointimeUtxo } from './cointimeUtxoService';
 import { fetchJsonWithRetry, postJsonTimed, type InstitutionalEnv, type LiveSnapshotSummary } from './instSharedHelpers';
@@ -353,13 +354,10 @@ export async function handleDataHealthEndpoint(
     db: env.DB,
     spotPriceUsd: Number.isFinite(referenceSpot) && referenceSpot > 1000 ? referenceSpot : 63636,
   }).catch(() => null);
-  const tmmIsLive = Boolean(
-    cointime?.trueMarketMeanUtxoUsd && (cointime.tmmAgeDays === null || cointime.tmmAgeDays <= 3)
-  );
-
-  const bgTmmLag = cointime?.tmmAgeDays ?? 1;
-  const bgLthLag = cointime?.lthAgeDays ?? 2;
-  const bgSthLag = cointime?.sthAgeDays ?? 7;
+  const tmmIsLive = cointime?.trueMarketMeanUtxoUsd && cointime.trueMarketMeanUtxoUsd > 0 &&
+    !isStale({value:cointime.trueMarketMeanUtxoUsd,unit:'USD',source:'BGeometrics',
+      asOf:cointime.trueMarketMeanUtxoDate ?? '',estimated:false,
+      cached:cointime.source !== 'bgeometrics_cointime_cdn'},'tmm',Date.now());
 
   const providers = [
     {
@@ -433,14 +431,15 @@ export async function handleDataHealthEndpoint(
     },
     {
       id: 'bgeometrics_onchain',
-      name: `BGeometrics Cointime UTXO (TMM T-${bgTmmLag} LIVE • STH T-${bgSthLag} FREE TIER)`,
+      name: 'BGeometrics Cointime UTXO · TMM',
       category: 'onchain',
       status: tmmIsLive ? 'live' : cointime?.trueMarketMeanUtxoUsd ? 'delayed' : 'degraded',
       configured: true,
-      update_frequency: `TMM: T-${bgTmmLag} LIVE • STH: T-${bgSthLag} FREE TIER`,
-      observed_at: cointime?.trueMarketMeanUtxoDate || coinMetricsLatestTime || nowIso,
+      update_frequency: 'Daily UTC',
+      observed_at: cointime?.trueMarketMeanUtxoDate ?? null,
       reference_price_usd: cointime?.trueMarketMeanUtxoUsd ?? null,
-      note: `Zero-key UTXO True Market Mean ($${cointime?.trueMarketMeanUtxoUsd?.toLocaleString() ?? '78,318'}, T-${bgTmmLag} LIVE), LTH ($${cointime?.lthRealizedPriceUtxoUsd?.toLocaleString() ?? '48,532'}, T-${bgLthLag} LIVE), STH ($${cointime?.sthRealizedPriceUtxoUsd?.toLocaleString() ?? '75,457'}, T-${bgSthLag} Free Tier).`,
+      note: 'Source TMM only · STH as-of ' + (cointime?.sthRealizedPriceDate ?? '—') +
+        ' · LTH as-of ' + (cointime?.lthRealizedPriceDate ?? '—'),
     },
     {
       id: 'okx_liquidations',

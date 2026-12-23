@@ -1,0 +1,36 @@
+{
+  "horizonDays": 30,
+  "embargoDays": 30,
+  "trials": 0,
+  "source": null,
+  "selected": null,
+  "first": null,
+  "last": null,
+  "dsr": {
+    "n": 0,
+    "minimum": 36,
+    "value": null
+  },
+  "pbo": {
+    "n": 0,
+    "used": 0,
+    "minimum": 48,
+    "value": null
+  },
+  "conformal": {
+    "n": 80,
+    "minimumCalibration": 24,
+    "target": 0.8,
+    "source": "historicalMultiCycleCandles.ts · Binance 1D",
+    "first": "2020-03-21",
+    "hits": 66,
+    "last": {
+      "origin": "2026-09-16",
+      "target": "2026-10-16",
+      "calibration": 103,
+      "low": -0.17706713160483736,
+      "high": 0.21516594901616184,
+      "hit": true
+    }
+  }
+}

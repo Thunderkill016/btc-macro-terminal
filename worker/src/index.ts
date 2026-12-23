@@ -2059,7 +2059,11 @@ export default {
       if (job === 'integrity') await handleDaily0000IntegrityAuditCron(bindings);
       else if (job === 'daily') await handleDaily0005Cron(bindings);
       else if (job === 'flash') await handle15MinCron(bindings, context);
-      else await handleMaintenance(bindings, event.scheduledTime);
+      else if (job === 'shadow' || job === 'drift') {
+        const { logShadow, logDrift } = await import('./services/shadowResearch');
+        if (job === 'shadow') await logShadow(bindings.DB);
+        else await logDrift(bindings.DB);
+      } else await handleMaintenance(bindings, event.scheduledTime);
     }, job));
   },
 };

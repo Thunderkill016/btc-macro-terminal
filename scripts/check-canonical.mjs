@@ -31,6 +31,7 @@ try {
     for(const level of expected) assert.ok(digest.includes(level),'SSR missing '+level);
     let api = 0.73;
     const publicData = ()=>({canonical_snapshot:canonical,applied_multiplier:api,effective_gate:{applied_multiplier:api},
+      freshness_registry:[{metric:'true_market_mean',stale:true,source:'stale API alias'}],
       valuation:{dcaMultiplier:api},quant:{recommendedMultiplier:api},credit_stress:{hy_oas_pct:null},
       cron_usage:{rows_read:17,rows_written:3,subrequests_observed:9,finished_at:day(0),cron:'*/5 * * * *'}});
     await ctx.routeWebSocket(/.*/,()=>{});
@@ -63,7 +64,9 @@ try {
       assert.equal(await page.locator('#gate-result').innerText(),state,await page.locator('#gate-detail').innerText());
       const body=await page.locator('body').innerText();
       assert.ok(body.includes('rows_read 17') && body.includes('rows_written 3'));
-      for (const name of ['DSR','PBO','Conformal']) assert.ok(body.includes(name+' · Chờ kiểm định Pha 2 (Purged CV)'));
+      for (const name of ['DSR','PBO','Conformal 80%']) assert.ok(body.includes(name+' · '));
+      assert.ok(body.includes('Purged walk-forward'));
+      assert.match(await page.locator('tr').filter({hasText:'true_market_mean'}).innerText(),/FRESH/);
       assert.ok(!body.includes('?/?'));
       await overflow('/status');
     };
@@ -81,6 +84,11 @@ try {
         const gate=page.getByTestId('rendered-gate-'+(path==='/'?'overview':'quant'));
         await gate.filter({hasText:/×/}).waitFor();
         gates.push(await gate.innerText());
+        if(path==='/quant'){
+          const audit=page.getByTestId('phase2-audit');
+          await audit.locator('summary').press('Enter');
+          assert.match(await audit.innerText(),/Purged walk-forward/);
+        }
         if(path==='/'){
           await page.getByTestId('model-reliability').waitFor();
           const card = await page.getByTestId('overview-3tier-plan-card').innerText();
