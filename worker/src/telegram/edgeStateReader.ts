@@ -18,11 +18,11 @@ import {
   type SharedAllocationDecision,
 } from '../../../src/domain/quant/v3/sharedAllocationKernel';
 import {
-  buildEffectiveGate,
+
   type EffectiveGateSnapshot,
 } from '../../../src/domain/quant/effectiveGateBuilder';
 import { readD1EdgeCache } from '../core/edgeCache';
-import { readStrategyGateEvents } from '../services/strategyGateLedgerService';
+import { CANONICAL_KEY, parseCanonical, currentStrategy } from '../../../src/domain/quant/canonicalSnapshot';
 import type {
   DcaFrequency,
   EdgeQuantSnapshot,
@@ -175,7 +175,7 @@ export interface EdgeTelegramState {
   live: LiveMarketSnapshot;
   snap: EdgeQuantSnapshot;
   v3Decision: SharedAllocationDecision;
-  effectiveGate: EffectiveGateSnapshot;
+  effectiveGate: EffectiveGateSnapshot | null;
   periodBaseBudget: number;
   longMagnetUsd: number | null;
   skew25dPct: number | null;
@@ -209,14 +209,14 @@ export async function loadEdgeTelegramState(
   const periodBaseBudget = computePeriodBaseBudget(monthlyBudgetUsd, dcaFrequency);
   const now = Date.now();
 
-  const [terminalCache, macroCache, etfCache, derivCache, anchorCache, flowsCache, gateEvents] = await Promise.all([
+  const [terminalCache, macroCache, etfCache, derivCache, anchorCache, flowsCache, canonicalRow] = await Promise.all([
     readD1EdgeCache<CachedTerminalState>(env.DB, 'terminal_state_v4').catch(() => null),
     readD1EdgeCache<CachedMacroPayload>(env.DB, 'macro_live_v9').catch(() => null),
     readD1EdgeCache<CachedEtfPayload>(env.DB, 'etf_flows_live_v4').catch(() => null),
     readD1EdgeCache<CachedDerivPayload>(env.DB, 'derivatives_inst_live_v9').catch(() => null),
     readD1EdgeCache<V3DailyLimitAnchor>(env.DB, 'v3_limit_targets_v1').catch(() => null),
     readD1EdgeCache<CachedFlowsPayload>(env.DB, 'onchain_flows_v3').catch(() => null),
-    readStrategyGateEvents(env.DB, 1).catch(() => []),
+    readD1EdgeCache(env.DB, CANONICAL_KEY),
   ]);
 
   const macroData = macroCache?.data ?? null;
@@ -355,14 +355,8 @@ export async function loadEdgeTelegramState(
       ? Number(((etf7dUsdM * 1_000_000) / live.price / (7 * 450)).toFixed(2))
       : null;
 
-  const distBear = snap.institutional.regimeResult.probabilities?.DISTRIBUTION_BEAR;
-  const hmmBearishProb =
-    typeof distBear === 'number' && Number.isFinite(distBear)
-      ? Number((distBear > 1 ? distBear / 100 : distBear).toFixed(3))
-      : snap.institutional.regimeResult.regime === 'DISTRIBUTION_BEAR'
-        ? Number((snap.institutional.regimeResult.probabilityPct / 100).toFixed(3))
-        : 0.25;
-
+  const strategy = currentStrategy(parseCanonical(canonicalRow?.data));
+  if (strategy) snap.institutional = {...snap.institutional,...strategy.desk};
   const v3Decision = computeSharedAllocation(
     {
       dateUtc: new Date(live.timestamp || now).toISOString().slice(0, 10),
@@ -374,8 +368,8 @@ export async function loadEdgeTelegramState(
       mvrvRatio: snap.mvrv ?? 1.0,
       rsi14w: snap.rsi14w ?? snap.rsi14,
       pillarMultiplier: Number(snap.conf.multiplier.toFixed(2)),
-      kellyMultiplier: Number(snap.institutional.kellyMultiplier.toFixed(2)),
-      hmmBearishProb,
+      kellyMultiplier: strategy?.desk.kellyMultiplier ?? 0,
+      hmmBearishProb: strategy?.hmmBearishProb ?? 0,
       etfAbsorb7dRatio,
       longMagnetPrice: longMagnetUsd,
       skew25dPct,
@@ -389,38 +383,18 @@ export async function loadEdgeTelegramState(
     periodBaseBudget
   );
 
-  const latestGateRow = gateEvents[0] ?? null;
-  const effectiveGate = buildEffectiveGate({
-    spotPrice: live.price,
-    mvrv: snap.mvrv,
-    realizedPrice: snap.realizedPrice,
-    trueMarketMean: snap.trueMarketMean,
-    sthCostBasis: snap.sth155dVwap,
-    sma200w: snap.sma200w,
-    powerLawFairValue: snap.fairValue,
-    etfNetFlow7dUsdM: etf7dUsdM,
-    etfStale: etfObservation.flow7d == null,
-    etfNetFlow30dUsdM: etfObservation.flow30d,
-    coinbasePremiumPct: usSpotPremiumPct,
-    fedNetLiquidity4wRocPct: macroData?.fred?.fedNetLiquidity4wRocPct ?? null,
-    vixIndex: macroData?.fred?.vixIndex ?? null,
-    yieldCurve10y2y: macroData?.fred?.yieldCurve10y2yBps ?? null,
-    hmmBearishProb,
-    rawPillarMultiplier: cachedState?.quant?.raw_recommended_multiplier ?? snap.conf.multiplier,
-    rawKellyMultiplier: snap.institutional?.kellyMultiplier ?? snap.conf.multiplier,
-    rawCapitulationUnlocked: Boolean(snap.conf.capitulationUnlocked),
-    rawZoneVi: snap.conf.zoneVi,
-    rawZoneEn: snap.conf.zoneEn,
-    persistedGate: latestGateRow
-      ? {
-          gateState: latestGateRow.new_gate_state,
-          appliedMultiplier: latestGateRow.applied_multiplier,
-          labelVi: latestGateRow.gate_label_vi,
-          decisionDateUtc: latestGateRow.timestamp_utc ?? null,
-          isHardGateLocked: latestGateRow.new_gate_state !== 'CONFIRMED_INFLOW_ACCUMULATION',
-        }
-      : cachedState?.quant?.effectiveGate ?? null,
-  });
+  const effectiveGate = strategy?.effective ?? null;
+  const mult = effectiveGate?.appliedMultiplier ?? 0;
+  const budget = Number((mult * periodBaseBudget).toFixed(2));
+  const deploy = effectiveGate ? budget + (v3Decision.recycledReserveUsd ?? 0) : 0;
+  v3Decision.totalBudgetUsd = budget;
+  v3Decision.effectiveDeploymentUsd = deploy;
+  v3Decision.valuationMultiplier = mult;
+  v3Decision.isGateLocked = effectiveGate?.isHardGateLocked ?? true;
+  const [market,pullback,floor] = v3Decision.tranches;
+  pullback.amountUsd = Math.round(Math.round(deploy)*pullback.weight);
+  floor.amountUsd = Math.round(Math.round(deploy)*floor.weight);
+  market.amountUsd = Math.max(0, Math.round(deploy)-pullback.amountUsd-floor.amountUsd);
 
   return {
     live,

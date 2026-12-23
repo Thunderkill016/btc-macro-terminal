@@ -113,8 +113,7 @@ import {
   getLiveMarketSnapshot,
   getMonotonic200WMA,
 } from './services/marketSnapshot';
-import { buildEffectiveGate } from '../../src/domain/quant/effectiveGateBuilder';
-import { readStrategyGateEvents } from './services/strategyGateLedgerService';
+import { CANONICAL_KEY, parseCanonical, currentStrategy, gateFields } from '../../src/domain/quant/canonicalSnapshot';
 import {
   handleNewsFeedRequest,
   NEWS_CACHE_KEY,
@@ -143,7 +142,7 @@ import {
   upsertAlertSubscription,
 } from './telegram/userRepo';
 import {
-  handle15MinCron,
+  handle15MinCron, handleMaintenance, scheduledTask,
   handleDaily0000IntegrityAuditCron,
   handleDaily0005Cron,
 } from './cron/pipelines';
@@ -310,35 +309,8 @@ export default {
               dxyChangePct: cachedMacro?.data?.fred?.dxy30dChangePct ?? null,
               etfNetFlow7dUsdM: etfGateObservation(cachedEtf?.data).flow7d,
             });
-            const latestGateRows = await readStrategyGateEvents(env.DB, 1).catch(() => []);
-            const latestGateRow = latestGateRows[0] ?? null;
-            const effectiveGate = buildEffectiveGate({
-              spotPrice: live.price,
-              mvrv: snap.mvrv,
-              realizedPrice: snap.realizedPrice,
-              trueMarketMean: snap.trueMarketMean,
-              sthCostBasis: snap.sth155dVwap,
-              sma200w: snap.sma200w,
-              powerLawFairValue: snap.fairValue,
-              etfNetFlow7dUsdM: etfGateObservation(cachedEtf?.data).flow7d,
-              fedNetLiquidity4wRocPct: cachedMacro?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
-              vixIndex: cachedMacro?.data?.fred?.vixIndex ?? null,
-              yieldCurve10y2y: cachedMacro?.data?.fred?.yieldCurve10y2yBps ?? null,
-              rawPillarMultiplier: snap.conf.multiplier,
-              rawKellyMultiplier: snap.institutional?.kellyMultiplier ?? snap.conf.multiplier,
-              rawCapitulationUnlocked: Boolean(snap.conf.capitulationUnlocked),
-              rawZoneVi: snap.conf.zoneVi,
-              rawZoneEn: snap.conf.zoneEn,
-              persistedGate: latestGateRow
-                ? {
-                    gateState: latestGateRow.new_gate_state,
-                    appliedMultiplier: latestGateRow.applied_multiplier,
-                    labelVi: latestGateRow.gate_label_vi,
-                    decisionDateUtc: latestGateRow.timestamp_utc ?? null,
-                    isHardGateLocked: latestGateRow.new_gate_state !== 'CONFIRMED_INFLOW_ACCUMULATION',
-                  }
-                : null,
-            });
+            const canonical = parseCanonical((await readD1EdgeCache(env.DB, CANONICAL_KEY))?.data);
+            const strategy = currentStrategy(canonical);
             return {
               updatedAt: live.timestamp,
               hasRealDailyKlines: live.dailyCloses.filter((c) => Number.isFinite(c) && c > 0).length >= 30,
@@ -375,26 +347,7 @@ export default {
                 mayerMultiple: snap.mayer,
                 confluenceScore: snap.conf.score,
                 confluenceScoreExact: snap.conf.scoreExact,
-                applied_multiplier: effectiveGate.appliedMultiplier,
-                recommendedMultiplier: effectiveGate.appliedMultiplier,
-                dcaMultiplier: effectiveGate.appliedMultiplier,
-                capitulationUnlocked: effectiveGate.effectiveCapitulationUnlocked,
-                hardGateLocked: effectiveGate.isHardGateLocked,
-                raw_recommended_multiplier: Number(snap.conf.multiplier.toFixed(2)),
-                raw_kelly_multiplier: Number((snap.institutional?.kellyMultiplier ?? snap.conf.multiplier).toFixed(2)),
-                raw_capitulation_unlocked: Boolean(snap.conf.capitulationUnlocked),
-                zone: effectiveGate.zoneEn,
-                zoneVi: effectiveGate.zoneVi,
-                effectiveGate: {
-                  schemaVersion: effectiveGate.schemaVersion,
-                  gateState: effectiveGate.gateState,
-                  appliedMultiplier: effectiveGate.appliedMultiplier,
-                  isHardGateLocked: effectiveGate.isHardGateLocked,
-                  labelVi: effectiveGate.labelVi,
-                  labelEn: effectiveGate.labelEn,
-                  decisionDateUtc: effectiveGate.decisionDateUtc,
-                  source: effectiveGate.source,
-                },
+                ...gateFields(canonical),
                 isBearTrapActive: false,
                 realizedPrice: snap.realizedPrice,
                 trueMarketMean: snap.trueMarketMean,
@@ -402,13 +355,14 @@ export default {
                 mvrv: snap.mvrv,
                 avivRatio: snap.avivRatio,
                 realizedVolPct: snap.realizedVolPct,
-                institutional: snap.institutional,
+                institutional: {...snap.institutional, ...strategy?.desk},
               },
             };
           },
         });
         const corePayload = (await coreRes.json()) as Record<string, unknown>;
-        const [historical, shocks] = await Promise.all([
+        const [latest, historical, shocks] = await Promise.all([
+          readD1EdgeCache(env.DB, CANONICAL_KEY),
           env.DB.prepare('SELECT * FROM daily_metrics ORDER BY date DESC LIMIT 365')
             .all<DailyMetricRow>()
             .catch(() => ({ results: [] as DailyMetricRow[] })),
@@ -416,7 +370,10 @@ export default {
             .all<MacroShockRow>()
             .catch(() => ({ results: [] as MacroShockRow[] })),
         ]);
-
+        const snapshot = parseCanonical(latest?.data);
+        const quant = corePayload.quant as Record<string,any> | undefined;
+        if (quant) corePayload.quant = {...quant, ...gateFields(snapshot),
+          institutional:{...quant.institutional,...currentStrategy(snapshot)?.desk}};
         return new Response(
           JSON.stringify({
             ...corePayload,
@@ -2096,13 +2053,13 @@ export default {
 
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     const { measureCron } = await import('./core/cronUsage');
+    const job = scheduledTask(event.cron, event.scheduledTime);
+    if (!job) return;
     ctx.waitUntil(measureCron(event.cron, env, ctx, async (bindings, context) => {
-      if (event.cron === '0 0 * * *' || event.cron === '5 0 * * *') {
-        await handleDaily0000IntegrityAuditCron(bindings);
-        await handleDaily0005Cron(bindings);
-      } else {
-        await handle15MinCron(bindings, context);
-      }
-    }));
+      if (job === 'integrity') await handleDaily0000IntegrityAuditCron(bindings);
+      else if (job === 'daily') await handleDaily0005Cron(bindings);
+      else if (job === 'flash') await handle15MinCron(bindings, context);
+      else await handleMaintenance(bindings, event.scheduledTime);
+    }, job));
   },
 };

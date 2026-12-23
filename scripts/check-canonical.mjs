@@ -7,10 +7,10 @@ import { chromium } from 'playwright';
 const index = readFileSync('dist/index.html','utf8');
 const origin = 'http://127.0.0.1:4173';
 const bundle = await build({
-  stdin:{contents:"export {default as front, renderCrawlerDigestHtml, displaySnapshot} from './frontend-worker/index'; export * from './src/domain/quant/canonicalSnapshot';",resolveDir:process.cwd()},
+  stdin:{contents:"export {canonicalFixture} from './src/tests/canonicalFixture'; export {default as front, renderCrawlerDigestHtml, displaySnapshot} from './frontend-worker/index'; export * from './src/domain/quant/canonicalSnapshot';",resolveDir:process.cwd()},
   format:'esm', platform:'node', bundle:true, write:false,
 });
-const {front,buildCanonical,displaySnapshot,renderCrawlerDigestHtml} = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+const {front,canonicalFixture,buildCanonical,displaySnapshot,renderCrawlerDigestHtml} = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 const browser = await chromium.launch({channel:'chrome'});
 try {
   for (const width of [1440,390]) {
@@ -19,7 +19,7 @@ try {
     const day = n=>new Date(now-n*86400000).toISOString().slice(0,10);
     const term = {live:{price:64000,timestamp:now,spotSources:['Kraken']},
       quant:{dailyBasis:{source:'Coinbase',receivedAt:now,count:200},
-        weeklyBasis:{source:'Coin Metrics 7D',receivedAt:now,count:200},geom200d:60412.5,sma200w:46567, effectiveGate:{appliedMultiplier:0.8}}};
+        weeklyBasis:{source:'Coin Metrics 7D',receivedAt:now,count:200},geom200d:60412.5,sma200w:46567, strategy:canonicalFixture(0.73,now,64000).strategy}};
     const basis = {source:'bgeometrics_cointime_cdn',fetchedAtUtc:new Date(now).toISOString(),
       realizedPriceUtxoUsd:53214,realizedPriceDate:day(1),trueMarketMeanUtxoUsd:58700,trueMarketMeanUtxoDate:day(1),
       sthRealizedPriceUtxoUsd:69987,sthRealizedPriceDate:day(8)};
@@ -29,7 +29,7 @@ try {
       p2pUsdtVndRate:25000,officialUsdVndRate:25000,realizedPrice:55555,sma200w:44444};
     const digest = renderCrawlerDigestHtml(displaySnapshot(base,canonical),{term,cointime:basis});
     for(const level of expected) assert.ok(digest.includes(level),'SSR missing '+level);
-    let api = 0.8;
+    let api = 0.73;
     const publicData = ()=>({canonical_snapshot:canonical,applied_multiplier:api,effective_gate:{applied_multiplier:api},
       valuation:{dcaMultiplier:api},quant:{recommendedMultiplier:api},credit_stress:{hy_oas_pct:null},
       cron_usage:{rows_read:17,rows_written:3,subrequests_observed:9,finished_at:day(0),cron:'*/5 * * * *'}});
@@ -83,17 +83,19 @@ try {
         gates.push(await gate.innerText());
         if(path==='/'){
           await page.getByTestId('model-reliability').waitFor();
-          assert.match(await page.getByTestId('overview-3tier-plan-card').innerText(),/Hard Gate \/ (tháng|month)/i);
+          const card = await page.getByTestId('overview-3tier-plan-card').innerText();
+          assert.match(card,/Hard Gate \/ (tháng|month)/i);
+          assert.match(card,/\$365\b/);
         }
       }
       await overflow(path);
       console.log('PASS',width,path,expected.join(' '),gates.join(' '));
     }
-    assert.deepEqual(gates,['0.80×','0.80×']);
+    assert.deepEqual(gates,['0.73×','0.73×']);
     await status('PASS');
     api=2;
     await status('MISMATCH');
-    api=0.8;
+    api=0.73;
     // Fault injection only in this isolated test tab. No production credentials or writes.
     await page.evaluate(()=>{
       const key='btc.gate.quant',record=JSON.parse(sessionStorage.getItem(key));

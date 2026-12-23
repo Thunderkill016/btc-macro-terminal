@@ -49,6 +49,7 @@ function subscribe(listener: () => void) {
     }
   };
 }
+export function readCanonicalSnapshot() { return current; }
 export function useCanonicalSnapshot(): CanonicalSnapshot | null {
-  return useSyncExternalStore(subscribe,()=>current,()=>null);
+  return useSyncExternalStore(subscribe,readCanonicalSnapshot,()=>null);
 }

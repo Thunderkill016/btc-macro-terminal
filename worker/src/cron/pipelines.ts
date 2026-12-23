@@ -2,7 +2,7 @@
 import {
   fetchLiveDeribitOptionsSurface,
   fetchLiveFredMacroSeries,
-  fetchLiveVietnamP2PQuote,
+
   fetchLiveWalkForwardBrierAudit,
   syncAndVerifyForecastLedger,
 } from '../forecastQuantEdge';
@@ -15,7 +15,7 @@ import {
 } from '../institutionalQuantApi';
 import {
   claimD1AlertCooldown,
-  readD1EdgeCache,
+  readD1EdgeCache, readCacheSet, publishCacheSet,
   upsertD1PitFeatureSnapshot,
   writeD1EdgeCache,
 } from '../core/edgeCache';
@@ -26,10 +26,10 @@ import type {
   Env,
   ExperienceMode,
   Locale,
-  V3DailyLimitAnchor,
+  V3DailyLimitAnchor, LiveMarketSnapshot, EdgeQuantSnapshot,
 } from '../core/types';
 import { fetchLiveUsSpotEtfFlows } from '../services/etfFlowsService';
-import { getOrRefreshCointimeUtxo } from '../services/cointimeUtxoService';
+import { stageDerivatives } from '../services/instDerivativesService';
 import {
   anchorAndPersistOtsMerkleRoot,
   readOtsAnchor,
@@ -42,7 +42,7 @@ import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from '../services/marke
 import { evaluateCustomAlertsCron } from './alerts';
 import { recordStrategyGateTransition, readStrategyGateEvents } from '../services/strategyGateLedgerService';
 import { countCacheCall } from '../core/cronUsage';
-import { buildCanonical, CANONICAL_KEY, parseCanonical, type BasisData } from '../../../src/domain/quant/canonicalSnapshot';
+import { buildCanonical, CANDLE_REUSE_MS, CANONICAL_KEY, parseCanonical, currentStrategy, type CanonicalStrategy, type BasisData } from '../../../src/domain/quant/canonicalSnapshot';
 import { buildEffectiveGate } from '../../../src/domain/quant/effectiveGateBuilder';
 import { DEFAULT_MAX_AGE_MS, etfGateObservation, staleSthBasis, type EtfGatePayload } from '../../../src/domain/quant/dataContractGuards';
 import { getUserProfile } from '../telegram/userRepo';
@@ -75,33 +75,32 @@ export function ledgerVolatility(opt: { source?: string | null; dvolIndex?: numb
     ? { pct: Number((rv * 100).toFixed(1)), source: 'realized_daily' as const } : null;
 }
 
+const SLOW_KEY = 'cron_market_basis_v1';
+const FLASH_KEY = 'cron_market_flash_v1';
+type Flash = { live: LiveMarketSnapshot; quant: EdgeQuantSnapshot };
+export function reusableBasis(s?: LiveMarketSnapshot, now = Date.now()) {
+  // Two 30-minute slots. Never renew aging candles with a newer ticker timestamp.
+  return s && [s.timestamp, s.dailyBasis?.receivedAt, s.weeklyBasis?.receivedAt].every(t =>
+    t != null && t <= now && now-t < CANDLE_REUSE_MS) && Array.isArray(s.dailyCloses) && Array.isArray(s.weeklyCloses) &&
+    s.dailyCloses.length >= 30 && s.weeklyCloses.length >= 30 && !!s.fearGreed ? s : undefined;
+}
+
 export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<void> {
-  ctx.waitUntil(ensureTelegramCommandsV9Synced(env));
-  const live = await getLiveMarketSnapshot();
-  const [cointime, cachedMacro, cachedEtf, cachedDerivOpts] = await Promise.all([
-    env.ENVIRONMENT !== 'test'
-      ? getOrRefreshCointimeUtxo({
-          db: env.DB,
-          spotPriceUsd: live.price,
-          bgeometricsApiKey: env.BGEOMETRICS_API_KEY,
-        }).catch(() => null)
-      : Promise.resolve(null),
-    readD1EdgeCache<{
-      fred?: { usM2YoYPct?: number; dxy30dChangePct?: number };
-      deribitOptions?: {
-        dvolIndex?: number | null;
-        dvolObserved?: boolean;
-        putCall25DeltaSkewPct?: number | null;
-        ivTermSlope7d30dPct?: number | null;
-        butterfly25dPct?: number | null;
-        source?: string | null;
-      } | null;
-    }>(env.DB, 'macro_live_v9').catch(() => null),
-    readD1EdgeCache<EtfGatePayload>(
-      env.DB,
-      'etf_flows_live_v4'
-    ).catch(() => null),
-    readD1EdgeCache<{
+  const read = await readCacheSet(env.DB,[SLOW_KEY, CANONICAL_KEY, V3_LIMIT_ANCHOR_CACHE_KEY,
+    'cointime_utxo_v3','macro_live_v9','etf_flows_live_v4','derivatives_inst_live_v9','onchain_hybrid_live_v8'],'flash');
+  const slow = reusableBasis(read<LiveMarketSnapshot>(SLOW_KEY)?.data);
+  const live = await getLiveMarketSnapshot(slow, true);
+  const cachedCointimeForGate = read<BasisData>('cointime_utxo_v3');
+  const cointime = cachedCointimeForGate?.data;
+  const cachedMacro = read<{
+    fred?: Awaited<ReturnType<typeof fetchLiveFredMacroSeries>>;
+    deribitOptions?: Awaited<ReturnType<typeof fetchLiveDeribitOptionsSurface>>;
+  }>('macro_live_v9');
+  const cachedEtf = read<EtfGatePayload & {dayNetInflowMillionsUSD?:number}>('etf_flows_live_v4');
+  const cachedDerivOpts = read<{
+      ingested_at?: string | null;
+      coinbase_premium?: { coinbasePremiumPct?: number | null };
+      summary?: { avg_funding_8h_pct?: number | null };
       options_surface?: {
         dvol_index?: number | null;
         dvol_observed?: boolean;
@@ -110,8 +109,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         butterfly_25d_pct?: number | null;
         source?: string | null;
       } | null;
-    }>(env.DB, 'derivatives_inst_live_v9').catch(() => null),
-  ]);
+    }>('derivatives_inst_live_v9');
   const liveOptSurface = cachedDerivOpts?.data?.options_surface ?? null;
   const macroDeribitOpt = cachedMacro?.data?.deribitOptions ?? null;
   const ctOverrides = {
@@ -261,10 +259,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   if (live.price > 1000) {
     try {
       const todayUtc = new Date().toISOString().slice(0, 10);
-      const cachedAnchor = await readD1EdgeCache<V3DailyLimitAnchor>(
-        env.DB,
-        V3_LIMIT_ANCHOR_CACHE_KEY
-      ).catch(() => null);
+      const cachedAnchor = read<V3DailyLimitAnchor>(V3_LIMIT_ANCHOR_CACHE_KEY);
       let activeAnchor = cachedAnchor?.data ?? null;
 
       // Lazily anchor today's V3 Limit Tier 2/3 targets on first cron tick of the UTC day
@@ -345,42 +340,23 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   }
 
   // Unified Effective Gate builder (single source of truth across terminal_state_v4, JSON, HTML, brief, Telegram)
-  const [cachedEtfForGate, cachedDerivForGate, cachedMacroForGate, cachedCointimeForGate, existingGateEvents] = await Promise.all([
-    readD1EdgeCache<EtfGatePayload>(
-      env.DB,
-      'etf_flows_live_v4'
-    ).catch(() => null),
-    readD1EdgeCache<{ ingested_at?: string | null; coinbase_premium?: { coinbasePremiumPct?: number | null } }>(
-      env.DB,
-      'derivatives_inst_live_v9'
-    ).catch(() => null),
-    readD1EdgeCache<{ fred?: { fedNetLiquidity4wRocPct?: number | null; vixIndex?: number | null; yieldCurve10y2yBps?: number | null } }>(
-      env.DB,
-      'macro_live_v9'
-    ).catch(() => null),
-    readD1EdgeCache<BasisData & { sthStale?: boolean }>(
-      env.DB,
-      'cointime_utxo_v3'
-    ).catch(() => null),
-    readStrategyGateEvents(env.DB, 1).catch(() => []),
-  ]);
+  // Reuse this invocation's coherent set of source observations.
+  const existingGateEvents = await readStrategyGateEvents(env.DB, 1);
   const latestPersistedGate = existingGateEvents[0] ?? null;
-  const derivIngestedMs = cachedDerivForGate?.data?.ingested_at
-    ? Date.parse(cachedDerivForGate.data.ingested_at)
+  const derivIngestedMs = cachedDerivOpts?.data?.ingested_at
+    ? Date.parse(cachedDerivOpts.data.ingested_at)
     : NaN;
   const oiStale =
-    !cachedDerivForGate?.data ||
+    !cachedDerivOpts?.data ||
     !Number.isFinite(derivIngestedMs) || derivIngestedMs > Date.now() ||
     Date.now() - derivIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
   const sthStale = staleSthBasis(cachedCointimeForGate?.data);
   const cbPremForGate = !oiStale
-    ? cachedDerivForGate?.data?.coinbase_premium?.coinbasePremiumPct ?? null
+    ? cachedDerivOpts?.data?.coinbase_premium?.coinbasePremiumPct ?? null
     : null;
-  const etfForGate = etfGateObservation(cachedEtfForGate?.data);
-  const hmmBearishProbForGate =
-    typeof activeSnap.institutional?.regimeResult?.probabilities?.DISTRIBUTION_BEAR === 'number'
-      ? activeSnap.institutional.regimeResult.probabilities.DISTRIBUTION_BEAR / 100
-      : null;
+  const etfForGate = etfGateObservation(cachedEtf?.data);
+  const hmmBearishProbForGate = institutional.regimeResult.probabilities.DISTRIBUTION_BEAR / 100;
+  let candidate: CanonicalStrategy['effective']['v61Decision'] | undefined;
   const terminalEffectiveGate = buildEffectiveGate({
     spotPrice: live.price,
     mvrv: activeSnap.mvrv,
@@ -395,9 +371,9 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     etfNetFlow7dUsdM: etfForGate.flow7d,
     etfNetFlow30dUsdM: etfForGate.flow30d,
     coinbasePremiumPct: typeof cbPremForGate === 'number' && Number.isFinite(cbPremForGate) ? cbPremForGate : null,
-    fedNetLiquidity4wRocPct: cachedMacroForGate?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
-    vixIndex: cachedMacroForGate?.data?.fred?.vixIndex ?? null,
-    yieldCurve10y2y: cachedMacroForGate?.data?.fred?.yieldCurve10y2yBps ?? null,
+    fedNetLiquidity4wRocPct: cachedMacro?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
+    vixIndex: cachedMacro?.data?.fred?.vixIndex ?? null,
+    yieldCurve10y2y: cachedMacro?.data?.fred?.yieldCurve10y2yBps ?? null,
     hmmBearishProb: hmmBearishProbForGate,
     rawPillarMultiplier: conf.multiplier,
     rawKellyMultiplier: institutional?.kellyMultiplier ?? conf.multiplier,
@@ -413,7 +389,14 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
           isHardGateLocked: latestPersistedGate.new_gate_state !== 'CONFIRMED_INFLOW_ACCUMULATION',
         }
       : null,
-  });
+  }, raw => { candidate = raw; });
+
+  const strategy: CanonicalStrategy = {
+    source: 'edge-v6.1', spotTime: live.timestamp, bmaProbUpPct: null, hmmBearishProb: hmmBearishProbForGate,
+    regimeFallback: institutional.dataProvenance?.regime_is_fallback ?? true,
+    desk: { regimeResult: institutional.regimeResult, kellyMultiplier: institutional.kellyMultiplier, payoffRatio: institutional.payoffRatio },
+    effective: terminalEffectiveGate,
+  };
 
   // Cache state for frontend
   const terminalStatePayload = {
@@ -486,18 +469,24 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   const cache = typeof caches !== 'undefined' ? (caches as unknown as { default?: Cache }).default : undefined;
   // Publish independently. A missing series cannot prevent updates to its neighbours.
   const complete = live.dailyCloses.length >= 30 && live.weeklyCloses.length >= 30;
-  const prior = await readD1EdgeCache(env.DB, CANONICAL_KEY);
+  const prior = read(CANONICAL_KEY);
   const canonical = buildCanonical({
     live:{...terminalStatePayload.live,timestamp:live.timestamp},
     quant:{geom200d:live.dailyCloses.length >= 30 ? geom200d : undefined,
       sma200w:live.weeklyCloses.length ? sma200w : undefined,
-      dailyBasis:live.dailyBasis, weeklyBasis:live.weeklyBasis,
-      effectiveGate:complete ? terminalStatePayload.quant.effectiveGate : undefined},
-  }, cointime ?? cachedCointimeForGate?.data ?? null, Date.now(), parseCanonical(prior?.data),
+      dailyBasis:slow?.dailyBasis && !slow.dailyBasis.cached
+        ? {...slow.dailyBasis,cached:true,scheduledReuse:true} : live.dailyBasis,
+      weeklyBasis:slow?.weeklyBasis && !slow.weeklyBasis.cached
+        ? {...slow.weeklyBasis,cached:true,scheduledReuse:true} : live.weeklyBasis,
+      strategy: complete ? strategy : undefined},
+  }, cointime ?? null, Date.now(), parseCanonical(prior?.data),
     etfForGate.flow7d == null ? null : {usdM:etfForGate.flow7d,asOf:etfForGate.freshness.as_of ?? ''});
-  if (canonical.spot) await writeD1EdgeCache(env.DB, CANONICAL_KEY, canonical);
-  if (complete) {
-    await writeD1EdgeCache(env.DB, 'terminal_state_v4', terminalStatePayload);
+  if (canonical.spot) await publishCacheSet(env.DB, {
+    [CANONICAL_KEY]: canonical,
+    ...(!slow && reusableBasis(live) ? {[SLOW_KEY]:live} : {}),
+    ...(complete ? { terminal_state_v4:terminalStatePayload, [FLASH_KEY]:{live,quant:activeSnap} } : {}),
+  });
+  if (complete && canonical.spot) {
     if (cache) {
       const cacheKey = new Request('https://btc-macro-terminal.internal/swr/terminal_state_v4');
       countCacheCall();
@@ -526,7 +515,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       .catch(() => null);
     const latestSealedDate =
       latestLedgerRow?.date_utc || latestLedgerRow?.timestamp_utc?.slice(0, 10) || '';
-    if (latestSealedDate !== todayIso && live.price > 1000) {
+    if (latestSealedDate !== todayIso && live.price > 1000 && currentStrategy(canonical)) {
       const vol = ledgerVolatility(macroDeribitOpt, live.realizedVol30d);
       // P1-1: Drop linear 0.35 + score*0.0045 formula; persist real Hard Gate appliedMultiplier & gateState.
       await syncAndVerifyForecastLedger(
@@ -551,14 +540,14 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
 
   // Record Hard Gate v6.1 transition state into additive strategy_gate_events SHA-256 log (0 outbound sockets)
   try {
-    if (live.price > 1000) {
+    if (live.price > 1000 && currentStrategy(canonical)) {
       // Use the same observations and cutoffs as the decision above.
-      const cachedEtf = cachedEtfForGate;
-      const cachedDeriv = cachedDerivForGate;
+      const cachedDeriv = cachedDerivOpts;
       const cbPrem = cachedDeriv?.data?.coinbase_premium?.coinbasePremiumPct ?? null;
       // Keep the original observed values in the event payload, even if excluded from sizing.
       const etf = etfGateObservation(cachedEtf?.data);
       await recordStrategyGateTransition(env.DB, {
+        candidate, latest: latestPersistedGate,
         spotPrice: live.price,
         mvrv: activeSnap.mvrv,
         realizedPrice: activeSnap.realizedPrice,
@@ -572,8 +561,8 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         sthStale,
         oiStale,
         coinbasePremiumPct: typeof cbPrem === 'number' && Number.isFinite(cbPrem) ? cbPrem : null,
-        vixIndex: cachedMacroForGate?.data?.fred?.vixIndex ?? null,
-        fedNetLiquidity4wRocPct: cachedMacroForGate?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
+        vixIndex: cachedMacro?.data?.fred?.vixIndex ?? null,
+        fedNetLiquidity4wRocPct: cachedMacro?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
         bmaProbUpPct: null,
         hmmBearishProb: hmmBearishProbForGate,
         rawKellyMultiplier: activeSnap.institutional?.kellyMultiplier ?? conf.multiplier,
@@ -587,20 +576,8 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   // Evaluate @AtorynBot v9.0 user-defined custom threshold alerts (reuses D1 caches, 0 extra sockets)
   if (env.TELEGRAM_BOT_TOKEN && live.price > 1000) {
     try {
-      const [cachedOc, cachedEtfAlert, cachedDeriv] = await Promise.all([
-        readD1EdgeCache<{ metrics?: Record<string, { value?: number | null }> }>(
-          env.DB,
-          'onchain_hybrid_live_v8'
-        ).catch(() => null),
-        readD1EdgeCache<{ dayNetInflowMillionsUSD?: number | null; flow7dMillionsUSD?: number | null }>(
-          env.DB,
-          'etf_flows_live_v4'
-        ).catch(() => null),
-        readD1EdgeCache<{ summary?: { avg_funding_8h_pct?: number | null } }>(
-          env.DB,
-          'derivatives_inst_live_v9'
-        ).catch(() => null),
-      ]);
+      const cachedOc = read<{ metrics?: Record<string, { value?: number | null }> }>('onchain_hybrid_live_v8');
+      const cachedEtfAlert = cachedEtf, cachedDeriv = cachedDerivOpts;
       const mvrvZ = cachedOc?.data?.metrics?.mvrv_zscore?.value ?? null;
       const funding8h =
         cachedDeriv?.data?.summary?.avg_funding_8h_pct ??
@@ -622,32 +599,58 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     }
   }
 
-  // Stagger heavy institutional pre-warms across 6 dedicated 5-minute slots:
-  //  - Derivatives runs ALONE in slots 1 & 4 (every 15m, <35 subrequests -> never hits 50-subrequest limit or 30m stale!)
-  //  - News & OTS run in slots 3 & 5 (every 15m -> news never lags >30m)
-  //  - Macro + ETF + DataHealth run in slot 0 (:00, :30)
-  //  - On-Chain Hybrid runs ALONE in slot 2 (:10, :40)
-  const cronSlot = Math.floor(new Date().getUTCMinutes() / 5) % 6;
+}
+export function scheduledTask(cron: string, scheduledTime: number) {
+  if (cron === '*/5 * * * *') return 'flash';
+  // Allow old daily events while the two-trigger configuration propagates.
+  if (cron === '0 0 * * *') return 'integrity';
+  if (cron === '3 0 * * *' || cron === '5 0 * * *') return 'daily';
+  const date = new Date(scheduledTime);
+  if (date.getUTCHours() === 0 && date.getUTCMinutes() === 0) return 'integrity';
+  if (date.getUTCHours() === 0 && date.getUTCMinutes() === 3) return 'daily';
+  return maintenanceTask(scheduledTime);
+}
 
-  ctx.waitUntil(
-    (async () => {
-      if (cronSlot === 0) {
+export function maintenanceTask(scheduledTime: number) {
+  const minute = new Date(scheduledTime).getUTCMinutes() % 30;
+  switch (minute) {
+    case 1: return 'macro';
+    case 2: return 'etf';
+    case 4: return 'health';
+    case 6: case 21: return 'venues';
+    case 7: case 22: return 'options';
+    case 8: case 23: return 'derivatives';
+    case 9: return 'basis';
+    case 11: return 'onchain';
+    case 12: case 27: return 'news';
+    case 13: return 'ots';
+    default: return null;
+  }
+}
+export async function handleMaintenance(env: Env, scheduledTime: number) {
+  const task = maintenanceTask(scheduledTime);
+  if (!task) return;
+  if (task === 'ots') {
+    await upgradePendingOtsAnchors(env.DB);
+    await ensureTelegramCommandsV9Synced(env);
+    return;
+  }
+  if (task === 'basis') {
+    const slow = await getLiveMarketSnapshot(undefined,true);
+    if (reusableBasis(slow)) await publishCacheSet(env.DB,{[SLOW_KEY]:slow});
+    return;
+  }
+  const live = (await readD1EdgeCache<Flash>(env.DB,FLASH_KEY))?.data.live;
+  if (!live || !live.timestamp || live.timestamp > Date.now() || Date.now()-live.timestamp > DEFAULT_MAX_AGE_MS.spot) {
+    throw new Error('Maintenance requires a recent flash snapshot');
+  }
+  if (task === 'macro') {
         try {
           const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY, env.THUNDERFEED);
-          const [deribitOptions, p2pQuote, fxJson, stablecoinLiquidity] = await Promise.all([
-            fetchLiveDeribitOptionsSurface(live.price, env.DB),
-            fetchLiveVietnamP2PQuote(25603),
-            fetch('https://open.er-api.com/v6/latest/USD')
-              .then((r) => (r.ok ? r.json() : null))
-              .catch(() => null),
-            fetchLiveStablecoinLiquidity(5000),
+          const [deribitOptions, stablecoinLiquidity] = await Promise.all([
+            fetchLiveDeribitOptionsSurface(live.price, env.DB), fetchLiveStablecoinLiquidity(5000),
           ]);
-          const fxVnd = Number((fxJson as any)?.rates?.VND);
-          const officialUsdVnd = Number.isFinite(fxVnd) && fxVnd > 20000 ? Math.round(fxVnd) : 25450;
-          const p2pUsdtVnd = p2pQuote?.rate || Math.round(officialUsdVnd * 1.007);
-          const p2pSpreadPercent = Number(
-            (((p2pUsdtVnd - officialUsdVnd) / Math.max(1, officialUsdVnd)) * 100).toFixed(2)
-          );
+          const {officialUsdVnd,p2pUsdtVnd,p2pPremiumPercent:p2pSpreadPercent} = live;
           if (fred.source !== 'fallback_model' && fred.fedNetLiquidityTrillions != null) {
             const nowUtc = new Date().toISOString();
             await writeD1EdgeCache(env.DB, 'macro_live_v9', {
@@ -658,7 +661,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
                 p2pUsdtVnd,
                 officialUsdVnd,
                 p2pSpreadPercent,
-                source: p2pQuote ? p2pQuote.source : 'fallback_model',
+                source: live.p2pSource ?? 'fallback_model',
               },
               cachedAtUtc: nowUtc,
             });
@@ -700,7 +703,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         } catch (e) {
           console.error('Pre-warm macro_live_v9 failed:', e);
         }
-
+  } else if (task === 'etf') {
         try {
           const etfFlows = await fetchLiveUsSpotEtfFlows(live.price);
           if (
@@ -728,7 +731,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         } catch (e) {
           console.error('Pre-warm etf_flows_live_v4 failed:', e);
         }
-
+  } else if (task === 'health') {
         try {
           const healthRes = await handleDataHealthEndpoint(env, live, DEFAULT_CORS_HEADERS);
           const hJson = await healthRes.json();
@@ -744,8 +747,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         } catch (e) {
           console.error('Pre-warm data_health / walk_forward failed:', e);
         }
-      } else if (cronSlot === 2) {
-        // Slot 2 (:10, :40): On-Chain Hybrid ONLY (dedicated subrequest budget)
+  } else if (task === 'onchain') {
         try {
           const onchainRes = await handleHybridOnchainEndpoint(
             env,
@@ -794,15 +796,15 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         } catch (e) {
           console.error('Pre-warm onchain_hybrid_live_v8 failed:', e);
         }
-      } else if (cronSlot === 1 || cronSlot === 4) {
-        // Slots 1 & 4 (:05, :20, :35, :50): Multi-Venue Derivatives Institutional ALONE (every 15m, <35 subrequests)
+  } else if (task === 'venues' || task === 'options') {
+    await stageDerivatives(env, task, scheduledTime, live.price);
+  } else if (task === 'derivatives') {
         try {
           const prevDeriv = await readD1EdgeCache<any>(env.DB, 'derivatives_inst_live_v9').catch(() => null);
           const derivRes = await handleInstitutionalDerivativesEndpoint(
             env,
             new URL('https://btc-macro-terminal.internal/api/v1/derivatives/institutional?mode=live'),
-            live,
-            DEFAULT_CORS_HEADERS
+            live, DEFAULT_CORS_HEADERS, scheduledTime
           );
           const drvJson = (await derivRes.json()) as {
             ingested_at?: string;
@@ -888,99 +890,34 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
           }
         } catch (e) {
           console.error('Pre-warm derivatives_inst_live_v9 failed:', e);
+          throw e;
         }
-      } else {
-        // Slots 3 & 5 (:15, :25, :45, :55): OpenTimestamps Auto-Upgrade + Institutional News Feed
-        await upgradePendingOtsAnchors(env.DB).catch(() => null);
-
-        // Pre-warm multi-source Bitcoin/Macro/ThunderFeed catalyst wire (<= 4 sockets/batch)
-        await refreshInstitutionalNewsFeed(env.DB, env.AI, env.THUNDERFEED).catch((e) => {
-          console.error('Pre-warm news_feed_v4 failed:', e);
-        });
-      }
-    })()
-  );
+  } else if (task === 'news') {
+    await refreshInstitutionalNewsFeed(env.DB,env.AI,env.THUNDERFEED);
+  }
 }
 
 export async function handleDaily0005Cron(env: Env): Promise<void> {
   try {
-    const live = await getLiveMarketSnapshot();
-    const cointime =
-      env.ENVIRONMENT !== 'test'
-        ? await getOrRefreshCointimeUtxo({
-            db: env.DB,
-            spotPriceUsd: live.price,
-            bgeometricsApiKey: env.BGEOMETRICS_API_KEY,
-          }).catch(() => null)
-        : null;
-    // Fetch FRED (<=4 sockets) then Deribit (2 sockets) sequentially to keep strict <=4 socket headroom,
-    // catching individually so an upstream blip can NEVER abort today's SHA-256 Forecast Ledger seal
-    const fred = await fetchLiveFredMacroSeries(env.FRED_API_KEY, env.THUNDERFEED).catch(() => null);
-    const deribitOpt = await fetchLiveDeribitOptionsSurface(live.price).catch(() => null);
-    const cachedEtf = await readD1EdgeCache<EtfGatePayload>(
-      env.DB,
-      'etf_flows_live_v4'
-    ).catch(() => null);
-
-    const dailySnap = buildEdgeQuantSnapshot(live, false, {
-      trueMarketMeanUsd: cointime?.trueMarketMeanUtxoUsd,
-      sthRealizedPriceUsd: cointime?.sthRealizedPriceUtxoUsd,
-      realizedPriceUtxoUsd: cointime?.realizedPriceUtxoUsd,
-      m2MomentumYoYPct: fred?.usM2YoYPct ?? null,
-      dxyChangePct: fred?.dxy30dChangePct ?? null,
-      etfNetFlow7dUsdM: etfGateObservation(cachedEtf?.data).flow7d,
-    });
-    const { sma200d, geom200d, sma200w, rsi14, ahr999, mayer, conf, institutional } =
-      dailySnap;
-    const dailyGateEvents = await readStrategyGateEvents(env.DB, 1).catch(() => []);
-    const latestDailyGate = dailyGateEvents[0] ?? null;
-    const dailyEffectiveGate = buildEffectiveGate({
-      spotPrice: live.price,
-      mvrv: dailySnap.mvrv,
-      realizedPrice: dailySnap.realizedPrice,
-      trueMarketMean: dailySnap.trueMarketMean,
-      sthCostBasis: dailySnap.sth155dVwap,
-      sthStale: staleSthBasis(cointime),
-      etfStale: etfGateObservation(cachedEtf?.data).flow7d == null,
-      sma200w,
-      powerLawFairValue: dailySnap.fairValue,
-      etfNetFlow7dUsdM: etfGateObservation(cachedEtf?.data).flow7d,
-      fedNetLiquidity4wRocPct: fred?.fedNetLiquidity4wRocPct ?? null,
-      vixIndex: fred?.vixIndex ?? null,
-      yieldCurve10y2y: fred?.yieldCurve10y2yBps ?? null,
-      rawPillarMultiplier: conf.multiplier,
-      rawKellyMultiplier: institutional?.kellyMultiplier ?? conf.multiplier,
-      rawCapitulationUnlocked: Boolean(conf.capitulationUnlocked),
-      rawZoneVi: conf.zoneVi,
-      rawZoneEn: conf.zoneEn,
-      persistedGate: latestDailyGate
-        ? {
-            gateState: latestDailyGate.new_gate_state,
-            appliedMultiplier: latestDailyGate.applied_multiplier,
-            labelVi: latestDailyGate.gate_label_vi,
-            decisionDateUtc: latestDailyGate.timestamp_utc ?? null,
-            isHardGateLocked: latestDailyGate.new_gate_state !== 'CONFIRMED_INFLOW_ACCUMULATION',
-          }
-        : null,
-    });
-
-    // Lock today's canonical V3 Limit Tier 2 & Tier 3 alert anchor at 00:05 UTC
-    try {
-      const dailyV3Ctx = await computeEdgeV3AllocationPlan(env, live, dailySnap, 500);
-      await writeD1EdgeCache(
-        env.DB,
-        V3_LIMIT_ANCHOR_CACHE_KEY,
-        buildDailyLimitAnchor(live, dailyV3Ctx)
-      );
-    } catch {
-      // Non-fatal; 15-min cron will lazily initialize if skipped
+    const read = await readCacheSet(env.DB, [FLASH_KEY,CANONICAL_KEY,'macro_live_v9']);
+    const flash = read<Flash>(FLASH_KEY)?.data;
+    const strategy = currentStrategy(parseCanonical(read(CANONICAL_KEY)?.data));
+    if (!flash || !strategy || strategy.spotTime !== flash.live.timestamp ||
+        new Date(flash.live.timestamp).toISOString().slice(0,10) !== new Date().toISOString().slice(0,10)) {
+      throw new Error('Daily job requires a matching UTC flash and canonical Gate');
     }
+    const {live,quant:dailySnap} = flash;
+    const { sma200d, geom200d, sma200w, rsi14, ahr999, mayer, conf, institutional } = dailySnap;
+    const dailyEffectiveGate = strategy.effective;
+    const macro = read<{fred:Awaited<ReturnType<typeof fetchLiveFredMacroSeries>>;
+      deribitOptions:Awaited<ReturnType<typeof fetchLiveDeribitOptionsSurface>>}>('macro_live_v9')?.data;
+    const fred = macro?.fred, deribitOpt = macro?.deribitOptions;
+    // The first flash of each UTC day already anchors V3 and seals the ledger.
 
     // Priority 1: Seal today's SHA-256 Forecast Ledger immediately (trusted server write path)
     // P1-1: Drop linear 0.35 + score*0.0045 formula; persist real Hard Gate state.
     const vol = ledgerVolatility(deribitOpt, live.realizedVol30d);
-    const latestGateRows = await readStrategyGateEvents(env.DB, 1).catch(() => []);
-    const latestGateDaily = latestGateRows[0] ?? null;
+
     const ledgerSummary = await syncAndVerifyForecastLedger(
       env.DB,
       live.price,
@@ -992,8 +929,8 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
       !vol,
       {
         volatilitySource: vol?.source,
-        appliedMultiplier: latestGateDaily ? Number(latestGateDaily.applied_multiplier) : null,
-        gateState: latestGateDaily?.new_gate_state ?? null,
+        appliedMultiplier: dailyEffectiveGate.appliedMultiplier,
+        gateState: dailyEffectiveGate.gateState,
       }
     );
 
@@ -1030,10 +967,7 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
       await writeD1EdgeCache(env.DB, 'etf_flows_live_v4', etfFlows);
     }
 
-    const wfAudit = await fetchLiveWalkForwardBrierAudit().catch(() => null);
-    if (wfAudit && wfAudit.status === 'verified_causal_walk_forward') {
-      await writeD1EdgeCache(env.DB, 'walk_forward_brier_v3', wfAudit);
-    }
+
 
     const todayDate = new Date().toISOString().split('T')[0];
 
@@ -1237,7 +1171,9 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
 
 export async function handleDaily0000IntegrityAuditCron(env: Env): Promise<void> {
   try {
-    await runAndPersistDataIntegrityAudit(env, { simulateOutage: false });
+    const canonical = parseCanonical((await readD1EdgeCache(env.DB,CANONICAL_KEY))?.data);
+    await runAndPersistDataIntegrityAudit(env, { simulateOutage: false,
+      liveSpotOverride:currentStrategy(canonical) ? canonical?.spot?.value : undefined });
   } catch (err) {
     console.error('Failed daily 00:00 UTC Layer 1 Integrity Audit cron', err);
   }

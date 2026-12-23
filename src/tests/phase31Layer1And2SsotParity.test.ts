@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { vi } from 'vitest';
+vi.mock('../lib/useCanonicalSnapshot', async () => {
+  const { canonicalFixture } = await import('./canonicalFixture');
+  return { readCanonicalSnapshot: () => canonicalFixture() };
+});
 import { useTerminalStore } from '../store/useTerminalStore';
 import { useTickerStore } from '../store/useTickerStore';
 import { buildSsotAiSnapshotFromState } from '../lib/ssotSnapshot';

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { canonicalFixture } from '../../../src/tests/canonicalFixture';
 import { resolveFedNetLiquidity } from '../services/fredMacroService';
 import {
   convertThunderFeedBriefToCatalysts,
@@ -23,6 +24,7 @@ describe('Phase 34: Dual-SSOT V2 (ON RRP Billions, Canonical Valuation & Strict 
   it('builds a unified CanonicalValuation payload for /, /onchain, /research, and MCP', () => {
     const val = buildCanonicalValuation({
       spot: { price: 47200 },
+      effectiveGate: canonicalFixture(0.56, Date.now(),47200).strategy!.effective,
       quant: {
         mvrv: 0.95,
         sma200w: 58000,

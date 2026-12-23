@@ -304,15 +304,21 @@ async function fetchJsonTimed(
   }
 }
 
-export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
+export async function getLiveMarketSnapshot(slow?: LiveMarketSnapshot, force = false): Promise<LiveMarketSnapshot> {
   const now = Date.now();
-  if (cachedSnapshot && now >= lastSnapshotFetchTime && now - lastSnapshotFetchTime < 30000) {
+  if (!force && !slow && cachedSnapshot && now >= lastSnapshotFetchTime && now - lastSnapshotFetchTime < 30000) {
     return cachedSnapshot;
   }
 
   const defaultVnd = CANONICAL_P2P_FX_BENCHMARKS.p2pUsdtVndRate;
   const defaultOfficial = CANONICAL_P2P_FX_BENCHMARKS.officialUsdVndRate;
-  const prevGood = cachedSnapshot;
+  // Do not borrow old funding or fees from a candle refresh.
+  const prevGood = slow ? {...cachedSnapshot, dailyCloses:slow.dailyCloses, dailyBasis:slow.dailyBasis,
+    weeklyCloses:slow.weeklyCloses, weeklyBasis:slow.weeklyBasis, fearGreed:slow.fearGreed,
+    coinMetricsRealizedPrice:slow.coinMetricsRealizedPrice, sth155dVwap:slow.sth155dVwap} : cachedSnapshot;
+  // Reuse dated low-frequency inputs only. Composite tick, funding, hourly bars
+  // and mempool still require live observations in every flash cycle.
+  const fetchSlow = (...args: Parameters<typeof fetchJsonTimed>) => slow ? Promise.resolve(null) : fetchJsonTimed(...args);
 
   try {
     // Split 17 upstream calls into 3 batches of <=6 sockets to respect Cloudflare Workers' 6-connection pool
@@ -330,13 +336,13 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
       ),
       fetchJsonTimed('https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT', 2000),
-      fetchJsonTimed(
+      fetchSlow(
         `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=PriceUSD,CapMVRVCur&frequency=1d&start_time=${new Date(Date.now() - 30 * 86400_000).toISOString().slice(0, 10)}&page_size=35`,
         3500
       ),
       fetchJsonTimed('https://mempool.space/api/v1/fees/recommended', 3000),
-      fetchJsonTimed('https://api.alternative.me/fng/?limit=1', 3000),
-      fetchJsonTimed('https://open.er-api.com/v6/latest/USD', 3000),
+      fetchSlow('https://api.alternative.me/fng/?limit=1', 3000),
+      fetchSlow('https://open.er-api.com/v6/latest/USD', 3000),
     ]);
 
     const [
@@ -347,14 +353,17 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       coinbaseDailyRes,
       okxHourlyKlinesRes,
     ] = await Promise.allSettled([
-      fetchJsonTimed('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=200', 2500),
-      fetchJsonTimed('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1w&limit=200', 2500),
-      fetchJsonTimed('https://www.okx.com/api/v5/market/candles?instId=BTC-USDT&bar=1D&limit=200', 3000),
-      fetchJsonTimed('https://www.okx.com/api/v5/market/candles?instId=BTC-USDT&bar=1W&limit=200', 3000),
-      fetchJsonTimed('https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=86400', 3500),
+      fetchSlow('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=200', 2500),
+      fetchSlow('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1w&limit=200', 2500),
+      fetchSlow('https://www.okx.com/api/v5/market/candles?instId=BTC-USDT&bar=1D&limit=200', 3000),
+      fetchSlow('https://www.okx.com/api/v5/market/candles?instId=BTC-USDT&bar=1W&limit=200', 3000),
+      fetchSlow('https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=86400', 3500),
       fetchJsonTimed('https://www.okx.com/api/v5/market/candles?instId=BTC-USDT&bar=1H&limit=2', 3000),
     ]);
 
+    const okxHourlyVal = okxHourlyKlinesRes.status === 'fulfilled' ? (okxHourlyKlinesRes.value as any) : null;
+    const hourlyRows = Array.isArray(okxHourlyVal?.data) ? okxHourlyVal.data : [];
+    const primaryHour = hourlyRows[0]?.[1] ?? hourlyRows[1]?.[4];
     const [
       okxFundingRes,
       deribitFundingRes,
@@ -367,7 +376,9 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       fetchJsonTimed('https://www.deribit.com/api/v2/public/ticker?instrument_name=BTC-PERPETUAL', 3000),
       fetchJsonTimed('https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT', 3000),
       fetchJsonTimed('https://api.exchange.coinbase.com/products/BTC-USD/ticker', 3000),
-      fetchJsonTimed('https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=3600', 3000),
+      primaryHour == null
+        ? fetchJsonTimed('https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=3600', 3000)
+        : Promise.resolve(null),
       fetchJsonTimed('https://api.kraken.com/0/public/Ticker?pair=XBTUSD', 3000),
     ]);
 
@@ -511,9 +522,9 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     }
 
     // Parse Mempool Fees (preserve last-known-good on transient mempool.space timeout)
-    let fastestFee = prevGood?.mempool.fastestFee ?? 3.5;
-    let halfHourFee = prevGood?.mempool.halfHourFee ?? 2.8;
-    let economyFee = prevGood?.mempool.economyFee ?? 1.9;
+    let fastestFee = prevGood?.mempool?.fastestFee ?? 3.5;
+    let halfHourFee = prevGood?.mempool?.halfHourFee ?? 2.8;
+    let economyFee = prevGood?.mempool?.economyFee ?? 1.9;
 
     const mempoolVal = mempoolRes.status === 'fulfilled' ? (mempoolRes.value as any) : null;
     if (mempoolVal?.halfHourFee) {
@@ -630,7 +641,7 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
     let weeklyBasis: LiveMarketSnapshot['weeklyBasis'] = weeklyRaw ? {
       source: weeklyRaw === binanceWeeklyRaw ? 'Binance' : 'OKX', receivedAt:Date.now(), count:Math.min(200,weeklyCloses.length),
     } : undefined;
-    if (weeklyCloses.length < 180) {
+    if (weeklyCloses.length < 180 && !slow) {
       if (prevGood && prevGood.weeklyCloses.length >= 180) {
         weeklyCloses = prevGood.weeklyCloses;
         weeklyBasis = prevGood.weeklyBasis && {...prevGood.weeklyBasis,cached:true};
@@ -653,12 +664,17 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       }
     }
 
+    if (slow) {
+      weeklyCloses = slow.weeklyCloses;
+      weeklyBasis = slow.weeklyBasis && {...slow.weeklyBasis,cached:true};
+    }
+
     const fxVal = fxRes.status === 'fulfilled' ? (fxRes.value as any) : null;
-    const officialUsdVnd =
+    const officialUsdVnd = slow ? slow.officialUsdVnd :
       fxVal?.rates?.VND && Number(fxVal.rates.VND) > 20000
         ? Math.round(Number(fxVal.rates.VND))
         : defaultOfficial;
-    const liveP2P = await fetchLiveVietnamP2PQuote(officialUsdVnd);
+    const liveP2P = slow ? { rate:slow.p2pUsdtVnd, source:slow.p2pSource } : await fetchLiveVietnamP2PQuote(officialUsdVnd);
     const p2pUsdtVnd =
       liveP2P?.rate ||
       (officialUsdVnd === defaultVnd ? defaultVnd : Math.round(officialUsdVnd * 1.006));
@@ -668,15 +684,12 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
 
     // Compute live 1H price change % from OKX 1H candle -> Coinbase 1H candle fallback
     let pctChange1h = prevGood?.pctChange1h ?? 0;
-    const okxHourlyVal = okxHourlyKlinesRes.status === 'fulfilled' ? (okxHourlyKlinesRes.value as any) : null;
-    const hourlyRows = Array.isArray(okxHourlyVal?.data) ? okxHourlyVal.data : [];
     const cbHourlyRows =
       coinbaseHourlyRes.status === 'fulfilled' && Array.isArray(coinbaseHourlyRes.value)
         ? coinbaseHourlyRes.value
         : [];
     const ref1hPrice = parseFloat(
-      hourlyRows[0]?.[1] ??
-        hourlyRows[1]?.[4] ??
+      primaryHour ??
         cbHourlyRows[0]?.[3] ??
         cbHourlyRows[1]?.[4] ??
         ''
@@ -719,12 +732,14 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       timestamp: now,
     };
 
-    cachedSnapshot = snapshot;
-    lastSnapshotFetchTime = now;
+    if (!slow) {
+      cachedSnapshot = snapshot;
+      lastSnapshotFetchTime = now;
+    }
     return snapshot;
   } catch (error) {
     // Leave the original time and venues intact. Never manufacture a cold-start tick.
-    if (cachedSnapshot && now >= cachedSnapshot.timestamp &&
+    if (!force && cachedSnapshot && now >= cachedSnapshot.timestamp &&
         now - cachedSnapshot.timestamp <= DEFAULT_MAX_AGE_MS.spot) return cachedSnapshot;
     throw error;
   }

@@ -50,7 +50,7 @@ export const WeeklyOnchainAndCorrelationReport: React.FC = () => {
     instDerivatives?.summary?.avg_funding_8h_pct ??
     (Number.isFinite(derivatives.fundingRate) ? derivatives.fundingRate * 100 : null);
 
-  const verdictTone = v61HardGate.isHardGateLocked
+  const verdictTone = !v61HardGate || v61HardGate.isHardGateLocked
     ? 'warning'
     : canonicalScore >= 65
     ? 'positive'

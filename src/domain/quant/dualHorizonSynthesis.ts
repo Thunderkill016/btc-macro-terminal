@@ -117,9 +117,9 @@ export function buildDualHorizonSynthesis(
   if (input.hardGateDecision?.gateState === 'DEEP_DISCOUNT_UNCONFIRMED') {
     synthesizedVerdict = isVi
       ? isPro
-        ? 'Vùng chiết khấu sâu nhưng dòng tiền ETF/Coinbase & BMA 30D chưa xác nhận đáy — Khóa an toàn đang giữ phanh tránh bắt dao rơi.'
+        ? 'Vùng chiết khấu sâu nhưng tín hiệu dòng tiền và xu hướng chưa xác nhận đáy — Khóa an toàn đang giữ phanh tránh bắt dao rơi.'
         : 'Giá rẻ dài hạn nhưng dòng tiền lớn đang rút ròng — Bộ phanh tự động đang giảm tốc độ mua để tránh mua hớ.'
-      : 'Valuation sits in deep discount, yet negative ETF/Coinbase flows and BMA 30D block aggressive sizing to avoid catching falling knives.';
+      : 'Valuation sits in deep discount, yet flow and trend signals do not confirm a bottom to avoid catching falling knives.';
     executionDirective = isVi
       ? isPro
         ? `Khóa Kelly > 1.0×: chỉ giải ngân ${mult.toFixed(2)}× (${input.hardGateDecision.minMultiplier.toFixed(1)}×–${input.hardGateDecision.maxMultiplier.toFixed(1)}×) qua DCA nhỏ hoặc rải Limit sâu, tuyệt đối không dùng đòn bẩy.`

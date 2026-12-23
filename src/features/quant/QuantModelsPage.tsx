@@ -40,7 +40,7 @@ export const QuantModelsPage: React.FC = () => {
   const openAiWithPrompt = useTerminalStore((s) => s.openAiWithPrompt);
   const openAiWithContext = useTerminalStore((s) => s.openAiWithContext);
   const canonical = useCanonicalSnapshot();
-  const { v3Allocation, isAllocationHydrated, unified, institutionalInputWithHeadwind, instDesk } = useLiveV3Allocation();
+  const { strategy, v3Allocation, isAllocationHydrated, unified, institutionalInputWithHeadwind, instDesk } = useLiveV3Allocation();
   const activeCandles = useMemo(
     () => (storeCandles && storeCandles.length >= 60 ? storeCandles : HISTORICAL_DAILY_CANDLES),
     [storeCandles]
@@ -277,7 +277,7 @@ export const QuantModelsPage: React.FC = () => {
               route: '/quant',
               chartTitle: isVi ? 'Markov 4 Trạng Thái & Kelly' : '4-State Markov Regime & Kelly',
               metricName: isVi ? instDesk.regimeResult.labelVi : instDesk.regimeResult.labelEn,
-              metricValue: `${instDesk.regimeResult.probabilityPct.toFixed(1)}% · Raw Kelly ${instDesk.kellyMultiplier.toFixed(2)}×`,
+              metricValue: `${instDesk.regimeResult.probabilityPct.toFixed(1)}% · Raw Kelly ${strategy ? strategy.desk.kellyMultiplier.toFixed(2)+'×' : '—'}`,
               timeframe: '30D',
             }
           )
@@ -302,10 +302,10 @@ export const QuantModelsPage: React.FC = () => {
               {isVi ? 'Hệ số phân bổ vốn Kelly (Vol-Target)' : 'Vol-Targeted Kelly Multiplier'}
             </div>
             <div className="text-xl font-extrabold font-mono text-[#16865C] tabular-nums mt-1">
-              {instDesk.kellyMultiplier.toFixed(2)}×
+              {strategy ? strategy.desk.kellyMultiplier.toFixed(2)+'×' : '—'}
             </div>
             <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-              Payoff {instDesk.payoffRatio.toFixed(2)}× · Hard Gate v6.1{' '}
+              {strategy ? `Payoff ${instDesk.payoffRatio.toFixed(2)}× · HMM Edge${strategy.regimeFallback ? ' (proxy)' : ''}` : (isVi ? 'Chờ dữ liệu Edge' : 'Waiting for Edge')} · Hard Gate v6.1{' '}
               <DisplayedGate route="quant" value={isAllocationHydrated && quote.price != null && livePrice > 0 ? v3Allocation.valuationMultiplier : null} />
             </div>
           </div>

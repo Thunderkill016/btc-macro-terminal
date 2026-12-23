@@ -553,8 +553,8 @@ export function renderSystemStatusView(state: EdgeTelegramState, profile: UserPr
   const spotStr = Math.round(live.price).toLocaleString('en-US');
   const ma200wStr = Math.round(snap.sma200w).toLocaleString('en-US');
   const rpStr = state.snap.realizedPrice != null ? Math.round(state.snap.realizedPrice).toLocaleString('en-US') : '—';
-  const gateMult = effectiveGate.appliedMultiplier.toFixed(2);
-  const gateBadge = effectiveGate.isHardGateLocked
+  const gateMult = effectiveGate?.appliedMultiplier.toFixed(2);
+  const gateBadge = !effectiveGate ? (isVi ? 'Chờ xác nhận Hard Gate' : 'Hard Gate pending') : effectiveGate.isHardGateLocked
     ? isVi
       ? `🔒 Khóa an toàn (${gateMult}x)`
       : `🔒 Hard Gate (${gateMult}x)`

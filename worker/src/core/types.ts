@@ -177,7 +177,7 @@ export interface EdgeQuantSnapshot {
   mvrv: number | null;
   avivRatio: number;
   conf: ConfluenceResult;
-  institutional: InstitutionalCommandDeskResult;
+  institutional: InstitutionalCommandDeskResult & {dataProvenance?: {regime_is_fallback: boolean}};
   ouSeries: OrnsteinUhlenbeckConePoint[];
   tearsheet: InstitutionalTearsheetRow[];
 }

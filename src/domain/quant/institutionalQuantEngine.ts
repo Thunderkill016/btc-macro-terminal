@@ -570,10 +570,11 @@ function evaluateOuQuantilesAtDay(
  * Computes the T+horizonDays Ornstein-Uhlenbeck Mean-Reverting Probability Cone.
  */
 export function generateOrnsteinUhlenbeckCone(
-  rawInput: InstitutionalMarketInput
+  rawInput: InstitutionalMarketInput,
+  publishedRegime?: MarkovRegimeResult
 ): OrnsteinUhlenbeckConeResult {
   const input = buildDefaultInstitutionalInput(rawInput);
-  const regimeResult = detectMarkovRegime(input);
+  const regimeResult = publishedRegime ?? detectMarkovRegime(input);
   const q = evaluateOuQuantilesAtDay(input, regimeResult, input.horizonDays);
   const spot = input.spotPrice;
 

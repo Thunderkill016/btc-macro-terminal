@@ -161,9 +161,11 @@ export async function recordStrategyGateTransition(
     hmmBearishProb?: number | null;
     rawKellyMultiplier: number;
     rawPillarMultiplier: number;
+    candidate?: ReturnType<typeof evaluateV61HardGate>;
+    latest?: StrategyGateEventRow | null;
   }
 ): Promise<{ inserted: boolean; gateState: V61GateState; appliedMultiplier: number }> {
-  const decision = evaluateV61HardGate({
+  const decision = params.candidate ?? evaluateV61HardGate({
     spotPrice: params.spotPrice,
     mvrv: params.mvrv,
     realizedPrice: params.realizedPrice,
@@ -192,9 +194,9 @@ export async function recordStrategyGateTransition(
     };
   }
 
-  await ensureStrategyGateTable(db);
+  if (params.latest === undefined) await ensureStrategyGateTable(db);
 
-  const latest = await db
+  const latest = params.latest !== undefined ? params.latest : await db
     .prepare(
       'SELECT new_gate_state, timestamp_utc, applied_multiplier, etf_7d_usd_m, coinbase_premium_pct, event_hash FROM strategy_gate_events ORDER BY id DESC LIMIT 1'
     )
@@ -295,14 +297,17 @@ export async function readStrategyGateEvents(
   limit = 30
 ): Promise<StrategyGateEventRow[]> {
   if (!db) return [];
-  await ensureStrategyGateTable(db);
-  const res = await db
+  const select = () => db
     .prepare(
       'SELECT id, date_utc, timestamp_utc, prev_gate_state, new_gate_state, gate_label_vi, spot_price, mvrv, coinbase_premium_pct, etf_7d_usd_m, bma_prob_up_pct, raw_kelly, applied_multiplier, prev_event_hash, event_hash, anchor_ledger_hash FROM strategy_gate_events ORDER BY id DESC LIMIT ?'
     )
     .bind(Math.max(1, Math.min(100, limit)))
-    .all<StrategyGateEventRow>()
-    .catch(() => ({ results: [] as StrategyGateEventRow[] }));
-
-  return res.results || [];
+    .all<StrategyGateEventRow>();
+  try { return (await select()).results ?? []; }
+  catch (err) {
+    // Only initialize on a missing table. A failed read must not look like genesis.
+    if (!/no such table.*strategy_gate_events/i.test(String(err))) throw err;
+    await ensureStrategyGateTable(db);
+    return (await select()).results ?? [];
+  }
 }

@@ -13,7 +13,7 @@ import { etfGateObservation, type EtfGatePayload } from '../../../src/domain/qua
 
 import { readD1EdgeCache } from '../core/edgeCache';
 import type { Env, Locale } from '../core/types';
-import { buildEffectiveGate } from '../../../src/domain/quant/effectiveGateBuilder';
+import { CANONICAL_KEY, parseCanonical, currentStrategy } from '../../../src/domain/quant/canonicalSnapshot';
 import { getOrRefreshCointimeUtxo } from './cointimeUtxoService';
 import { readOtsAnchor } from './otsAnchorService';
 import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from './marketSnapshot';
@@ -23,7 +23,7 @@ export interface OgCardSnapshot {
   spotUsd: number;
   change24hPct: number;
   score: number;
-  dcaMultiplier: number;
+  dcaMultiplier: number | null;
   zoneVi: string;
   zoneEn: string;
   mvrv: number;
@@ -96,24 +96,9 @@ export async function collectOgCardSnapshot(env: Env): Promise<OgCardSnapshot> {
   let mvrv = cachedState?.data?.quant?.mvrv ?? 0;
   let sma200wUsd = cachedState?.data?.quant?.sma200w ?? 0;
   let realizedPriceUsd = cachedState?.data?.quant?.realizedPrice ?? 0;
-  const cachedEffective = buildEffectiveGate({
-    spotPrice: spotUsd,
-    mvrv: mvrv > 0 ? mvrv : null,
-    realizedPrice: realizedPriceUsd > 0 ? realizedPriceUsd : null,
-    sma200w: sma200wUsd,
-    rawPillarMultiplier:
-      cachedState?.data?.quant?.raw_recommended_multiplier ??
-      cachedState?.data?.quant?.recommendedMultiplier ??
-      1.0,
-    persistedGate: cachedState?.data?.quant?.effectiveGate ?? (
-      typeof cachedState?.data?.quant?.applied_multiplier === 'number'
-        ? { appliedMultiplier: cachedState.data.quant.applied_multiplier }
-        : null
-    ),
-  });
-  let dcaMultiplier = cachedEffective.appliedMultiplier;
-  let zoneVi = cachedEffective.zoneVi || cachedState?.data?.quant?.zoneVi || 'Chưa có dữ liệu';
-  let zoneEn = cachedEffective.zoneEn || cachedState?.data?.quant?.zone || 'No Data';
+  const gate = currentStrategy(parseCanonical((await readD1EdgeCache(env.DB, CANONICAL_KEY))?.data))?.effective;
+  const zoneVi = gate?.zoneVi ?? 'Chưa xác nhận';
+  const zoneEn = gate?.zoneEn ?? 'Unconfirmed';
   let trueMarketMeanUsd = cachedState?.data?.quant?.trueMarketMean ?? 0;
   let markovLabelVi = cachedState?.data?.quant?.institutional?.regimeResult?.labelVi || 'Chưa có dữ liệu';
   let markovLabelEn = cachedState?.data?.quant?.institutional?.regimeResult?.labelEn || 'No Data';
@@ -154,23 +139,7 @@ export async function collectOgCardSnapshot(env: Env): Promise<OgCardSnapshot> {
     mvrv = snap.mvrv ?? 0;
     sma200wUsd = snap.sma200w;
     realizedPriceUsd = snap.realizedPrice ?? 0;
-    const liveEffective = buildEffectiveGate({
-      spotPrice: live.price,
-      mvrv: snap.mvrv,
-      realizedPrice: snap.realizedPrice,
-      trueMarketMean: snap.trueMarketMean,
-      sthCostBasis: snap.sth155dVwap,
-      sma200w: snap.sma200w,
-      powerLawFairValue: snap.fairValue,
-      rawPillarMultiplier: snap.conf.multiplier,
-      rawKellyMultiplier: snap.institutional?.kellyMultiplier ?? snap.conf.multiplier,
-      rawCapitulationUnlocked: snap.conf.capitulationUnlocked,
-      rawZoneVi: snap.conf.zoneVi,
-      rawZoneEn: snap.conf.zoneEn,
-    });
-    dcaMultiplier = liveEffective.appliedMultiplier;
-    zoneVi = liveEffective.zoneVi;
-    zoneEn = liveEffective.zoneEn;
+
     trueMarketMeanUsd = snap.trueMarketMean;
     markovLabelVi = snap.institutional.regimeResult.labelVi;
     markovLabelEn = snap.institutional.regimeResult.labelEn;
@@ -199,7 +168,7 @@ export async function collectOgCardSnapshot(env: Env): Promise<OgCardSnapshot> {
     spotUsd,
     change24hPct,
     score: Number(score.toFixed(1)),
-    dcaMultiplier: Number(dcaMultiplier.toFixed(2)),
+    dcaMultiplier: gate?.appliedMultiplier ?? null,
     zoneVi,
     zoneEn,
     mvrv: Number(mvrv.toFixed(2)),
@@ -344,7 +313,7 @@ export function renderOgCardSvg(
       <text x="148" y="88" font-family="JetBrains Mono, Consolas, monospace" font-size="22" font-weight="600" fill="${textMuted}">/100</text>
 
       <rect x="332" y="48" width="144" height="44" rx="12" fill="${isDark ? '#1E1B4B' : '#EDE9FE'}" stroke="${accentPurple}" stroke-width="1.2"/>
-      <text x="404" y="76" text-anchor="middle" font-family="JetBrains Mono, Consolas, monospace" font-size="20" font-weight="800" fill="${accentPurple}">DCA ${data.dcaMultiplier.toFixed(2)}x</text>
+      <text x="404" y="76" text-anchor="middle" font-family="JetBrains Mono, Consolas, monospace" font-size="20" font-weight="800" fill="${accentPurple}">DCA ${data.dcaMultiplier == null ? '—' : data.dcaMultiplier.toFixed(2)+'x'}</text>
 
       <!-- Progress Gauge -->
       <rect x="24" y="112" width="452" height="12" rx="6" fill="${isDark ? '#1E293B' : '#E2E8F0'}"/>

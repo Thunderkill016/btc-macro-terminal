@@ -371,7 +371,7 @@ export async function runAndPersistDataIntegrityAudit(
     : [null, null, null, null, null];
 
   // If simulateOutage=true, test LKG resilience strictly from D1 cached snapshots (0 external live calls)
-  const liveSnapshot = simulateOutage ? null : await getLiveMarketSnapshot().catch(() => null);
+  const liveSnapshot = simulateOutage || options?.liveSpotOverride ? null : await getLiveMarketSnapshot().catch(() => null);
   const spotPriceUsd =
     options?.liveSpotOverride && options.liveSpotOverride > 1000
       ? options.liveSpotOverride

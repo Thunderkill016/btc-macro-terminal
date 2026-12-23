@@ -1,8 +1,8 @@
 import { sthReferenceResponse } from './sthReference';
 import { STH_REFERENCE_PATH } from '../src/features/overview/sthReference';
 import { pricePairs30d } from '../src/domain/quant/ledgerMaturity';
-import { buildEffectiveGate } from '../src/domain/quant/effectiveGateBuilder';
-import { currentGate, freshLevel, formatReference, parseCanonical, isStale, LEVEL_KEYS, type CanonicalSnapshot } from '../src/domain/quant/canonicalSnapshot';
+
+import { currentGate, currentStrategy, freshLevel, formatReference, parseCanonical, isStale, LEVEL_KEYS, type CanonicalSnapshot } from '../src/domain/quant/canonicalSnapshot';
 import { computeCanonicalForwardBand } from '../src/domain/quant/canonicalForwardBand';
 import { DEFAULT_MAX_AGE_MS, normalizePublicFomcOdds, etfGateObservation, selectEtfObservation, type EtfObservation, staleSthBasis } from '../src/domain/quant/dataContractGuards';
 
@@ -166,7 +166,7 @@ function levelsHtml(s: CanonicalSnapshot) {
     const name = { dca200d:'DCA 200D', ma200w:'MA 200W', realized:'Realized Price', tmm:'TMM' }[key];
     return `<li data-level="${key}">${name} · ${p ? formatReference(p) +
       (p.estimated ? ' · Ước tính' : '') + ' · ' + escapeHtml(p.source) + ' · as-of ' + escapeHtml(p.asOf) +
-      (isStale(p,key,Date.now()) ? ' · Trễ' : '') : 'Thiếu dữ liệu'}</li>`;
+      (isStale(p,key,Date.now()) ? ' · Trễ' : p.scheduledReuse ? ' · Bản lưu theo lịch' : '') : 'Thiếu dữ liệu'}</li>`;
   }).join('');
 }
 
@@ -407,39 +407,8 @@ export function renderCrawlerDigestHtml(
     : null;
   const oiIngestedMs = ext.deriv?.ingested_at ? Date.parse(ext.deriv.ingested_at) : NaN;
   const oiStale = !Number.isFinite(oiIngestedMs) || oiIngestedMs > Date.now() || Date.now() - oiIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
-  const unifiedGate = buildEffectiveGate({
-    spotPrice: snap.price,
-    mvrv: snap.mvrv,
-    realizedPrice: snap.realizedPrice,
-    trueMarketMean: snap.trueMarketMean,
-    sthCostBasis: snap.sthCostBasis,
-    sthStale,
-    oiStale,
-    sma200w: snap.sma200w,
-    etfStale: etf7d == null,
-    etfNetFlow7dUsdM: etf7d,
-    etfNetFlow30dUsdM: etf30d,
-    coinbasePremiumPct: !oiStale ? ext.deriv?.coinbase_premium?.coinbasePremiumPct ?? null : null,
-    fedNetLiquidity4wRocPct: ext.macro?.fred?.fedNetLiquidity4wRocPct ?? null,
-    vixIndex: ext.macro?.fred?.vixIndex ?? ext.macro?.fred?.vix ?? null,
-    rawPillarMultiplier: termQuant?.raw_recommended_multiplier ?? termQuant?.recommendedMultiplier ?? null,
-    rawKellyMultiplier: termQuant?.raw_kelly_multiplier ?? termQuant?.institutional?.kellyMultiplier ?? null,
-    rawCapitulationUnlocked: termQuant?.raw_capitulation_unlocked ?? termQuant?.capitulationUnlocked ?? false,
-    rawZoneVi: snap.zoneVi,
-    rawZoneEn: snap.zoneEn,
-    persistedGate:
-      ledgerInfo.latestGateMult != null
-        ? {
-            appliedMultiplier: Number(ledgerInfo.latestGateMult),
-            labelVi: ledgerInfo.latestGateLabel ?? undefined,
-            decisionDateUtc: ledgerInfo.latestGateUtc ?? null,
-          }
-        : termQuant?.effectiveGate ?? null,
-  });
-  const gateReference = currentGate(snap.canonical_snapshot ?? null, Date.now());
-  const hardGateText = snap.canonical_snapshot
-    ? gateReference == null ? 'Chưa xác nhận' : `${snap.canonical_snapshot.gate?.label} (${gateReference.toFixed(2)}×)`
-    : `${unifiedGate.labelVi} (${unifiedGate.appliedMultiplier.toFixed(2)}×)`;
+  const unifiedGate = currentStrategy(snap.canonical_snapshot ?? null)?.effective;
+  const hardGateText = unifiedGate ? `${unifiedGate.labelVi} (${unifiedGate.appliedMultiplier.toFixed(2)}×)` : 'Chưa xác nhận';
 
   const liqSummary = (() => {
     const shorts: any[] = Array.isArray(liqClusters?.shortsAbove)
@@ -491,7 +460,7 @@ export function renderCrawlerDigestHtml(
     '</ul></section>',
     '<section><h2>2. Điểm Tích sản, Kiểm định Out-of-Sample &amp; Sổ SHA-256</h2><ul>',
     `<li><strong>Điểm hội tụ 6 trụ cột:</strong> ${escapeHtml(snap.score ?? '—')}/100 (${escapeHtml(snap.zoneVi || snap.zoneEn || '—')}) — ${escapeHtml(scoreMeaning)}</li>`,
-    `<li><strong>Mô phỏng Hard Gate v6.1:</strong> ${escapeHtml(hardGateText)} · Hệ số thô (raw_pillar_multiplier, chỉ tham chiếu): ${escapeHtml(fmtNum(unifiedGate.rawPillarMultiplier, 2, '×'))}</li>`,
+    `<li><strong>Mô phỏng Hard Gate v6.1:</strong> ${escapeHtml(hardGateText)} · Hệ số thô (raw_pillar_multiplier, chỉ tham chiếu): ${escapeHtml(fmtNum(unifiedGate?.rawPillarMultiplier ?? null, 2, '×'))}</li>`,
     canonicalBand90
       ? `<li><strong>Kịch bản 90 ngày</strong> · P10 ${escapeHtml(fmtUsdInt(canonicalBand90.p10))} · P50 (trung vị) ${escapeHtml(fmtUsdInt(canonicalBand90.p50))} · P90 ${escapeHtml(fmtUsdInt(canonicalBand90.p90))} · Biến động năm ${escapeHtml(fmtNum(canonicalBand90.annualVolPct, 1, '%'))}. Khoảng danh nghĩa 80%, chưa xác minh độ phủ thực tế.</li>`
       : '<li>Chưa đủ dữ liệu giá hoặc biến động cho kịch bản 90 ngày.</li>',
@@ -862,7 +831,7 @@ export default {
         : mirrors.every(v => Math.abs(v - expected) < 1e-6);
       const usage = snap?.cron_usage;
       const count = (v:unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? String(v) : '?';
-      const usageHtml = usage ? `<p>${escapeHtml(usage.cron)} · ${escapeHtml(usage.finished_at)}
+      const usageHtml = usage ? `<p>${escapeHtml(usage.task || usage.cron)} · ${escapeHtml(usage.finished_at)}
         ${usage.failed ? ' · Có lỗi' : ''}</p>
         <p>rows_read <b>${count(usage.rows_read)}</b> · rows_written <b>${count(usage.rows_written)}</b>
         · Subrequests quan sát được <b>${count(usage.subrequests_observed)}</b>
@@ -1010,33 +979,8 @@ export default {
     const ssrSnapshot = displaySnapshot(baseSnapshot,ssrExt.canonical);
     const liveSpotText = `$${Math.round(ssrSnapshot.price).toLocaleString('en-US')}`;
     const mvrvText = ssrSnapshot.mvrv != null ? ` · MVRV ${ssrSnapshot.mvrv.toFixed(2)}×` : '';
-    const ogOiIngestedMs = ssrExt.deriv?.ingested_at ? Date.parse(ssrExt.deriv.ingested_at) : NaN;
-    const ogOiStale = !Number.isFinite(ogOiIngestedMs) || ogOiIngestedMs > Date.now() || Date.now() - ogOiIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
-    const ogGate = buildEffectiveGate({
-      spotPrice: ssrSnapshot.price,
-      mvrv: ssrSnapshot.mvrv,
-      realizedPrice: ssrSnapshot.realizedPrice,
-      trueMarketMean: ssrSnapshot.trueMarketMean,
-      sthCostBasis: ssrSnapshot.sthCostBasis,
-      sthStale: staleSthBasis(ssrExt.cointime),
-      etfStale: ssrSnapshot.etf7dUsdM == null,
-      oiStale: ogOiStale,
-      sma200w: ssrSnapshot.sma200w,
-      etfNetFlow7dUsdM: ssrSnapshot.etf7dUsdM,
-      rawPillarMultiplier:
-        ssrExt.term?.quant?.raw_recommended_multiplier ?? ssrExt.term?.quant?.recommendedMultiplier ?? null,
-      rawCapitulationUnlocked:
-        ssrExt.term?.quant?.raw_capitulation_unlocked ?? ssrExt.term?.quant?.capitulationUnlocked ?? false,
-      persistedGate:
-        ssrExt.ledger?.latestGateMult != null
-          ? {
-              appliedMultiplier: Number(ssrExt.ledger.latestGateMult),
-              labelVi: ssrExt.ledger.latestGateLabel ?? undefined,
-            }
-          : null,
-    });
-    const reference = currentGate(ssrExt.canonical ?? null,Date.now());
-    const gateQual = ssrExt.canonical ? (reference == null ? ' (chưa xác nhận)' : ' (Mô phỏng ' + reference.toFixed(2) + '×)') : ' (Mô phỏng ' + ogGate.appliedMultiplier.toFixed(2) + '×)';
+    const reference = currentStrategy(ssrExt.canonical ?? null)?.effective.appliedMultiplier;
+    const gateQual = reference == null ? ' (chưa xác nhận)' : ' (Mô phỏng ' + reference.toFixed(2) + '×)';
     const scoreText = ssrSnapshot.score != null ? ` · Điểm ${ssrSnapshot.score}/100${gateQual}` : '';
     const dynamicOgTitle = `BTC ${liveSpotText}${scoreText} | ${routeMeta.title}`;
     const dynamicOgDesc = `${routeMeta.desc} Spot ${liveSpotText}${mvrvText}${gateQual} (${ssrSnapshot.spotSources?.join(', ') || 'Chưa rõ nguồn'}).`;

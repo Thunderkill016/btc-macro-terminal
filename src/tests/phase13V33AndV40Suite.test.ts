@@ -1,4 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { vi } from 'vitest';
+vi.mock('../lib/useCanonicalSnapshot', async () => {
+  const { canonicalFixture } = await import('./canonicalFixture');
+  return { readCanonicalSnapshot: () => canonicalFixture() };
+});
 import { calculateWilderAtr14 } from '../domain/quant/sharedCoreMath';
 import { formatSignedPct } from '../lib/formatters';
 import {

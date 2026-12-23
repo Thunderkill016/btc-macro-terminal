@@ -88,29 +88,19 @@ export function classifyDerivativesDivergence(params: {
   };
 }
 
-export async function handleInstitutionalDerivativesEndpoint(
-  env: InstitutionalEnv,
-  url: URL,
-  live: LiveSnapshotSummary,
-  corsHeaders: Record<string, string>
-): Promise<Response> {
-  const mode = url.searchParams.get('mode') === 'simulated' ? 'simulated' : 'live';
-  const nowIso = new Date().toISOString();
-  const spot = Number.isFinite(live.price) && live.price > 1000 ? live.price : 68000;
+const safeSettled = <T>(p: Promise<T>, fallback: T): Promise<T> =>
+  p.catch(() => fallback);
 
-  const safeSettled = <T>(p: Promise<T>, fallback: T): Promise<T> =>
-    p.catch(() => fallback);
-
-  const retry = <T>(url: string, timeoutMs = 2500, retries = 0) =>
-    safeSettled(
-      fetchJsonWithRetry<T>(url, { timeoutMs, retries }),
-      { data: null, status: null, geoBlocked: false } as {
-        data: T | null;
-        status: number | null;
-        geoBlocked: boolean;
-      }
-    );
-
+const retry = <T>(url: string, timeoutMs = 2500, retries = 0) =>
+  safeSettled(
+    fetchJsonWithRetry<T>(url, { timeoutMs, retries }),
+    { data: null, status: null, geoBlocked: false } as {
+      data: T | null;
+      status: number | null;
+      geoBlocked: boolean;
+    }
+  );
+async function collectVenues() {
   // Split upstream derivatives fetches into <= 4 concurrent sockets per batch with backoff retries
   // & HTTP 451 geo-block short-circuiting to stay under Cloudflare Workers' 6-socket cap & avoid timeouts.
   const [okxOiRetry, okxCoinOiRetry, okxFundingRetry, okxMarkRetry] = await Promise.all([
@@ -237,26 +227,10 @@ export async function handleInstitutionalDerivativesEndpoint(
       2500
     ),
   ]);
+  return {okxOiRetry,okxCoinOiRetry,okxFundingRetry,okxMarkRetry,okxLsRetry,deribitPerpRetry,bitgetTickerRetry,gateContractRetry,gateStatsRes,hyperliquidRes,mexcTickerRetry,kucoinContractRetry,htxOiRetry,bingxOiRetry,krakenTickerRetry,bybitTickerRetry,whitebitDirectRetry,okxFutOiRetry,okxLiqUsdtRetry,okxLiqUsdRetry};
+}
 
-  const okxOiRes = okxOiRetry.data;
-  const okxCoinOiRes = okxCoinOiRetry.data;
-  const okxFundingRes = okxFundingRetry.data;
-  const okxMarkRes = okxMarkRetry.data;
-  const okxLsRes = okxLsRetry.data;
-  const deribitPerpRes = deribitPerpRetry.data;
-  const bitgetTickerRes = bitgetTickerRetry.data;
-  const gateContractRes = gateContractRetry.data;
-  const mexcTickerRes = mexcTickerRetry.data;
-  const kucoinContractRes = kucoinContractRetry.data;
-  const htxOiRes = htxOiRetry.data;
-  const bingxOiRes = bingxOiRetry.data;
-  const krakenTickersRes = krakenTickerRetry.data;
-  const bybitTickerRes = bybitTickerRetry.data;
-  const okxLiqUsdtRes = okxLiqUsdtRetry.data;
-  const okxLiqUsdRes = okxLiqUsdRetry.data;
-
-  // Batch 5.5 (<= 3 sockets): dYdX v4 On-Chain Indexer, conditional Bitget OI fallback & Optional Non-US Relay Proxy
-  const hasBitgetHolding = Number(bitgetTickerRes?.data?.[0]?.holdingAmount) > 0;
+async function collectOptions(env: InstitutionalEnv, spot: number, nowIso: string, hasBitgetHolding: boolean) {
   const [dydxRetry, bitgetOiFallbackRetry, relayRes] = await Promise.all([
     retry<{
       markets?: Record<
@@ -324,6 +298,75 @@ export async function handleInstitutionalDerivativesEndpoint(
     avgAtmIvPct: 0,
     fetchedAtUtc: nowIso,
   });
+  return {dydxRetry,bitgetOiFallbackRetry,relayRes,cmeSnap,cgMap,bitfinexRetry,bybitInverseRetry,deribitOptions};
+}
+
+type Venues = Awaited<ReturnType<typeof collectVenues>>;
+type Options = Awaited<ReturnType<typeof collectOptions>> & {
+  premium: Awaited<ReturnType<typeof fetchCoinbasePremiumIndex>> | null;
+  taker: Awaited<ReturnType<typeof fetchTakerBuyRatios>> | null;
+};
+const hasHolding = (v:Venues) => Number(v.bitgetTickerRetry.data?.data?.[0]?.holdingAmount) > 0;
+const venueKey = 'cron_deriv_venues_v1', optionsKey = 'cron_deriv_options_v1';
+
+export function sameDerivativesCycle(start:number, end:number) {
+  return Number.isFinite(start) && start <= end && Math.floor(start / 900000) === Math.floor(end / 900000);
+}
+
+async function readStage<T>(env:InstitutionalEnv,key:string,scheduled:number) {
+  const row = (await readD1EdgeCache<{at:number; received:number; data:T}>(env.DB,key))?.data;
+  if (!row?.data || !Number.isFinite(row.received) || !sameDerivativesCycle(row.at,scheduled) || row.received > Date.now() ||
+      Date.now()-row.received > 3*60000) throw new Error('Missing or expired derivatives stage: '+key);
+  return row;
+}
+export async function stageDerivatives(env:InstitutionalEnv, task:'venues'|'options', at:number, spot:number) {
+  const received = Date.now();
+  if (task === 'venues') {
+    await writeD1EdgeCache(env.DB,venueKey,{at,received,data:await collectVenues()});
+  } else {
+    const venues = await readStage<Venues>(env,venueKey,at);
+    const options = await collectOptions(env,spot,new Date(received).toISOString(),hasHolding(venues.data));
+    const [premium,taker] = await Promise.all([
+      safeSettled(fetchCoinbasePremiumIndex(4000, spot),null),safeSettled(fetchTakerBuyRatios(4000),null),
+    ]);
+    const data = { ...options, premium, taker };
+    await writeD1EdgeCache(env.DB,optionsKey,{at,received,data});
+  }
+}
+
+export async function handleInstitutionalDerivativesEndpoint(
+  env: InstitutionalEnv,
+  url: URL,
+  live: LiveSnapshotSummary,
+  corsHeaders: Record<string, string>, scheduled?: number
+): Promise<Response> {
+  const mode = url.searchParams.get('mode') === 'simulated' ? 'simulated' : 'live';
+  const staged = scheduled == null ? null : await Promise.all([
+    readStage<Venues>(env,venueKey,scheduled),readStage<Options>(env,optionsKey,scheduled),
+  ]);
+  // Never re-date earlier inputs at assembly time.
+  const nowIso = new Date(staged?.[0].received ?? Date.now()).toISOString();
+  const spot = Number.isFinite(live.price) && live.price > 1000 ? live.price : 68000;
+  const venues = staged?.[0].data ?? await collectVenues();
+  const {okxOiRetry,okxCoinOiRetry,okxFundingRetry,okxMarkRetry,okxLsRetry,deribitPerpRetry,bitgetTickerRetry,gateContractRetry,gateStatsRes,hyperliquidRes,mexcTickerRetry,kucoinContractRetry,htxOiRetry,bingxOiRetry,krakenTickerRetry,bybitTickerRetry,whitebitDirectRetry,okxFutOiRetry,okxLiqUsdtRetry,okxLiqUsdRetry} = venues;
+  const okxOiRes = okxOiRetry.data;
+  const okxCoinOiRes = okxCoinOiRetry.data;
+  const okxFundingRes = okxFundingRetry.data;
+  const okxMarkRes = okxMarkRetry.data;
+  const okxLsRes = okxLsRetry.data;
+  const deribitPerpRes = deribitPerpRetry.data;
+  const bitgetTickerRes = bitgetTickerRetry.data;
+  const gateContractRes = gateContractRetry.data;
+  const mexcTickerRes = mexcTickerRetry.data;
+  const kucoinContractRes = kucoinContractRetry.data;
+  const htxOiRes = htxOiRetry.data;
+  const bingxOiRes = bingxOiRetry.data;
+  const krakenTickersRes = krakenTickerRetry.data;
+  const bybitTickerRes = bybitTickerRetry.data;
+  const okxLiqUsdtRes = okxLiqUsdtRetry.data;
+  const okxLiqUsdRes = okxLiqUsdRetry.data;
+  const {dydxRetry,bitgetOiFallbackRetry,relayRes,cmeSnap,cgMap,bitfinexRetry,bybitInverseRetry,deribitOptions} =
+    staged?.[1].data ?? await collectOptions(env,spot,nowIso,hasHolding(venues));
 
   let longLiqUsd = 0;
   let shortLiqUsd = 0;
@@ -1170,8 +1213,8 @@ export async function handleInstitutionalDerivativesEndpoint(
   const [coinbasePremiumRaw, takerBuyRatiosRaw, prevTakerLkg, prevCbLkg] =
     mode === 'live'
       ? await Promise.all([
-          safeSettled(fetchCoinbasePremiumIndex(4000, spot), null),
-          safeSettled(fetchTakerBuyRatios(4000), null),
+          staged ? staged[1].data.premium : safeSettled(fetchCoinbasePremiumIndex(4000, spot), null),
+          staged ? staged[1].data.taker : safeSettled(fetchTakerBuyRatios(4000), null),
           readD1EdgeCache<{ pct1h: number | null; pct4h: number | null; pct24h: number | null; source: string }>(
             env.DB,
             'taker_buy_lkg_v1'

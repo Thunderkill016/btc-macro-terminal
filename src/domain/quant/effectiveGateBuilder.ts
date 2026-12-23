@@ -142,7 +142,7 @@ function deriveZoneLabels(
  * Cloudflare SSR HTML digest, OG cards, Telegram alerts, and React frontend hooks.
  * Does NOT alter any Hard Gate thresholds (delegates strictly to evaluateV61HardGate).
  */
-export function buildEffectiveGate(input: EffectiveGateBuilderInput): EffectiveGateSnapshot {
+export function buildEffectiveGate(input: EffectiveGateBuilderInput, onCandidate?: (candidate: V61HardGateDecision) => void): EffectiveGateSnapshot {
   const safeSpot = typeof input.spotPrice === 'number' && Number.isFinite(input.spotPrice) && input.spotPrice > 0
     ? input.spotPrice
     : 1;
@@ -212,6 +212,8 @@ export function buildEffectiveGate(input: EffectiveGateBuilderInput): EffectiveG
     };
   }
   v61Decision.excludedStaleMetrics = excludedStaleMetrics;
+  // Hysteresis needs the candidate before applying a persisted limit.
+  onCandidate?.(v61Decision);
   const persisted = input.persistedGate;
   const hasPersisted =
     persisted != null &&

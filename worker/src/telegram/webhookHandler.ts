@@ -89,7 +89,7 @@ async function runTelegramAiWithRateLimit(
 
 function buildTelegramAiTelemetry(state: EdgeTelegramState) {
   const { live, snap, v3Decision, effectiveGate, etfData } = state;
-  const appliedMult = Number(effectiveGate.appliedMultiplier.toFixed(2));
+  const appliedMult = effectiveGate?.appliedMultiplier ?? null;
   return {
     spotPrice: Math.round(live.price),
     priceChange24h: live.priceChange24h,
@@ -104,7 +104,7 @@ function buildTelegramAiTelemetry(state: EdgeTelegramState) {
     mempoolHalfHourFee: live.mempool.halfHourFee,
     etfFlow7dMillionsUSD: etfData?.flow7dMillionsUSD ?? etfData?.rolling7dNetFlowMillionsUSD ?? null,
     kernelV3Multiplier: appliedMult,
-    ssotSnapshot: {
+    ssotSnapshot: !effectiveGate ? null : {
       liveSpotUsd: Math.round(live.price),
       heroScore: Number(snap.conf.scoreExact.toFixed(1)),
       hardGateActive: effectiveGate.isHardGateLocked,
@@ -122,7 +122,7 @@ function buildTelegramAiTelemetry(state: EdgeTelegramState) {
       ou90dP90: snap.institutional.cone90d.p90,
       trueMarketMean: Math.round(snap.trueMarketMean),
       realizedPrice: snap.realizedPrice != null ? Math.round(snap.realizedPrice) : 0,
-      kellyMultiplier: snap.institutional.kellyMultiplier,
+      kellyMultiplier: effectiveGate?.rawKellyMultiplier ?? null,
       payoffRatio: snap.institutional.payoffRatio,
     },
   };

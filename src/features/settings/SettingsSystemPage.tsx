@@ -66,8 +66,8 @@ export const SettingsSystemPage: React.FC = () => {
     2
   );
   const aiAnalysisPrompt = isVi
-    ? `Hãy đọc dữ liệu chỉ đọc từ BTC Quant MCP (${mcpEndpointUrl}) hoặc Snapshot JSON (${publicSnapshotUrl}). Dữ liệu hiện tại: Spot $${Math.round(livePrice).toLocaleString('en-US')}, MVRV ${unified.mvrv.toFixed(2)}×, Trạng thái Hard Gate v6.1: "${v61HardGate.labelVi}" (Hệ số ${v61HardGate.appliedMultiplier.toFixed(2)}×, Kelly lý thuyết ${v61HardGate.rawOptimalKelly.toFixed(2)}×). Hãy phân tích rủi ro bắt dao rơi và đề xuất kế hoạch DCA bảo toàn vốn cho 30 ngày tới.`
-    : `Connect to BTC Quant read-only MCP (${mcpEndpointUrl}) or Public Snapshot (${publicSnapshotUrl}). Current reading: Spot $${Math.round(livePrice).toLocaleString('en-US')}, MVRV ${unified.mvrv.toFixed(2)}x, Hard Gate v6.1: "${v61HardGate.labelEn}" (Applied ${v61HardGate.appliedMultiplier.toFixed(2)}x vs Optimal Kelly ${v61HardGate.rawOptimalKelly.toFixed(2)}x). Evaluate 30-day downside risk and capital-preserving DCA pacing.`;
+    ? !v61HardGate ? 'Chưa có Hard Gate đã xác nhận.' : `Hãy đọc dữ liệu chỉ đọc từ BTC Quant MCP (${mcpEndpointUrl}) hoặc Snapshot JSON (${publicSnapshotUrl}). Dữ liệu hiện tại: Spot $${Math.round(livePrice).toLocaleString('en-US')}, MVRV ${unified.mvrv.toFixed(2)}×, Trạng thái Hard Gate v6.1: "${v61HardGate.labelVi}" (Hệ số ${v61HardGate.appliedMultiplier.toFixed(2)}×, Kelly lý thuyết ${v61HardGate.rawOptimalKelly.toFixed(2)}×). Hãy phân tích rủi ro bắt dao rơi và đề xuất kế hoạch DCA bảo toàn vốn cho 30 ngày tới.`
+    : !v61HardGate ? 'Awaiting verified Hard Gate.' : `Connect to BTC Quant read-only MCP (${mcpEndpointUrl}) or Public Snapshot (${publicSnapshotUrl}). Current reading: Spot $${Math.round(livePrice).toLocaleString('en-US')}, MVRV ${unified.mvrv.toFixed(2)}x, Hard Gate v6.1: "${v61HardGate.labelEn}" (Applied ${v61HardGate.appliedMultiplier.toFixed(2)}x vs Optimal Kelly ${v61HardGate.rawOptimalKelly.toFixed(2)}x). Evaluate 30-day downside risk and capital-preserving DCA pacing.`;
 
   const handleCopyPrompt = () => {
     navigator.clipboard.writeText(aiAnalysisPrompt);

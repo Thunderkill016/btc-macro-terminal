@@ -1,7 +1,8 @@
-import { DEFAULT_MAX_AGE_MS, etfGateObservation, staleSthBasis } from '../domain/quant/dataContractGuards';
-import { calculateInstitutionalCommandDesk } from '../domain/quant/institutionalQuantEngine';
+import { DEFAULT_MAX_AGE_MS, etfGateObservation } from '../domain/quant/dataContractGuards';
+import { generateOrnsteinUhlenbeckCone } from '../domain/quant/institutionalQuantEngine';
 import { computeSharedAllocation } from '../domain/quant/v3/sharedAllocationKernel';
-import { buildEffectiveGate } from '../domain/quant/effectiveGateBuilder';
+import { currentStrategy } from '../domain/quant/canonicalSnapshot';
+import { readCanonicalSnapshot } from './useCanonicalSnapshot';
 import { calculatePowerLawFairValue, getDaysSinceGenesis } from '../domain/quant/sharedCoreMath';
 import type { TerminalState } from '../store/useTerminalStore';
 import { getUpcomingMacroCatalysts, type MacroCatalyst } from './macroCatalysts';
@@ -188,7 +189,9 @@ export function buildSsotAiSnapshotFromState(
   }
 
   const locale = options?.localeOverride ?? state.locale ?? 'vi';
-  const baseInstDesk = calculateInstitutionalCommandDesk(unified.institutionalInput);
+  const strategy = currentStrategy(readCanonicalSnapshot());
+  if (!strategy) return null;
+  const baseInstDesk = strategy.desk;
 
   const periodBaseBudget =
     options?.budgetOverrideUsd != null &&
@@ -209,13 +212,7 @@ export function buildSsotAiSnapshotFromState(
       ? Number(((etf7dUsdM * 1_000_000) / liveSpotUsd / (7 * 450)).toFixed(2))
       : null;
 
-  const distBearProb = baseInstDesk.regimeResult.probabilities?.DISTRIBUTION_BEAR;
-  const hmmBearishProb =
-    typeof distBearProb === 'number' && Number.isFinite(distBearProb)
-      ? Number((distBearProb > 1 ? distBearProb / 100 : distBearProb).toFixed(3))
-      : baseInstDesk.regimeResult.regime === 'DISTRIBUTION_BEAR'
-        ? Number((baseInstDesk.regimeResult.probabilityPct / 100).toFixed(3))
-        : 0.25;
+  const { hmmBearishProb } = strategy;
 
   const liveLongMagnetUsd =
     state.institutionalDerivatives?.liquidation_heatmap?.top_long_magnet?.priceUsd ?? null;
@@ -278,40 +275,13 @@ export function buildSsotAiSnapshotFromState(
     periodBaseBudget
   );
 
-  const instDesk = calculateInstitutionalCommandDesk({
+  const cone90d = generateOrnsteinUhlenbeckCone({
     ...unified.institutionalInput,
     headwindIndex: rawV3.headwindIndex,
     bmaProbUpPct: state.modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? null,
-  });
-
-  const gate = buildEffectiveGate({
-    spotPrice: liveSpotUsd,
-    mvrv: unified.mvrv,
-    realizedPrice: unified.realizedPrice,
-    trueMarketMean: unified.trueMarketMeanPrice,
-    sthCostBasis: unified.sthCostBasis,
-    sma200w: unified.floorSma200w,
-    powerLawFairValue:
-      unified.powerLawFairValue ||
-      Math.round(calculatePowerLawFairValue(getDaysSinceGenesis(Date.now()))),
-    etfStale: etf7dUsdM == null,
-    sthStale: unified.sthCostBasisIsEstimate || staleSthBasis(state.liveCoinMetrics),
-    oiStale,
-    etfNetFlow7dUsdM: etf7dUsdM,
-    etfNetFlow30dUsdM: null,
-    coinbasePremiumPct: usSpotPremiumPct,
-    fedNetLiquidity4wRocPct: state.fredMacro?.fedNetLiquidity4wRocPct ?? null,
-    vixIndex: state.fredMacro?.vixIndex ?? null,
-    yieldCurve10y2y: state.fredMacro?.yieldCurve10y2yBps ?? null,
-    bmaProbUpPct: state.modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? null,
-    bmaBias: state.modernForecastSuite?.bmaConsensus?.consensusBias ?? null,
-    hmmBearishProb,
-    rawKellyMultiplier: instDesk.kellyMultiplier,
-    rawPillarMultiplier,
-    rawCapitulationUnlocked: false,
-    isVi: locale === 'vi',
-  });
-  const v61HardGate = gate.v61Decision;
+  }, strategy.desk.regimeResult);
+  const instDesk = { ...strategy.desk, cone90d };
+  const v61HardGate = strategy.effective.v61Decision;
 
   const effectiveMultiplier = v61HardGate.appliedMultiplier;
   const weeklyBudgetUsd = Math.round(periodBaseBudget * effectiveMultiplier);

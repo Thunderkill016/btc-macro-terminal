@@ -32,6 +32,40 @@ async function ensureEdgeCacheTable(db: D1Database | undefined): Promise<void> {
   }
 }
 
+// One indexed read per invocation. A damaged row must not suppress other feeds.
+export async function readCacheSet(db: D1Database, keys: string[], view?: 'flash') {
+  // Do not transfer the whole on-chain history to evaluate one custom threshold.
+  // Fixed SQL only. Keep all other consumers on the original, complete payload.
+  const payload = view === 'flash' ? `CASE
+    WHEN cache_key = 'onchain_hybrid_live_v8' AND json_valid(payload_json) THEN
+      json_object('metrics',json_object('mvrv_zscore',json_extract(payload_json,'$.metrics.mvrv_zscore')))
+    WHEN cache_key = 'derivatives_inst_live_v9' AND json_valid(payload_json) THEN
+      json_object('ingested_at',json_extract(payload_json,'$.ingested_at'),
+        'options_surface',json_extract(payload_json,'$.options_surface'),
+        'coinbase_premium',json_extract(payload_json,'$.coinbase_premium'),
+        'summary',json_extract(payload_json,'$.summary'))
+    ELSE payload_json END` : 'payload_json';
+  const rows = await db.prepare(`SELECT cache_key,${payload} AS payload_json,updated_at FROM edge_json_cache
+    WHERE cache_key IN (${keys.map(() => '?').join(',')})`).bind(...keys).all<D1CacheRow>();
+  const entries = new Map<string, {data: unknown; updatedAt: number}>();
+  for (const row of rows.results) {
+    try { entries.set(row.cache_key, { data: JSON.parse(row.payload_json), updatedAt: Number(row.updated_at) }); }
+    catch { /* isolate bad payload */ }
+  }
+  return <T>(key: string) => (entries.get(key) as {data:T; updatedAt:number} | undefined) ?? null;
+}
+
+// A single SQL statement makes terminal and canonical visible atomically.
+export async function publishCacheSet(db: D1Database, entries: Record<string,unknown>) {
+  const now = Date.now();
+  const rows = Object.entries(entries);
+  await db.prepare(`INSERT INTO edge_json_cache(cache_key,payload_json,updated_at)
+    VALUES ${rows.map(() => '(?,?,?)').join(',')}
+    ON CONFLICT(cache_key) DO UPDATE SET payload_json=excluded.payload_json, updated_at=excluded.updated_at
+    WHERE excluded.updated_at >= edge_json_cache.updated_at`)
+    .bind(...rows.flatMap(([key,data])=>[key, JSON.stringify(data), now])).run();
+}
+
 export async function readD1EdgeCache<T>(
   db: D1Database | undefined,
   cacheKey: string

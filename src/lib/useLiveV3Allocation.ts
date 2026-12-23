@@ -5,9 +5,11 @@ import {
   useQuantTerminalData,
 } from '../domain/quant/quantEngine';
 import { computeSharedAllocation } from '../domain/quant/v3/sharedAllocationKernel';
-import { buildEffectiveGate } from '../domain/quant/effectiveGateBuilder';
+import { generateOrnsteinUhlenbeckCone } from '../domain/quant/institutionalQuantEngine';
+import { currentStrategy } from '../domain/quant/canonicalSnapshot';
+import { useCanonicalSnapshot } from './useCanonicalSnapshot';
 import { useObservationClock } from '../shared/ui/SourceSummary';
-import { DEFAULT_MAX_AGE_MS, etfGateObservation, staleSthBasis } from '../domain/quant/dataContractGuards';
+import { DEFAULT_MAX_AGE_MS, etfGateObservation } from '../domain/quant/dataContractGuards';
 import { selectUnifiedMetrics } from './metricsSelector';
 
 /**
@@ -16,7 +18,7 @@ import { selectUnifiedMetrics } from './metricsSelector';
  * so score, regime headwind, and deployment multiplier never diverge across components.
  */
 export function useLiveV3Allocation() {
-  const locale = useTerminalStore((s) => s.locale);
+  const canonical = useCanonicalSnapshot();
   const userBaseBudget = useTerminalStore((s) => s.userBaseBudget);
   const dcaFrequency = useTerminalStore((s) => s.dcaFrequency);
   const ticker = useTerminalStore((s) => s.ticker);
@@ -70,18 +72,14 @@ export function useLiveV3Allocation() {
     ]
   );
 
-  const baseInstDesk = useMemo(
-    () => calculateInstitutionalCommandDesk(unified.institutionalInput),
-    [unified.institutionalInput]
-  );
-
   const livePrice = unified.livePrice;
   // Re-evaluate freshness once per minute (and on store updates) using the real wall clock,
   // avoiding lagged timestamps that falsely mark newly ingested OI/ETF data as "future".
-  const freshnessTick = useObservationClock(60_000);
-  const now = useMemo(() => Date.now(), [freshnessTick, macro?.etfObservation, liveCoinMetrics, institutionalDerivatives?.ingested_at]);
+  useObservationClock(60_000);
+  const now = Date.now();
+  const strategy = currentStrategy(canonical, now);
+  const v61HardGate = strategy?.effective.v61Decision;
   const etf = etfGateObservation(macro?.etfObservation, now);
-  const sthStale = unified.sthCostBasisIsEstimate || staleSthBasis(liveCoinMetrics, now);
   const oiTime = Date.parse(institutionalDerivatives?.ingested_at ?? '');
   const oiStale =
     !Number.isFinite(oiTime) ||
@@ -104,13 +102,7 @@ export function useLiveV3Allocation() {
       etf7dUsdM !== null && livePrice > 1000
         ? Number(((etf7dUsdM * 1_000_000) / livePrice / (7 * 450)).toFixed(2))
         : null;
-    const distBearProb = baseInstDesk.regimeResult.probabilities?.DISTRIBUTION_BEAR;
-    const hmmBearishProb =
-      typeof distBearProb === 'number' && Number.isFinite(distBearProb)
-        ? Number((distBearProb > 1 ? distBearProb / 100 : distBearProb).toFixed(3))
-        : baseInstDesk.regimeResult.regime === 'DISTRIBUTION_BEAR'
-          ? Number((baseInstDesk.regimeResult.probabilityPct / 100).toFixed(3))
-          : 0.25;
+    const hmmBearishProb = strategy?.hmmBearishProb ?? 0;
 
     const liveLongMagnetUsd =
       institutionalDerivatives?.liquidation_heatmap?.top_long_magnet?.priceUsd ?? null;
@@ -148,7 +140,7 @@ export function useLiveV3Allocation() {
         mvrvRatio: unified.mvrv,
         rsi14w: quantData.rsi14w || 38,
         pillarMultiplier: Number(quantData.dcaMultiplier.toFixed(2)),
-        kellyMultiplier: Number(baseInstDesk.kellyMultiplier.toFixed(2)),
+        kellyMultiplier: strategy?.desk.kellyMultiplier ?? 0,
         hmmBearishProb,
         etfAbsorb7dRatio,
         longMagnetPrice: liveLongMagnetUsd,
@@ -173,10 +165,7 @@ export function useLiveV3Allocation() {
     unified.mvrv,
     quantData.rsi14w,
     quantData.dcaMultiplier,
-    baseInstDesk.kellyMultiplier,
-    baseInstDesk.regimeResult.regime,
-    baseInstDesk.regimeResult.probabilityPct,
-    baseInstDesk.regimeResult.probabilities,
+    strategy,
     etf.flow7d, oiStale,
     fredMacro?.vixIndex,
     fredMacro?.fedNetLiquidity4wRocPct,
@@ -202,75 +191,20 @@ export function useLiveV3Allocation() {
     ]
   );
 
+  // Local research projections can render offline. They never authorize allocation.
   const instDesk = useMemo(
-    () => calculateInstitutionalCommandDesk(institutionalInputWithHeadwind),
-    [institutionalInputWithHeadwind]
+    () => strategy ? {
+      ...strategy.desk,
+      cone90d: generateOrnsteinUhlenbeckCone(institutionalInputWithHeadwind, strategy.desk.regimeResult),
+    } : calculateInstitutionalCommandDesk(institutionalInputWithHeadwind),
+    [strategy, institutionalInputWithHeadwind]
   );
-
-  const v61HardGate = useMemo(() => {
-    const distBearProb = baseInstDesk.regimeResult.probabilities?.DISTRIBUTION_BEAR;
-    const hmmBearishProb =
-      typeof distBearProb === 'number' && Number.isFinite(distBearProb)
-        ? Number((distBearProb > 1 ? distBearProb / 100 : distBearProb).toFixed(3))
-        : baseInstDesk.regimeResult.regime === 'DISTRIBUTION_BEAR'
-          ? Number((baseInstDesk.regimeResult.probabilityPct / 100).toFixed(3))
-          : 0.25;
-
-    const gate = buildEffectiveGate({
-      spotPrice: livePrice,
-      mvrv: unified.mvrv,
-      realizedPrice: unified.realizedPrice,
-      trueMarketMean: unified.trueMarketMeanPrice,
-      sthCostBasis: unified.sthCostBasis,
-      sthStale,
-      oiStale,
-      sma200w: unified.floorSma200w,
-      powerLawFairValue: unified.powerLawFairValue,
-      etfNetFlow7dUsdM: etf.flow7d,
-      etfStale: etf.flow7d == null,
-      etfNetFlow30dUsdM: null,
-      coinbasePremiumPct: oiStale ? null : onchainFlows?.coinbasePremium?.currentPct ?? null,
-      fedNetLiquidity4wRocPct: fredMacro?.fedNetLiquidity4wRocPct ?? null,
-      vixIndex: fredMacro?.vixIndex ?? null,
-      yieldCurve10y2y: fredMacro?.yieldCurve10y2yBps ?? null,
-      bmaProbUpPct: modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? null,
-      bmaBias: modernForecastSuite?.bmaConsensus?.consensusBias ?? null,
-      hmmBearishProb,
-      rawKellyMultiplier: instDesk.kellyMultiplier,
-      rawPillarMultiplier: quantData.dcaMultiplier,
-      rawCapitulationUnlocked: quantData.capitulationUnlocked,
-      isVi: locale === 'vi',
-    });
-    return gate.v61Decision;
-  }, [
-    livePrice,
-    unified.mvrv,
-    unified.realizedPrice,
-    unified.trueMarketMeanPrice,
-    unified.sthCostBasis,
-    unified.floorSma200w,
-    unified.powerLawFairValue,
-    etf.flow7d, oiStale, sthStale,
-    onchainFlows?.coinbasePremium?.currentPct,
-    fredMacro?.fedNetLiquidity4wRocPct,
-    fredMacro?.vixIndex,
-    fredMacro?.yieldCurve10y2yBps,
-    modernForecastSuite?.bmaConsensus?.bmaProbUpPct,
-    modernForecastSuite?.bmaConsensus?.consensusBias,
-    instDesk.regimeResult.probabilities,
-    instDesk.regimeResult.regime,
-    instDesk.regimeResult.probabilityPct,
-    instDesk.kellyMultiplier,
-    quantData.dcaMultiplier,
-    quantData.capitulationUnlocked,
-    locale,
-  ]);
 
   const isKernelInputsComplete = rawV3Allocation.isInputsComplete;
   // Require isSpotHydrated + either complete 7-factor inputs (from localStorage SWR or live sync)
   // OR initial fetch settled (in case an upstream feed legitimately stays unavailable).
   const isAllocationHydrated = Boolean(
-    isSpotHydrated &&
+    v61HardGate && isSpotHydrated &&
       (isKernelInputsComplete || isLiveDataSettled) &&
       (isOverviewSwrHydrated || isLiveDataSettled)
   );
@@ -279,7 +213,7 @@ export function useLiveV3Allocation() {
   // Apply 3-layer v6.1 Hard Gate cap directly to live order sizing while keeping tranche proportions
   const v3Allocation = useMemo(() => {
     const blocked = !isAllocationHydrated;
-    const appliedMult = v61HardGate.appliedMultiplier;
+    const appliedMult = v61HardGate?.appliedMultiplier ?? 0;
     const totalBudgetUsd = blocked ? 0 : Number((periodBaseBudget * appliedMult).toFixed(2));
     const effectiveDeploymentUsd = blocked
       ? 0
@@ -299,8 +233,8 @@ export function useLiveV3Allocation() {
       ...rawV3Allocation,
       allocationStatus: blocked ? ('PENDING_INPUTS' as const) : ('READY' as const),
       valuationMultiplier: appliedMult,
-      isGateLocked: v61HardGate.isHardGateLocked,
-      maxGateCap: v61HardGate.maxMultiplier,
+      isGateLocked: v61HardGate?.isHardGateLocked ?? true,
+      maxGateCap: v61HardGate?.maxMultiplier ?? 0,
       totalBudgetUsd,
       effectiveDeploymentUsd,
       tranches: [
@@ -308,7 +242,7 @@ export function useLiveV3Allocation() {
         { ...rawV3Allocation.tranches[1], amountUsd: liqUsd },
         { ...rawV3Allocation.tranches[2], amountUsd: floorUsd },
       ] as typeof rawV3Allocation.tranches,
-      formulaBreakdown: `${rawV3Allocation.formulaBreakdown} · v6.1 HardGate=${appliedMult.toFixed(2)}x (${v61HardGate.gateState})`,
+      formulaBreakdown: !v61HardGate ? 'PENDING_INPUTS' : `${rawV3Allocation.formulaBreakdown} · v6.1 HardGate=${appliedMult.toFixed(2)}x (${v61HardGate.gateState})`,
     };
   }, [rawV3Allocation, v61HardGate, periodBaseBudget, isAllocationHydrated]);
 
@@ -323,6 +257,7 @@ export function useLiveV3Allocation() {
     instDesk,
     periodBaseBudget,
     v3Allocation,
+    strategy,
     v61HardGate,
     isAllocationHydrated,
     isSwrRevalidating,

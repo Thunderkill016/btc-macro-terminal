@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { canonicalFixture } from '../src/tests/canonicalFixture';
 import {
   buildEffectiveGate,
   PUBLIC_SNAPSHOT_SCHEMA_VERSION,
@@ -95,8 +96,10 @@ describe('Gói 0 Contracts & Invariants CI', () => {
   });
 
   it('guarantees HTML === JSON === Markdown applied_multiplier parity and valid schema_version', async () => {
+    const canonical = canonicalFixture();
     const mockDb = createContractsMockDb(
       {
+        canonical_snapshot: canonical,
         terminal_state_v4: {
           updatedAt: Date.now(),
           live: { price: 46404, priceChange24h: -1.04 },
@@ -139,6 +142,7 @@ describe('Gói 0 Contracts & Invariants CI', () => {
     const mdBrief = renderBtcBriefMarkdown(snapshot);
 
     const ssrSnap: EdgeSsrBootstrapSnapshot = {
+      canonical_snapshot: canonical,
       price: 46404,
       change24h: -1.04,
       high24h: 47200,
@@ -212,7 +216,7 @@ describe('Gói 0 Contracts & Invariants CI', () => {
       },
     });
     expect(val.hardGateLocked).toBe(true);
-    expect(val.applied_multiplier).toBeLessThanOrEqual(1.25);
+    expect(val.applied_multiplier).toBeNull(); // A raw number cannot authorize sizing.
     expect(val.dcaMultiplier).toBe(val.applied_multiplier);
     expect(val.raw_dca_multiplier).toBe(2.0);
     expect(val.raw_kelly_multiplier).toBe(1.5);

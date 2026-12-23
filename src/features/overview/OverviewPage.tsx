@@ -104,7 +104,7 @@ export const OverviewPage: React.FC = () => {
     )[key] ?? key;
 
   const hasUsableQuote = isSpotHydrated && spot.price != null && spot.price > 0 && livePrice > 0;
-  const canRenderModel = hasUsableQuote && isAllocationHydrated;
+  const canRenderModel = hasUsableQuote && !!v61HardGate && isAllocationHydrated;
   const showPrimarySth = inputs.sthOk && !unified.sthCostBasisIsEstimate &&
     (!canonical || !!canonical.sth && !isStale(canonical.sth,'sth',sources.now) && canonical.sth.value === unified.sthCostBasis);
   const referenceRp = freshLevel(canonical,'realized',sources.now,spot.unit);
@@ -307,7 +307,7 @@ export const OverviewPage: React.FC = () => {
                       {currency === 'USD'
                         ? `≈ ${suggestedVnd.toLocaleString('vi-VN')} ₫`
                         : `≈ $${suggestedUsd.toLocaleString('en-US')}`}
-                      {isPro && ` · Kelly ${v61HardGate.rawOptimalKelly.toFixed(2)}×`}
+                      {isPro && ` · HMM / Kelly Edge ${v61HardGate.rawOptimalKelly.toFixed(2)}×`}
                     </div>
                   </div>
                   <span
@@ -423,7 +423,7 @@ export const OverviewPage: React.FC = () => {
               </dd>
             </div>
             <div className="flex items-center justify-between gap-2 py-2">
-              <dt className="font-sans text-[var(--text-secondary)]">BMA 30D P(Up)</dt>
+              <dt className="font-sans text-[var(--text-secondary)]">BMA 30D P(Up) · {isVi ? 'Tham khảo' : 'Reference'}</dt>
               <dd className="font-bold text-[var(--text-primary)]">
                 {bmaProbUp != null ? `${bmaProbUp.toFixed(1)}%` : '—'}
               </dd>

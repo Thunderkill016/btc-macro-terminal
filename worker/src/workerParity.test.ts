@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { canonicalFixture } from '../../src/tests/canonicalFixture';
 import schemaSql from '../schema.sql?raw';
 import workerRouterSrc from './index.ts?raw';
 import marketSnapshotSrc from './services/marketSnapshot.ts?raw';
@@ -431,6 +432,8 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     };
 
     const firstSql = (sql: string, args: any[]) => {
+      if (sql.includes('edge_json_cache') && args[0] === 'canonical_snapshot')
+        return {payload_json:JSON.stringify(canonicalFixture()),updated_at:Date.now()};
       if (sql.includes('FROM user_profiles')) return profileStore.get(args[0]) ?? null;
       if (sql.includes('FROM alert_subscribers')) return subStore.get(args[0]) ?? null;
       if (sql.includes('FROM spot_portfolio_transactions') && sql.includes('LIMIT 1')) {

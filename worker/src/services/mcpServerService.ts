@@ -2,11 +2,11 @@ import { pricePairs30d } from '../../../src/domain/quant/ledgerMaturity';
 import { readD1EdgeCache } from '../core/edgeCache';
 import type { Env } from '../core/types';
 import {
-  buildEffectiveGate,
+
   PUBLIC_SNAPSHOT_SCHEMA_VERSION,
   type EffectiveGateSnapshot,
 } from '../../../src/domain/quant/effectiveGateBuilder';
-import { CANONICAL_KEY, parseCanonical } from '../../../src/domain/quant/canonicalSnapshot';
+import { CANONICAL_KEY, parseCanonical, currentStrategy, gateFields } from '../../../src/domain/quant/canonicalSnapshot';
 import { computeCanonicalForwardBand } from '../../../src/domain/quant/canonicalForwardBand';
 import {
   DEFAULT_MAX_AGE_MS,
@@ -135,8 +135,8 @@ export interface CanonicalValuation {
   sthCostBasisUsd: number | null;
   sma200wUsd: number | null;
   cycleScore: number | null;
-  applied_multiplier: number;
-  dcaMultiplier: number;
+  applied_multiplier: number | null;
+  dcaMultiplier: number | null;
   hardGateLocked: boolean;
   raw_dca_multiplier: number | null;
   raw_kelly_multiplier: number | null;
@@ -193,35 +193,7 @@ export function buildCanonicalValuation(params: {
     params.quant?.raw_capitulation_unlocked ?? params.quant?.capitulationUnlocked ?? false
   );
 
-  const gate =
-    params.effectiveGate ??
-    buildEffectiveGate({
-      spotPrice: spotPriceUsd,
-      mvrv,
-      realizedPrice: params.cointime?.realizedPriceUtxoUsd ?? params.quant?.realizedPrice ?? null,
-      trueMarketMean: params.cointime?.trueMarketMeanUtxoUsd ?? params.quant?.trueMarketMean ?? null,
-      sthCostBasis: sthCostBasisUsd,
-      sma200w: sma200wUsd,
-      powerLawFairValue: params.quant?.powerLawFairValue ?? null,
-      rawPillarMultiplier: rawDcaMultiplier,
-      rawKellyMultiplier,
-      rawCapitulationUnlocked,
-      rawZoneVi: params.quant?.zoneVi ?? null,
-      rawZoneEn: params.quant?.zone ?? null,
-      persistedGate:
-        typeof params.quant?.applied_multiplier === 'number'
-          ? {
-              appliedMultiplier: params.quant.applied_multiplier,
-              isHardGateLocked: params.quant.hardGateLocked,
-              gateState: params.quant.effectiveGate?.gateState,
-            }
-          : params.quant?.hardGateLocked === true && rawDcaMultiplier != null
-            ? {
-                appliedMultiplier: rawDcaMultiplier,
-                isHardGateLocked: true,
-              }
-            : null,
-    });
+  const gate = params.effectiveGate;
 
   return {
     spotPriceUsd,
@@ -229,13 +201,13 @@ export function buildCanonicalValuation(params: {
     sthCostBasisUsd,
     sma200wUsd,
     cycleScore,
-    applied_multiplier: gate.appliedMultiplier,
-    dcaMultiplier: gate.appliedMultiplier,
-    hardGateLocked: gate.isHardGateLocked,
-    raw_dca_multiplier: rawDcaMultiplier,
-    raw_kelly_multiplier: rawKellyMultiplier,
-    raw_capitulation_unlocked: rawCapitulationUnlocked,
-    zoneLabelVi: gate.zoneVi ?? params.quant?.zoneVi ?? params.quant?.zone ?? null,
+    applied_multiplier: gate?.appliedMultiplier ?? null,
+    dcaMultiplier: gate?.appliedMultiplier ?? null,
+    hardGateLocked: gate?.isHardGateLocked ?? true,
+    raw_dca_multiplier: gate?.rawPillarMultiplier ?? rawDcaMultiplier,
+    raw_kelly_multiplier: gate?.rawKellyMultiplier ?? (params.effectiveGate === null ? null : rawKellyMultiplier),
+    raw_capitulation_unlocked: gate?.rawCapitulationUnlocked ?? rawCapitulationUnlocked,
+    zoneLabelVi: gate?.zoneVi ?? null,
     updatedAtUtc: new Date().toISOString(),
   };
 }
@@ -674,42 +646,10 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
   if (spotStale || sthStale || etfObservation.flow7d == null || oiFreshness.stale) {
     plainSummaryVi.actionGuidanceVi = 'Chưa đủ dữ liệu để xác nhận hành động.';
   }
-  const unifiedGate = buildEffectiveGate({
-    spotPrice: term?.data?.live?.price ?? null,
-    mvrv: termQuant?.mvrv ?? null,
-    realizedPrice: cointime?.data?.realizedPriceUtxoUsd ?? termQuant?.realizedPrice ?? null,
-    trueMarketMean: cointime?.data?.trueMarketMeanUtxoUsd ?? termQuant?.trueMarketMean ?? null,
-    sthCostBasis: cointime?.data?.sthRealizedPriceUtxoUsd ?? termQuant?.sth155dVwap ?? null,
-    sthStale,
-    oiStale: oiFreshness.stale,
-    etfStale: etfObservation.flow7d == null,
-    sma200w: termQuant?.sma200w ?? null,
-    powerLawFairValue: termQuant?.powerLawFairValue ?? null,
-    etfNetFlow7dUsdM: etfObservation.flow7d,
-    etfNetFlow30dUsdM: etfObservation.flow30d,
-    coinbasePremiumPct: !oiFreshness.stale
-      ? deriv?.data?.coinbase_premium?.coinbasePremiumPct ??
-        onchainCached?.data?.coinbasePremium?.currentPct ??
-        null
-      : null,
-    fedNetLiquidity4wRocPct: macro?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
-    vixIndex: macro?.data?.fred?.vixIndex ?? null,
-    yieldCurve10y2y: macro?.data?.fred?.yieldCurve10y2yBps ?? null,
-    rawPillarMultiplier: termQuant?.raw_recommended_multiplier ?? termQuant?.recommendedMultiplier ?? null,
-    rawKellyMultiplier: termQuant?.raw_kelly_multiplier ?? termQuant?.institutional?.kellyMultiplier ?? null,
-    rawCapitulationUnlocked: termQuant?.raw_capitulation_unlocked ?? termQuant?.capitulationUnlocked ?? false,
-    rawZoneVi: termQuant?.zoneVi ?? null,
-    rawZoneEn: termQuant?.zone ?? null,
-    persistedGate: latestGate
-      ? {
-          gateState: latestGate.new_gate_state,
-          appliedMultiplier: latestGate.applied_multiplier,
-          labelVi: latestGate.gate_label_vi,
-          decisionDateUtc: latestGate.timestamp_utc ?? null,
-          isHardGateLocked: latestGate.new_gate_state !== 'CONFIRMED_INFLOW_ACCUMULATION',
-        }
-      : termQuant?.effectiveGate ?? null,
-  });
+  const canonical = parseCanonical(snapshotRow?.data);
+  const strategy = currentStrategy(canonical);
+  const unifiedGate = strategy?.effective ?? null;
+  if (!unifiedGate) plainSummaryVi.actionGuidanceVi = 'Chưa đủ dữ liệu để xác nhận Hard Gate.';
 
   const valuation = buildCanonicalValuation({
     spot: term?.data?.live,
@@ -843,7 +783,11 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
   const sthNum = valuation.sthCostBasisUsd;
   const nfciNum = typeof creditStress.nfci === 'number' && Number.isFinite(creditStress.nfci) ? creditStress.nfci : null;
   const fedNetLiqNum = typeof macroFred?.fedNetLiquidityTrillions === 'number' && Number.isFinite(macroFred.fedNetLiquidityTrillions) ? macroFred.fedNetLiquidityTrillions : null;
-  const effectiveGate = {
+  const effectiveGate = !unifiedGate ? {
+    applied_multiplier: null, source: 'pending_snapshot',
+    excluded_stale_metrics: [...(oiFreshness.stale ? ['oi_aggregated'] : []),
+      ...(sthStale ? ['sth_realized_price'] : []), ...(etfObservation.flow7d == null ? ['etf_flows_7d'] : [])],
+  } : {
     schema_version: PUBLIC_SNAPSHOT_SCHEMA_VERSION,
     gate_state: unifiedGate.gateState,
     label_vi: unifiedGate.labelVi,
@@ -972,7 +916,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
   };
   const publicInstitutional = termQuant?.institutional
     ? (() => {
-        const copy: Record<string, unknown> = { ...termQuant.institutional };
+        const copy: Record<string, unknown> = { ...termQuant.institutional, ...strategy?.desk };
         delete copy.winProbPct;
         delete copy.fullKellyPct;
         delete copy.fractionalKellyPct;
@@ -1003,7 +947,10 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
         return copy;
       })()
     : null;
-  const primaryConclusion = {
+  const primaryConclusion = !unifiedGate ? {
+    action_multiplier: null, gate_state: null, is_hard_gate_locked: true, confidence_status: 'PENDING_SNAPSHOT',
+    headline_vi: 'Chưa đủ dữ liệu để xác nhận Hard Gate.', headline_en: 'Awaiting verified Hard Gate.',
+  } : {
     action_multiplier: unifiedGate.appliedMultiplier,
     gate_state: unifiedGate.gateState,
     is_hard_gate_locked: unifiedGate.isHardGateLocked,
@@ -1014,28 +961,20 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
   const unifiedQuant = {
     ...(termQuant || {}),
     ...(publicInstitutional ? { institutional: publicInstitutional } : {}),
-    applied_multiplier: unifiedGate.appliedMultiplier,
-    recommendedMultiplier: unifiedGate.appliedMultiplier,
-    dcaMultiplier: unifiedGate.appliedMultiplier,
-    hardGateLocked: unifiedGate.isHardGateLocked,
-    capitulationUnlocked: unifiedGate.effectiveCapitulationUnlocked,
-    raw_recommended_multiplier: unifiedGate.rawPillarMultiplier,
-    raw_capitulation_unlocked: unifiedGate.rawCapitulationUnlocked,
-    zoneVi: unifiedGate.zoneVi,
-    zone: unifiedGate.zoneEn,
+    ...gateFields(canonical),
   };
 
   return {
     schema_version: PUBLIC_SNAPSHOT_SCHEMA_VERSION,
     version: '6.7.0',
-    canonical_snapshot: parseCanonical(snapshotRow?.data),
+    canonical_snapshot: canonical,
     cron_usage: usageRow?.data ?? null,
     read_only: true,
     companion_thunderfeed_url: COMPANION_THUNDERFEED_URL,
     generated_at_utc: new Date().toISOString(),
     as_of: asOf,
     spot_usd: valuation.spotPriceUsd,
-    applied_multiplier: unifiedGate.appliedMultiplier,
+    applied_multiplier: unifiedGate?.appliedMultiplier ?? null,
     primary_conclusion: primaryConclusion,
     plain_summary_vi: plainSummaryVi,
     valuation,
@@ -1196,9 +1135,9 @@ export function renderBtcBriefMarkdown(payload: Record<string, any>): string {
     '',
   );
 
-  if (payload.effective_gate) {
+  if (Number.isFinite(payload.effective_gate?.applied_multiplier)) {
     const eg = payload.effective_gate;
-    const appliedMult = Number(eg.applied_multiplier ?? payload.applied_multiplier ?? 1);
+    const appliedMult = Number(eg.applied_multiplier);
     lines.push(
       `- **Effective Hard Gate v6.1:** ${eg.label_vi} (${eg.gate_state}) · Applied Multiplier: ${appliedMult.toFixed(2)}x (raw_pillar: ${eg.raw_pillar_multiplier ?? '—'}x)`,
       '',
@@ -1207,9 +1146,9 @@ export function renderBtcBriefMarkdown(payload: Record<string, any>): string {
 
   if (Array.isArray(payload.invalidation_rules) && payload.invalidation_rules.length > 0) {
     lines.push('## Effective Gate, Invalidation, Exit Ladder & Calibration', '');
-    if (payload.effective_gate) {
+    if (Number.isFinite(payload.effective_gate?.applied_multiplier)) {
       const eg = payload.effective_gate;
-      const appliedMult = Number(eg.applied_multiplier ?? payload.applied_multiplier ?? 1);
+      const appliedMult = Number(eg.applied_multiplier);
       lines.push(
         `- **Effective Hard Gate v6.1:** ${eg.label_vi} (${eg.gate_state}) · Applied Multiplier: ${appliedMult.toFixed(2)}x (raw_pillar: ${eg.raw_pillar_multiplier ?? '—'}x). ${eg.note_vi}`,
       );

@@ -196,6 +196,7 @@ export function renderV3ExecutionPlanFromState(
 ): string {
   const isVi = lang === 'vi';
   const isPro = mode === 'pro';
+  if (!state.effectiveGate) return isVi ? 'Chờ xác nhận Hard Gate • Chưa có kế hoạch giải ngân' : 'Awaiting a fresh Hard Gate before sizing';
   const { live, snap, v3Decision, anchor, periodBaseBudget } = state;
   const [t1, t2, t3] = v3Decision.tranches;
   const [w1, w2, w3] = getTrancheWeightPcts(v3Decision.tranches);
@@ -244,8 +245,8 @@ export function renderV3ExecutionPlanFromState(
     );
   }
 
-  const gateTextVi = v3Decision.isGateLocked ? 'Khóa trần 1.85x' : 'Mở khóa 2.50x';
-  const gateTextEn = v3Decision.isGateLocked ? 'Capped 1.85x' : 'Unlocked 2.50x';
+  const gateTextVi = state.effectiveGate.labelVi;
+  const gateTextEn = state.effectiveGate.labelEn;
   const anchorLineVi = anchor
     ? `\n• <b>Anchor 00:05 UTC (${anchor.dateUtc}):</b> T2 <code>$${anchor.tier2LimitUsd.toLocaleString()}</code> • T3 <code>$${anchor.tier3LimitUsd.toLocaleString()}</code>`
     : '';
@@ -525,7 +526,7 @@ export async function renderProofShareCardMessage(
     ? `🖼️ <b>THẺ CHỨNG NHẬN PROOF-OF-FORECAST</b>\n` +
       `━━━━━━━━━━━━━━━━━━\n` +
       `• <b>Spot BTC:</b> <code>$${Math.round(og.spotUsd).toLocaleString()}</code> (${og.change24hPct >= 0 ? '+' : ''}${og.change24hPct.toFixed(1)}%)\n` +
-      `• <b>Điểm 6 Trụ:</b> <b>${og.score.toFixed(1)}/100</b> → DCA <code>${og.dcaMultiplier.toFixed(2)}x</code>\n` +
+      `• <b>Điểm 6 Trụ:</b> <b>${og.score.toFixed(1)}/100</b> → DCA <code>${og.dcaMultiplier == null ? '—' : og.dcaMultiplier.toFixed(2)+'x'}</code>\n` +
       `• <b>MVRV / 200W MA:</b> <code>${og.mvrv.toFixed(2)}x</code> / <code>$${og.sma200wUsd.toLocaleString()}</code>\n` +
       `• <b>OU 90D Cone:</b> <code>$${og.ouP10Usd.toLocaleString()} – $${og.ouP90Usd.toLocaleString()}</code>\n` +
       `• <b>SHA-256 Ledger:</b> #${og.ledgerCount} (${og.ledgerChainVerified ? 'VERIFIED' : 'CHECK'})\n` +
@@ -535,7 +536,7 @@ export async function renderProofShareCardMessage(
     : `🖼️ <b>PROOF-OF-FORECAST SHARE CARD</b>\n` +
       `━━━━━━━━━━━━━━━━━━\n` +
       `• <b>BTC Spot:</b> <code>$${Math.round(og.spotUsd).toLocaleString()}</code> (${og.change24hPct >= 0 ? '+' : ''}${og.change24hPct.toFixed(1)}%)\n` +
-      `• <b>6-Pillar Score:</b> <b>${og.score.toFixed(1)}/100</b> → DCA <code>${og.dcaMultiplier.toFixed(2)}x</code>\n` +
+      `• <b>6-Pillar Score:</b> <b>${og.score.toFixed(1)}/100</b> → DCA <code>${og.dcaMultiplier == null ? '—' : og.dcaMultiplier.toFixed(2)+'x'}</code>\n` +
       `• <b>MVRV / 200W MA:</b> <code>${og.mvrv.toFixed(2)}x</code> / <code>$${og.sma200wUsd.toLocaleString()}</code>\n` +
       `• <b>OU 90D Cone:</b> <code>$${og.ouP10Usd.toLocaleString()} – $${og.ouP90Usd.toLocaleString()}</code>\n` +
       `• <b>SHA-256 Ledger:</b> #${og.ledgerCount} (${og.ledgerChainVerified ? 'VERIFIED' : 'CHECK'})\n` +

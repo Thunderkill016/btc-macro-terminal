@@ -84,7 +84,7 @@ function measuredDb(db: D1Database, u: Usage): D1Database {
 }
 
 export async function measureCron(cron: string, env: Env, ctx: ExecutionContext,
-  job: (bindings: Env, context: ExecutionContext) => Promise<void>) {
+  job: (bindings: Env, context: ExecutionContext) => Promise<void>, task?:string) {
   const u = empty(cron);
   u.fetch_instrumented = installed;
   const pending: Promise<void>[] = [];
@@ -118,7 +118,7 @@ export async function measureCron(cron: string, env: Env, ctx: ExecutionContext,
     throw e;
   } finally {
     while (pending.length) await Promise.all(pending.splice(0));
-    const report = {...u, finished_at: new Date().toISOString(),
+    const report = {...u, task, finished_at: new Date().toISOString(),
       subrequests_observed: u.fetch_calls + u.binding_calls + u.d1_calls + u.cache_calls };
     // The telemetry write is outside the workload. Its own metadata is logged separately.
     let sink: {rows_read:number; rows_written:number} | null = null;

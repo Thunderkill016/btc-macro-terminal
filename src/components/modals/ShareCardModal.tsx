@@ -38,7 +38,7 @@ export const ShareCardModal: React.FC = () => {
   const params = useTerminalStore((s) => s.backtestParams);
   const locale = useTerminalStore((s) => s.locale);
   const resolvedTheme = useTerminalStore((s) => s.resolvedTheme);
-  const { v3Allocation } = useLiveV3Allocation();
+  const { v3Allocation, isAllocationHydrated } = useLiveV3Allocation();
 
   const cardRef = useRef<HTMLDivElement>(null);
   const [isExporting, setIsExporting] = useState(false);
@@ -322,7 +322,7 @@ export const ShareCardModal: React.FC = () => {
           {/* Footer Watermark */}
           <div className="mt-3 pt-3 border-t border-gray-100 flex items-center justify-between text-[10px] text-gray-500 relative z-10 font-sans">
             <span>
-              btc.thunderkill016.workers.dev · Hard Gate {v3Allocation.valuationMultiplier.toFixed(2)}×
+              btc.thunderkill016.workers.dev · Hard Gate {isAllocationHydrated ? v3Allocation.valuationMultiplier.toFixed(2)+'×' : '—'}
             </span>
             <span>@AtorynBot • /verify</span>
           </div>

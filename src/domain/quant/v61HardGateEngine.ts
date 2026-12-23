@@ -257,8 +257,8 @@ export function evaluateV61HardGate(input: V61HardGateInput): V61HardGateDecisio
         : clamp(rawKelly * 0.62, 0.6, 0.8);
       appliedMultiplier = Number(scaled.toFixed(2));
       isHardGateLocked = rawKelly > maxMultiplier || rawPillar > maxMultiplier;
-      reasonVi = `Dù MVRV ${mvrv.toFixed(2)}× ở vùng rẻ, dòng tiền ETF/Coinbase hoặc BMA 30D vẫn yếu — Khóa trần giải ngân còn ${appliedMultiplier.toFixed(2)}× (chặn bắt dao rơi).`;
-      reasonEn = `MVRV ${mvrv.toFixed(2)}x is deeply discounted, yet negative ETF/Coinbase flows or weak BMA 30D cap deployment at ${appliedMultiplier.toFixed(2)}x.`;
+      reasonVi = `Dù MVRV ${mvrv.toFixed(2)}× ở vùng rẻ, dòng tiền ETF/Coinbase hoặc xu hướng vẫn yếu — Khóa trần giải ngân còn ${appliedMultiplier.toFixed(2)}× (chặn bắt dao rơi).`;
+      reasonEn = `MVRV ${mvrv.toFixed(2)}x is deeply discounted, yet negative ETF/Coinbase flows or weak trend signals cap deployment at ${appliedMultiplier.toFixed(2)}x.`;
     } else if (layer2Flow === 'POSITIVE_FLOW' && layer3Trend === 'BULLISH_CONFIRMED') {
       gateState = 'CONFIRMED_INFLOW_ACCUMULATION';
       labelVi = 'Vùng gom xác nhận dòng tiền';
