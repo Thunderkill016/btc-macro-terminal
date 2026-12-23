@@ -1,10 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Activity } from 'lucide-react';
 import type { HybridOnchainResponse } from '../../infrastructure/api/institutionalQuantClient';
-import {
-  HALVING_EPOCHS,
-  HISTORICAL_DAILY_CANDLES,
-} from '../../data/historicalMultiCycleCandles';
+import { HALVING_EPOCHS } from '../../data/historicalMultiCycleCandles';
+import { DAY } from '../../domain/quant/onchainDaily';
+import { readCoinHistory, type History } from './cycleReadings';
 import { SectionCard, TrafficLightBadge } from '../../shared/ui/InstitutionalPrimitives';
 import type { ActiveChartContext } from '../../lib/ssotSnapshot';
 
@@ -75,9 +74,11 @@ function readInitialOnchainUrlParams(): {
 interface OnchainHistoryChartStudioProps {
   isVi: boolean;
   isPro?: boolean;
-  history: HybridOnchainResponse['history'];
+  history: History;
+  loading?: boolean;
   livePrice: number;
   floorSma200w: number;
+  weeklyReference?: import('../../domain/quant/canonicalSnapshot').Reference | null;
   trueMarketMean: number;
   sthCostBasis: number;
   realizedPrice: number;
@@ -105,10 +106,10 @@ const METRIC_CONFIGS: MetricConfig[] = [
     labelEn: 'MVRV Z-Score (365D)',
     bottomThreshold: 0.5,
     topThreshold: 2.5,
-    bottomLabelVi: 'Vùng Tích Lũy (<0.5σ)',
-    bottomLabelEn: 'Accumulation (<0.5σ)',
-    topLabelVi: 'Quá Nhiệt (>2.5σ)',
-    topLabelEn: 'Overheated (>2.5σ)',
+    bottomLabelVi: 'Dưới 0,5σ',
+    bottomLabelEn: 'Below 0.5σ',
+    topLabelVi: 'Trên 2,5σ',
+    topLabelEn: 'Above 2.5σ',
     color: '#2563EB',
     formatVal: (v) => `${v.toFixed(2)}σ`,
   },
@@ -116,12 +117,9 @@ const METRIC_CONFIGS: MetricConfig[] = [
     id: 'nupl',
     labelVi: 'NUPL (%)',
     labelEn: 'NUPL (%)',
-    bottomThreshold: 0,
-    topThreshold: 50,
-    bottomLabelVi: 'Đầu Hàng (<0%)',
-    bottomLabelEn: 'Capitulation (<0%)',
-    topLabelVi: 'Hưng Phấn (>50%)',
-    topLabelEn: 'Euphoria (>50%)',
+    bottomThreshold: 25, topThreshold: 60,
+    bottomLabelVi: 'Dưới 25%', bottomLabelEn: 'Below 25%',
+    topLabelVi: 'Trên 60%', topLabelEn: 'Above 60%',
     color: '#7C3AED',
     formatVal: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`,
   },
@@ -129,12 +127,9 @@ const METRIC_CONFIGS: MetricConfig[] = [
     id: 'puell',
     labelVi: 'Puell Multiple',
     labelEn: 'Puell Multiple',
-    bottomThreshold: 0.65,
-    topThreshold: 2.2,
-    bottomLabelVi: 'Thợ Đào Đầu Hàng (<0.65×)',
-    bottomLabelEn: 'Miner Stress (<0.65×)',
-    topLabelVi: 'Đỉnh Doanh Thu (>2.2×)',
-    topLabelEn: 'Overheated (>2.2×)',
+    bottomThreshold: 0.7, topThreshold: 2.2,
+    bottomLabelVi: 'Dưới 0,70×', bottomLabelEn: 'Below 0.70×',
+    topLabelVi: 'Trên 2,20×', topLabelEn: 'Above 2.20×',
     color: '#D97706',
     formatVal: (v) => `${v.toFixed(2)}×`,
   },
@@ -149,8 +144,7 @@ const METRIC_CONFIGS: MetricConfig[] = [
   },
   {
     id: 'cost_basis',
-    labelVi: '3 Lớp Giá Vốn vs Spot',
-    labelEn: '3-Layer Cost Basis',
+    labelVi: 'Giá đóng & giá vốn', labelEn: 'Close and cost basis',
     bottomThreshold: 0,
     topThreshold: 0,
     bottomLabelVi: 'Realized Price',
@@ -165,9 +159,10 @@ const METRIC_CONFIGS: MetricConfig[] = [
 export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps> = ({
   isVi,
   isPro = true,
-  history,
+  history, loading = false,
   livePrice,
-  floorSma200w,
+  floorSma200w: base200w,
+  weeklyReference,
   trueMarketMean,
   sthCostBasis,
   realizedPrice,
@@ -192,148 +187,38 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
 
   const cfg = METRIC_CONFIGS.find((c) => c.id === metric) || METRIC_CONFIGS[0];
 
+  const first = windowRange === 'cycle4' || windowRange === 'modern' || windowRange === 'bear_floor'
+    ? CYCLE_START_ISO[windowRange] : null;
+  const [extended, setExtended] = useState<History | null>(null);
+  const lastDay = history[history.length-1]?.date;
+  useEffect(() => { setExtended(null); }, [lastDay]);
+  const needsLong = !!lastDay && (!!first || metric === 'cost_basis');
+  useEffect(() => {
+    if (!needsLong || !lastDay || extended) return;
+    const controller = new AbortController();
+    readCoinHistory(CYCLE_START_ISO.modern, controller.signal)
+      .then(rows => { if (!controller.signal.aborted) setExtended(rows.history); })
+      .catch(() => { if (!controller.signal.aborted) setExtended([]); });
+    return () => controller.abort();
+  }, [needsLong, extended, lastDay]);
+  const extendedDays = useMemo(() => (extended ?? []).filter(h => lastDay && h.date <= lastDay), [extended,lastDay]);
+  const floorSma200w = useMemo(() => {
+    if (base200w > 0 || weeklyReference === null) return base200w;
+    const weeks = extendedDays.filter(h => new Date(h.date).getUTCDay() === 0).slice(-200);
+    if (!lastDay || weeks.length !== 200 || Date.parse(lastDay)-Date.parse(weeks[199].date) >= DAY*7 ||
+        Date.parse(weeks[199].date)-Date.parse(weeks[0].date) !== 199*7*DAY ||
+        !weeks.every(h => h.price_usd != null && h.price_usd > 0)) return base200w;
+    return weeks.reduce((s,h) => s + h.price_usd!,0)/200;
+  }, [extendedDays, lastDay, base200w, weeklyReference]);
   const series = useMemo(() => {
-    const safeHistory = Array.isArray(history) ? history : [];
-    const byDate = new Map<
-      string,
-      {
-        date: string;
-        mvrv_zscore: number;
-        nupl: number;
-        puell_multiple?: number | null;
-        sopr_proxy?: number | null;
-        price_usd?: number | null;
-        realized_price_usd?: number | null;
-      }
-    >();
-
-    // Stitch multi-cycle historical baseline whenever Cycle Zoom presets are active
-    if (windowRange === 'cycle4' || windowRange === 'modern' || windowRange === 'bear_floor') {
-      const startIso = CYCLE_START_ISO[windowRange];
-      const allCandles = HISTORICAL_DAILY_CANDLES;
-      const firstRealRow = safeHistory.find(
-        (h) =>
-          h.date >= startIso &&
-          h.realized_price_usd != null &&
-          Number.isFinite(h.realized_price_usd) &&
-          h.realized_price_usd > 1000
-      );
-      let rolling365Sum = 0;
-      let rollingLogSum = 0;
-      let rollingLogSqSum = 0;
-      const win365: number[] = [];
-      const win365Logs: number[] = [];
-      let cumulativeEmaBasis = allCandles.length > 0 ? allCandles[0].close * 0.65 : 1000;
-      const tempCandles: Array<{
-        time: string;
-        close: number;
-        mvrvZProxy: number;
-        nuplProxy: number;
-        puellProxy: number;
-        emaBasis: number;
-      }> = [];
-
-      for (let i = 0; i < allCandles.length; i++) {
-        const c = allCandles[i];
-        const close = c.close;
-        const logC = Math.log(Math.max(1, close));
-        win365.push(close);
-        win365Logs.push(logC);
-        rolling365Sum += close;
-        rollingLogSum += logC;
-        rollingLogSqSum += logC * logC;
-        if (win365.length > 365) {
-          rolling365Sum -= win365.shift()!;
-          const oldLog = win365Logs.shift()!;
-          rollingLogSum -= oldLog;
-          rollingLogSqSum -= oldLog * oldLog;
-        }
-        cumulativeEmaBasis = cumulativeEmaBasis * 0.9985 + close * 0.0015;
-        if (c.time < startIso) continue;
-
-        const n = win365.length;
-        const ma365 = rolling365Sum / n;
-        const meanLog = rollingLogSum / n;
-        const varianceLog = Math.max(0, rollingLogSqSum / n - meanLog * meanLog);
-        const stdLog = Math.max(0.12, Math.sqrt(varianceLog));
-        const mvrvZProxy = Number(((Math.log(Math.max(1, close)) - meanLog) / stdLog).toFixed(2));
-        const mvrvRatio = close / Math.max(1, cumulativeEmaBasis);
-        const nuplProxy = Math.max(-0.45, Math.min(0.85, (mvrvRatio - 1) / Math.max(0.5, mvrvRatio)));
-        const puellProxy = Number((0.45 + Math.max(0, close / Math.max(1, ma365)) * 0.72).toFixed(2));
-        tempCandles.push({
-          time: c.time,
-          close,
-          mvrvZProxy,
-          nuplProxy,
-          puellProxy,
-          emaBasis: cumulativeEmaBasis,
-        });
-      }
-
-      // Smoothly anchor historical EMA proxy to first real CoinMetrics Realized Price to eliminate stitch cliff
-      let basisScale = 1;
-      if (firstRealRow && firstRealRow.realized_price_usd) {
-        const stitchIdx = tempCandles.findIndex((t) => t.time >= firstRealRow.date);
-        const stitchEma = stitchIdx >= 0 ? tempCandles[stitchIdx].emaBasis : tempCandles[tempCandles.length - 1]?.emaBasis;
-        if (stitchEma && stitchEma > 1000) {
-          basisScale = firstRealRow.realized_price_usd / stitchEma;
-        }
-      }
-
-      for (const tc of tempCandles) {
-        byDate.set(tc.time, {
-          date: tc.time,
-          mvrv_zscore: tc.mvrvZProxy,
-          nupl: tc.nuplProxy,
-          puell_multiple: tc.puellProxy,
-          price_usd: Math.round(tc.close),
-          realized_price_usd: Math.round(tc.emaBasis * basisScale),
-        });
-      }
-      for (const h of safeHistory) {
-        if (h.date >= startIso) {
-          const validRp =
-            h.realized_price_usd != null && Number.isFinite(h.realized_price_usd) && h.realized_price_usd > 1000
-              ? h.realized_price_usd
-              : null;
-          byDate.set(h.date, { ...h, realized_price_usd: validRp });
-        }
-      }
-      const stitched = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
-      // Downsample cleanly when plotting >400 points so SVG stays crisp and fast
-      const step = stitched.length > 420 ? Math.ceil(stitched.length / 400) : 1;
-      const sampled = stitched.filter((_, idx) => idx % step === 0 || idx === stitched.length - 1);
-      return sampled
-        .map((row) => {
-          let val: number | null = null;
-          if (metric === 'mvrv_zscore') val = row.mvrv_zscore;
-          else if (metric === 'nupl') val = Number((row.nupl * 100).toFixed(2));
-          else if (metric === 'puell') val = row.puell_multiple ?? null;
-          else if (metric === 'sopr') val = row.sopr_proxy ?? null;
-          else if (metric === 'cost_basis') val = row.price_usd ?? null;
-          return {
-            date: row.date,
-            val,
-            priceUsd: row.price_usd ?? null,
-            realizedPriceUsd: row.realized_price_usd ?? null,
-          };
-        })
-        .filter((p) => p.val !== null && Number.isFinite(p.val)) as Array<{
-        date: string;
-        val: number;
-        priceUsd: number | null;
-        realizedPriceUsd: number | null;
-      }>;
-    }
-
-    if (safeHistory.length === 0) return [];
     const maxPts = windowRange === '90D' ? 90 : windowRange === '180D' ? 180 : 365;
-    const sliced = safeHistory.slice(-maxPts);
+    const sliced = first ? extendedDays.filter(row => row.date >= first)
+      : history.filter(row => Date.parse(row.date) > Date.parse(lastDay) - maxPts*DAY);
     return sliced
       .map((row) => {
         let val: number | null = null;
         if (metric === 'mvrv_zscore') val = row.mvrv_zscore;
-        else if (metric === 'nupl') val = Number((row.nupl * 100).toFixed(2));
+        else if (metric === 'nupl' && Number.isFinite(row.nupl)) val = Number((row.nupl * 100).toFixed(2));
         else if (metric === 'puell') val = row.puell_multiple ?? null;
         else if (metric === 'sopr') val = row.sopr_proxy ?? null;
         else if (metric === 'cost_basis') val = row.price_usd ?? null;
@@ -341,11 +226,11 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
         return {
           date: row.date,
           val,
-          priceUsd: row.price_usd != null && Number.isFinite(row.price_usd) && row.price_usd > 1000 ? row.price_usd : null,
+          priceUsd: row.price_usd != null && Number.isFinite(row.price_usd) && row.price_usd > 0 ? row.price_usd : null,
           realizedPriceUsd:
             row.realized_price_usd != null &&
             Number.isFinite(row.realized_price_usd) &&
-            row.realized_price_usd > 1000
+            row.realized_price_usd > 0
               ? row.realized_price_usd
               : null,
         };
@@ -356,7 +241,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
       priceUsd: number | null;
       realizedPriceUsd: number | null;
     }>;
-  }, [history, metric, windowRange]);
+  }, [history, metric, first, lastDay, extendedDays, windowRange]);
 
   const W = 900;
   const H = 260;
@@ -378,13 +263,13 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
       const extra = [
         ...series
           .map((s) => s.realizedPriceUsd)
-          .filter((v): v is number => v != null && Number.isFinite(v) && v > 1000),
+          .filter((v): v is number => v != null && Number.isFinite(v) && v > 0),
         floorSma200w,
         trueMarketMean,
         sthCostBasis,
         realizedPrice,
         livePrice,
-      ].filter((v) => Number.isFinite(v) && v > 1000);
+      ].filter((v) => Number.isFinite(v) && v > 0);
       yMin = Math.min(yMin, ...extra) * 0.94;
       yMax = Math.max(yMax, ...extra) * 1.05;
     } else if (metric === 'sopr') {
@@ -402,18 +287,21 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
     }
 
     const yRange = Math.max(1e-6, yMax - yMin);
-    const toX = (i: number) => PAD_L + (i / Math.max(1, series.length - 1)) * chartW;
+    const start = Date.parse(series[0].date);
+    const span = Math.max(DAY, Date.parse(series[series.length-1].date) - start);
+    const toX = (i: number) => PAD_L + (Date.parse(series[i].date)-start)/span * chartW;
+    const adjacent = (i: number) => i > 0 && Date.parse(series[i].date)-Date.parse(series[i-1].date) === DAY;
     const toY = (v: number) => PAD_T + chartH - ((v - yMin) / yRange) * chartH;
 
     const primaryPath = series
-      .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${toX(i).toFixed(1)},${toY(pt.val).toFixed(1)}`)
+      .map((pt,i) => (adjacent(i) ? 'L' : 'M') + toX(i).toFixed(1)+','+toY(pt.val).toFixed(1))
       .join(' ');
 
     const areaPath = `${primaryPath} L ${toX(series.length - 1).toFixed(1)},${(PAD_T + chartH).toFixed(
       1
     )} L ${PAD_L.toFixed(1)},${(PAD_T + chartH).toFixed(1)} Z`;
 
-    // Secondary overlay: BTC Spot Price (for oscillators) OR Realized Price curve (for cost_basis)
+    // Secondary overlay: BTC Close Price (for oscillators) OR Realized Price curve (for cost_basis)
     let secondaryPath: string | null = null;
     let rightYTicks: Array<{ v: number; y: number }> = [];
     let toPxY: ((v: number) => number) | null = null;
@@ -422,14 +310,14 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
     if (metric === 'cost_basis') {
       const rpPts = series
         .map((pt, i) =>
-          pt.realizedPriceUsd != null && Number.isFinite(pt.realizedPriceUsd) && pt.realizedPriceUsd > 1000
+          pt.realizedPriceUsd != null && Number.isFinite(pt.realizedPriceUsd) && pt.realizedPriceUsd > 0
             ? { i, v: pt.realizedPriceUsd }
             : null
         )
         .filter((x): x is { i: number; v: number } => x !== null);
       if (rpPts.length >= 2) {
         secondaryPath = rpPts
-          .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${toX(p.i).toFixed(1)},${toY(p.v).toFixed(1)}`)
+          .map((p,idx) => (idx && rpPts[idx-1].i+1 === p.i && adjacent(p.i) ? 'L' : 'M')+toX(p.i).toFixed(1)+','+toY(p.v).toFixed(1))
           .join(' ');
       }
     } else {
@@ -443,7 +331,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
         pxSpanUsd = pxRange;
         toPxY = (v: number) => PAD_T + chartH - ((v - pxMin) / pxRange) * chartH;
         secondaryPath = pxPts
-          .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${toX(p.i).toFixed(1)},${toPxY!(p.v).toFixed(1)}`)
+          .map((p,idx) => (idx && pxPts[idx-1].i+1 === p.i && adjacent(p.i) ? 'L' : 'M')+toX(p.i).toFixed(1)+','+toPxY!(p.v).toFixed(1))
           .join(' ');
         rightYTicks = [0, 0.25, 0.5, 0.75, 1].map((frac) => {
           const v = pxMin + frac * pxRange;
@@ -503,12 +391,13 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
   const activeIdx = hoverIdx !== null && series[hoverIdx] ? hoverIdx : series.length - 1;
 
   const handlePointerMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (series.length < 2) return;
+    if (series.length < 2 || !geometry) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * W;
     const clamped = Math.max(PAD_L, Math.min(PAD_L + chartW, relX));
     const frac = (clamped - PAD_L) / chartW;
-    setHoverIdx(Math.round(frac * (series.length - 1)));
+    const x = PAD_L + frac * chartW;
+    setHoverIdx(series.reduce((best,_,i) => Math.abs(geometry.toX(i)-x) < Math.abs(geometry.toX(best)-x) ? i : best,0));
   };
 
   const handleAskChartAi = () => {
@@ -524,11 +413,11 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
             : windowRange;
     const statusLabel =
       activePoint && cfg.id !== 'cost_basis' && cfg.id !== 'sopr'
-        ? activePoint.val <= cfg.bottomThreshold
+        ? activePoint.val < cfg.bottomThreshold
           ? isVi
             ? cfg.bottomLabelVi
             : cfg.bottomLabelEn
-          : activePoint.val >= cfg.topThreshold
+          : activePoint.val > cfg.topThreshold
             ? isVi
               ? cfg.topLabelVi
               : cfg.topLabelEn
@@ -543,7 +432,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
         : 'Interactive On-Chain Chart Studio (365D CoinMetrics)',
       metricName: isVi ? cfg.labelVi : cfg.labelEn,
       metricValue: metricVal,
-      timeframe: timeframeLabel,
+      timeframe: timeframeLabel + ' · ' + (activePoint?.date ?? '—') + ' UTC',
       ...(statusLabel ? { statusLabel } : {}),
     });
   };
@@ -552,13 +441,12 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
     <SectionCard
       title={
         isVi
-          ? 'Biểu Đồ Lịch Sử On-Chain Tương Tác (365 Ngày CoinMetrics)'
-          : 'Interactive On-Chain Historical Chart Studio (365D CoinMetrics)'
+          ? 'Lịch sử on-chain · Coin Metrics' : 'On-chain history · Coin Metrics'
       }
       subtitle={
         isVi
-          ? 'Theo dõi biến động lịch sử MVRV Z-Score, NUPL, Puell Multiple, proxy Δ cap và 3 lớp giá vốn so với giá Spot BTC (nét đứt).'
-          : 'Track 1-year daily trajectories of MVRV Z-Score, NUPL, Puell Multiple, proxy Δ cap, and 3-layer cost basis vs BTC spot.'
+          ? 'Giá đóng BTC/USD theo ngày UTC. Ngưỡng tham khảo, không dự báo đỉnh đáy. Khoảng trống là ngày thiếu dữ liệu.'
+          : 'Daily UTC BTC/USD closes. Reference thresholds only. Gaps indicate missing observations.'
       }
       action={
         <div className="inline-flex flex-wrap items-center gap-1 max-w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-0.5 text-[11px]">
@@ -592,7 +480,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
           ))}
         </div>
       }
-      onAskAi={onAskAi ? handleAskChartAi : undefined}
+      onAskAi={onAskAi && activePoint ? handleAskChartAi : undefined}
       askAiLabel={isVi ? 'Hỏi AI' : 'Ask AI'}
     >
       {/* Metric Selector Tabs */}
@@ -629,32 +517,35 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
             </span>
             {activePoint.priceUsd != null && metric !== 'cost_basis' && (
               <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                BTC ${activePoint.priceUsd.toLocaleString('en-US')}
+                BTC ${activePoint.priceUsd.toLocaleString('en-US',{maximumFractionDigits:2})}
               </span>
             )}
             {metric === 'cost_basis' && activePoint.realizedPriceUsd != null && (
               <span className="text-[11px] text-[#16865C] tabular-nums">
-                RP ${activePoint.realizedPriceUsd.toLocaleString('en-US')}
+                RP ${activePoint.realizedPriceUsd.toLocaleString('en-US',{maximumFractionDigits:2})}
               </span>
             )}
           </div>
         )}
       </div>
 
-      {!isPro && metric === 'cost_basis' && (
+      {metric === 'sopr' && <p className="text-xs mb-3">Coin Metrics · 1 + ΔRC / max(2B USD, 10 × (InUSD + OutUSD + 8 × IssUSD)) · {isVi ? 'giới hạn' : 'clipped'} [0.975, 1.035] · ≠ SOPR</p>}
+      {metric === 'cost_basis' && (
         <div
           data-testid="onchain-cost-basis-plain-legend"
           className="mb-3 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]"
         >
-          {isVi
-            ? 'Tím = True Market Mean · Cam = Giá vốn ngắn hạn STH · Xanh lá = Trung bình 200 tuần'
-            : 'Purple = True Market Mean · Orange = Short-Term Holder STH · Teal = 200-Week MA'}
+          {isVi ? 'Đường ngang chỉ là mốc tham khảo tại cuối kỳ, không phải chuỗi lịch sử.' : 'Horizontal lines are end-of-period references only.'}
+          {' '}{lastDay} · BGeometrics TMM / STH · {weeklyReference
+            ? 'Edge MA200W ≈ · '+weeklyReference.source+' · as-of '+weeklyReference.asOf.slice(0,10)+' UTC'
+            : floorSma200w ? 'Coin Metrics SMA200W' : 'MA 200W —'}
         </div>
       )}
 
       {!geometry ? (
         <div className="h-[240px] flex items-center justify-center rounded-xl border border-dashed border-[var(--border-card)] text-xs text-[var(--text-muted)]">
-          {isVi ? 'Đang nạp chuỗi lịch sử 365 ngày từ CoinMetrics...' : 'Loading 365-day CoinMetrics history...'}
+          {loading || (first && needsLong && extended === null) ? (isVi ? 'Đang tải…' : 'Loading…') :
+            (isVi ? 'Chưa đủ quan sát hợp lệ cho biểu đồ này.' : 'Insufficient observations for this chart.')}
         </div>
       ) : (
         <div className="relative rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)]/40 p-2 sm:p-3">
@@ -680,12 +571,12 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
               </div>
               {metric !== 'cost_basis' && activePoint.priceUsd != null && (
                 <div className="text-slate-300">
-                  BTC ${activePoint.priceUsd.toLocaleString('en-US')}
+                  BTC ${activePoint.priceUsd.toLocaleString('en-US',{maximumFractionDigits:2})}
                 </div>
               )}
               {metric === 'cost_basis' && activePoint.realizedPriceUsd != null && (
                 <div className="text-emerald-400">
-                  RP ${activePoint.realizedPriceUsd.toLocaleString('en-US')}
+                  RP ${activePoint.realizedPriceUsd.toLocaleString('en-US',{maximumFractionDigits:2})}
                 </div>
               )}
             </div>
@@ -762,7 +653,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
               </g>
             ))}
 
-            {/* Right Y Axis (BTC Spot USD Price Scale for Oscillator Dual Y-Axis) */}
+            {/* Right Y Axis (BTC Close USD Price Scale for Oscillator Dual Y-Axis) */}
             {geometry.rightYTicks.length > 0 && (
               <g data-testid="onchain-right-price-scale">
                 <line
@@ -782,7 +673,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
                   fontFamily="ui-monospace, monospace"
                   fill="#64748B"
                 >
-                  BTC Spot
+                  BTC Close
                 </text>
                 {geometry.rightYTicks.map((t, i) => (
                   <text
@@ -834,9 +725,9 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
                 const rawLevels = [
                   { val: trueMarketMean, label: `TMM $${Math.round(trueMarketMean / 1000)}k`, color: '#7C3AED' },
                   { val: sthCostBasis, label: `STH $${Math.round(sthCostBasis / 1000)}k`, color: '#D97706' },
-                  { val: floorSma200w, label: `200W $${Math.round(floorSma200w / 1000)}k`, color: '#0D9488' },
+                  { val: floorSma200w, label: weeklyReference?.unit === 'USDT' ? `200W ≈${Math.round(floorSma200w/1000)}k USDT` : `200W $${Math.round(floorSma200w / 1000)}k`, color: '#0D9488' },
                 ]
-                  .filter((lvl) => Number.isFinite(lvl.val) && lvl.val >= geometry.yMin && lvl.val <= geometry.yMax)
+                  .filter((lvl) => Number.isFinite(lvl.val) && lvl.val > 0 && lvl.val >= geometry.yMin && lvl.val <= geometry.yMax)
                   .map((lvl) => ({ ...lvl, rawY: geometry.toY(lvl.val) }));
 
                 const spreadLevels = spreadVerticalChartLabels(rawLevels, 18, PAD_T + 8, PAD_T + chartH - 4);
@@ -883,7 +774,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
             )}
 
             {/* Area Fill & Secondary Reference Line */}
-            <path d={geometry.areaPath} fill={`url(#ocGrad-${metric})`} />
+            {geometry.areaPath.indexOf('M',1) < 0 && <path d={geometry.areaPath} fill={'url(#ocGrad-'+metric+')'} />}
             {geometry.secondaryPath && (
               <path
                 d={geometry.secondaryPath}
@@ -1051,8 +942,8 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
                 <span className="w-3 h-0.5 inline-block rounded" style={{ backgroundColor: cfg.color }} />
                 {metric === 'cost_basis'
                   ? isVi
-                    ? 'Giá Spot BTC'
-                    : 'BTC Spot Price'
+                    ? 'Giá đóng BTC'
+                    : 'BTC Close Price'
                   : isVi
                   ? cfg.labelVi
                   : cfg.labelEn}
@@ -1065,7 +956,7 @@ export const OnchainHistoryChartStudio: React.FC<OnchainHistoryChartStudioProps>
               ) : (
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-3 h-0.5 inline-block border-t border-dashed border-[#94A3B8]" />
-                  {isVi ? 'Giá Spot BTC (Nét đứt)' : 'BTC Spot Overlay (Dashed)'}
+                  {isVi ? 'Giá đóng BTC (Nét đứt)' : 'BTC Close Overlay (Dashed)'}
                 </span>
               )}
               {metric === 'mvrv_zscore' && (

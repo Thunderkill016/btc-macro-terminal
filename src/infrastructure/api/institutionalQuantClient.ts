@@ -118,11 +118,12 @@ export function sthProvenance(
 
 export interface HybridOnchainResponse {
   history_version?: number;
+  price_history?: { date: string; price_usd: number }[];
   observed_count?: number;
   local_cache?: boolean;
   bottom_exhaustion?: {
     sth_sopr?: { value: number; date: string | null; delayed?: boolean | null; cohort?: string; source?: string; is_lkg?: boolean } | null;
-    sell_side_risk_ratio?: { value: number; date: string | null; status_vi?: string } | null;
+    sell_side_risk_ratio?: { value: number; date: string | null; status_vi?: string; delayed?: boolean | null; is_lkg?: boolean } | null;
   };
   asset: string;
   mode: 'live' | 'simulated';

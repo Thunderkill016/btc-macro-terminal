@@ -6,6 +6,7 @@ import {
   PUBLIC_SNAPSHOT_SCHEMA_VERSION,
   type EffectiveGateSnapshot,
 } from '../../../src/domain/quant/effectiveGateBuilder';
+import { CANONICAL_KEY, parseCanonical } from '../../../src/domain/quant/canonicalSnapshot';
 import { computeCanonicalForwardBand } from '../../../src/domain/quant/canonicalForwardBand';
 import {
   DEFAULT_MAX_AGE_MS,
@@ -543,7 +544,7 @@ export function deduplicateEconomicCalendar<T extends Record<string, any>>(items
 }
 
 export async function buildPublicSnapshotData(env: Env): Promise<Record<string, unknown>> {
-  const [term, deriv, macro, etf, cointime, gateEvents, newsCached, bridgeCached, wfCached, ledgerRowsRes, otsRow, mempoolCached, onchainCached] = await Promise.all([
+  const [term, deriv, macro, etf, cointime, gateEvents, newsCached, bridgeCached, wfCached, ledgerRowsRes, otsRow, mempoolCached, onchainCached, snapshotRow, usageRow] = await Promise.all([
     readD1EdgeCache<any>(env.DB, 'terminal_state_v4').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'derivatives_inst_live_v9').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'macro_live_v9').catch(() => null),
@@ -565,6 +566,8 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
       : Promise.resolve(null),
     readD1EdgeCache<any>(env.DB, 'network_mempool_v2').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'onchain_hybrid_live_v8').catch(() => null),
+    readD1EdgeCache(env.DB, CANONICAL_KEY),
+    readD1EdgeCache(env.DB, 'cron_usage_v1'),
   ]);
   const ledgerRows = ledgerRowsRes?.results || [];
   const realized30d = scoreMaturedForecastLedger30d(
@@ -1025,6 +1028,8 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
   return {
     schema_version: PUBLIC_SNAPSHOT_SCHEMA_VERSION,
     version: '6.7.0',
+    canonical_snapshot: parseCanonical(snapshotRow?.data),
+    cron_usage: usageRow?.data ?? null,
     read_only: true,
     companion_thunderfeed_url: COMPANION_THUNDERFEED_URL,
     generated_at_utc: new Date().toISOString(),

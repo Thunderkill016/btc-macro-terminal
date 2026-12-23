@@ -1,3 +1,8 @@
+import { useCanonicalSnapshot } from '../../lib/useCanonicalSnapshot';
+import { CanonicalLevels } from '../../shared/ui/CanonicalLevels';
+import { useObservationClock } from '../../shared/ui/SourceSummary';
+import { DEFAULT_MAX_AGE_MS } from '../../domain/quant/dataContractGuards';
+import { freshLevel } from '../../domain/quant/canonicalSnapshot';
 import { venueFunding } from './venueFunding';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Clock, Flame, RefreshCw, ShieldAlert, Sliders, Sparkles } from 'lucide-react';
@@ -111,25 +116,26 @@ export const DerivativesRiskPage: React.FC = () => {
   // Live Interactive Crash / Rally Stress Simulator (normalize decimal impliedVolDvol to % for UI, pass decimal back to engine)
   const rawImpliedVol = unified.institutionalInput.impliedVolDvol;
   const baseDvolPct = rawImpliedVol <= 2.5 ? rawImpliedVol * 100 : rawImpliedVol;
+  const snapshot = useCanonicalSnapshot();
+  const now = useObservationClock();
+  const rp = freshLevel(snapshot,'realized',now,'USD');
+  const tmm = freshLevel(snapshot,'tmm',now,'USD');
+  const spotUsd = snapshot?.spot && now - Date.parse(snapshot.spot.asOf) <= DEFAULT_MAX_AGE_MS.spot
+    ? snapshot.spot.value : null;
   const stressPreview = useMemo(() => {
-    const shockedSpot = Math.max(12000, Math.round(unified.livePrice * (1 + shockPct / 100)));
+    const shockedSpot = spotUsd ? Math.max(12000, Math.round(spotUsd * (1 + shockPct / 100))) : null;
     const shockedDvol = Math.min(
       130,
       Math.max(25, baseDvolPct + (shockPct < 0 ? Math.abs(shockPct) * 0.65 : -shockPct * 0.2))
     );
-    const shockedMvrv = Number(
-      (shockedSpot / Math.max(1000, unified.realizedPrice || 53448)).toFixed(2)
-    );
-    const shockedAviv = Number(
-      (shockedSpot / Math.max(1000, unified.trueMarketMeanPrice || 78318)).toFixed(2)
-    );
-    const desk = calculateInstitutionalCommandDesk({
+    // Scenario only. Missing current cost bases do not suppress the independent price shock.
+    const desk = rp && tmm && shockedSpot ? calculateInstitutionalCommandDesk({
       ...unified.institutionalInput,
       spotPrice: shockedSpot,
-      mvrv: shockedMvrv,
-      avivRatio: shockedAviv,
+      mvrv: Number((shockedSpot / Math.max(1000,rp)).toFixed(2)),
+      avivRatio: Number((shockedSpot / Math.max(1000,tmm)).toFixed(2)),
       impliedVolDvol: shockedDvol / 100,
-    });
+    }) : null;
     const basePortfolioUsd =
       portfolioSummary?.currentValueUsd && portfolioSummary.currentValueUsd > 0
         ? portfolioSummary.currentValueUsd
@@ -143,7 +149,7 @@ export const DerivativesRiskPage: React.FC = () => {
       shockedPortfolioUsd,
       deltaPortfolioUsd: shockedPortfolioUsd - Math.round(basePortfolioUsd),
     };
-  }, [unified, baseDvolPct, shockPct, portfolioSummary]);
+  }, [unified, baseDvolPct, shockPct, portfolioSummary, rp, tmm, spotUsd]);
 
   const funding = venueFunding(derivData);
   const funding8h = funding.mean;
@@ -1628,6 +1634,7 @@ export const DerivativesRiskPage: React.FC = () => {
         }
       >
         <div className="space-y-5">
+          <CanonicalLevels vi={isVi} />
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs font-semibold text-[var(--text-secondary)]">
               <span>-50% ({isVi ? 'Sập mạnh' : 'Severe Crash'})</span>
@@ -1673,7 +1680,7 @@ export const DerivativesRiskPage: React.FC = () => {
                 {isVi ? 'Giá BTC sau cú sốc' : 'Shocked BTC Spot'}
               </div>
               <div className="text-xl font-extrabold font-mono text-[var(--text-primary)] tabular-nums mt-1">
-                {fmtCurrency(stressPreview.shockedSpot)}
+                {stressPreview.shockedSpot ? fmtCurrency(stressPreview.shockedSpot) : '—'}
               </div>
               <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
                 DVOL ~{stressPreview.shockedDvol}%
@@ -1703,32 +1710,23 @@ export const DerivativesRiskPage: React.FC = () => {
                 {isVi ? 'Trạng thái chu kỳ mới' : 'Resulting Regime'}
               </div>
               <div className="text-sm font-extrabold text-[var(--text-primary)] mt-1">
-                {isVi ? stressPreview.desk.regimeResult.labelVi : stressPreview.desk.regimeResult.labelEn}
+                {!stressPreview.desk ? '—' : isVi ? stressPreview.desk.regimeResult.labelVi : stressPreview.desk.regimeResult.labelEn}
               </div>
               <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                {isVi ? 'Xác suất:' : 'Confidence:'} {stressPreview.desk.regimeResult.probabilityPct}%
+                {stressPreview.desk ? stressPreview.desk.regimeResult.probabilityPct+'%' :
+                  isVi ? 'Cần Spot, RP và TMM còn hạn' : 'Current spot, RP and TMM required'}
               </div>
             </div>
 
             <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5">
               <div className="text-[11px] text-[var(--text-muted)]">
-                {isVi ? 'Hệ số mua DCA khuyến nghị' : 'Suggested DCA Multiplier'}
+                {isVi ? 'Kelly mô phỏng' : 'Simulated Kelly'}
               </div>
               <div className="text-xl font-extrabold font-mono text-[#2563EB] tabular-nums mt-1">
-                {stressPreview.desk.kellyMultiplier.toFixed(2)}×
+                {stressPreview.desk ? stressPreview.desk.kellyMultiplier.toFixed(2)+'×' : '—'}
               </div>
               <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                {stressPreview.desk.kellyMultiplier >= 1.2
-                  ? isVi
-                    ? 'Tăng tốc gom giá rẻ'
-                    : 'Accelerate accumulation'
-                  : stressPreview.desk.kellyMultiplier > 0
-                  ? isVi
-                    ? 'Mua đều kỷ luật'
-                    : 'Steady DCA'
-                  : isVi
-                  ? 'Ngưng mua / Chốt lời dần'
-                  : 'Pause buys / Scale out'}
+                {isVi ? 'Kịch bản giả định. Không dùng để đặt lệnh.' : 'Hypothetical scenario only.'}
               </div>
             </div>
           </div>

@@ -41,6 +41,8 @@ import { runAndPersistDataIntegrityAudit } from '../services/dataIntegrityAuditS
 import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from '../services/marketSnapshot';
 import { evaluateCustomAlertsCron } from './alerts';
 import { recordStrategyGateTransition, readStrategyGateEvents } from '../services/strategyGateLedgerService';
+import { countCacheCall } from '../core/cronUsage';
+import { buildCanonical, CANONICAL_KEY, parseCanonical, type BasisData } from '../../../src/domain/quant/canonicalSnapshot';
 import { buildEffectiveGate } from '../../../src/domain/quant/effectiveGateBuilder';
 import { DEFAULT_MAX_AGE_MS, etfGateObservation, staleSthBasis, type EtfGatePayload } from '../../../src/domain/quant/dataContractGuards';
 import { getUserProfile } from '../telegram/userRepo';
@@ -356,7 +358,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       env.DB,
       'macro_live_v9'
     ).catch(() => null),
-    readD1EdgeCache<{ sthStale?: boolean; sthRealizedPriceDate?: string | null }>(
+    readD1EdgeCache<BasisData & { sthStale?: boolean }>(
       env.DB,
       'cointime_utxo_v3'
     ).catch(() => null),
@@ -482,10 +484,23 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
 
   // Pre-warm L1 + Global D1 SWR Cache across all 6 core endpoints so end-users always receive <150ms hits
   const cache = typeof caches !== 'undefined' ? (caches as unknown as { default?: Cache }).default : undefined;
-  if (live.dailyCloses.length >= 30 && live.weeklyCloses.length >= 30) {
+  // Publish independently. A missing series cannot prevent updates to its neighbours.
+  const complete = live.dailyCloses.length >= 30 && live.weeklyCloses.length >= 30;
+  const prior = await readD1EdgeCache(env.DB, CANONICAL_KEY);
+  const canonical = buildCanonical({
+    live:{...terminalStatePayload.live,timestamp:live.timestamp},
+    quant:{geom200d:live.dailyCloses.length >= 30 ? geom200d : undefined,
+      sma200w:live.weeklyCloses.length ? sma200w : undefined,
+      dailyBasis:live.dailyBasis, weeklyBasis:live.weeklyBasis,
+      effectiveGate:complete ? terminalStatePayload.quant.effectiveGate : undefined},
+  }, cointime ?? cachedCointimeForGate?.data ?? null, Date.now(), parseCanonical(prior?.data),
+    etfForGate.flow7d == null ? null : {usdM:etfForGate.flow7d,asOf:etfForGate.freshness.as_of ?? ''});
+  if (canonical.spot) await writeD1EdgeCache(env.DB, CANONICAL_KEY, canonical);
+  if (complete) {
     await writeD1EdgeCache(env.DB, 'terminal_state_v4', terminalStatePayload);
     if (cache) {
       const cacheKey = new Request('https://btc-macro-terminal.internal/swr/terminal_state_v4');
+      countCacheCall();
       ctx.waitUntil(
         cache.put(
           cacheKey,

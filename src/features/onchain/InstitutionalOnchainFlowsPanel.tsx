@@ -22,46 +22,10 @@ export const InstitutionalOnchainFlowsPanel: React.FC<InstitutionalOnchainFlowsP
   const cb = flows?.coinbasePremium;
   const ssr = flows?.stablecoinSsr;
 
-  const cbTone: SignalTone =
-    cb?.regime === 'US_INSTITUTIONAL_BID'
-      ? 'positive'
-      : cb?.regime === 'US_SPOT_DISCOUNT'
-      ? 'negative'
-      : 'info';
-
-  const cbBadgeText =
-    cb?.regime === 'US_INSTITUTIONAL_BID'
-      ? isVi
-        ? 'Lực Cầu Tổ Chức Mỹ (Premium)'
-        : 'US Institutional Bid'
-      : cb?.regime === 'US_SPOT_DISCOUNT'
-      ? isVi
-        ? 'Áp Lực Bán Mỹ (Discount)'
-        : 'US Spot Discount'
-      : isVi
-      ? 'Cân Bằng Liên Sàn'
-      : 'Neutral Spread';
-
-  const ssrTone: SignalTone =
-    ssr?.dryPowderVerdict === 'HIGH_DRY_POWDER'
-      ? 'positive'
-      : ssr?.dryPowderVerdict === 'STRETCHED'
-      ? 'warning'
-      : 'info';
-
-  const ssrBadgeText =
-    ssr?.dryPowderVerdict === 'HIGH_DRY_POWDER'
-      ? isVi
-        ? 'Đạn Dược Dồi Dào'
-        : 'High Dry Powder'
-      : ssr?.dryPowderVerdict === 'STRETCHED'
-      ? isVi
-        ? 'Thanh Khoản Căng'
-        : 'Stretched SSR'
-      : isVi
-      ? 'Cân Bằng'
-      : 'Balanced';
-
+  const cbTone: SignalTone = 'neutral';
+  const cbBadgeText = (cb?.hourly168.length ?? 0)+'/168h';
+  const ssrTone: SignalTone = 'neutral';
+  const ssrBadgeText = ssr?.ssr != null ? ssr.observedDateUtc + ' UTC' : isVi ? 'Thiếu ngày chung' : 'No common date';
   const hourly = cb?.hourly168 || [];
   const activeHour =
     hoveredHourIdx !== null && hourly[hoveredHourIdx]
@@ -174,13 +138,12 @@ export const InstitutionalOnchainFlowsPanel: React.FC<InstitutionalOnchainFlowsP
     <SectionCard
       title={
         isVi
-          ? 'Dòng Tiền Tổ Chức Mỹ (Coinbase Premium 7D) & Đạn Dược Stablecoin (SSR 180D)'
-          : 'US Institutional Flows (7D Coinbase Premium) & Stablecoin Dry Powder (180D SSR)'
+          ? 'Chênh lệch giá & cung stablecoin' : 'Price spread and stablecoin supply'
       }
       subtitle={
         isVi
-          ? 'Dữ liệu công khai miễn phí ($0/tháng): So sánh giá nến giờ Coinbase USD với sàn quốc tế (168 giờ) và tỷ lệ vốn hóa BTC trên tổng cung Stablecoin toàn cầu (DefiLlama).'
-          : '100% free institutional telemetry: 168-hour Coinbase BTC-USD vs global USDT spread and DefiLlama global stablecoin supply ratio (SSR).'
+          ? 'Chỉ ghép nến giờ đã đóng. USD và USDT có thể lệch giá. Chưa xác định dòng vốn tổ chức.'
+          : 'Matched closed hours only. USD and USDT may diverge. Participant identity is unknown.'
       }
       action={
         <button
@@ -195,23 +158,19 @@ export const InstitutionalOnchainFlowsPanel: React.FC<InstitutionalOnchainFlowsP
       }
     >
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="col-span-full text-xs text-[var(--text-secondary)]">
+          {isVi ? 'Nhận' : 'Fetched'} · {flows?.fetchedAtUtc.slice(0,16) ?? '—'} UTC · {cb?.benchmarkVenue ?? '—'}
+          {cb && cb.avg7dPct == null && (isVi ? ' · Chưa đủ 168 giờ đã đóng' : ' · Fewer than 168 closed hours')}
+        </div>
         {/* Left: Coinbase Premium 168H */}
         <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
               <Globe2 className="w-4 h-4 text-[#2563EB]" />
               <span>
-                {cb?.source === 'kraken_usd_vs_global'
-                  ? isVi
-                    ? 'US Spot Premium — Kraken USD (168 Giờ)'
-                    : 'US Spot Premium — Kraken USD (168H)'
-                  : cb?.source === 'bitstamp_usd_vs_global'
-                  ? isVi
-                    ? 'Western Spot Premium — Bitstamp USD (168 Giờ)'
-                    : 'Western Spot Premium — Bitstamp USD (168H)'
-                  : isVi
-                  ? 'Coinbase Premium Index (168 Giờ)'
-                  : 'Coinbase Premium Index (168H)'}
+                {cb?.source === 'kraken_usd_vs_global' ? 'Kraken USD' :
+                  cb?.source === 'bitstamp_usd_vs_global' ? 'Bitstamp USD' :
+                  cb?.source?.startsWith('coinbase_vs_') ? 'Coinbase Premium' : 'USD / USDT'}
               </span>
             </div>
             <TrafficLightBadge tone={cbTone} showDot={false}>
@@ -222,7 +181,7 @@ export const InstitutionalOnchainFlowsPanel: React.FC<InstitutionalOnchainFlowsP
           <div className="grid grid-cols-3 gap-2">
             <div className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-2 border border-[var(--border-card)]">
               <div className="text-[10px] text-[var(--text-muted)] uppercase font-semibold">
-                {isVi ? 'Hiện tại' : 'Latest 1H'}
+                {isVi ? 'Giờ đã đóng' : 'Latest 1H'}
               </div>
               <div
                 className={`text-sm font-extrabold font-mono tabular-nums ${
@@ -271,7 +230,7 @@ export const InstitutionalOnchainFlowsPanel: React.FC<InstitutionalOnchainFlowsP
               </div>
               <div className="text-[10px] font-mono text-[var(--text-muted)] truncate">
                 {cb?.benchmarkVenue
-                  ? `vs ${cb.benchmarkVenue.replace(/\s*\([^)]*\)/, '')}`
+                  ? `vs ${cb.benchmarkVenue}`
                   : 'vs Global Spot'}
               </div>
             </div>
@@ -301,8 +260,7 @@ export const InstitutionalOnchainFlowsPanel: React.FC<InstitutionalOnchainFlowsP
                 onMouseLeave={() => setHoveredHourIdx(null)}
               >
                 <div className="absolute left-0 right-0 top-1/2 border-t border-dashed border-[var(--border-subtle)] pointer-events-none" />
-                {hourly.slice(-84).map((pt, idx) => {
-                  const realIdx = hourly.length - Math.min(84, hourly.length) + idx;
+                {hourly.map((pt, realIdx) => {
                   const pctH = Math.min(48, Math.max(4, (Math.abs(pt.premiumPct) / maxAbsPrem) * 46));
                   const isPos = pt.premiumPct >= 0;
                   const isHovered = hoveredHourIdx === realIdx;
@@ -328,14 +286,14 @@ export const InstitutionalOnchainFlowsPanel: React.FC<InstitutionalOnchainFlowsP
                 })}
               </div>
               <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
-                <span>{hourly[Math.max(0, hourly.length - 84)]?.tsIso.slice(5, 10)}</span>
-                <span>{isVi ? 'Xanh = Cầu Mỹ mua cao hơn · Đỏ = Bán chiết khấu' : 'Green = US Bid · Red = US Discount'}</span>
+                <span>{hourly[0]?.tsIso.slice(5,10)}</span>
+                <span>{isVi ? 'Chênh lệch dương / âm · UTC' : 'Positive / negative spread · UTC'}</span>
                 <span>{hourly[hourly.length - 1]?.tsIso.slice(5, 10)}</span>
               </div>
             </div>
           ) : (
             <div className="h-28 flex items-center justify-center rounded-lg border border-dashed border-[var(--border-card)] text-xs text-[var(--text-muted)]">
-              {isVi ? 'Đang nạp chuỗi Coinbase Premium 168 giờ...' : 'Loading 168H Coinbase Premium...'}
+              {isVi ? 'Chưa có nến giờ hợp lệ' : 'No valid hourly observations'}
             </div>
           )}
         </div>
@@ -345,7 +303,7 @@ export const InstitutionalOnchainFlowsPanel: React.FC<InstitutionalOnchainFlowsP
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
               <Coins className="w-4 h-4 text-[#16865C]" />
-              <span>{isVi ? 'Tỷ Số Stablecoin (SSR) & Đạn Dược 180D' : 'Stablecoin Supply Ratio (SSR) & 180D Supply'}</span>
+              <span>SSR · Coin Metrics / DefiLlama</span>
             </div>
             <TrafficLightBadge tone={ssrTone} showDot={false}>
               {ssrBadgeText}
@@ -361,7 +319,7 @@ export const InstitutionalOnchainFlowsPanel: React.FC<InstitutionalOnchainFlowsP
                 {ssr?.ssr != null ? `${ssr.ssr.toFixed(2)}×` : '—'}
               </div>
               <div className="text-[10px] font-mono text-[var(--text-muted)]">
-                {isVi ? 'Thấp = Nhiều tiền chờ mua' : 'Lower = More dry powder'}
+                {isVi ? 'Cùng ngày UTC' : 'Matched UTC day'}
               </div>
             </div>
             <div className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-2 border border-[var(--border-card)]">
@@ -384,10 +342,10 @@ export const InstitutionalOnchainFlowsPanel: React.FC<InstitutionalOnchainFlowsP
                   (ssr?.change30dPct ?? 0) >= 0 ? 'text-[#16865C]' : 'text-[#DC5757]'
                 }`}
               >
-                {ssr ? `${ssr.change30dPct >= 0 ? '+' : ''}${ssr.change30dPct.toFixed(2)}%` : '—'}
+                {ssr && Number.isFinite(ssr.change30dPct) ? `${ssr.change30dPct >= 0 ? '+' : ''}${ssr.change30dPct.toFixed(2)}%` : '—'}
               </div>
               <div className="text-[10px] font-mono text-[var(--text-muted)]">
-                90D: {ssr ? `${ssr.change90dPct >= 0 ? '+' : ''}${ssr.change90dPct.toFixed(2)}%` : '--'}
+                90D: {ssr && Number.isFinite(ssr.change90dPct) ? `${ssr.change90dPct >= 0 ? '+' : ''}${ssr.change90dPct.toFixed(2)}%` : '--'}
               </div>
             </div>
           </div>
@@ -408,7 +366,7 @@ export const InstitutionalOnchainFlowsPanel: React.FC<InstitutionalOnchainFlowsP
             </div>
           ) : (
             <div className="h-28 flex items-center justify-center rounded-lg border border-dashed border-[var(--border-card)] text-xs text-[var(--text-muted)]">
-              {isVi ? 'Đang nạp chuỗi thanh khoản Stablecoin 180 ngày...' : 'Loading 180D stablecoin liquidity...'}
+              {isVi ? 'Chưa đủ dữ liệu stablecoin' : 'Stablecoin history unavailable'}
             </div>
           )}
         </div>

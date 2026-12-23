@@ -1,3 +1,4 @@
+import { useReferenceLabel } from '../../shared/ui/CanonicalLevels';
 import React, { useEffect, useMemo } from 'react';
 import {
   Activity,
@@ -119,7 +120,7 @@ export const CatalystAnalysisDrawer: React.FC<Props> = ({ item, onClose }) => {
   }, [onClose]);
 
   const mvrv = unified.mvrv;
-  const sthCostBasis = unified.sthCostBasis;
+  const sthCostBasis = useReferenceLabel('sth',isVi);
   const etf7d = macro.etfNetInflow7dUsd;
   const oiUsd = instDerivatives?.summary?.aggregated_oi_usd ?? derivatives.openInterestUsd;
   const funding8hPct =
@@ -317,7 +318,7 @@ export const CatalystAnalysisDrawer: React.FC<Props> = ({ item, onClose }) => {
                 </div>
                 <div className="text-[10px] text-[var(--text-muted)]">
                   {isVi && !isPro ? 'Giá vốn: ' : 'STH: '}
-                  {sthCostBasis != null ? `$${Math.round(sthCostBasis).toLocaleString('en-US')}` : '—'}
+                  {sthCostBasis}
                 </div>
               </div>
               <div className="p-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)]">

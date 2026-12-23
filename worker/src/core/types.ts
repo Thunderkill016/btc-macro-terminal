@@ -146,6 +146,8 @@ export interface LiveMarketSnapshot {
   p2pSource?: import('../services/vietnamFxService').LiveVietnamFxSnapshot['source'];
   officialUsdVnd: number;
   p2pPremiumPercent: number;
+  dailyBasis?: import('../../../src/domain/quant/canonicalSnapshot').CandleBasis;
+  weeklyBasis?: import('../../../src/domain/quant/canonicalSnapshot').CandleBasis;
   dailyCloses: number[];
   weeklyCloses: number[];
   coinMetricsRealizedPrice?: number;

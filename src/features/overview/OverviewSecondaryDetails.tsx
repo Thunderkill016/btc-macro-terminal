@@ -1,3 +1,5 @@
+import { useCanonicalSnapshot } from '../../lib/useCanonicalSnapshot';
+import { usdLevel } from '../../shared/ui/CanonicalLevels';
 import React, { useState } from 'react';
 import { ArrowRight, CheckCircle2, ChevronDown } from 'lucide-react';
 import {
@@ -61,6 +63,8 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
   livePrice,
   p2pRate,
 }) => {
+  const snapshot = useCanonicalSnapshot();
+  const realizedLabel = snapshot ? usdLevel(snapshot.levels.realized) : '~$'+Math.round(unified.realizedPrice).toLocaleString('en-US');
   const [activeTab, setActiveTab] = useState<TabKey>(() => (canRenderModel ? 'pillars' : 'faq'));
 
   const valCopy = describeValuationVsFair(livePrice, unified.powerLawFairValue, isVi);
@@ -122,10 +126,10 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
         ? `MVRV − 1: ${formatSignedPct(mvrvGainPct, 0)} · NUPL: ${formatSignedPct(nuplPct, 0)}`
         : mvrvCopy.headline,
       detailVi: canRenderModel
-        ? `MVRV ở ${unified.mvrv.toFixed(2)}× (Realized ~$${Math.round(unified.realizedPrice).toLocaleString('en-US')}), ${sthLabel}.`
+        ? `MVRV ở ${unified.mvrv.toFixed(2)}× (Realized ${realizedLabel}), ${sthLabel}.`
         : 'Đang chờ đồng bộ dữ liệu chu kỳ & on-chain.',
       detailEn: canRenderModel
-        ? `MVRV ${unified.mvrv.toFixed(2)}× (Realized ~$${Math.round(unified.realizedPrice).toLocaleString('en-US')}), ${sthLabel}.`
+        ? `MVRV ${unified.mvrv.toFixed(2)}× (Realized ${realizedLabel}), ${sthLabel}.`
         : 'Waiting for cycle and on-chain telemetry.',
       tone: canRenderModel ? (sthUnderWater ? 'warning' : unified.mvrv <= 1.5 ? 'positive' : 'warning') : 'neutral',
       targetTab: 'models',

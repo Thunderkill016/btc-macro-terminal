@@ -20,6 +20,9 @@ import { getTrancheWeightPcts } from '../../domain/quant/v3/sharedAllocationKern
 import { ModuleBoundary } from '../../shared/ui/ModuleBoundary';
 import { VIETNAM_FINANCIAL_BENCHMARKS } from '../../data/historicalSeed';
 import { useTerminalStore } from '../../store/useTerminalStore';
+import { DisplayedGate } from '../../shared/ui/CanonicalLevels';
+import { useCanonicalSnapshot } from '../../lib/useCanonicalSnapshot';
+import { freshLevel, isStale } from '../../domain/quant/canonicalSnapshot';
 import { useLiveV3Allocation } from '../../lib/useLiveV3Allocation';
 import { navigateToTab } from '../../lib/router';
 import { buildDualHorizonSynthesis } from '../../domain/quant/dualHorizonSynthesis';
@@ -69,6 +72,7 @@ export const OverviewPage: React.FC = () => {
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
+  const canonical = useCanonicalSnapshot();
   const valuation = useEdgeValuation();
   const inputs = useSourceSummary(isVi, valuation);
   const sources = withOverviewQuote(inputs, valuation, isVi);
@@ -101,7 +105,10 @@ export const OverviewPage: React.FC = () => {
 
   const hasUsableQuote = isSpotHydrated && spot.price != null && spot.price > 0 && livePrice > 0;
   const canRenderModel = hasUsableQuote && isAllocationHydrated;
-  const showPrimarySth = inputs.sthOk && !unified.sthCostBasisIsEstimate;
+  const showPrimarySth = inputs.sthOk && !unified.sthCostBasisIsEstimate &&
+    (!canonical || !!canonical.sth && !isStale(canonical.sth,'sth',sources.now) && canonical.sth.value === unified.sthCostBasis);
+  const referenceRp = freshLevel(canonical,'realized',sources.now,spot.unit);
+  const referenceMa = freshLevel(canonical,'ma200w',sources.now,spot.unit);
   const measuredDvol =
     surface?.freshness_status === 'live' && surface.dvol_observed ? surface.dvol_index : null;
 
@@ -258,6 +265,7 @@ export const OverviewPage: React.FC = () => {
                 {valuation && (
                   <EdgeValuationPanel data={valuation} vi={isVi} now={sources.now} />
                 )}
+                <span hidden><DisplayedGate route="overview" value={null} /></span>
                 <PendingAction sources={sources} vi={isVi} />
               </div>
             )}
@@ -306,7 +314,7 @@ export const OverviewPage: React.FC = () => {
                     data-testid="hard-gate-applied-mult"
                     className="px-2.5 py-1 rounded-full bg-[#2563EB] text-white font-mono text-xs font-extrabold tabular-nums shrink-0"
                   >
-                    {mult.toFixed(2)}×
+                    <DisplayedGate route="overview" value={mult} />
                   </span>
                 </div>
 
@@ -571,6 +579,27 @@ export const OverviewPage: React.FC = () => {
         refreshing={isSwrRevalidating || (isLoadingRealData && !isQuantPipelineInitialized)}
       />
 
+      <div data-testid="model-reliability" className="rounded-xl border border-[var(--border-card)] p-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+        <strong>{isVi ? 'Độ tin cậy mô hình' : 'Model reliability'}</strong>
+        {' · '}<a className="underline" href="/status">{isVi ? 'Chờ kiểm định Pha 2 (Purged CV)' : 'Awaiting Phase 2 validation (Purged CV)'}</a>
+      </div>
+
+      <Suspense fallback={null}>
+        <InvalidationBox
+          isVi={isVi}
+          isPro={isPro}
+          spotPrice={canRenderModel && spot.received?.stale === false ? livePrice : NaN}
+          realizedPrice={referenceRp ?? NaN}
+          sma200w={referenceMa ?? NaN}
+          dvolPct={measuredDvol ?? NaN}
+          us10yYieldPct={fredMacro?.us10yYieldPct ?? null}
+          etfFlow7dUsdM={etf.flow7d}
+          headwindIndex={v3Allocation.headwindIndex}
+          daysSinceAth={daysSinceAth}
+          sthDiscountPct={showPrimarySth ? unified.sthDiscountPct : undefined}
+        />
+      </Suspense>
+
       {/* ROW 4: DUAL-HORIZON VERDICT & RISK GUARD */}
       {canRenderModel && (
         <SectionCard
@@ -595,23 +624,10 @@ export const OverviewPage: React.FC = () => {
             </div>
           }
         >
-          {measuredDvol != null && (
-            <Suspense fallback={null}>
-              <InvalidationBox
-                isVi={isVi}
-                isPro={isPro}
-                spotPrice={livePrice}
-                realizedPrice={unified.realizedPrice}
-                sma200w={unified.floorSma200w}
-                dvolPct={measuredDvol}
-                us10yYieldPct={fredMacro?.us10yYieldPct ?? macro?.us10y ?? null}
-                etfFlow7dUsdM={etf.flow7d}
-                headwindIndex={v3Allocation.headwindIndex}
-                daysSinceAth={daysSinceAth}
-                sthDiscountPct={showPrimarySth ? unified.sthDiscountPct : undefined}
-              />
-            </Suspense>
-          )}
+          <div className="text-xs text-[var(--text-secondary)]">
+            {isVi ? 'Mô phỏng theo Hard Gate v6.1. Kiểm tra tuổi dữ liệu và phản biện trước khi quyết định.'
+              : 'Hard Gate v6.1 simulation. Review source ages and counter-evidence before acting.'}
+          </div>
         </SectionCard>
       )}
 

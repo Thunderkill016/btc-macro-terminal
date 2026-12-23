@@ -208,6 +208,13 @@ export default {
       const { handleMcpJsonRpcRequest } = await import('./services/mcpServerService');
       return handleMcpJsonRpcRequest(request, env, corsHeaders);
     }
+    if (url.pathname === '/api/v1/canonical' && request.method === 'GET') {
+      const { CANONICAL_KEY, parseCanonical } = await import('../../src/domain/quant/canonicalSnapshot');
+      const row = await readD1EdgeCache(env.DB, CANONICAL_KEY);
+      const snapshot = parseCanonical(row?.data);
+      return Response.json(snapshot, { status: snapshot ? 200 : 503,
+        headers: { ...corsHeaders, 'Cache-Control': snapshot ? 'public, max-age=30' : 'no-store' } });
+    }
     if (url.pathname === '/api/v1/public/snapshot' && request.method === 'GET') {
       const { handlePublicSnapshotEndpoint } = await import('./services/mcpServerService');
       const slim = url.searchParams.get('slim') === '1';
@@ -2088,15 +2095,14 @@ export default {
   },
 
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    if (event.cron === '0 0 * * *' || event.cron === '5 0 * * *') {
-      ctx.waitUntil(
-        (async () => {
-          await handleDaily0000IntegrityAuditCron(env);
-          await handleDaily0005Cron(env);
-        })()
-      );
-    } else {
-      ctx.waitUntil(handle15MinCron(env, ctx));
-    }
+    const { measureCron } = await import('./core/cronUsage');
+    ctx.waitUntil(measureCron(event.cron, env, ctx, async (bindings, context) => {
+      if (event.cron === '0 0 * * *' || event.cron === '5 0 * * *') {
+        await handleDaily0000IntegrityAuditCron(bindings);
+        await handleDaily0005Cron(bindings);
+      } else {
+        await handle15MinCron(bindings, context);
+      }
+    }));
   },
 };

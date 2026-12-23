@@ -63,18 +63,19 @@ export function sthStatus(data: Hybrid | null, now: number, vi: boolean) {
 
 export function matrixEligibility(data: Hybrid | null, flows: Flows | null, now: number, freshSpot: boolean) {
   const ct = data?.cointime_utxo;
-  const anchor = usable(data, now) && freshSpot && !!ct && ct.source !== 'd1_cached_cointime' && ct.source !== 'unavailable';
+  const anchor = usable(data, now) && freshSpot && !!ct && (utcAge(ct.fetchedAtUtc,now) ?? -1) >= 0 && ['bgeometrics_cointime_cdn','bgeometrics_cointime_hybrid'].includes(ct.source);
   const premium = flows?.coinbasePremium;
   const ssr = flows?.stablecoinSsr;
   return [
-    dailyMetric(data, 'mvrv_zscore', now) !== null,
-    freshSpot && dailyMetric(data, 'nupl', now) !== null,
-    dailyMetric(data, 'puell_multiple', now) !== null || dailyMetric(data, 'miner_reserve_btc', now) !== null,
+    data?.history_version === 2 && dailyMetric(data, 'mvrv_zscore', now) !== null,
+    false, // NUPL = 1 - 1/MVRV. Reference only, never a second vote.
+    data?.history_version === 2 && (dailyMetric(data, 'puell_multiple', now) !== null ||
+      (data.metrics.some(m => m.key === 'miner_reserve_btc' && m.unit === '× Puell') && dailyMetric(data, 'miner_reserve_btc', now) !== null)),
     soprStatus(data, now, true).eligible,
-    anchor && !!ct.trueMarketMeanUtxoUsd && current(ct.trueMarketMeanUtxoDate, now, ttl.true_market_mean),
-    anchor && !!ct.sthRealizedPriceUtxoUsd && current(ct.sthRealizedPriceDate, now, ttl.sth_realized_price),
-    premium?.source !== 'unavailable' && Number.isFinite(premium?.avg24hPct) && current(flows?.fetchedAtUtc, now) &&
-      current(premium?.hourly168?.[premium.hourly168.length - 1]?.tsIso, now),
-    ssr?.source === 'defillama_live' && Number.isFinite(ssr.ssr) && current(ssr.observedDateUtc, now),
+    anchor && Number.isFinite(ct.trueMarketMeanUtxoUsd) && ct.trueMarketMeanUtxoUsd! > 0 && current(ct.trueMarketMeanUtxoDate, now, ttl.true_market_mean),
+    anchor && !ct.sthIsLkg && !ct.sthStale && Number.isFinite(ct.sthRealizedPriceUtxoUsd) && ct.sthRealizedPriceUtxoUsd! > 0 && current(ct.sthRealizedPriceDate, now, ttl.sth_realized_price),
+    !!premium?.source?.startsWith('coinbase_vs_') && premium.totalHours24h === 24 && Number.isFinite(premium?.avg24hPct) && current(flows?.fetchedAtUtc, now) &&
+      Date.parse(premium.hourly168?.[premium.hourly168.length - 1]?.tsIso) + 3600000 === Math.floor(now / 3600000)*3600000,
+    ssr?.source === 'defillama_live' && current(flows?.fetchedAtUtc, now) && Number.isFinite(ssr.ssr) && current(ssr.observedDateUtc, now),
   ];
 }

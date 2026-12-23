@@ -1,9 +1,9 @@
-import { cleanCoinDays, rollingMetrics, type CmDay } from '../../../src/domain/quant/onchainDaily';
+import { cleanCoinDays, closedPrices, rollingMetrics, type CmDay } from '../../../src/domain/quant/onchainDaily';
 import { bgObservation, capDeltaProxy, type BgObservation } from './soprObservation';
 import { getOrRefreshCointimeUtxo } from './cointimeUtxoService';
 import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
 import { upsertD1TelemetrySnapshot } from './instResearchStorageService';
-import { computePercentile, fetchJsonTimed, pctChange, stdDev, type HybridMetricItem, type InstitutionalEnv, type LiveSnapshotSummary } from './instSharedHelpers';
+import { computePercentile, fetchJsonTimed, pctChange, type HybridMetricItem, type InstitutionalEnv, type LiveSnapshotSummary } from './instSharedHelpers';
 
 let cachedBgSopr: (NonNullable<ReturnType<typeof bgObservation>> & { fetchedAt: number }) | null = null;
 
@@ -16,7 +16,7 @@ export async function handleHybridOnchainEndpoint(
   const mode = url.searchParams.get('mode') === 'simulated' ? 'simulated' : 'live';
   const nowIso = new Date().toISOString();
 
-  // Fetch CoinMetrics Community daily history (~365d) for all 8 institutional On-Chain metrics (100% free tier):
+  // Fetch CoinMetrics Community daily history (365 days plus rolling warm-up) for all 8 institutional On-Chain metrics (100% free tier):
   // - Valuation & Network: CapMrktCurUSD, CapMVRVCur, AdrActCnt, PriceUSD
   // - Exchange Flows: FlowInExNtv, FlowOutExNtv, FlowInExUSD, FlowOutExUSD
   // - Supply & Self-Custody: SplyCur, SplyExNtv
@@ -32,21 +32,25 @@ export async function handleHybridOnchainEndpoint(
       ? fetchJsonTimed<BgObservation>('https://bitcoin-data.com/v1/sopr/last', 2500)
       : Promise.resolve(null),
     fetchJsonTimed<BgObservation>('https://bitcoin-data.com/v1/sth-sopr/last', 2800),
-    fetchJsonTimed<{ d?: string; sellSideRiskRatio?: string | number }>('https://bitcoin-data.com/v1/sell-side-risk-ratio/last', 2800),
+    fetchJsonTimed<{ d?: string; sellSideRiskRatio?: string | number; delayed?: boolean }>('https://bitcoin-data.com/v1/sell-side-risk-ratio/last', 2800),
   ]);
 
   const sthPoint = bgObservation(sthSoprRes, 'sth');
-  const ssrrVal = ssrrRes?.sellSideRiskRatio != null && Number.isFinite(Number(ssrrRes.sellSideRiskRatio)) ? Number(Number(ssrrRes.sellSideRiskRatio).toFixed(6)) : null;
+  const risk = ssrrRes?.sellSideRiskRatio;
+  const ssrrVal = (typeof risk === 'number' || (typeof risk === 'string' && risk.trim())) &&
+    Number.isFinite(Number(risk)) && Number(risk) >= 0 ? Number(Number(risk).toFixed(6)) : null;
   const beLkgKey = 'bottom_exhaustion_lkg_v2';
   let bottomExhaustion: {
     sth_sopr: ReturnType<typeof bgObservation>;
-    sell_side_risk_ratio: { value: number; date: string | null; status_vi: string } | null;
+    sell_side_risk_ratio: { value: number; date: string | null; status_vi: string; delayed?: boolean | null; is_lkg: boolean } | null;
   } = {
     sth_sopr: sthPoint,
     sell_side_risk_ratio: ssrrVal != null ? {
       value: ssrrVal,
       date: ssrrRes?.d ?? null,
-      status_vi: ssrrVal <= 0.001 ? 'Cạn kiệt áp lực bán (Vùng đáy lịch sử)' : ssrrVal <= 0.0025 ? 'Áp lực bán thấp' : 'Biến động phân phối cao',
+      delayed: typeof ssrrRes?.delayed === 'boolean' ? ssrrRes.delayed : null,
+      is_lkg: false,
+      status_vi: 'Chỉ tham khảo',
     } : null,
   };
   if (mode === 'live') {
@@ -55,7 +59,9 @@ export async function handleHybridOnchainEndpoint(
       ...cachedBe.data.sth_sopr, is_lkg: true, status_vi: 'Bản lưu · chỉ tham khảo',
     };
     if (!bottomExhaustion.sell_side_risk_ratio && cachedBe?.data?.sell_side_risk_ratio) {
-      bottomExhaustion.sell_side_risk_ratio = cachedBe.data.sell_side_risk_ratio;
+      bottomExhaustion.sell_side_risk_ratio = {
+        ...cachedBe.data.sell_side_risk_ratio, is_lkg: true, status_vi: 'Bản lưu · chỉ tham khảo',
+      };
     }
     if (sthPoint != null || ssrrVal != null) {
       await writeD1EdgeCache(env.DB, beLkgKey, bottomExhaustion).catch(() => undefined);
@@ -65,22 +71,26 @@ export async function handleHybridOnchainEndpoint(
   const bgPoint = bgObservation(bgRes, 'all');
   if (bgPoint) cachedBgSopr = { ...bgPoint, fetchedAt: Date.now() };
 
-  const rows = cleanCoinDays(Array.isArray(cmRes?.data) ? cmRes.data : [], Date.parse(nowIso));
+  const input = Array.isArray(cmRes?.data) ? cmRes.data : [];
+  const rows = cleanCoinDays(input, Date.parse(nowIso));
+  const prices = closedPrices(input, Date.parse(nowIso)).slice(-365);
   const hasCm = rows.length > 0;
   const latest = rows.at(-1);
-  const ago30 = rows.at(-31);
+  const ago30 = latest && rows.at(-31)?.ms === latest.ms - 30 * 86400_000 ? rows.at(-31) : null;
   const windows = rollingMetrics(rows);
   const mvrvZSeries = windows.map(w => w.z);
-  const validValues = (xs: (number | null)[]) => xs.filter((x): x is number => x != null);
-  const nuplSeries = rows.map((r) => ((r.mcap as number) - (r.rcap as number)) / (r.mcap as number));
-  const rcapSeries = rows.map((r) => (r.rcap as number) / 1e9);
-  const addrSeries = rows.filter((r) => r.addr !== null).map((r) => r.addr as number);
-
-  // Free Extended On-Chain Series from CoinMetrics Community + BGeometrics
-  const netflowSeries = rows.filter((r) => r.netflowBtc !== null).map((r) => r.netflowBtc as number);
-  const offExPctSeries = rows
-    .filter((r) => r.offExSupplyPct !== null)
-    .map((r) => r.offExSupplyPct as number);
+  // Preserve missing dates and fields. A partial or shifted series is not a 1Y rank.
+  function annualRank(values: (number | null)[]) {
+    const window = values.slice(-365);
+    if (!latest || window.length !== 365 || latest.ms - rows[rows.length-365].ms !== 364 * 86400000 ||
+        !window.every((x): x is number => x !== null && Number.isFinite(x))) return null;
+    return computePercentile(window, window[364]);
+  }
+  const nuplSeries = rows.map(r => 1 - r.rcap / r.mcap);
+  const rcapSeries = rows.map(r => r.rcap / 1e9);
+  const addrSeries = rows.map(r => r.addr);
+  const netflowSeries = rows.map(r => r.netflowBtc);
+  const offExPctSeries = rows.map(r => r.offExSupplyPct);
 
   const puellSeries = windows.map(w => w.puell);
 
@@ -115,8 +125,8 @@ export async function handleHybridOnchainEndpoint(
       change_30d_pct:
         latestMvrvZ !== null && mvrvZSeries.at(-31) != null && ago30 && latest && latest.ms - ago30.ms === 30 * 86400000
           ? pctChange(latestMvrvZ, mvrvZSeries.at(-31)!) : null,
-      percentile_1y: latestMvrvZ !== null ? computePercentile(validValues(mvrvZSeries.slice(-365)), latestMvrvZ) : null,
-      source: 'CoinMetrics Community (T-1 Daily)',
+      percentile_1y: latestMvrvZ !== null ? annualRank(mvrvZSeries) : null,
+      source: 'Coin Metrics Community (daily UTC)',
       update_frequency: 'Daily UTC',
       freshness_status: latestMvrvZ != null ? 'delayed' : 'unavailable',
       is_simulated: false,
@@ -148,9 +158,9 @@ export async function handleHybridOnchainEndpoint(
       value: latestNupl,
       unit: 'ratio',
       change_30d_pct:
-        latestNupl !== null ? pctChange(latestNupl, nuplSeries[Math.max(0, nuplSeries.length - 31)]) : null,
-      percentile_1y: latestNupl !== null ? computePercentile(nuplSeries.slice(-365), latestNupl) : null,
-      source: 'CoinMetrics Community (T-1 Daily)',
+        latestNupl !== null && ago30 ? pctChange(latestNupl, nuplSeries[nuplSeries.length - 31]) : null,
+      percentile_1y: latestNupl !== null ? annualRank(nuplSeries) : null,
+      source: 'Coin Metrics Community (daily UTC)',
       update_frequency: 'Daily UTC',
       freshness_status: hasCm ? 'delayed' : 'unavailable',
       is_simulated: false,
@@ -187,8 +197,8 @@ export async function handleHybridOnchainEndpoint(
       unit: 'USD B',
       change_30d_pct:
         latestRcapB !== null && ago30?.rcap ? pctChange(latestRcapB, ago30.rcap / 1e9) : null,
-      percentile_1y: latestRcapB !== null ? computePercentile(rcapSeries.slice(-365), latestRcapB) : null,
-      source: 'CoinMetrics Community (T-1 Daily)',
+      percentile_1y: latestRcapB !== null ? annualRank(rcapSeries) : null,
+      source: 'Coin Metrics Community (daily UTC)',
       update_frequency: 'Daily UTC',
       freshness_status: hasCm ? 'delayed' : 'unavailable',
       is_simulated: false,
@@ -207,8 +217,8 @@ export async function handleHybridOnchainEndpoint(
       unit: 'addresses',
       change_30d_pct:
         latestAddr !== null && ago30?.addr ? pctChange(latestAddr, ago30.addr) : null,
-      percentile_1y: latestAddr !== null ? computePercentile(addrSeries.slice(-365), latestAddr) : null,
-      source: 'CoinMetrics Community (T-1 Daily)',
+      percentile_1y: latestAddr !== null ? annualRank(addrSeries) : null,
+      source: 'Coin Metrics Community (daily UTC)',
       update_frequency: 'Daily UTC',
       freshness_status: latestAddr !== null ? 'delayed' : 'unavailable',
       is_simulated: false,
@@ -250,14 +260,14 @@ export async function handleHybridOnchainEndpoint(
       change_30d_pct:
         mode === 'simulated'
           ? -14.2
-          : latestNetflow !== null && netflowSeries.length >= 31
-          ? pctChange(latestNetflow, netflowSeries[Math.max(0, netflowSeries.length - 31)])
+          : latestNetflow !== null && ago30?.netflowBtc != null
+          ? pctChange(latestNetflow, ago30.netflowBtc)
           : null,
       percentile_1y:
         mode === 'simulated'
           ? 31.5
           : latestNetflow !== null
-          ? computePercentile(netflowSeries.slice(-365), latestNetflow)
+          ? annualRank(netflowSeries)
           : null,
       source:
         mode === 'simulated'
@@ -271,8 +281,6 @@ export async function handleHybridOnchainEndpoint(
           ? 'simulated'
           : latestNetflow !== null
           ? 'delayed'
-          : env.CRYPTOQUANT_API_KEY
-          ? 'live'
           : 'unavailable',
       is_simulated: mode === 'simulated',
       observed_at: mode === 'simulated' ? nowIso : observedCm,
@@ -312,7 +320,7 @@ export async function handleHybridOnchainEndpoint(
         mode === 'simulated'
           ? 28.0
           : latestPuell !== null
-          ? computePercentile(validValues(puellSeries.slice(-365)), latestPuell)
+          ? annualRank(puellSeries)
           : null,
       source:
         mode === 'simulated'
@@ -326,8 +334,6 @@ export async function handleHybridOnchainEndpoint(
           ? 'simulated'
           : latestPuell !== null
           ? 'delayed'
-          : env.CRYPTOQUANT_API_KEY
-          ? 'live'
           : 'unavailable',
       is_simulated: mode === 'simulated',
       observed_at: mode === 'simulated' ? nowIso : observedCm,
@@ -338,7 +344,7 @@ export async function handleHybridOnchainEndpoint(
           ? '[MÔ PHỎNG] Puell Multiple = 0.89× — doanh thu thợ đào ổn định sau Halving.'
           : latestPuell === null
           ? 'Đang chờ dữ liệu phát hành thợ đào từ CoinMetrics.'
-          : `Phát hành thực tế ~${latestDailyMinedBtc ?? 450} BTC/ngày (${latestDailyIssuanceM !== null ? `~$${latestDailyIssuanceM}M/ngày` : 'IssTotUSD'}) · Puell = ${latestPuell.toFixed(2)}× (${
+          : `Phát hành thực tế ~${latestDailyMinedBtc ?? '—'} BTC/ngày (${latestDailyIssuanceM !== null ? `~$${latestDailyIssuanceM}M/ngày` : 'IssTotUSD'}) · Puell = ${latestPuell.toFixed(2)}× (${
               latestPuell < 0.75
                 ? 'vùng nén doanh thu, áp lực xả giảm mạnh'
                 : latestPuell > 1.8
@@ -350,26 +356,26 @@ export async function handleHybridOnchainEndpoint(
           ? '[SIMULATED] Puell Multiple = 0.89× — muted post-halving miner selling.'
           : latestPuell === null
           ? 'Awaiting CoinMetrics miner issuance settlement.'
-          : `Live issuance ~${latestDailyMinedBtc ?? 450} BTC/day (${latestDailyIssuanceM !== null ? `~$${latestDailyIssuanceM}M/day` : 'IssTotUSD'}) · Puell = ${latestPuell.toFixed(2)}× (IssTotUSD / 365D MA). Exact miner wallet reserves require paid entity labels.`,
+          : `Live issuance ~${latestDailyMinedBtc ?? '—'} BTC/day (${latestDailyIssuanceM !== null ? `~$${latestDailyIssuanceM}M/day` : 'IssTotUSD'}) · Puell = ${latestPuell.toFixed(2)}× (IssTotUSD / 365D MA). Exact miner wallet reserves require paid entity labels.`,
     },
     {
       key: 'hodl_waves_1y_plus_pct',
       section: 'supply',
-      label_vi: 'Nguồn Cung Tự Lưu Ký Ngoài Sàn (Off-Exchange %)',
-      label_en: 'Off-Exchange Self-Custody Supply %',
+      label_vi: 'Cung ngoài địa chỉ sàn được gắn nhãn',
+      label_en: 'Supply outside labeled exchange addresses',
       value: mode === 'simulated' ? 63.8 : latestOffExPct,
       unit: '%',
       change_30d_pct:
         mode === 'simulated'
           ? 0.65
-          : latestOffExPct !== null && offExPctSeries.length >= 31
-          ? pctChange(latestOffExPct, offExPctSeries[Math.max(0, offExPctSeries.length - 31)])
+          : latestOffExPct !== null && ago30?.offExSupplyPct != null
+          ? pctChange(latestOffExPct, ago30.offExSupplyPct)
           : null,
       percentile_1y:
         mode === 'simulated'
           ? 68.4
           : latestOffExPct !== null
-          ? computePercentile(offExPctSeries.slice(-365), latestOffExPct)
+          ? annualRank(offExPctSeries)
           : null,
       source:
         mode === 'simulated'
@@ -383,8 +389,6 @@ export async function handleHybridOnchainEndpoint(
           ? 'simulated'
           : latestOffExPct !== null
           ? 'delayed'
-          : env.GLASSNODE_API_KEY
-          ? 'live'
           : 'unavailable',
       is_simulated: mode === 'simulated',
       observed_at: mode === 'simulated' ? nowIso : observedCm,
@@ -395,13 +399,13 @@ export async function handleHybridOnchainEndpoint(
           ? '[MÔ PHỎNG] 63.8% nguồn cung không di chuyển ≥ 1 năm — thanh khoản trôi nổi thấp.'
           : latestOffExPct === null
           ? 'Đang chờ dữ liệu phân bổ nguồn cung từ CoinMetrics.'
-          : `${latestOffExPct.toFixed(2)}% tổng cung BTC đang được giữ trong ví tự lưu ký ngoài sàn (trên các sàn chỉ còn ~${latestSplyExM ?? 2.71}M BTC) — nguồn cung trôi nổi thắt chặt.`,
+          : `${latestOffExPct.toFixed(2)}% tổng cung BTC đang được giữ trong ví tự lưu ký ngoài sàn (trên các sàn chỉ còn ~${latestSplyExM ?? '—'}M BTC) — nguồn cung trôi nổi thắt chặt.`,
       interpretation_en:
         mode === 'simulated'
           ? '[SIMULATED] 63.8% of supply dormant ≥ 1Y — tight liquid float.'
           : latestOffExPct === null
           ? 'Awaiting CoinMetrics supply distribution data.'
-          : `${latestOffExPct.toFixed(2)}% of circulating BTC is held off-exchange in self-custody (only ~${latestSplyExM ?? 2.71}M BTC on exchanges).`,
+          : `${latestOffExPct.toFixed(2)}% of circulating BTC is held off-exchange in self-custody (only ~${latestSplyExM ?? '—'}M BTC on exchanges).`,
     },
   ];
 
@@ -425,9 +429,9 @@ export async function handleHybridOnchainEndpoint(
       mvrv_zscore: round(mvrvZSeries[absIdx], 3),
       nupl: Number(nuplSeries[absIdx].toFixed(4)),
       puell_multiple: round(puellSeries[absIdx], 3),
-      realized_cap_b: Number(((r.rcap as number) / 1e9).toFixed(2)),
+      realized_cap_b: r.rcap / 1e9,
       active_addresses: r.addr !== null ? Math.round(r.addr) : null,
-      exchange_netflow_btc: r.netflowBtc !== null ? Number(r.netflowBtc.toFixed(1)) : null,
+      exchange_netflow_btc: r.netflowBtc,
       off_exchange_supply_pct: r.offExSupplyPct !== null ? Number(r.offExSupplyPct.toFixed(2)) : null,
       sopr: null,
       sopr_proxy: soprIdx >= 0 && soprIdx < soprSeries.length ? soprSeries[soprIdx] : null,
@@ -452,6 +456,11 @@ export async function handleHybridOnchainEndpoint(
     } else if (metric.value == null || !Number.isFinite(metric.value)) {
       metric.freshness_status = 'unavailable';
       metric.source = 'Unavailable';
+      metric.interpretation_vi = 'Chưa có quan sát hợp lệ.';
+      metric.interpretation_en = 'No valid observation.';
+    } else if (metric.key === 'hodl_waves_1y_plus_pct' || metric.key === 'exchange_netflow_btc') {
+      metric.interpretation_vi = 'Nhãn địa chỉ sàn có thể thay đổi. Chưa xác định chủ ví.';
+      metric.interpretation_en = 'Exchange address labels can be revised. Wallet ownership is unknown.';
     }
   }
 
@@ -461,7 +470,7 @@ export async function handleHybridOnchainEndpoint(
     liveMvrvZ !== null ? Number(Math.max(-3, Math.min(3, -liveMvrvZ * 0.6)).toFixed(3)) : null;
 
   // Real Free UTXO Cointime Economics (True Market Mean, STH/LTH Realized Price, Liveliness, AVIV)
-  // Strictly D1-cached 12 hours (<= 8 req/day total) to respect BGeometrics free tier
+  // Cohort cache lifetime is managed by cointimeUtxoService.
   const cointimeUtxo =
     mode === 'live'
       ? await getOrRefreshCointimeUtxo({
@@ -469,6 +478,7 @@ export async function handleHybridOnchainEndpoint(
           spotPriceUsd: live.price,
           realizedCapT1Usd: latest?.rcap ?? null,
           circulatingSupplyT1Btc: latest?.splyCur ?? null,
+          supplyDate: latest?.day,
           bgeometricsApiKey: env.BGEOMETRICS_API_KEY,
           bypassCache: false,
         })
@@ -477,10 +487,13 @@ export async function handleHybridOnchainEndpoint(
   return new Response(
     JSON.stringify({
       asset: 'BTC/USDT',
+      history_asset: 'BTC/USD',
+      history_source: 'Coin Metrics Community',
       mode,
       spot_price_usd: live.price,
       ingested_at: nowIso,
       history_version: 2,
+      price_history: prices,
       observed_count: metrics.filter(m => !m.is_simulated && Number.isFinite(m.value) && m.observed_at &&
         Date.parse(m.observed_at) <= Date.parse(nowIso)).length,
       live_count: metrics.filter((m) => m.freshness_status === 'live').length,

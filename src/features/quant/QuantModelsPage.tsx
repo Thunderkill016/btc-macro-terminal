@@ -1,3 +1,7 @@
+import { CanonicalLevels, DisplayedGate, usdLevel } from '../../shared/ui/CanonicalLevels';
+import { etfGateObservation } from '../../domain/quant/dataContractGuards';
+import { freshLevel } from '../../domain/quant/canonicalSnapshot';
+import { useCanonicalSnapshot } from '../../lib/useCanonicalSnapshot';
 import { useObservationClock } from '../../shared/ui/SourceSummary';
 import { quantileCopy } from './quantileCopy';
 import { spotStatus } from '../../lib/spotStatus';
@@ -35,7 +39,8 @@ export const QuantModelsPage: React.FC = () => {
   const resolvedTheme = useTerminalStore((s) => s.resolvedTheme);
   const openAiWithPrompt = useTerminalStore((s) => s.openAiWithPrompt);
   const openAiWithContext = useTerminalStore((s) => s.openAiWithContext);
-  const { v3Allocation, unified, institutionalInputWithHeadwind, instDesk } = useLiveV3Allocation();
+  const canonical = useCanonicalSnapshot();
+  const { v3Allocation, isAllocationHydrated, unified, institutionalInputWithHeadwind, instDesk } = useLiveV3Allocation();
   const activeCandles = useMemo(
     () => (storeCandles && storeCandles.length >= 60 ? storeCandles : HISTORICAL_DAILY_CANDLES),
     [storeCandles]
@@ -48,7 +53,9 @@ export const QuantModelsPage: React.FC = () => {
   const cone = instDesk.cone90d;
   const copy = quantileCopy(isVi);
   const ticker = useTerminalStore(s => s.ticker);
-  const quote = spotStatus(ticker, useObservationClock(), isVi);
+  const now = useObservationClock();
+  const quote = spotStatus(ticker, now, isVi);
+  const surface = institutionalDerivatives?.options_surface;
   const validQuantiles =
     livePrice > 0 &&
     [cone.p10, cone.p50, cone.p90].every(n => Number.isFinite(n) && n > 0) &&
@@ -228,15 +235,16 @@ export const QuantModelsPage: React.FC = () => {
         </p>
       </SectionCard>
 
+      <CanonicalLevels vi={isVi} />
       {/* Block 1.5: Counter-Thesis & Zero-Leverage Invalidation Guard */}
       <InvalidationBox
         isVi={isVi}
-        spotPrice={livePrice}
-        realizedPrice={unified.realizedPrice}
-        sma200w={unified.floorSma200w}
-        dvolPct={unified.institutionalInput.impliedVolDvol}
-        us10yYieldPct={fredMacro?.us10yYieldPct ?? macro?.us10y ?? null}
-        etfFlow7dUsdM={macro?.etfNetInflow7dUsd ?? null}
+        spotPrice={quote.received?.stale === false ? quote.price ?? NaN : NaN}
+        realizedPrice={freshLevel(canonical,'realized',now,quote.unit) ?? NaN}
+        sma200w={freshLevel(canonical,'ma200w',now,quote.unit) ?? NaN}
+        dvolPct={surface?.freshness_status === 'live' && surface.dvol_observed ? surface.dvol_index ?? NaN : NaN}
+        us10yYieldPct={fredMacro?.us10yYieldPct ?? null}
+        etfFlow7dUsdM={etfGateObservation(macro?.etfObservation,now).flow7d}
         headwindIndex={v3Allocation.headwindIndex}
       />
 
@@ -297,9 +305,8 @@ export const QuantModelsPage: React.FC = () => {
               {instDesk.kellyMultiplier.toFixed(2)}×
             </div>
             <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-              {isVi
-                ? `Payoff: ${instDesk.payoffRatio.toFixed(2)}× · DCA Bậc thang (Overview): ${unified.confluenceMultiplier.toFixed(2)}×`
-                : `Payoff: ${instDesk.payoffRatio.toFixed(2)}× · Piecewise DCA (Overview): ${unified.confluenceMultiplier.toFixed(2)}×`}
+              Payoff {instDesk.payoffRatio.toFixed(2)}× · Hard Gate v6.1{' '}
+              <DisplayedGate route="quant" value={isAllocationHydrated && quote.price != null && livePrice > 0 ? v3Allocation.valuationMultiplier : null} />
             </div>
           </div>
 
@@ -317,21 +324,16 @@ export const QuantModelsPage: React.FC = () => {
 
           <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-4">
             <div className="text-[11px] font-semibold text-[var(--text-muted)]">
-              {!unified.sthCostBasisIsEstimate
-                ? isVi
-                  ? 'Tỷ số AVIV (Giá / True Market Mean UTXO)'
-                  : 'AVIV Ratio (Spot / Cointime UTXO TMM)'
-                : isVi
-                ? 'Tỷ số Giá / Giá vốn cung HĐ (Ước tính)'
-                : 'Active Supply Valuation Ratio (Est.)'}
+              {canonical?.levels.tmm?.estimated ? (isVi ? 'Giá / TMM ước tính' : 'Spot / estimated TMM')
+                : isVi ? 'Giá / TMM tham khảo' : 'Spot / reference TMM'}
             </div>
             <div className="text-xl font-extrabold font-mono text-[var(--text-primary)] tabular-nums mt-1">
-              {unified.institutionalInput.avivRatio.toFixed(2)}×
+              {canonical?.levels.tmm && quote.price && quote.unit === 'USD'
+                ? (quote.price/canonical.levels.tmm.value).toFixed(2)+'×' : '—'}
             </div>
             <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-              {isVi
-                ? `${!unified.sthCostBasisIsEstimate ? 'TMM (UTXO)' : 'Cung HĐ'}: $${Math.round(unified.institutionalInput.trueMarketMeanPrice).toLocaleString('en-US')} · STH: $${Math.round(unified.sthCostBasis).toLocaleString('en-US')}`
-                : `${!unified.sthCostBasisIsEstimate ? 'TMM (UTXO)' : 'Active Cost'}: $${Math.round(unified.institutionalInput.trueMarketMeanPrice).toLocaleString('en-US')} · STH: $${Math.round(unified.sthCostBasis).toLocaleString('en-US')}`}
+              TMM {usdLevel(canonical?.levels.tmm)} · STH {usdLevel(canonical?.sth)}
+              {canonical?.sth && ' · '+canonical.sth.asOf.slice(0,10)+' UTC · '+(isVi ? 'Tham khảo' : 'Reference')}
             </div>
           </div>
         </div>

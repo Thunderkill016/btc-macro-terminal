@@ -1,0 +1,49 @@
+import { describe, expect, it, vi } from 'vitest';
+import { measureCron, meterFetch, countCacheCall } from '../core/cronUsage';
+
+const context = {waitUntil:()=>{}} as any;
+const result = {results:[{amount:9}],meta:{rows_read:4,rows_written:2}};
+function fixture() {
+  const reports:string[]=[];
+  const DB = {
+    prepare(sql:string) {
+      return {
+        bind(...args:any[]) { if (args[0]==='cron_usage_v1') reports.push(args[1]); return this; },
+        all:async()=>sql==='partial' ? {results:[]} : result,
+        run:async()=>result,
+      };
+    },
+    batch:async(stmts:any[])=>Promise.all(stmts.map(s=>s.all())),
+  };
+  return {reports,env:{DB,THUNDERFEED:{fetch:async()=>({})}} as any};
+}
+
+describe('scheduled workload measurement',()=>{
+  it('records returned rows for first/run/batch, including waitUntil, excluding its own write',async()=>{
+    const {env,reports}=fixture();
+    const fetchMock=meterFetch(vi.fn(async()=>new Response('ok')) as any);
+    const execute=()=>measureCron('*/5 * * * *',env,context,async(e,c)=>{
+      const db=e.DB!;
+      expect(await db.prepare('one').bind('x').first('amount')).toBe(9);
+      await db.prepare('write').run();
+      await db.batch([db.prepare('two'),db.prepare('three')]);
+      await e.THUNDERFEED!.fetch('https://test.invalid/');
+      countCacheCall();
+      c.waitUntil(Promise.resolve().then(async()=>{await fetchMock('https://test.invalid'); await db.prepare('late').all();}));
+    });
+    await Promise.all([execute(),execute(),fetchMock('https://test.invalid')]);
+    expect(reports).toHaveLength(2);
+    for (const report of reports) expect(JSON.parse(report)).toMatchObject({
+      rows_read:20,rows_written:10,d1_calls:4,fetch_calls:1,binding_calls:1,cache_calls:1,
+      without_meta:0,subrequests_observed:7,failed:false,
+    });
+  });
+  it('exposes missing metadata and keeps a failed cron failed',async()=>{
+    const {env,reports}=fixture();
+    await expect(measureCron('daily',env,context,async(e)=>{
+      expect(await e.DB!.prepare('partial').first()).toBeNull();
+      throw Error('cron failure');
+    })).rejects.toThrow('cron failure');
+    expect(JSON.parse(reports[0])).toMatchObject({failed:true,without_meta:1,d1_calls:1});
+  });
+});

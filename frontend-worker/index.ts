@@ -2,6 +2,7 @@ import { sthReferenceResponse } from './sthReference';
 import { STH_REFERENCE_PATH } from '../src/features/overview/sthReference';
 import { pricePairs30d } from '../src/domain/quant/ledgerMaturity';
 import { buildEffectiveGate } from '../src/domain/quant/effectiveGateBuilder';
+import { currentGate, freshLevel, formatReference, parseCanonical, isStale, LEVEL_KEYS, type CanonicalSnapshot } from '../src/domain/quant/canonicalSnapshot';
 import { computeCanonicalForwardBand } from '../src/domain/quant/canonicalForwardBand';
 import { DEFAULT_MAX_AGE_MS, normalizePublicFomcOdds, etfGateObservation, selectEtfObservation, type EtfObservation, staleSthBasis } from '../src/domain/quant/dataContractGuards';
 
@@ -12,6 +13,8 @@ interface FrontendWorkerEnv {
 }
 
 export interface EdgeSsrBootstrapSnapshot {
+  canonical_snapshot?: CanonicalSnapshot | null;
+  strategyInputs?: Pick<EdgeSsrBootstrapSnapshot,'realizedPrice'|'trueMarketMean'|'sthCostBasis'>;
   price: number;
   change24h: number;
   high24h: number;
@@ -145,7 +148,30 @@ export function buildSnapshotFromTerminalPayload(
   };
 }
 
+// Render-only projection. The strategy still hydrates its original trading inputs.
+export function displaySnapshot(base: EdgeSsrBootstrapSnapshot, s?: CanonicalSnapshot | null): EdgeSsrBootstrapSnapshot {
+  if (!s) return base;
+  return {...base, canonical_snapshot:s,
+    strategyInputs:base.strategyInputs ?? {realizedPrice:base.realizedPrice, trueMarketMean:base.trueMarketMean, sthCostBasis:base.sthCostBasis},
+    realizedPrice:s.levels.realized?.value ?? null, valuationRealizedPrice:s.levels.realized?.value ?? null,
+    valuationRealizedDate:s.levels.realized?.asOf ?? null,
+    trueMarketMean:s.levels.tmm?.value ?? null, sma200w:s.levels.ma200w?.value ?? null,
+    sthCostBasis:s.sth?.value ?? null, valuationSthDate:s.sth?.asOf ?? null,
+    valuationSthSource:s.sth?.source ?? null, valuationSthStale:!s.sth || isStale(s.sth,'sth',Date.now())};
+}
+
+function levelsHtml(s: CanonicalSnapshot) {
+  return LEVEL_KEYS.map(key => {
+    const p = s.levels[key];
+    const name = { dca200d:'DCA 200D', ma200w:'MA 200W', realized:'Realized Price', tmm:'TMM' }[key];
+    return `<li data-level="${key}">${name} · ${p ? formatReference(p) +
+      (p.estimated ? ' · Ước tính' : '') + ' · ' + escapeHtml(p.source) + ' · as-of ' + escapeHtml(p.asOf) +
+      (isStale(p,key,Date.now()) ? ' · Trễ' : '') : 'Thiếu dữ liệu'}</li>`;
+  }).join('');
+}
+
 export interface EdgeSsrExtendedContext {
+  canonical?: CanonicalSnapshot | null;
   deriv?: any;
   onchain?: any;
   bottomExhaustion?: any;
@@ -266,8 +292,19 @@ export function renderCrawlerDigestHtml(
   const nuplMetric = onchainMetrics.find((m) => m?.key === 'nupl');
   const nuplVal = nuplMetric?.value ?? null;
 
-  const sthSopr = be?.sth_sopr?.value ?? ext.onchain?.bottom_exhaustion?.sth_sopr?.value ?? null;
-  const ssrr = be?.sell_side_risk_ratio?.value ?? ext.onchain?.bottom_exhaustion?.sell_side_risk_ratio?.value ?? null;
+  // Match /onchain. A standalone last-known value is a fallback, never a live signal.
+  const reference = (key: 'sth_sopr' | 'sell_side_risk_ratio', decimals: number) => {
+    const primary = ext.onchain?.bottom_exhaustion?.[key];
+    const point = primary ?? be[key];
+    const day = point?.date;
+    const ts = typeof day === 'string' ? Date.parse(day + 'T00:00:00Z') : NaN;
+    if (!Number.isFinite(point?.value) || point.value < 0 || !Number.isFinite(ts) ||
+        ts > Date.now() || new Date(ts).toISOString().slice(0,10) !== day ||
+        (key === 'sth_sopr' && (point.cohort !== 'sth' || point.value === 0))) return '—';
+    return [point.value.toFixed(decimals), 'BGeometrics', day + ' UTC',
+      !primary || point.is_lkg ? 'Bản lưu' : '', point.delayed === true ? 'Trễ' : '',
+      'Chỉ tham khảo'].filter(Boolean).join(' · ');
+  };
 
   const totalOiUsd = derivSum?.aggregated_oi_usd ?? derivSum?.total_oi_usd ?? null;
   const fundingPct = derivSum?.avg_funding_8h_pct ?? derivSum?.weighted_funding_rate_pct ?? (typeof termLive?.fundingRate === 'number' ? termLive.fundingRate * 100 : null);
@@ -278,7 +315,7 @@ export function renderCrawlerDigestHtml(
   const etf7d = etf.flow7d;
   const etfDay = etf7d == null ? null : ext.etf?.dayNetInflowMillionsUSD ?? ext.etf?.latestNetFlowMillionsUSD ?? null;
   const etf30d = etf.flow30d;
-  const sthStale = staleSthBasis(ext.cointime);
+  const sthStale = snap.valuationSthStale ?? staleSthBasis(ext.cointime);
 
   const fomcRaw = fred?.fomcOdds ?? bridge?.fomc_odds ?? {};
   const fomcMeetingsCount = Array.isArray(fomcRaw?.meetings)
@@ -349,8 +386,8 @@ export function renderCrawlerDigestHtml(
 
   const invalidationRules = buildBtcInvalidationRules({
     spotPrice: snap.price,
-    sma200w: snap.sma200w,
-    realizedPrice: snap.realizedPrice,
+    sma200w: snap.canonical_snapshot ? freshLevel(snap.canonical_snapshot,'ma200w',Date.now(),'USD') : snap.sma200w,
+    realizedPrice: snap.canonical_snapshot ? freshLevel(snap.canonical_snapshot,'realized',Date.now()) : snap.realizedPrice,
     sthCostBasis: sthStale ? null : snap.sthCostBasis,
     hyOasPct: hyOas != null && Number.isFinite(Number(hyOas)) ? Number(hyOas) : null,
     nfci: nfciVal != null && Number.isFinite(Number(nfciVal)) ? Number(nfciVal) : null,
@@ -399,7 +436,10 @@ export function renderCrawlerDigestHtml(
           }
         : termQuant?.effectiveGate ?? null,
   });
-  const hardGateText = `${unifiedGate.labelVi} (${unifiedGate.appliedMultiplier.toFixed(2)}×)`;
+  const gateReference = currentGate(snap.canonical_snapshot ?? null, Date.now());
+  const hardGateText = snap.canonical_snapshot
+    ? gateReference == null ? 'Chưa xác nhận' : `${snap.canonical_snapshot.gate?.label} (${gateReference.toFixed(2)}×)`
+    : `${unifiedGate.labelVi} (${unifiedGate.appliedMultiplier.toFixed(2)}×)`;
 
   const liqSummary = (() => {
     const shorts: any[] = Array.isArray(liqClusters?.shortsAbove)
@@ -442,8 +482,11 @@ export function renderCrawlerDigestHtml(
     '<p>Bản kết xuất HTML không cần JavaScript từ Cloudflare D1 (<code>btc-macro-db</code>) đồng bộ với hệ sinh thái ThunderFeed SSOT.</p>',
     '<section><h2>1. Giá Spot &amp; Định giá Chu kỳ (Valuation)</h2><ul>',
     `<li><strong>BTC Spot (${escapeHtml(snap.spotSources?.join(', ') || 'chưa rõ nguồn')}):</strong> ${escapeHtml(fmtUsdInt(snap.price))} (24h: ${escapeHtml(fmtNum(snap.change24h, 2, '%'))}) · Quy đổi VND tham khảo (${escapeHtml(snap.p2pSource ?? 'snapshot')} · USDT/VND ${escapeHtml(Math.round(snap.p2pUsdtVndRate).toLocaleString('vi-VN'))} ₫): ${escapeHtml(Math.round(snap.price * snap.p2pUsdtVndRate).toLocaleString('vi-VN'))} ₫</li>`,
-    `<li><strong>MVRV:</strong> ${escapeHtml(fmtNum(snap.mvrv, 2, '×'))} · <strong>Realized Price:</strong> ${escapeHtml(fmtUsdInt(snap.realizedPrice))} · <strong>True Market Mean:</strong> ${escapeHtml(fmtUsdInt(snap.trueMarketMean))}</li>`,
+    snap.canonical_snapshot ? levelsHtml(snap.canonical_snapshot) +
+      `<li>MVRV ${escapeHtml(fmtNum(snap.mvrv,2,'×'))} · STH ${escapeHtml(fmtUsdInt(snap.sthCostBasis))} · ${escapeHtml(snap.valuationSthDate ?? '—')}${sthStale ? ' · Chỉ tham khảo' : ''} · Mayer ${escapeHtml(fmtNum(termQuant?.mayerMultiple,2,'×'))} · Ahr999 ${escapeHtml(fmtNum(termQuant?.ahr999,2))}</li>`
+      : [`<li><strong>MVRV:</strong> ${escapeHtml(fmtNum(snap.mvrv, 2, '×'))} · <strong>Realized Price:</strong> ${escapeHtml(fmtUsdInt(snap.realizedPrice))} · <strong>True Market Mean:</strong> ${escapeHtml(fmtUsdInt(snap.trueMarketMean))}</li>`,
     `<li><strong>STH Cost Basis (155D):</strong> ${escapeHtml(ext.cointime?.sthRealizedPriceDate ?? '—')}${sthStale ? ' (chưa xác nhận)' : ''} ${escapeHtml(fmtUsdInt(snap.sthCostBasis))} · <strong>200W MA:</strong> ${escapeHtml(fmtUsdInt(snap.sma200w))} · <strong>Mayer Multiple:</strong> ${escapeHtml(fmtNum(termQuant?.mayerMultiple, 2, '×'))} · <strong>Ahr999:</strong> ${escapeHtml(fmtNum(termQuant?.ahr999, 2))}</li>`,
+    ].join(''),
     `<li><strong>Fear &amp; Greed:</strong> ${escapeHtml(snap.fngValue ?? '—')}/100 (${escapeHtml(snap.fngLabel ?? '—')})</li>`,
     '</ul></section>',
     '<section><h2>2. Điểm Tích sản, Kiểm định Out-of-Sample &amp; Sổ SHA-256</h2><ul>',
@@ -468,7 +511,7 @@ export function renderCrawlerDigestHtml(
     `<li><strong>Cụm thanh lý trọng yếu:</strong> ${escapeHtml(liqSummary)}</li>`,
     '</ul></section>',
     '<section><h2>5. On-Chain, Khai thác &amp; Dòng tiền Tổ chức</h2><ul>',
-    `<li><strong>STH-SOPR:</strong> ${escapeHtml(fmtNum(sthSopr, 4))} · <strong>NUPL:</strong> ${escapeHtml(fmtNum(nuplVal, 4))} · <strong>Sell-Side Risk Ratio:</strong> ${escapeHtml(ssrr != null ? Number(ssrr).toFixed(6) : '—')}</li>`,
+    `<li><strong>STH-SOPR:</strong> ${escapeHtml(reference('sth_sopr', 4))} · <strong>NUPL:</strong> ${escapeHtml(fmtNum(nuplVal, 4))} · <strong>Sell-Side Risk Ratio:</strong> ${escapeHtml(reference('sell_side_risk_ratio', 6))}</li>`,
     `<li><strong>Hashrate:</strong> ${escapeHtml(mp?.hashrateEh != null ? `${Math.round(Number(mp.hashrateEh))} EH/s` : '—')} · <strong>Difficulty Change:</strong> ${escapeHtml(fmtNum(mp?.difficultyChange, 2, '%'))} · <strong>Hash Ribbons:</strong> ${escapeHtml(mp?.hashRibbonsStatusVi || mp?.hashRibbonsStatus || '—')}</li>`,
     `<li><strong>US Spot BTC ETF:</strong> ${escapeHtml(etf.freshness.source)}${etf7d == null ? ' (thiếu hoặc cũ)' : ''} 1D ${escapeHtml(fmtNum(etfDay, 1, 'M USD'))} · 7D ${escapeHtml(fmtNum(etf7d, 1, 'M USD'))} · 30D ${escapeHtml(fmtNum(etf30d, 1, 'M USD'))}</li>`,
     `<li><strong>Stablecoins:</strong> ${escapeHtml(stable?.totalSupplyBillionsUsd != null ? `$${Number(stable.totalSupplyBillionsUsd).toFixed(1)}B` : '—')} (7D: ${escapeHtml(fmtNum(stable?.change7dPct, 2, '%'))})</li>`,
@@ -500,6 +543,7 @@ async function readEdgeSsrBundle(
   let cointime: any = null;
   let etf: any = null;
   let deriv: any = null;
+  let canonical: CanonicalSnapshot | null = null;
   let onchain: any = null;
   let bottomExhaustion: any = null;
   let mempool: any = null;
@@ -525,7 +569,7 @@ async function readEdgeSsrBundle(
     try {
       const [cacheRes, ledgerRowsRes, otsRes, gateRes] = await Promise.all([
         env.DB.prepare(
-          `SELECT cache_key, payload_json, updated_at FROM edge_json_cache WHERE cache_key IN ('terminal_state_v4', 'macro_live_v9', 'cointime_utxo_v3', 'etf_flows_live_v4', 'derivatives_inst_live_v9', 'onchain_hybrid_live_v7', 'bottom_exhaustion_lkg_v1', 'network_mempool_v2', 'walk_forward_brier_v3', 'thunderfeed_macro_bridge_v1')`
+          `SELECT cache_key, payload_json, updated_at FROM edge_json_cache WHERE cache_key IN ('terminal_state_v4', 'canonical_snapshot', 'macro_live_v9', 'cointime_utxo_v3', 'etf_flows_live_v4', 'derivatives_inst_live_v9', 'onchain_hybrid_live_v8', 'bottom_exhaustion_lkg_v2', 'network_mempool_v2', 'walk_forward_brier_v3', 'thunderfeed_macro_bridge_v1')`
         ).all<{ cache_key: string; payload_json: string; updated_at: number }>(),
         env.DB.prepare(
           `SELECT date_utc, timestamp_utc, created_at, spot_price, confluence_score FROM forecast_ledger ORDER BY date_utc ASC`
@@ -544,6 +588,9 @@ async function readEdgeSsrBundle(
         try {
           const parsed = JSON.parse(row.payload_json);
           switch (row.cache_key) {
+            case 'canonical_snapshot':
+              canonical = parseCanonical(parsed);
+              break;
             case 'terminal_state_v4':
               term = parsed;
               termUpdatedAt = Number(row.updated_at) || 0;
@@ -560,10 +607,10 @@ async function readEdgeSsrBundle(
             case 'derivatives_inst_live_v9':
               deriv = parsed;
               break;
-            case 'onchain_hybrid_live_v7':
+            case 'onchain_hybrid_live_v8':
               onchain = parsed;
               break;
-            case 'bottom_exhaustion_lkg_v1':
+            case 'bottom_exhaustion_lkg_v2':
               bottomExhaustion = parsed;
               break;
             case 'network_mempool_v2':
@@ -631,6 +678,7 @@ async function readEdgeSsrBundle(
   }
 
   const ext: EdgeSsrExtendedContext = {
+    canonical,
     term,
     macro,
     cointime,
@@ -806,18 +854,42 @@ export default {
       const freshness: any[] = Array.isArray(snap?.freshness_registry) ? snap.freshness_registry : [];
       const eg = snap?.effective_gate ?? null;
       const fomc = snap?.fomc_odds ?? null;
-      const parityOk =
-        snap &&
-        Number.isFinite(Number(eg?.applied_multiplier)) &&
-        Math.abs(Number(snap.applied_multiplier) - Number(eg.applied_multiplier)) < 1e-6 &&
-        Math.abs(Number(snap?.valuation?.dcaMultiplier) - Number(eg.applied_multiplier)) < 1e-6 &&
-        Math.abs(Number(snap?.quant?.recommendedMultiplier) - Number(eg.applied_multiplier)) < 1e-6;
+      const canonical = parseCanonical(snap?.canonical_snapshot);
+      const expected = currentGate(canonical,Date.now());
+      const mirrors = [eg?.applied_multiplier, snap?.applied_multiplier, snap?.valuation?.dcaMultiplier,
+        snap?.quant?.recommendedMultiplier];
+      const apiOk = expected == null || mirrors.some(v => !Number.isFinite(v)) ? null
+        : mirrors.every(v => Math.abs(v - expected) < 1e-6);
+      const usage = snap?.cron_usage;
+      const count = (v:unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? String(v) : '?';
+      const usageHtml = usage ? `<p>${escapeHtml(usage.cron)} · ${escapeHtml(usage.finished_at)}
+        ${usage.failed ? ' · Có lỗi' : ''}</p>
+        <p>rows_read <b>${count(usage.rows_read)}</b> · rows_written <b>${count(usage.rows_written)}</b>
+        · Subrequests quan sát được <b>${count(usage.subrequests_observed)}</b>
+        (fetch ${usage.fetch_instrumented ? count(usage.fetch_calls) : '?'}, binding ${count(usage.binding_calls)},
+        D1 ${count(usage.d1_calls)}, cache ${count(usage.cache_calls)}) · Thiếu metadata ${count(usage.without_meta)}</p>
+        <small>Chỉ lần chạy gần nhất. Chưa tính lệnh lưu báo cáo, chuyển hướng và các lệnh nội bộ nền tảng.</small>`
+        : '<p>Chưa có lần chạy được đo.</p>';
+      const verification = `<div id="gate-parity" data-snapshot="${canonical?.id ?? ''}" data-api="${apiOk}"
+          data-expected="${expected?.toFixed(2) ?? ''}" data-cutoff="${canonical?.spot ? Date.parse(canonical.spot.asOf) + DEFAULT_MAX_AGE_MS.spot : 0}">
+        Multiplier Parity · <strong id="gate-result" class="warn">CHECK</strong>
+        · Edge ${expected == null ? 'chưa xác nhận' : expected.toFixed(2)+'×'}
+        · <a href="/">Tổng quan</a> / <a href="/quant">Quant</a>
+        <div id="gate-detail">Cần mở cả hai trang trong cùng thẻ và cùng bản chụp.</div>
+        </div><script src="/status-parity.js" defer></script>
+        ${canonical ? '<ul>'+levelsHtml(canonical)+'</ul>' : ''}
+        <h2>Kiểm định ngoài mẫu</h2>
+        ${['DSR','PBO','Conformal'].map(name=>'<div>'+name+' · Chờ kiểm định Pha 2 (Purged CV)</div>').join('')}
+        <small>Chưa có bộ đếm mẫu hợp lệ và ngưỡng nghiệm thu được xác nhận cho từng phép kiểm.</small>
+        <h2>Cloudflare · Cron</h2>${usageHtml}`;
       const payload = {
-        status: !fetchError && parityOk && snap?.credit_stress?.hy_oas_pct === null ? 'healthy' : 'degraded',
+        status: !fetchError && apiOk && snap?.credit_stress?.hy_oas_pct === null ? 'healthy' : 'degraded',
         checked_at_utc: new Date().toISOString(),
         schema_version: snap?.schema_version ?? null,
         applied_multiplier: snap?.applied_multiplier ?? null,
-        multiplier_parity_ok: Boolean(parityOk),
+        // Server responses cannot witness a browser render.
+        multiplier_parity_ok: apiOk === false ? false : null,
+        multiplier_api_ok: apiOk, canonical_snapshot:canonical, cron_usage:usage ?? null,
         hy_oas_redacted: snap?.credit_stress?.hy_oas_pct === null,
         fomc_contracts: fomc ? `${fomc.contracts_used ?? '—'}/${fomc.contracts_expected ?? 6}` : null,
         fomc_effective_rate_valid: fomc?.effective_rate_valid ?? null,
@@ -839,7 +911,7 @@ export default {
           return `<tr><td><code>${escapeRssXml(String(f.metric))}</code></td><td>${badge}${excl}</td><td>${escapeRssXml(String(f.as_of ?? '—'))}</td><td>${escapeRssXml(String(f.source ?? '—'))}</td><td>${escapeRssXml(String(f.license ?? '—'))}</td></tr>`;
         })
         .join('\n');
-      const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BTC Quant — System Status</title><style>body{font-family:system-ui,sans-serif;background:#020617;color:#e2e8f0;max-width:960px;margin:0 auto;padding:24px;line-height:1.5}a{color:#38bdf8}table{width:100%;border-collapse:collapse;margin-top:16px;font-size:14px}th,td{border:1px solid #1e293b;padding:8px 10px;text-align:left}th{background:#0f172a;color:#94a3b8}.card{background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:16px;margin-top:16px}.ok{color:#34d399}.warn{color:#fbbf24}</style></head><body><h1>BTC Quant — Trạng Thái Hệ Thống (<code>/status</code>)</h1><p><a href="/">← Trang chính</a> · <a href="/methodology">Phương pháp &amp; Giấy phép</a> · <a href="/status?format=json">JSON</a></p><div class="card"><p>Trạng thái: <strong class="${payload.status === 'healthy' ? 'ok' : 'warn'}">${payload.status.toUpperCase()}</strong> · Schema: <code>${escapeRssXml(String(payload.schema_version ?? '—'))}</code> · Kiểm tra: <code>${payload.checked_at_utc}</code></p><p>Multiplier Parity: <strong class="${parityOk ? 'ok' : 'warn'}">${parityOk ? 'PASS' : 'CHECK'}</strong> (<code>${escapeRssXml(String(payload.applied_multiplier ?? '—'))}×</code>) · HY OAS Redacted: <strong>${payload.hy_oas_redacted ? 'YES (NFCI public)' : 'CHECK'}</strong> · FOMC Contracts: <code>${escapeRssXml(String(payload.fomc_contracts ?? '—'))}</code></p>${fetchError ? `<p class="warn">Lỗi lấy snapshot: ${escapeRssXml(fetchError)}</p>` : ''}</div><table><thead><tr><th>Metric</th><th>Freshness</th><th>As Of</th><th>Source</th><th>License</th></tr></thead><tbody>${rowsHtml || '<tr><td colspan="5">Chưa có dữ liệu freshness_registry.</td></tr>'}</tbody></table></body></html>`;
+      const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BTC Quant — System Status</title><style>body{font-family:system-ui,sans-serif;background:#020617;color:#e2e8f0;max-width:960px;margin:0 auto;padding:24px;line-height:1.5}a{color:#38bdf8}table{width:100%;border-collapse:collapse;margin-top:16px;font-size:14px}th,td{border:1px solid #1e293b;padding:8px 10px;text-align:left}th{background:#0f172a;color:#94a3b8}body{overflow-wrap:anywhere}table{display:block;overflow:auto}h1{font-size:clamp(20px,4vw,30px)}h2{font-size:18px}.card{background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:16px;margin-top:16px}.ok{color:#34d399}.warn{color:#fbbf24}</style></head><body><h1>BTC Quant — Trạng Thái Hệ Thống (<code>/status</code>)</h1><p><a href="/">← Trang chính</a> · <a href="/methodology">Phương pháp &amp; Giấy phép</a> · <a href="/status?format=json">JSON</a></p><div class="card"><p>Trạng thái: <strong class="${payload.status === 'healthy' ? 'ok' : 'warn'}">${payload.status.toUpperCase()}</strong> · Schema: <code>${escapeRssXml(String(payload.schema_version ?? '—'))}</code> · Kiểm tra: <code>${payload.checked_at_utc}</code></p>${verification}<p>HY OAS Redacted: <strong>${payload.hy_oas_redacted ? 'YES (NFCI public)' : 'CHECK'}</strong> · FOMC Contracts: <code>${escapeRssXml(String(payload.fomc_contracts ?? '—'))}</code></p>${fetchError ? `<p class="warn">Lỗi lấy snapshot: ${escapeRssXml(fetchError)}</p>` : ''}</div><table><thead><tr><th>Metric</th><th>Freshness</th><th>As Of</th><th>Source</th><th>License</th></tr></thead><tbody>${rowsHtml || '<tr><td colspan="5">Chưa có dữ liệu freshness_registry.</td></tr>'}</tbody></table></body></html>`;
       return new Response(html, {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
@@ -923,8 +995,8 @@ export default {
       return assetResponse;
     }
 
-    const { snapshot: ssrSnapshot, ext: ssrExt } = await readEdgeSsrBundle(env);
-    if (!ssrSnapshot) {
+    const { snapshot: baseSnapshot, ext: ssrExt } = await readEdgeSsrBundle(env);
+    if (!baseSnapshot) {
       const headers = new Headers(assetResponse.headers);
       headers.set('Cache-Control', 'no-store, max-age=0');
       return new Response(assetResponse.body, {
@@ -935,6 +1007,7 @@ export default {
     }
 
     const routeMeta = ROUTE_OG_MAP[reqUrl.pathname] ?? ROUTE_OG_MAP['/'];
+    const ssrSnapshot = displaySnapshot(baseSnapshot,ssrExt.canonical);
     const liveSpotText = `$${Math.round(ssrSnapshot.price).toLocaleString('en-US')}`;
     const mvrvText = ssrSnapshot.mvrv != null ? ` · MVRV ${ssrSnapshot.mvrv.toFixed(2)}×` : '';
     const ogOiIngestedMs = ssrExt.deriv?.ingested_at ? Date.parse(ssrExt.deriv.ingested_at) : NaN;
@@ -962,7 +1035,8 @@ export default {
             }
           : null,
     });
-    const gateQual = ' (Mô phỏng ' + ogGate.appliedMultiplier.toFixed(2) + '×)';
+    const reference = currentGate(ssrExt.canonical ?? null,Date.now());
+    const gateQual = ssrExt.canonical ? (reference == null ? ' (chưa xác nhận)' : ' (Mô phỏng ' + reference.toFixed(2) + '×)') : ' (Mô phỏng ' + ogGate.appliedMultiplier.toFixed(2) + '×)';
     const scoreText = ssrSnapshot.score != null ? ` · Điểm ${ssrSnapshot.score}/100${gateQual}` : '';
     const dynamicOgTitle = `BTC ${liveSpotText}${scoreText} | ${routeMeta.title}`;
     const dynamicOgDesc = `${routeMeta.desc} Spot ${liveSpotText}${mvrvText}${gateQual} (${ssrSnapshot.spotSources?.join(', ') || 'Chưa rõ nguồn'}).`;

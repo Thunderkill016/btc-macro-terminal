@@ -1,3 +1,4 @@
+import { DEFAULT_CADENCE, DEFAULT_MONTHLY_USD } from '../domain/quant/canonicalSnapshot';
 import { create } from 'zustand';
 import { etfGateObservation, selectEtfObservation } from '../domain/quant/dataContractGuards';
 import {
@@ -267,21 +268,23 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
       : {}),
   };
 
+  // Keep the existing v6.1 bootstrap independent of display-only reference prices.
+  const strategy = ssrSnap?.strategyInputs ?? ssrSnap;
   const bootRealizedPrice =
-    ssrSnap?.realizedPrice && ssrSnap.realizedPrice > 10000
-      ? ssrSnap.realizedPrice
+    strategy?.realizedPrice && strategy.realizedPrice > 10000
+      ? strategy.realizedPrice
       : cachedCointime?.realizedPriceUtxoUsd && cachedCointime.realizedPriceUtxoUsd > 10000
       ? cachedCointime.realizedPriceUtxoUsd
       : 53950;
   const bootTmmPrice =
-    ssrSnap?.trueMarketMean && ssrSnap.trueMarketMean > 10000
-      ? ssrSnap.trueMarketMean
+    strategy?.trueMarketMean && strategy.trueMarketMean > 10000
+      ? strategy.trueMarketMean
       : cachedCointime?.trueMarketMeanUtxoUsd && cachedCointime.trueMarketMeanUtxoUsd > 10000
       ? cachedCointime.trueMarketMeanUtxoUsd
       : undefined;
   const bootSthPrice =
-    ssrSnap?.sthCostBasis && ssrSnap.sthCostBasis > 10000
-      ? ssrSnap.sthCostBasis
+    strategy?.sthCostBasis && strategy.sthCostBasis > 10000
+      ? strategy.sthCostBasis
       : cachedCointime?.sthRealizedPriceUtxoUsd && cachedCointime.sthRealizedPriceUtxoUsd > 10000
       ? cachedCointime.sthRealizedPriceUtxoUsd
       : undefined;
@@ -355,9 +358,10 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
   );
 
   const initialBacktestParams: BacktestParams = {
+    frequency: DEFAULT_CADENCE,
     startDate: '2023-01-01',
     endDate: new Date().toISOString().slice(0, 10),
-    monthlyBudgetUsd: 500,
+    monthlyBudgetUsd: DEFAULT_MONTHLY_USD,
     strategy: 'DYNAMIC_CONFLUENCE_DCA',
     exchangeFeeRate: 0.001,
     p2pSpreadRate: 0.005,
@@ -453,9 +457,9 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
       ...(bootSthPrice ? { sthRealizedPrice: bootSthPrice } : {}),
       time: new Date().toISOString(),
     } as any,
-    dcaBudget: 500,
+    dcaBudget: DEFAULT_MONTHLY_USD,
     dcaCurrency: 'USD',
-    dcaFrequency: 'weekly',
+    dcaFrequency: DEFAULT_CADENCE,
     dryPowderRatio: 0.3,
     backtestParams: initialBacktestParams,
     backtestResult: initialBacktestResult,
@@ -476,7 +480,7 @@ export const useQuantTerminalStore = create<QuantTerminalState>((set, get) => {
     selectedPillarKey: 'onChain',
 
     // Quantitative SSOT Engine pre-seeded with persisted live anchors (zero flicker)
-    userBaseBudget: 500,
+    userBaseBudget: DEFAULT_MONTHLY_USD,
     quantMaster: initialQuantMaster,
     quantKlines: cachedDailyKlines ?? [],
     quantWeeklyKlines: cachedWeeklyKlines ?? [],

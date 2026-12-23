@@ -1,3 +1,5 @@
+import { formatReference, isStale } from '../../domain/quant/canonicalSnapshot';
+import { useCanonicalSnapshot } from '../../lib/useCanonicalSnapshot';
 import { useObservationClock } from '../../shared/ui/SourceSummary';
 import { quoteText, spotStatus } from '../../lib/spotStatus';
 import { SectionNavigator } from './SectionNavigator';
@@ -207,7 +209,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
   const setTelegramModalOpen = useTerminalStore((s) => s.setTelegramModalOpen);
   const ticker = useTerminalStore((s) => s.ticker);
   const isSpotHydrated = useTerminalStore((s) => s.isSpotHydrated);
-  const quantMaster = useTerminalStore((s) => s.quantMaster);
+  const snapshot = useCanonicalSnapshot();
   const mempool = useTerminalStore((s) => s.mempool);
   const fetchRealData = useTerminalStore((s) => s.fetchRealData);
   const isLoadingRealData = useTerminalStore((s) => s.isLoadingRealData);
@@ -311,7 +313,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
   const change24h = Number.isFinite(ticker.change24h) ? ticker.change24h : 0;
   const isPriceUp = change24h >= 0;
   const p2pRate = ticker.p2pUsdtVndRate || 25850;
-  const floor200w = quantMaster?.axes?.ma200w?.sma200w || 0;
+  const floor200w = snapshot?.levels.ma200w;
   const mempoolFee = mempool?.halfHourFee || 2;
 
   const formattedSpot = hasValidLiveSpot
@@ -592,9 +594,10 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                 </span>
               </div>
               <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                <span>{isVi ? '200W MA (Tham chiếu)' : '200W MA (Reference)'}</span>
+                <span>{isVi ? '200W MA (ước tính)' : '200W MA (est.)'}</span>
                 <span className="font-mono font-bold text-[var(--text-primary)] tabular-nums">
-                  {floor200w > 0 ? `$${Math.round(floor200w).toLocaleString('en-US')}` : '—'}
+                  {formatReference(floor200w)}
+                  {floor200w && <small className="block text-[10px]">as-of {floor200w.asOf.slice(0,10)}{isStale(floor200w,'ma200w',Date.now()) ? isVi ? ' · Trễ' : ' · Delayed' : ''}</small>}
                 </span>
               </div>
               </>}

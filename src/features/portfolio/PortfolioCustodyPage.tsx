@@ -1,3 +1,4 @@
+import { useReferenceLabel } from '../../shared/ui/CanonicalLevels';
 import React, { useId, useMemo, useState } from 'react';
 import {
   CheckCircle2,
@@ -239,6 +240,7 @@ export const PortfolioCustodyPage: React.FC = () => {
   const avgCostUsd = combined.avgBuyPriceUsd;
   const currentValUsd = totalBtc * livePrice;
   const sources = useSourceSummary(isVi);
+  const rpLabel = useReferenceLabel('realized',isVi);
   const knownBasis =
     !combined.unpricedBtc && totalBtc > 0 && combined.avgBuyPriceUsd > 0 && combined.totalInvestedUsd > 0;
   const priced = knownBasis && sources.spot.price != null && sources.spot.price === livePrice;
@@ -519,9 +521,7 @@ export const PortfolioCustodyPage: React.FC = () => {
           tone="positive"
           badgeText={isVi ? 'Sẵn sàng' : 'Ready'}
           plainExplanation={
-            isVi
-              ? `Dành cho các nhịp về Realized ($${Math.round(unified.realizedPrice).toLocaleString('en-US')}) hoặc sàn Power-Law ($${Math.round(unified.powerLawFloorSupport).toLocaleString('en-US')}).`
-              : `Reserve for limit bids near Realized ($${Math.round(unified.realizedPrice).toLocaleString('en-US')}).`
+            (isVi ? 'Giá vốn toàn mạng tham khảo · ' : 'Reference realized price · ') + rpLabel + '.'
           }
         />
       </div>
@@ -884,6 +884,10 @@ export const PortfolioCustodyPage: React.FC = () => {
                   </div>
                 </div>
 
+                <p className="text-xs text-[var(--text-secondary)]">
+                  {isVi ? 'Bảng mô phỏng dùng giả định của mô hình thoát vị thế. Mốc tham khảo ngoài mô hình · '
+                    : 'Simulated ladder using exit-model assumptions. External reference · '}{rpLabel}
+                </p>
                 <div tabIndex={0} role="region" aria-label={isVi ? 'Bảng chốt lời 5 tầng' : '5-tier scale-out plan'} className="quant-table-wrapper">
                   <table className="w-full text-xs text-left">
                     <thead>

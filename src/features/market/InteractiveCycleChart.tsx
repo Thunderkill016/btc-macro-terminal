@@ -1,3 +1,4 @@
+import { useCanonicalSnapshot } from '../../lib/useCanonicalSnapshot';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   createChart,
@@ -72,6 +73,7 @@ export const AppleCycleChart: React.FC<{ now?: number; latest?: string }> = ({ n
     return '1D';
   });
   const cutoff = daily[daily.length - 1]?.receivedAt ?? Date.now();
+  const reference = useCanonicalSnapshot();
   const cutoffDay = Math.floor(cutoff / 86400000);
   const weekly = React.useMemo(() => resolution === '1W' ? aggregateWeeks(daily, daily[daily.length - 1]?.receivedAt ?? Date.now()) : null,
     [daily, resolution, cutoffDay]);
@@ -623,10 +625,11 @@ export const AppleCycleChart: React.FC<{ now?: number; latest?: string }> = ({ n
           toggleAllModels={toggleAllModels}
           setExperienceMode={setExperienceMode}
           overlayReadout={{
-            ma200w: hoverData ? hoverData.floor200w : lastOverlay.floor200w,
+            maUnit: !hoverData ? reference?.levels.ma200w?.unit : undefined,
+            ma200w: hoverData ? hoverData.floor200w : reference ? reference.levels.ma200w?.value : lastOverlay.floor200w,
             powerLaw: hoverData ? hoverData.fairValue : lastOverlay.fairValue,
-            realizedPrice: hoverData ? hoverData.realizedPrice : lastOverlay.realizedPrice,
-            sthCostBasis: hoverData ? hoverData.sthValue : lastOverlay.sthValue,
+            realizedPrice: hoverData ? hoverData.realizedPrice : reference ? reference.levels.realized?.value : lastOverlay.realizedPrice,
+            sthCostBasis: hoverData ? hoverData.sthValue : reference ? reference.sth?.value : lastOverlay.sthValue,
             piCycleTop: hoverData ? hoverData.piTarget : lastOverlay.piTarget,
             coneRange: coneOrigin ? coneRange : undefined,
           }}
@@ -637,6 +640,10 @@ export const AppleCycleChart: React.FC<{ now?: number; latest?: string }> = ({ n
           onAddAlert={() => setTelegramModalOpen(true)}
         />
 
+        {reference && <p className="px-4 text-xs text-[var(--text-secondary)]">
+          {isVi ? 'Mốc giá theo bản chụp bên dưới. Khi rê chuột, giá trị trên đường lịch sử là ước tính theo ngày nến.'
+            : 'References from the snapshot below. Hover for historical estimates by candle date.'}
+        </p>}
         {weekly && <div data-testid="week-contract" className="px-4 py-1 text-xs text-[var(--text-secondary)]">
           {isVi ? '1W · Thứ Hai 00:00 UTC · Gộp từ 1D' : '1W · Monday 00:00 UTC · From 1D'} · {lastBar?.time ?? '—'}
           {lastBar?.periodStatus === 'forming' && (isVi ? ' · Đang hình thành' : ' · Forming')}

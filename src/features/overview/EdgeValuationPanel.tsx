@@ -1,9 +1,12 @@
+import { isStale, formatReference } from '../../domain/quant/canonicalSnapshot';
+import { useCanonicalSnapshot } from '../../lib/useCanonicalSnapshot';
 import { useEffect, useState } from 'react';
 import { readSsrBootstrapSnapshot } from '../../store/useTickerStore';
 import { bootstrapValuation, publicValuation, valuationStatus, type EdgeValuation } from './edgeValuation';
 
 // Read-only context for the screen. Never hydrate the order-sizing or live ticker stores.
 export function useEdgeValuation() {
+  const canonical = useCanonicalSnapshot();
   const [data, setData] = useState(() => bootstrapValuation(readSsrBootstrapSnapshot()));
   useEffect(() => {
     const controller = new AbortController();
@@ -40,12 +43,19 @@ export function useEdgeValuation() {
       document.removeEventListener('visibilitychange', refresh);
     };
   }, []);
-  return data;
+  if (!canonical || !data) return data;
+  return { ...data, realized:canonical.levels.realized?.value ?? null,
+    sthDate:canonical.sth?.asOf.slice(0,10) ?? null,
+    sthSource:canonical.sth?.cached ? 'd1_cached_cointime' : canonical.sth ? 'bgeometrics_cointime_cdn' : null,
+    sthStale:!canonical.sth || isStale(canonical.sth,'sth',Date.now()),
+    realizedDate:canonical.levels.realized?.asOf.slice(0,10) ?? null,
+    weekly:canonical.levels.ma200w?.value ?? null };
 }
 
 const dollars = (n: number) => '$' + n.toLocaleString('en-US', { maximumFractionDigits: 2 });
 
 export function EdgeValuationPanel({ data, vi, now }: { data: EdgeValuation; vi: boolean; now: number }) {
+  const reference = useCanonicalSnapshot();
   const state = valuationStatus(data, now);
   const time = new Date(data.at).toISOString().slice(0, 19).replace('T', ' ');
   const rows = [
@@ -63,8 +73,8 @@ export function EdgeValuationPanel({ data, vi, now }: { data: EdgeValuation; vi:
     ],
     [
       vi ? 'Mốc 200 tuần' : '200-week reference',
-      data.weekly && dollars(data.weekly),
-      vi ? 'Ngưỡng hỗ trợ dài hạn.' : 'Long-term support reference.',
+      data.weekly && (reference ? formatReference(reference.levels.ma200w) : dollars(data.weekly)),
+      vi ? 'MA 200W ước tính · Edge.' : 'Estimated MA 200W · Edge.',
     ],
     [
       'Power Law',
@@ -73,7 +83,7 @@ export function EdgeValuationPanel({ data, vi, now }: { data: EdgeValuation; vi:
     ],
   ].filter(([, value]) => value != null);
 
-  const gap = data.realized ? (data.price / data.realized - 1) * 100 : null;
+  const gap = data.realized && !(reference?.levels.realized && isStale(reference.levels.realized,'realized',now)) ? (data.price / data.realized - 1) * 100 : null;
   const compared =
     gap == null
       ? null

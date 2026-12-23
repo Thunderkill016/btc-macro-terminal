@@ -12,13 +12,15 @@ interface UrpdLiteChartProps {
   isVi: boolean;
   urpd: UrpdLiteResult;
   utxoSupplyInProfitPct?: number | null;
+  utxoDate?: string | null;
+  asOf?: string;
   onAskAi?: (summaryPrompt: string) => void;
 }
 
 export const UrpdLiteChart: React.FC<UrpdLiteChartProps> = ({
   isVi,
   urpd,
-  utxoSupplyInProfitPct,
+  utxoSupplyInProfitPct, utxoDate, asOf,
   onAskAi,
 }) => {
   const [hoveredBin, setHoveredBin] = useState<UrpdLiteBin | null>(null);
@@ -45,8 +47,8 @@ export const UrpdLiteChart: React.FC<UrpdLiteChartProps> = ({
   const resistance = urpd.strongestResistanceWall;
 
   const askPrompt = isVi
-    ? `Phân tích bản đồ phân bố giá vốn URPD Lite hiện tại: Spot $${urpd.spotPriceUsd.toLocaleString()}, tường hỗ trợ dày nhất tại ${support?.label ?? 'N/A'} (${support?.supplyPct ?? 0}% cung ~ ${(support?.btcEstimate ?? 0).toLocaleString()} BTC), tường kháng cự gần nhất tại ${resistance?.label ?? 'N/A'} (${resistance?.supplyPct ?? 0}% cung ~ ${(resistance?.btcEstimate ?? 0).toLocaleString()} BTC), tỷ lệ cung có lãi ước lượng ${urpd.supplyInProfitPct}%. Nên rải lệnh Limit và quản trị rủi ro quanh hai vùng tường giá này thế nào?`
-    : `Analyze current URPD Lite cost-basis supply walls: Spot $${urpd.spotPriceUsd.toLocaleString()}, strongest support wall at ${support?.label ?? 'N/A'} (${support?.supplyPct ?? 0}% supply), strongest resistance wall at ${resistance?.label ?? 'N/A'} (${resistance?.supplyPct ?? 0}% supply), modeled supply in profit ${urpd.supplyInProfitPct}%.`;
+    ? `Phân tích bản đồ phân bố giá vốn URPD Lite hiện tại: Close $${urpd.spotPriceUsd.toLocaleString()}, tường hỗ trợ dày nhất tại ${support?.label ?? 'N/A'} (${support?.supplyPct ?? 0}% cung ~ ${(support?.btcEstimate ?? 0).toLocaleString()} BTC), tường kháng cự gần nhất tại ${resistance?.label ?? 'N/A'} (${resistance?.supplyPct ?? 0}% cung ~ ${(resistance?.btcEstimate ?? 0).toLocaleString()} BTC), tỷ lệ cung có lãi ước lượng ${urpd.supplyInProfitPct}%. Nên rải lệnh Limit và quản trị rủi ro quanh hai vùng tường giá này thế nào?`
+    : `Analyze current URPD Lite cost-basis supply walls: Close $${urpd.spotPriceUsd.toLocaleString()}, strongest support wall at ${support?.label ?? 'N/A'} (${support?.supplyPct ?? 0}% supply), strongest resistance wall at ${resistance?.label ?? 'N/A'} (${resistance?.supplyPct ?? 0}% supply), modeled supply in profit ${urpd.supplyInProfitPct}%.`;
 
   const xTicks = [0, 20_000, 40_000, 60_000, 80_000, 100_000, 120_000];
 
@@ -60,14 +62,14 @@ export const UrpdLiteChart: React.FC<UrpdLiteChartProps> = ({
       }
       subtitle={
         isVi
-          ? 'Ước lượng mật độ Bitcoin đang nắm giữ tại từng khung giá $2,000 dựa trên lịch sử khối lượng Spot × biến thiên Realized Cap có suy giảm thời gian.'
-          : 'Estimated BTC cost-basis supply across 65 × $2,000 bins derived from time-decayed Spot volume × Realized Cap turnover.'
+          ? 'Mô hình từ giá ngày và biến thiên vốn thực hiện Coin Metrics, có giảm trọng số theo tuổi. Không đo trực tiếp UTXO.'
+          : 'Time-weighted Coin Metrics daily prices and realized cap changes. Modeled distribution only.'
       }
       action={
         <TrafficLightBadge tone="info" showDot={false}>
           <BarChart3 className="w-3 h-3" aria-hidden="true" />
           <span data-testid="urpd-methodology-tag">
-            URPD Lite ({isVi ? 'Ước lượng Volume × Realized Cap' : 'Volume × Realized Cap Est.'})
+            URPD Lite · {asOf}
           </span>
         </TrafficLightBadge>
       }
@@ -120,7 +122,7 @@ export const UrpdLiteChart: React.FC<UrpdLiteChartProps> = ({
                 {urpd.supplyInProfitPct.toFixed(1)}%
               </strong>
               <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                Spot ${urpd.spotPriceUsd.toLocaleString('en-US')}
+                Close ${urpd.spotPriceUsd.toLocaleString('en-US')}
               </span>
             </div>
             <div className="text-[11px] text-[var(--text-muted)] mt-0.5 font-mono">
@@ -133,9 +135,7 @@ export const UrpdLiteChart: React.FC<UrpdLiteChartProps> = ({
           data-testid="urpd-vs-utxo-note"
           className="text-[11.5px] text-[var(--text-secondary)] bg-[var(--bg-elevated)] border border-[var(--border-card)] rounded-lg px-3 py-2"
         >
-          {isVi
-            ? `Ghi chú: Tỷ lệ có lãi URPD Lite (${urpd.supplyInProfitPct.toFixed(1)}%) là ước lượng theo Spot Volume gần đây — khác với UTXO toàn lịch sử (${(utxoSupplyInProfitPct ?? 36).toFixed(0)}%).`
-            : `Note: URPD Lite Profit (${urpd.supplyInProfitPct.toFixed(1)}%) models recent Spot volume turnover — distinct from full historical UTXO supply in profit (${(utxoSupplyInProfitPct ?? 36).toFixed(0)}%).`}
+          URPD Lite · {asOf} · {isVi ? 'Giả định tổng cung 19,82 triệu BTC. Đối chiếu UTXO riêng' : 'Assumed 19.82M BTC supply. Separate UTXO reading'} · BGeometrics · {utxoDate ?? '—'} · {utxoSupplyInProfitPct == null ? '—' : utxoSupplyInProfitPct.toFixed(2)+'%'}
         </p>
 
         {/* Plot Canvas (Dark Institutional Style with Crisp White Dashed Spot Line) */}
@@ -144,11 +144,11 @@ export const UrpdLiteChart: React.FC<UrpdLiteChartProps> = ({
             <div className="flex flex-wrap items-center gap-3">
               <span className="inline-flex items-center gap-1.5 text-emerald-400">
                 <span className="w-2.5 h-2.5 rounded-xs bg-[#10b981]" aria-hidden="true" />
-                {isVi ? 'Dưới Spot: Đang có lãi / Hỗ trợ' : 'Below Spot: In Profit / Support'}
+                {isVi ? 'Dưới giá đóng' : 'Below close'}
               </span>
               <span className="inline-flex items-center gap-1.5 text-rose-400">
                 <span className="w-2.5 h-2.5 rounded-xs bg-[#f43f5e]" aria-hidden="true" />
-                {isVi ? 'Trên Spot: Đang lỗ / Kháng cự' : 'Above Spot: In Loss / Resistance'}
+                {isVi ? 'Trên giá đóng' : 'Above close'}
               </span>
             </div>
             <div data-testid="urpd-hover-readout" className="text-slate-300 tabular-nums">
@@ -262,7 +262,7 @@ export const UrpdLiteChart: React.FC<UrpdLiteChartProps> = ({
                 fontFamily="monospace"
                 fill="#FFFFFF"
               >
-                Spot ${(urpd.spotPriceUsd / 1000).toFixed(1)}k
+                Close ${(urpd.spotPriceUsd / 1000).toFixed(1)}k
               </text>
             </g>
 

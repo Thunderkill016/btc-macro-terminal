@@ -171,7 +171,8 @@ export const InvalidationBox: React.FC<InvalidationBoxProps> = ({
   const [showTechnicalDetails, setShowTechnicalDetails] = React.useState(false);
   const evaluation = useMemo(
     () =>
-      evaluateInvalidationAndLeverageRisk({
+      [spotPrice,realizedPrice,sma200w,dvolPct].every(x => Number.isFinite(x) && x > 0)
+      ? evaluateInvalidationAndLeverageRisk({
         spotPrice,
         realizedPrice,
         sma200w,
@@ -179,10 +180,30 @@ export const InvalidationBox: React.FC<InvalidationBoxProps> = ({
         us10yYieldPct,
         etfFlow7dUsdM,
         headwindIndex,
-      }),
+      }) : null,
     [spotPrice, realizedPrice, sma200w, dvolPct, us10yYieldPct, etfFlow7dUsdM, headwindIndex]
   );
 
+  if (!evaluation) {
+    const valid = (n:number) => Number.isFinite(n) && n > 0;
+    const gap = (price:number) => valid(price) && valid(spotPrice) ? ((spotPrice/price-1)*100).toFixed(1)+'%'
+      : isVi ? 'Chưa đối chiếu' : 'Not comparable';
+    const dvol = valid(dvolPct) ? (dvolPct <= 2.5 ? dvolPct*100 : dvolPct).toFixed(1)+'%' : '—';
+    return <section data-testid="invalidation-box" className="rounded-xl border border-[var(--border-card)] p-3 text-xs leading-relaxed">
+      <strong>{isVi ? 'Phản biện ngược' : 'Counter-thesis'}</strong>
+      <div data-testid="partial-invalidation" className="text-[var(--text-secondary)]">
+        <p>{isVi ? 'Chỉ so giá còn hạn, cùng đơn vị. Chưa đủ dữ liệu để kết luận chung.'
+          : 'Only comparable current quotes are used. Insufficient data for a joint conclusion.'}</p>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mt-1 tabular-nums">
+          <span>Spot / RP · {gap(realizedPrice)}</span>
+          <span>Spot / MA 200W · {gap(sma200w)}</span>
+          <span>DVOL · {dvol}</span>
+          <span>ETF 7D · {Number.isFinite(etfFlow7dUsdM) ? etfFlow7dUsdM+' M USD' : '—'}</span>
+        </div>
+      </div>
+    </section>;
+  }
+  const eligibleCount = Number.isFinite(etfFlow7dUsdM) ? 3 : 2;
   const triggeredCount = evaluation.conditions.filter((c) => c.status === 'TRIGGERED').length;
   const showTechnicalCards = isPro || showTechnicalDetails;
 
@@ -217,10 +238,10 @@ export const InvalidationBox: React.FC<InvalidationBoxProps> = ({
               }`}
             >
               {triggeredCount > 0
-                ? `${triggeredCount}/3 ${isVi ? 'Đang kích hoạt' : 'Active'}`
+                ? `${triggeredCount}/${eligibleCount} ${isVi ? 'Đang kích hoạt' : 'Active'}`
                 : isVi
-                ? 'Đang giám sát 3 chốt chặn'
-                : 'Monitoring 3 Triggers'}
+                ? `Đang giám sát ${eligibleCount} chốt chặn`
+                : `Monitoring ${eligibleCount} triggers`}
             </span>
           </div>
         </div>
@@ -290,7 +311,9 @@ export const InvalidationBox: React.FC<InvalidationBoxProps> = ({
       {/* 3 Falsifiable Invalidation Conditions */}
       {showTechnicalCards && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-          {evaluation.conditions.map((cond) => (
+          {evaluation.conditions.map((cond) => cond.id === 'etf_outflow' && !Number.isFinite(etfFlow7dUsdM)
+            ? <div key={cond.id} className="p-2.5 text-xs">ETF 7D · {isVi ? 'Chưa đủ dữ liệu' : 'Unavailable'}</div>
+            : (
             <div
               key={cond.id}
               className="min-w-0 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5 space-y-1"

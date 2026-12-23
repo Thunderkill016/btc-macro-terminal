@@ -1,0 +1,136 @@
+// Local-only production-bundle smoke test. No live HTTP or WebSocket traffic.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { build } from 'esbuild';
+import { chromium } from 'playwright';
+
+const index = readFileSync('dist/index.html','utf8');
+const origin = 'http://127.0.0.1:4173';
+const bundle = await build({
+  stdin:{contents:"export {default as front, renderCrawlerDigestHtml, displaySnapshot} from './frontend-worker/index'; export * from './src/domain/quant/canonicalSnapshot';",resolveDir:process.cwd()},
+  format:'esm', platform:'node', bundle:true, write:false,
+});
+const {front,buildCanonical,displaySnapshot,renderCrawlerDigestHtml} = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+const browser = await chromium.launch({channel:'chrome'});
+try {
+  for (const width of [1440,390]) {
+    const ctx = await browser.newContext({serviceWorkers:'block',viewport:{width,height:900},isMobile:width<500,locale:'vi-VN'});
+    const now = Date.now()-3000;
+    const day = n=>new Date(now-n*86400000).toISOString().slice(0,10);
+    const term = {live:{price:64000,timestamp:now,spotSources:['Kraken']},
+      quant:{dailyBasis:{source:'Coinbase',receivedAt:now,count:200},
+        weeklyBasis:{source:'Coin Metrics 7D',receivedAt:now,count:200},geom200d:60412.5,sma200w:46567, effectiveGate:{appliedMultiplier:0.8}}};
+    const basis = {source:'bgeometrics_cointime_cdn',fetchedAtUtc:new Date(now).toISOString(),
+      realizedPriceUtxoUsd:53214,realizedPriceDate:day(1),trueMarketMeanUtxoUsd:58700,trueMarketMeanUtxoDate:day(1),
+      sthRealizedPriceUtxoUsd:69987,sthRealizedPriceDate:day(8)};
+    let canonical = buildCanonical(term,basis,now);
+    const expected = ['$60,412.5','$46,567','$53,214','$58,700'];
+    const base = {price:64000,change24h:0,lastUpdated:now,spotSources:['Kraken'],score:52,mvrv:1.2,
+      p2pUsdtVndRate:25000,officialUsdVndRate:25000,realizedPrice:55555,sma200w:44444};
+    const digest = renderCrawlerDigestHtml(displaySnapshot(base,canonical),{term,cointime:basis});
+    for(const level of expected) assert.ok(digest.includes(level),'SSR missing '+level);
+    let api = 0.8;
+    const publicData = ()=>({canonical_snapshot:canonical,applied_multiplier:api,effective_gate:{applied_multiplier:api},
+      valuation:{dcaMultiplier:api},quant:{recommendedMultiplier:api},credit_stress:{hy_oas_pct:null},
+      cron_usage:{rows_read:17,rows_written:3,subrequests_observed:9,finished_at:day(0),cron:'*/5 * * * *'}});
+    await ctx.routeWebSocket(/.*/,()=>{});
+    await ctx.route('**/*',async route=>{
+      const req=route.request(),url=new URL(req.url()),path=url.pathname;
+      if(url.origin!==origin || req.method()!=='GET') return route.abort();
+      if(/^\/assets\/[\w.-]+$/.test(path)||path==='/status-parity.js')return route.fulfill({path:'dist'+path});
+      if(path==='/api/v1/canonical') return route.fulfill({json:canonical});
+      if(path==='/api/v1/public/snapshot') return route.fulfill({json:publicData()});
+      if(path==='/status'){
+        const response=await front.fetch(new Request(url),{EDGE_WORKER:{fetch:async()=>Response.json(publicData())}});
+        return route.fulfill({contentType:'text/html',body:await response.text()});
+      }
+      if(['/', '/onchain','/quant','/market','/research','/settings','/portfolio','/derivatives','/verify'].includes(path)){
+        const json=JSON.stringify(displaySnapshot(base,canonical));
+        const tag='<script type="application/json" id="btc-ssr-snapshot">'+json+'</script>';
+        return route.fulfill({contentType:'text/html',body:index.replace('</head>',tag+'</head>')});
+      }
+      return route.abort();
+    });
+    const page=await ctx.newPage();
+    const errors=[];
+    page.on('pageerror',e=>errors.push(e.message.slice(0,140)));
+    page.setDefaultTimeout(12000);
+    const visit=async path=>page.goto(origin+path,{waitUntil:'domcontentloaded',timeout:30000});
+    const overflow=async path=>assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,path+' overflow');
+    const status=async state=>{
+      await visit('/status');
+      await page.waitForLoadState('load');
+      assert.equal(await page.locator('#gate-result').innerText(),state,await page.locator('#gate-detail').innerText());
+      const body=await page.locator('body').innerText();
+      assert.ok(body.includes('rows_read 17') && body.includes('rows_written 3'));
+      for (const name of ['DSR','PBO','Conformal']) assert.ok(body.includes(name+' · Chờ kiểm định Pha 2 (Purged CV)'));
+      assert.ok(!body.includes('?/?'));
+      await overflow('/status');
+    };
+    await status('CHECK');
+    const gates=[];
+    for(const path of ['/','/quant','/market','/onchain','/derivatives']){
+      await visit(path);
+      const panel=page.getByTestId('canonical-levels');
+      await panel.waitFor();
+      assert.equal(await panel.getAttribute('data-snapshot'),canonical.id);
+      assert.deepEqual(await panel.locator('[data-level]').allTextContents(),expected);
+      const sth=await page.getByTestId('snapshot-sth').innerText();
+      assert.ok(sth.includes('$69,987') && sth.includes(day(8)) && /Trễ|Delayed/.test(sth),sth);
+      if(path==='/' || path==='/quant'){
+        const gate=page.getByTestId('rendered-gate-'+(path==='/'?'overview':'quant'));
+        await gate.filter({hasText:/×/}).waitFor();
+        gates.push(await gate.innerText());
+        if(path==='/'){
+          await page.getByTestId('model-reliability').waitFor();
+          assert.match(await page.getByTestId('overview-3tier-plan-card').innerText(),/Hard Gate \/ (tháng|month)/i);
+        }
+      }
+      await overflow(path);
+      console.log('PASS',width,path,expected.join(' '),gates.join(' '));
+    }
+    assert.deepEqual(gates,['0.80×','0.80×']);
+    await status('PASS');
+    api=2;
+    await status('MISMATCH');
+    api=0.8;
+    // Fault injection only in this isolated test tab. No production credentials or writes.
+    await page.evaluate(()=>{
+      const key='btc.gate.quant',record=JSON.parse(sessionStorage.getItem(key));
+      sessionStorage.setItem(key,JSON.stringify({...record,text:'0.50×'}));
+    });
+    await status('MISMATCH');
+    canonical=buildCanonical({...term,quant:{...term.quant,sma200w:undefined}},basis,now+1);
+    await status('CHECK');
+    await visit('/');
+    await page.getByTestId('canonical-levels').waitFor();
+    assert.deepEqual(await page.locator('[data-level]').allTextContents(),[expected[0],'—',...expected.slice(2)]);
+    await page.getByTestId('model-reliability').waitFor();
+    await page.getByTestId('partial-invalidation').waitFor();
+    canonical=buildCanonical({...term,quant:{...term.quant,
+      weeklyBasis:{source:'OKX',count:199,cached:true,receivedAt:now-86400000}}},
+      {...basis,trueMarketMeanUtxoUsd:null},now+2);
+    await visit('/quant');
+    await page.getByTestId('canonical-levels').waitFor();
+    assert.equal(await page.locator('[data-level="ma200w"]').innerText(),'46,567 USDT');
+    assert.match(await page.getByTestId('canonical-levels').innerText(),/OKX · SMA 1W \(199\)/);
+    assert.match(await page.getByTestId('canonical-levels').innerText(),/1\.185/);
+    await visit('/portfolio');
+    await page.getByTestId('portfolio-custody-page').waitFor();
+    assert.ok((await page.locator('body').textContent()).includes('$53,214'));
+    await overflow('/portfolio');
+    await visit('/verify');
+    await page.getByTestId('verify-proof-page').waitFor();
+    await overflow('/verify');
+    await visit('/settings');
+    const monthly=page.getByRole('button',{name:/^(Hằng tháng|Monthly)$/});
+    assert.equal(await monthly.getAttribute('aria-pressed'),'true');
+    await overflow('/settings');
+    await visit('/research');
+    assert.equal(await page.getByRole('radio',{name:/^Hằng tháng$|^Monthly$/}).getAttribute('aria-checked'),'true');
+    await overflow('/research');
+    assert.deepEqual(errors,[]);
+    console.log('PASS',width,'9 routes, SSR, monthly defaults, delayed STH, partial snapshot and parity CHECK / PASS / MISMATCH');
+    await ctx.close();
+  }
+} finally {await browser.close();}

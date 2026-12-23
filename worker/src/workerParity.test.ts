@@ -772,7 +772,12 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
 
     const ocLiveRes = await workerDefault.fetch(new Request('https://test/api/v1/onchain/hybrid?mode=live'), env, ctx);
     const ocLive = (await ocLiveRes.json()) as any;
-    expect(ocLive.metrics.find((m: any) => m.key === 'mvrv_zscore')?.value).not.toBeNull();
+    // 45 observations cannot support a 365-day standard deviation.
+    expect(ocLive.metrics.find((m: any) => m.key === 'mvrv_zscore')).toMatchObject({
+      value: null, freshness_status: 'unavailable',
+    });
+    expect(ocLive.history).toHaveLength(45);
+    expect(ocLive.history.every((row: any) => row.mvrv_zscore === null)).toBe(true);
     expect(ocLive.metrics.find((m: any) => m.key === 'sopr')?.value).toBeNull();
     expect(ocLive.metrics.find((m: any) => m.key === 'sopr')?.freshness_status).toBe('unavailable');
 
@@ -825,8 +830,9 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     expect(((await getExps.json()) as any).experiments).toHaveLength(1);
 
     // Verify full 8/8 free On-Chain + OKX Public Liquidation feeds when upstream returns extended columns
-    const fullCmSeries = Array.from({ length: 45 }, (_, i) => ({
-      time: new Date(Date.UTC(2026, 8, 1 + i)).toISOString(),
+    // 364 days of warm-up, then 365 complete evaluation dates.
+    const fullCmSeries = Array.from({ length: 729 }, (_, i) => ({
+      time: new Date(Date.UTC(2026, 9, 15) - (728-i)*86_400_000).toISOString(),
       CapMrktCurUSD: String(1.3e12 + i * 5e9),
       CapMVRVCur: String(1.45 + i * 0.004),
       AdrActCnt: String(780000 + i * 1000),
@@ -874,6 +880,9 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     const ocFullRes = await workerDefault.fetch(new Request('https://test/api/v1/onchain/hybrid?mode=live'), env, ctx);
     const ocFull = (await ocFullRes.json()) as any;
     expect(ocFull.live_count).toBe(0);
+    expect(ocFull.observed_count).toBe(8);
+    expect(ocFull.history).toHaveLength(365);
+    expect(ocFull.history.every((row: any) => Number.isFinite(row.mvrv_zscore) && Number.isFinite(row.puell_multiple))).toBe(true);
     expect(ocFull.metrics.filter((m: any) => m.freshness_status === 'delayed')).toHaveLength(8);
     expect(ocFull.metrics.find((m: any) => m.key === 'sopr')).toMatchObject({
       sopr_kind: 'direct', delayed: null, freshness_status: 'delayed',

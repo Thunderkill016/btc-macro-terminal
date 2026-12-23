@@ -1,3 +1,4 @@
+import { CanonicalLevels } from '../../shared/ui/CanonicalLevels';
 import { useObservationClock } from '../../shared/ui/SourceSummary';
 import React from 'react';
 import './market.css';
@@ -133,6 +134,7 @@ export const MarketAnalyticsPage: React.FC = () => {
         </details>
       </section>
       <InteractiveCycleChart now={at} latest={latest} />
+      <CanonicalLevels vi={isVi} />
       <div className="btc-tool-actions justify-end">
         <button type="button" disabled={loadingHealth} onClick={() => void refreshCrossExchange(true)}>
           <RefreshCw className={loadingHealth ? 'animate-spin' : ''} size={15} />

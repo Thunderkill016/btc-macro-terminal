@@ -559,6 +559,13 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         : prevGood && prevGood.dailyCloses.length >= 30
           ? prevGood.dailyCloses
           : parsedDailyCloses;
+    // Keep provenance separate from the existing strategy arrays. The final bar can still be open.
+    const dailyBasis: LiveMarketSnapshot['dailyBasis'] = dailyCloses === prevGood?.dailyCloses
+      ? prevGood.dailyBasis && {...prevGood.dailyBasis,cached:true}
+      : dailyRaw ? {
+          source: dailyRaw === binanceDailyRaw ? 'Binance' : Array.isArray(okxDailyVal?.data) && okxDailyVal.data.length >= 30 ? 'OKX' : 'Coinbase',
+          receivedAt: Date.now(), count:Math.min(200,dailyCloses.length),
+        } : undefined;
     if (!hasTicker24hChange) {
       if (dailyCloses.length >= 2) {
         const prevClose = dailyCloses[dailyCloses.length - 2];
@@ -620,9 +627,13 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       ? weeklyRaw.map((k: any) => parseFloat(k?.[4])).filter((n) => Number.isFinite(n) && n > 0)
       : [];
 
+    let weeklyBasis: LiveMarketSnapshot['weeklyBasis'] = weeklyRaw ? {
+      source: weeklyRaw === binanceWeeklyRaw ? 'Binance' : 'OKX', receivedAt:Date.now(), count:Math.min(200,weeklyCloses.length),
+    } : undefined;
     if (weeklyCloses.length < 180) {
       if (prevGood && prevGood.weeklyCloses.length >= 180) {
         weeklyCloses = prevGood.weeklyCloses;
+        weeklyBasis = prevGood.weeklyBasis && {...prevGood.weeklyBasis,cached:true};
       } else {
         const start4y = new Date(Date.now() - 1450 * 86400_000).toISOString().slice(0, 10);
         const cm4y = await fetchJsonTimed(
@@ -637,6 +648,7 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
         }
         if (sampledWeeks.length >= 180) {
           weeklyCloses = sampledWeeks.reverse().slice(-200);
+          weeklyBasis = {source:'Coin Metrics 7D',receivedAt:Date.now(),count:weeklyCloses.length};
         }
       }
     }
@@ -697,6 +709,8 @@ export async function getLiveMarketSnapshot(): Promise<LiveMarketSnapshot> {
       p2pPremiumPercent,
       dailyCloses,
       weeklyCloses,
+      dailyBasis,
+      weeklyBasis,
       coinMetricsRealizedPrice,
       sth155dVwap,
       realizedVol30d,

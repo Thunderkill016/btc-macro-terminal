@@ -1,19 +1,23 @@
+import { CanonicalLevels } from '../../shared/ui/CanonicalLevels';
+import { isStale } from '../../domain/quant/canonicalSnapshot';
+import { useCanonicalSnapshot } from '../../lib/useCanonicalSnapshot';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Clock, Database, Info, Layers, RefreshCw } from 'lucide-react';
 import { useObservationClock } from '../../shared/ui/SourceSummary';
-import { staleSthBasis } from '../../domain/quant/dataContractGuards';
-import { soprStatus, sthStatus, dailyMetric, matrixEligibility, utcAge } from './observation';
+import { DEFAULT_MAX_AGE_MS as ttl } from '../../domain/quant/dataContractGuards';
+import { DAY } from '../../domain/quant/onchainDaily';
+import { alignFlows, dated, mergeCohorts, positive, priceIndicators, readCoinHistory, trailingDays, type CoinSeries } from './cycleReadings';
+import { useSthReference } from '../overview/useSthReference';
+import { EXPLORE21_CHART } from '../overview/sthReference';
+import { soprStatus, sthStatus, dailyMetric, utcAge } from './observation';
 import { spotStatus } from '../../lib/spotStatus';
 import { useTerminalStore } from '../../store/useTerminalStore';
-import { selectUnifiedMetrics } from '../../lib/metricsSelector';
-import { describeCycleStagePlain } from '../../lib/plainQuantCopy';
 import { computeUsSpotEtfCostBasis } from '../../domain/quant/etfAndTreasuryMetrics';
-import { computeUrpdLiteDistribution, type UrpdLiteResult } from '../../domain/quant/urpdLiteEngine';
-import { HISTORICAL_DAILY_CANDLES } from '../../data/historicalMultiCycleCandles';
+import { computeUrpdLiteDistribution } from '../../domain/quant/urpdLiteEngine';
 import {
   fetchHybridOnchain,
   fetchInstitutionalOnchainFlows,
-  fetchUrpdLite,
+  fetchLiveCointimeUtxo, type CointimeUtxoPayload,
   HybridOnchainResponse,
   InstitutionalOnchainFlowsResponse,
 } from '../../infrastructure/api/institutionalQuantClient';
@@ -27,6 +31,9 @@ import {
   SignalTone,
   TrafficLightBadge,
 } from '../../shared/ui/InstitutionalPrimitives';
+
+type Mining = { fetchedAtUtc: string; hashrateEh: number; difficultyChange: number; is_fallback?: boolean; hashrateSource?: string; hasDifficultyLive?: boolean; estimatedRetargetDate?: number };
+const usd = (n: number | null | undefined) => positive(n) ? '$' + n.toLocaleString('en-US',{ maximumFractionDigits: 2 }) : '—';
 
 const HALVING_4_EPOCH_MS = Date.UTC(2024, 3, 20);
 const CYCLE_LENGTH_DAYS = 1460;
@@ -44,354 +51,218 @@ export const OnchainCyclesPage: React.FC = () => {
   const locale = useTerminalStore((s) => s.locale);
   const experienceMode = useTerminalStore((s) => s.experienceMode);
   const ticker = useTerminalStore((s) => s.ticker);
-  const realCyclePoints = useTerminalStore((s) => s.realCyclePoints);
-  const liveCoinMetrics = useTerminalStore((s) => s.liveCoinMetrics);
-  const confluenceResult = useTerminalStore((s) => s.confluenceResult);
-  const realFutures = useTerminalStore((s) => s.realFutures);
-  const derivatives = useTerminalStore((s) => s.derivatives);
-  const macro = useTerminalStore((s) => s.macro);
-  const quantMaster = useTerminalStore((s) => s.quantMaster);
-  const deribitOptions = useTerminalStore((s) => s.deribitOptions);
-  const modernForecastSuite = useTerminalStore((s) => s.modernForecastSuite);
-  const mempool = useTerminalStore((s) => s.mempool);
-  const openAiWithContext = useTerminalStore((s) => s.openAiWithContext);
-
+  const macro = useTerminalStore(s => s.macro);
+  const openAiWithContext = useTerminalStore(s => s.openAiWithContext);
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
-
+  const at = useObservationClock();
+  const canonical = useCanonicalSnapshot();
+  const today = new Date(at).toISOString().slice(0,10);
   const [dataMode, setDataMode] = useState<'live' | 'simulated'>('live');
   const [showInfo, setShowInfo] = useState(false);
   const [activeTab, setActiveTab] = useState<OnchainTab>('cohorts');
-  const [onchainData, setOnchainData] = useState<HybridOnchainResponse | null>(null);
-  const [flowsData, setFlowsData] = useState<InstitutionalOnchainFlowsResponse | null>(null);
-  const [urpdRemote, setUrpdRemote] = useState<UrpdLiteResult | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [hybrid, setHybrid] = useState<HybridOnchainResponse | null>(null);
+  const [rawFlows, setFlowsData] = useState<InstitutionalOnchainFlowsResponse | null>(null);
+  const [cohorts, setCohorts] = useState<CointimeUtxoPayload | null>(null);
+  const [loading, setLoading] = useState(true);
   const [loadingFlows, setLoadingFlows] = useState(false);
-
-  const loadOnchain = async (mode: 'live' | 'simulated', force = false) => {
-    setLoading(true);
-    const res = await fetchHybridOnchain(mode, force);
-    if (res) setOnchainData(res);
-    setLoading(false);
-  };
+  const [reload, refresh] = useState(0);
+  const [historyFallback, setHistory] = useState<CoinSeries | null>(null);
+  const [fngObservation, setFng] = useState<{date:string; value:number} | null>(null);
+  const [network, setMining] = useState<Mining | null>(null);
+  const mining = dataMode === 'live' ? network : null;
 
   const loadFlows = async (force = false) => {
     setLoadingFlows(true);
     const res = await fetchInstitutionalOnchainFlows(force);
-    if (res) {
-      setFlowsData(res);
-      useTerminalStore.getState().setOnchainFlows(res);
-    }
+    setFlowsData(res);
+    if (res) useTerminalStore.getState().setOnchainFlows(res);
     setLoadingFlows(false);
   };
 
   useEffect(() => {
-    if (onchainData && onchainData.mode === dataMode) return;
-    void loadOnchain(dataMode, false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dataMode]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoading(true);
+    setHybrid(null);
+    setHistory(null);
+    setCohorts(null);
+    void fetchHybridOnchain(dataMode, reload > 0).then(async res => {
+      if (signal.aborted) return;
+      if (res?.mode === dataMode && Array.isArray(res.history) && Array.isArray(res.metrics)) {
+        setHybrid(res);
+        if (res.history_version !== 2 && dataMode === 'live' && !res.local_cache) {
+          const start = new Date(Date.now() - 366 * DAY).toISOString().slice(0,10);
+          const history = await readCoinHistory(start,signal).catch(() => null);
+          if (!signal.aborted) setHistory(history);
+        }
+      }
+    }).catch(() => {}).finally(() => { if (!signal.aborted) setLoading(false); });
+    if (dataMode === 'live') {
+      void fetchLiveCointimeUtxo().then(c => { if (!signal.aborted) setCohorts(c); }).catch(() => {});
+    }
+    return () => controller.abort();
+  }, [dataMode, reload, today]);
 
   useEffect(() => {
-    void loadFlows(false);
-    void fetchUrpdLite(false).then((res) => {
-      if (res && Array.isArray(res.bins) && res.bins.length === 65) {
-        setUrpdRemote(res);
-      }
-    });
-  }, []);
+    const controller = new AbortController();
+    const options = { credentials: 'omit' as const, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]) };
+    void loadFlows();
+    const get = async (url: string) => {
+      const r = await fetch(url, options);
+      return r.ok ? r.json() : null;
+    };
+    setFng(null);
+    setMining(null);
+    void get('https://api.alternative.me/fng/?limit=1').then(data => {
+      const point = data?.data?.[0];
+      const ms = Number(point?.timestamp)*1000;
+      const value = Number(point?.value);
+      if (!controller.signal.aborted && /^\d{1,3}$/.test(String(point?.value)) && value <= 100 &&
+          ms > 0 && ms <= Date.now()) setFng({ date: new Date(ms).toISOString().slice(0,10), value });
+    }).catch(() => {});
+    void get('/api/v1/network/mempool').then(m => {
+      if (!controller.signal.aborted && m && dated(m.fetchedAtUtc, Date.now())) setMining(m);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [today]);
 
-  const unified = useMemo(
-    () =>
-      selectUnifiedMetrics({
-        ticker,
-        realCyclePoints,
-        liveCoinMetrics,
-        confluenceResult,
-        realFutures,
-        derivatives,
-        macro,
-        quantMaster,
-        deribitOptions,
-        modernForecastSuite,
-      }),
-    [
-      ticker,
-      realCyclePoints,
-      liveCoinMetrics,
-      confluenceResult,
-      realFutures,
-      derivatives,
-      macro,
-      quantMaster,
-      deribitOptions,
-      modernForecastSuite,
-    ]
-  );
-
-  const urpdData = useMemo<UrpdLiteResult>(() => {
-    const byDate = new Map<
-      string,
-      { date: string; priceUsd: number; volumeQuoteUsd?: number | null; realizedCapUsd?: number | null }
-    >();
-    for (const c of HISTORICAL_DAILY_CANDLES) {
-      byDate.set(c.time, {
-        date: c.time,
-        priceUsd: c.close,
-        volumeQuoteUsd: (c.volume ?? 0) * c.close,
-      });
-    }
-    for (const h of onchainData?.history || []) {
-      if (typeof h.price_usd === 'number' && h.price_usd > 500) {
-        const existing = byDate.get(h.date);
-        byDate.set(h.date, {
-          date: h.date,
-          priceUsd: h.price_usd,
-          volumeQuoteUsd: existing?.volumeQuoteUsd ?? null,
-          realizedCapUsd:
-            typeof h.realized_price_usd === 'number' ? h.realized_price_usd * 19_800_000 : null,
-        });
-      }
-    }
-    const mergedPoints = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
-    if (mergedPoints.length >= 90) {
-      return computeUrpdLiteDistribution(unified.livePrice, mergedPoints);
-    }
-    return urpdRemote ?? computeUrpdLiteDistribution(unified.livePrice, mergedPoints);
-  }, [onchainData?.history, unified.livePrice, urpdRemote]);
-
-  const etfCostBasis = useMemo(
-    () =>
-      computeUsSpotEtfCostBasis({
-        liveSpotUsd: unified.livePrice,
-        flow7dUsdM: macro?.etfNetInflow7dUsd ?? null,
-      }),
-    [unified.livePrice, macro?.etfNetInflow7dUsd]
-  );
-
-  const at = useObservationClock();
-  const daysSinceHalving = Math.max(1, Math.floor((at - HALVING_4_EPOCH_MS) / 86_400_000));
-  const daysSinceAth =
-    quantMaster?.daysSinceCyclePeak ??
-    Math.max(1, Math.floor((at - Date.UTC(2025, 9, 6)) / 86_400_000));
-  const cycleProgressPct = Math.min(100, Math.round((daysSinceHalving / CYCLE_LENGTH_DAYS) * 100));
-  const stageInfo = describeCycleStagePlain(daysSinceHalving, isVi);
-
-  const weeklyRsi = quantMaster?.axes?.weeklyRsi?.rawValue ?? 46;
-  const fng = quantMaster?.axes?.sentimentAndFlow?.fngValue ?? macro?.fearGreedIndex ?? 12;
-  const mvrvGainPct = Math.round((unified.mvrv - 1) * 100);
-  const mvrvGainText = `${mvrvGainPct >= 0 ? '+' : ''}${mvrvGainPct}%`;
-  const nuplPct = Math.round((1 - 1 / Math.max(0.1, unified.mvrv)) * 100);
-  const dynPiTop = Math.round(unified.sma350d * 1.555);
-  const piGapPct = dynPiTop > 0 ? ((dynPiTop - unified.livePrice) / dynPiTop) * 100 : 45;
-
-  const freshSpot = spotStatus(ticker, at, isVi).fresh;
+  const verifiedHistory = hybrid?.history_version === 2;
+  const onchainData = useMemo(() => {
+    if (!hybrid || hybrid.mode !== dataMode) return null;
+    return mergeCohorts(hybrid, cohorts, at);
+  }, [hybrid, cohorts, at, dataMode]);
+  const historical = useMemo(() => {
+    if (!onchainData || dataMode !== 'live') return [];
+    if (!verifiedHistory && historyFallback?.history.length) return historyFallback.history.slice(-365);
+    return onchainData.history.filter(p => (utcAge(p.date, at) ?? -1) >= DAY)
+      .map(p => verifiedHistory ? p : { ...p, mvrv_zscore: null, puell_multiple: null, sopr_proxy: null });
+  }, [onchainData, dataMode, historyFallback, verifiedHistory, at]);
+  const flowsData = useMemo(() => dataMode === 'live' ? alignFlows(rawFlows, historical, at) : null,
+    [rawFlows, historical, at, dataMode]);
+  const rawCt = dataMode === 'live' ? onchainData?.cointime_utxo : null;
+  // Only observed, date-matched UTXO levels enter the daily comparison.
+  const anchors = dataMode === 'live' ? canonical : null;
+  const ct = anchors && rawCt ? {...rawCt,
+    realizedPriceUtxoUsd:anchors.levels.realized?.value ?? null, realizedPriceDate:anchors.levels.realized?.asOf ?? null,
+    rpIsLkg:anchors.levels.realized?.cached,
+    trueMarketMeanUtxoUsd:anchors.levels.tmm?.estimated ? null : anchors.levels.tmm?.value ?? null,
+    trueMarketMeanUtxoDate:anchors.levels.tmm?.asOf ?? null,
+    sthRealizedPriceUtxoUsd:anchors.sth?.value ?? null, sthRealizedPriceDate:anchors.sth?.asOf ?? null,
+    sthStale:!anchors.sth || isStale(anchors.sth,'sth',at), sthIsLkg:anchors.sth?.cached,
+  } : rawCt;
+  const be = dataMode === 'live' ? onchainData?.bottom_exhaustion : null;
+  const matrixData = onchainData && { ...onchainData, history: historical, cointime_utxo:ct };
+  const risk = be?.sell_side_risk_ratio;
+  const spot = spotStatus(ticker, at, isVi);
+  const freshSpot = dataMode === 'live' && !onchainData?.local_cache && spot.unit === 'USD' &&
+    spot.received?.stale === false && ticker.lastUpdated <= at && positive(spot.price) && !!ticker.spotVenues?.length;
   const sopr = soprStatus(onchainData, at, isVi);
-  const sth = sthStatus(onchainData, at, isVi);
-  const eligibleRows = matrixEligibility(onchainData, flowsData, at, freshSpot);
-  const ctPoint = onchainData?.cointime_utxo;
-  const liveSupplyProfitDate = ctPoint?.supplyInProfitDate;
-  const supplyValue = ctPoint?.supplyInProfitPct;
-  const liveSupplyProfitPct =
-    liveSupplyProfitDate === new Date(at).toISOString().slice(0, 10) &&
-    !ctPoint?.supplyInProfitIsLkg &&
-    !onchainData?.local_cache &&
-    onchainData?.mode === 'live'
-      ? supplyValue ?? null
-      : null;
-
-  const supplyAgeMs = utcAge(liveSupplyProfitDate, at);
-  const isSupplyT7 = supplyAgeMs != null && supplyAgeMs > 3 * 86_400_000;
-  const liveAvivRatio =
-    ctPoint?.avivRatio ??
-    (unified.livePrice > 0 && unified.trueMarketMeanPrice > 0
-      ? Number((unified.livePrice / unified.trueMarketMeanPrice).toFixed(2))
-      : null);
-
-  // 8 Bitbo-style gauges with honest vintage tags (never blanking real context to copy-pasted text).
-  const gauges: Array<{
-    id: string;
-    label: string;
-    value: string;
-    observedAtUtc?: string | number | null;
-    tone: SignalTone;
-    badge: string;
-    gaugePct?: number;
-    plain: string;
-    tech: string;
-  }> = [
-    {
-      id: 'mvrv',
-      observedAtUtc: ctPoint?.realizedPriceDate ?? null,
-      label: isVi ? 'Độ Lãi Toàn Mạng (MVRV & NUPL)' : 'Market Profit Ratio (MVRV & NUPL)',
-      value: `${unified.mvrv.toFixed(2)}×`,
-      tone: unified.mvrv < 1.0 ? 'positive' : unified.mvrv < 1.5 ? 'info' : 'warning',
-      badge: ctPoint?.realizedPriceDate
-        ? `UTXO ${ctPoint.realizedPriceDate.slice(5)}`
-        : `NUPL ${nuplPct >= 0 ? '+' : ''}${nuplPct}%`,
-      gaugePct: Math.max(0, Math.min(100, ((unified.mvrv - 0.5) / 3.0) * 100)),
-      plain: isVi
-        ? `Toàn mạng đang ${mvrvGainText} so với giá vốn (NUPL ${nuplPct >= 0 ? '+' : ''}${nuplPct}%). Nhóm ngắn hạn STH (~$${Math.round(unified.sthCostBasis).toLocaleString('en-US')}) ${
-            unified.sthDiscountPct < 0
-              ? `lỗ ${Math.abs(unified.sthDiscountPct).toFixed(1)}%`
-              : `lãi +${unified.sthDiscountPct.toFixed(1)}%`
-          }.`
-        : `Network sits ${mvrvGainText} vs realized price (NUPL ${nuplPct >= 0 ? '+' : ''}${nuplPct}%). STH (~$${Math.round(unified.sthCostBasis).toLocaleString('en-US')}) ${
-            unified.sthDiscountPct < 0
-              ? `${Math.abs(unified.sthDiscountPct).toFixed(1)}% underwater`
-              : `+${unified.sthDiscountPct.toFixed(1)}% in profit`
-          }.`,
-      tech: `Spot $${Math.round(unified.livePrice).toLocaleString('en-US')} / Realized $${Math.round(unified.realizedPrice).toLocaleString('en-US')}`,
-    },
-    {
-      id: 'mayer',
-      observedAtUtc: null,
-      label: isVi ? 'Độ Giãn 200 Ngày (Mayer)' : '200-Day Stretch (Mayer)',
-      value: `${unified.mayerMultiple.toFixed(2)}×`,
-      tone: unified.mayerMultiple <= 1.1 ? 'positive' : unified.mayerMultiple <= 1.8 ? 'info' : 'negative',
-      badge:
-        unified.mayerMultiple <= 1.1
-          ? isVi ? 'Đang rẻ' : 'Discounted'
-          : unified.mayerMultiple <= 1.8
-          ? isVi ? 'Ổn định' : 'Healthy'
-          : isVi ? 'Quá nóng' : 'Stretched',
-      gaugePct: Math.max(0, Math.min(100, ((unified.mayerMultiple - 0.4) / 2.2) * 100)),
-      plain: isVi
-        ? unified.mayerMultiple <= 1.1
-          ? `Thấp hơn trung bình 200 ngày ($${Math.round(unified.sma200d).toLocaleString('en-US')}) — không mua đuổi.`
-          : `Trên trung bình 200 ngày ($${Math.round(unified.sma200d).toLocaleString('en-US')}) — nên chia nhỏ lệnh.`
-        : `Spot vs 200D SMA ($${Math.round(unified.sma200d).toLocaleString('en-US')}). Historic peak > 2.4×.`,
-      tech: `Spot / SMA200D ($${Math.round(unified.sma200d).toLocaleString('en-US')}) · Peak > 2.4×`,
-    },
-    {
-      id: 'wrsi',
-      observedAtUtc: null,
-      label: isVi ? 'Động Lượng Tuần (RSI 14W)' : 'Weekly Momentum (RSI 14W)',
-      value: weeklyRsi.toFixed(1),
-      tone: weeklyRsi <= 55 ? 'positive' : weeklyRsi <= 72 ? 'info' : 'negative',
-      badge:
-        weeklyRsi <= 40
-          ? isVi ? 'Quá bán sâu' : 'Oversold'
-          : weeklyRsi <= 55
-          ? isVi ? 'Mát mẻ' : 'Cool'
-          : weeklyRsi <= 72
-          ? isVi ? 'Tăng khỏe' : 'Bullish'
-          : isVi ? 'Quá mua' : 'Overbought',
-      gaugePct: Math.max(0, Math.min(100, weeklyRsi)),
-      plain: isVi
-        ? weeklyRsi <= 40
-          ? 'Thường trùng vùng rũ đòn bẩy và tạo đáy dài hạn.'
-          : weeklyRsi <= 55
-          ? 'Đà tăng đang nghỉ, chưa có tín hiệu quá mua.'
-          : 'Động lượng cao — để ý rủi ro hưng phấn khi vượt 72.'
-        : 'Wilder RSI(14) on weekly closes (Oversold ≤ 40, Overbought > 72).',
-      tech: 'Wilder RSI(14) · Weekly Closes',
-    },
-    {
-      id: 'picycle',
-      observedAtUtc: null,
-      label: isVi ? 'Cách Đỉnh Pi Cycle' : 'Distance to Pi Cycle Top',
-      value: `${piGapPct.toFixed(0)}%`,
-      tone: piGapPct > 25 ? 'positive' : piGapPct > 10 ? 'warning' : 'negative',
-      badge: piGapPct > 25 ? (isVi ? 'Xa vùng đỉnh' : 'Far from Top') : isVi ? 'Sát vùng đỉnh' : 'Near Top',
-      gaugePct: Math.max(0, Math.min(100, 100 - piGapPct)),
-      plain: isVi
-        ? `Còn cách ngưỡng đỉnh động ~$${dynPiTop.toLocaleString('en-US')} khá xa.`
-        : `Well below dynamic Epoch-4 top (~$${dynPiTop.toLocaleString('en-US')}).`,
-      tech: `1.555×350DMA ≈ $${dynPiTop.toLocaleString('en-US')} · 111DMA = $${Math.round(unified.sma111d).toLocaleString('en-US')}`,
-    },
-    {
-      id: 'fng',
-      observedAtUtc: null,
-      label: isVi ? 'Sợ Hãi & Tham Lam' : 'Fear & Greed Index',
-      value: `${Math.round(fng)}/100`,
-      tone: fng <= 35 ? 'positive' : fng <= 65 ? 'info' : 'negative',
-      badge: fng <= 35 ? (isVi ? 'Sợ hãi' : 'Fear') : fng <= 65 ? (isVi ? 'Trung lập' : 'Neutral') : isVi ? 'Tham lam' : 'Greed',
-      gaugePct: Math.max(0, Math.min(100, fng)),
-      plain: isVi
-        ? fng <= 35
-          ? 'Tâm lý đám đông bi quan — lịch sử thuận lợi cho gom dài hạn.'
-          : 'Tâm lý lạc quan hơn — giữ kỷ luật, tránh FOMO.'
-        : 'Alternative.me daily sentiment (0 = Extreme Fear, 100 = Extreme Greed).',
-      tech: 'Alternative.me Daily Sentiment Index',
-    },
-    {
-      id: 'sopr',
-      observedAtUtc: sopr.date,
-      label: sopr.proxy ? (isVi ? 'Proxy Δ Vốn Thực Hiện' : 'Realized Cap Δ Proxy') : 'SOPR',
-      value: sopr.value?.toFixed(4) ?? '—',
-      tone: !sopr.eligible ? 'neutral' : sopr.status === 'VALUE' ? 'positive' : sopr.status === 'OVERHEAT' ? 'negative' : 'info',
-      badge: sopr.proxy ? (isVi ? 'Proxy · Tham khảo' : 'Proxy · Ref') : sopr.reason,
-      plain: sopr.detail,
-      tech: sopr.proxy
-        ? 'Δ(CapMrktCurUSD / CapMVRVCur) proxy · ≠ UTXO SOPR'
-        : 'BGeometrics · Daily UTC · SOPR ≠ STH-SOPR',
-    },
-    {
-      id: 'supply_profit',
-      observedAtUtc: liveSupplyProfitDate,
-      label: isVi ? 'Nguồn Cung Có Lãi' : 'Supply in Profit',
-      value: supplyValue != null ? `${supplyValue.toFixed(1)}%` : '—',
-      badge: isSupplyT7 ? (isVi ? 'Free · Trễ 7 ngày' : 'Free · T-7 lag') : liveSupplyProfitPct != null ? 'UTC Live' : isVi ? 'Tham khảo' : 'Reference',
-      tone: isSupplyT7 ? 'warning' : 'neutral',
-      plain: isVi
-        ? `BGeometrics${liveSupplyProfitDate ? ` · ${liveSupplyProfitDate}` : ''}${isSupplyT7 ? ' (gói free trễ cố định 7 ngày)' : ''}.`
-        : `BGeometrics${liveSupplyProfitDate ? ` · ${liveSupplyProfitDate}` : ''}${isSupplyT7 ? ' (free tier fixed 7-day lag)' : ''}.`,
-      tech: 'UTXO Supply in Profit (%)',
-    },
-    {
-      id: 'aviv',
-      observedAtUtc: ctPoint?.trueMarketMeanUtxoDate ?? null,
-      label: isVi ? 'Cung Hoạt Động (AVIV)' : 'Active Supply (AVIV)',
-      value: liveAvivRatio != null ? `${liveAvivRatio.toFixed(2)}×` : '—',
-      tone:
-        liveAvivRatio == null
-          ? 'neutral'
-          : liveAvivRatio <= 0.95
-          ? 'positive'
-          : liveAvivRatio <= 1.6
-          ? 'info'
-          : 'negative',
-      badge:
-        liveAvivRatio == null
-          ? isVi ? 'Đang tải' : 'Syncing'
-          : liveAvivRatio <= 0.95
-          ? isVi ? 'Chiết khấu' : 'Discount'
-          : liveAvivRatio <= 1.6
-          ? isVi ? 'Trung tính' : 'Fair'
-          : isVi ? 'Quá nóng' : 'Stretched',
-      gaugePct: liveAvivRatio != null ? Math.max(5, Math.min(100, ((liveAvivRatio - 0.4) / 2.1) * 100)) : undefined,
-      plain: isVi
-        ? `So sánh Spot với True Market Mean ($${Math.round(unified.trueMarketMeanPrice).toLocaleString('en-US')}) — đã loại coin thất lạc.`
-        : `Spot vs True Market Mean ($${Math.round(unified.trueMarketMeanPrice).toLocaleString('en-US')}), excluding dormant coins.`,
-      tech: `AVIV = Spot / TMM ($${Math.round(unified.trueMarketMeanPrice).toLocaleString('en-US')}) · Value ≤ 0.95×`,
-    },
+  const sth = sthStatus(dataMode === 'live' ? onchainData : null, at, isVi);
+  const cached = !!onchainData?.local_cache || ct?.source === 'd1_cached_cointime';
+  const prices = onchainData && dataMode === 'live' ? historyFallback?.prices ?? onchainData.price_history : undefined;
+  const technical = useMemo(() => priceIndicators(prices?.length ? prices.slice(-365) : historical, at), [prices, historical, at]);
+  const latestDaily = historical[historical.length - 1];
+  const day = latestDaily?.date;
+  const close = positive(latestDaily?.price_usd) ? latestDaily.price_usd : null;
+  const price = close ?? 0;
+  const priceText = usd(close);
+  const sameDay = (date?: string | null) => !!date && date === day && !cached && !!ct &&
+    dated(ct.fetchedAtUtc, at) && ['bgeometrics_cointime_cdn','bgeometrics_cointime_hybrid'].includes(ct.source);
+  const rp = sameDay(ct?.realizedPriceDate) && !ct?.rpIsLkg && positive(ct?.realizedPriceUtxoUsd) ? ct.realizedPriceUtxoUsd : null;
+  const tmm = !anchors?.levels.tmm?.cached && sameDay(ct?.trueMarketMeanUtxoDate) && positive(ct?.trueMarketMeanUtxoUsd) ? ct.trueMarketMeanUtxoUsd : null;
+  const mvrv = positive(latestDaily?.market_cap_usd) && positive(latestDaily.realized_cap_b)
+    ? latestDaily.market_cap_usd / (latestDaily.realized_cap_b * 1e9) : null;
+  const aviv = close && tmm ? close / tmm : null;
+  const nuplPct = mvrv ? (1 - 1/mvrv)*100 : null;
+  const supply = ct?.supplyInProfitPct;
+  const supplyDate = ct?.supplyInProfitDate;
+  const supplyPct = supply != null && Number.isFinite(supply) && supply >= 0 && supply <= 100 && dated(supplyDate, at) ? supply : null;
+  const sthOld = !positive(ct?.sthRealizedPriceUtxoUsd) || !dated(ct?.sthRealizedPriceDate, at, ttl.sth_realized_price) ||
+    !!ct?.sthStale || !!ct?.sthIsLkg || cached;
+  const reference = useSthReference(dataMode === 'live' && sthOld && (!!onchainData || !loading), dated(ct?.sthRealizedPriceDate,at) ? ct?.sthRealizedPriceDate : null, at);
+  const etfCostBasis = close ? computeUsSpotEtfCostBasis({
+    liveSpotUsd: close, flow7dUsdM: macro?.etfNetInflow7dUsd ?? null,
+  }) : null;
+  const recent30 = trailingDays(historical, 30);
+  const urpdData = useMemo(() => {
+    if (!close || historical.length < 90 || !trailingDays(historical,historical.length).length ||
+        historical.some(p => !positive(p.price_usd) || !positive(p.realized_cap_b))) return null;
+    return computeUrpdLiteDistribution(close, historical.map(p => ({
+      date:p.date, priceUsd:p.price_usd!, realizedCapUsd:p.realized_cap_b*1e9,
+    })));
+  }, [historical, close]);
+  const daysSinceHalving = Math.max(0, Math.floor((at - HALVING_4_EPOCH_MS) / DAY));
+  const cycleProgressPct = Math.min(100, Math.round(daysSinceHalving / CYCLE_LENGTH_DAYS * 100));
+  const stageIndex = [25,55,80,101].findIndex(x => daysSinceHalving / CYCLE_LENGTH_DAYS * 100 < x);
+  const t = (vi: string,en: string) => isVi ? vi : en;
+  const missing = t('Chưa đủ dữ liệu', 'Insufficient data');
+  const cm = 'Coin Metrics · BTC/USD';
+  const bg = 'BGeometrics';
+  const fng = dataMode === 'live' ? fngObservation : null;
+  const gauge = (id: string, label: string, value: string | null, date: string | null | undefined,
+    plain: string, tech: string, status?: string) => {
+    const ok = value != null && dated(date, at);
+    const days = ok ? Math.floor((utcAge(date, at) ?? 0)/DAY) : null;
+    const age = days == null ? '' : [date!.slice(0,10)+' UTC', 'T−'+days].join(' · ');
+    return {
+      id, label, value: ok ? value : '—',
+      badge: !ok ? missing : cached && id !== 'fng' ? t('Bản lưu','Cached') :
+        status || (id === 'wrsi' ? t('Theo tuần','Weekly') :
+          days! > 1 ? t('Trễ · Tham khảo','Delayed · Reference') : t('Theo ngày','Daily')),
+      tone: 'neutral' as const,
+      plain: ok ? plain + ' · ' + age : (id === 'sopr' ? sopr.detail : tech),
+      scale: ok ? (id === 'wrsi' ? technical.rsi : id === 'fng' ? fng?.value : id === 'supply_profit' ? supplyPct : null) : null,
+      tech: [date && dated(date,at) ? date.slice(0,10) + ' UTC' : null,tech].filter(Boolean).join(' · '),
+    };
+  };
+  const gauges = [
+    gauge('mvrv','MVRV · NUPL',mvrv ? mvrv.toFixed(2)+'×' : null,day,
+      'NUPL ' + (nuplPct?.toFixed(2) ?? '—') + '% · ' + cm,
+      'Coin Metrics · Market cap / Realized cap · NUPL = 1 − 1/MVRV'),
+    gauge('mayer','Mayer Multiple',technical.mayer ? technical.mayer.toFixed(2)+'×' : null,technical.day,
+      cm+' · SMA200 '+usd(technical.ma200), usd(technical.close)+' / SMA200 · '+cm),
+    gauge('wrsi','RSI 14W',technical.rsi?.toFixed(1) ?? null,technical.week,
+      cm+' · '+t('Tuần đã đóng','Closed weeks'), 'Wilder · '+technical.weeks+' '+t('giá đóng Chủ nhật UTC','Sunday UTC closes')),
+    gauge('picycle','Pi Cycle Top',technical.pi ? (technical.pi*100).toFixed(1)+'%' : null,technical.day,
+      cm+' · SMA111 / (2 × SMA350)',usd(technical.fast)+' / '+usd(technical.slow),
+      !dated(technical.day, at, 2*DAY-1) || technical.crossed == null ? undefined : technical.crossed ? t('Vừa cắt lên','Crossed up') : t('Không cắt lên','No upward cross')),
+    gauge('fng',t('Sợ hãi & Tham lam','Fear & Greed'),fng ? fng.value+'/100' : null,fng?.date,
+      'Alternative.me · '+t('Tâm lý thị trường','Market sentiment'),'Alternative.me · 0–100',
+      fng?.date !== today ? t('Cũ','Stale') : undefined),
+    gauge('sopr',sopr.proxy ? t('Proxy Δ vốn thực hiện','Realized cap Δ proxy') : 'SOPR', sopr.value?.toFixed(4) ?? null, sopr.date,
+      [sopr.proxy ? 'Coin Metrics' : dataMode === 'simulated' ? t('Mô phỏng','Simulation') : bg,
+        sopr.eligible ? '' : t('Loại khỏi tổng hợp','Excluded')].filter(Boolean).join(' · '),
+      sopr.proxy ? 'Coin Metrics · RC = CapMrktCurUSD / CapMVRVCur · 1 + ΔRC / max(2B USD, 10 × (FlowInExUSD + FlowOutExUSD + 8 × IssTotUSD)) · [0.975, 1.035] · ≠ SOPR' : sopr.detail,
+      sopr.proxy ? 'Proxy' : sopr.reason),
+    gauge('supply_profit',t('Nguồn cung có lãi','Supply in profit'),supplyPct != null ? supplyPct.toFixed(2)+'%' : null,supplyDate,
+      bg+' · UTXO', 'BGeometrics · Supply in profit',
+      ct?.supplyInProfitIsLkg ? 'LKG' : supplyDate !== today ? t('Trễ · Tham khảo','Delayed · Reference') : undefined),
+    gauge('aviv','AVIV',aviv ? aviv.toFixed(2)+'×' : null,day, cm+' / TMM · '+bg, priceText+' / '+usd(tmm)+' · '+t('Cùng ngày UTC','Same UTC date')),
   ];
-
-  const hotWarnings = gauges.filter((g) => g.tone === 'negative').length;
-  const ct = onchainData?.cointime_utxo;
-  const be = onchainData?.bottom_exhaustion;
-  const daysToRetarget = mempool?.estimatedRetargetDate
-    ? Math.max(0, Math.round((mempool.estimatedRetargetDate - at) / 86_400_000))
-    : null;
-  const hashrateDisplay =
-    typeof mempool?.hashrateEh === 'number' && mempool.hashrateEh > 0
-      ? `${mempool.hashrateEh.toFixed(0)} EH/s`
-      : null;
+  const currentDay = technical.day && (utcAge(technical.day, at) ?? 0) < 2*DAY;
+  const available = gauges.filter(g => g.value !== '—').length;
 
   const detailTabs: Array<{ key: OnchainTab; label: string }> = [
     { key: 'cohorts', label: isVi ? 'Giá vốn & Thợ đào' : 'Cohorts & Miners' },
     { key: 'flows', label: isVi ? 'Dòng tiền Mỹ & SSR' : 'US Flows & SSR' },
     { key: 'matrix', label: isVi ? 'Ma trận & URPD' : 'Matrix & URPD' },
-    { key: 'raw', label: isVi ? 'Nguồn thô (8/8)' : 'Raw Feeds (8/8)' },
+    { key: 'raw', label: t('Nguồn thô','Raw data') },
   ];
 
   return (
     <div className="space-y-4" data-testid="onchain-cycles-page">
+      {dataMode === 'simulated' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm p-3 rounded-xl border border-amber-500" role="status">
+          {t('Mô phỏng · Không dùng cho quyết định hiện tại','Simulation · Excluded from current decisions')}
+          <button type="button" className="underline" onClick={() => setDataMode('live')}>{t('Về dữ liệu quan sát','Return to observed data')}</button>
+        </div>
+      )}
       {/* Row 1: Compact 4-Year Halving Cycle Clock */}
       <SectionCard
         bodyClassName="p-4 space-y-3"
         title={isVi ? 'Chu Kỳ 4 Năm Bitcoin (Halving Epoch 5)' : 'Bitcoin 4-Year Halving Cycle'}
-        subtitle={stageInfo.summary}
+        subtitle={t('Ước tính theo lịch từ Halving 20/04/2024. Mốc 1.460 ngày là giả định, không dự báo đỉnh hoặc đáy.','Time since the April 2024 halving. The assumed 1,460-day cycle does not predict turning points.')}
         action={
           <div className="flex flex-wrap items-center gap-1.5">
             <button
@@ -412,9 +283,6 @@ export const OnchainCyclesPage: React.FC = () => {
               <Clock className="w-3 h-3 shrink-0" />
               {isVi ? `Ngày ${daysSinceHalving}/${CYCLE_LENGTH_DAYS}` : `Day ${daysSinceHalving}/${CYCLE_LENGTH_DAYS}`}
             </TrafficLightBadge>
-            <TrafficLightBadge tone="warning" showDot={false}>
-              {isVi ? `Sau đỉnh 10/2025: ${daysSinceAth}d` : `Post-ATH: ${daysSinceAth}d`}
-            </TrafficLightBadge>
           </div>
         }
       >
@@ -430,24 +298,19 @@ export const OnchainCyclesPage: React.FC = () => {
                 : 'Compares spot price against aggregate on-chain cost basis across all UTXOs.'}
             </div>
             <div>
-              <strong className="text-[var(--text-primary)]">Cointime (TMM & AVIV):</strong>{' '}
-              {isVi
-                ? 'Loại coin ngủ đông/thất lạc để đo chuẩn hơn giá vốn nhóm cung đang hoạt động.'
-                : 'Strips dormant/lost coins to measure active economic investor cost basis.'}
+              {t('T−n là số ngày lịch UTC từ ngày quan sát, không đo độ trễ truyền dữ liệu.','T−n counts UTC calendar days from the observation date, not network latency.')}
             </div>
             <div>
-              <strong className="text-[var(--text-primary)]">BGeometrics Free Tier:</strong>{' '}
-              {isVi
-                ? 'STH Realized Price, STH-SOPR và Supply in Profit trễ cố định 7 ngày ở gói free nên tự động gắn cảnh báo và loại khỏi Hard Gate.'
-                : 'STH Realized Price, STH-SOPR, and Supply in Profit lag 7 days on the free tier and are excluded from Hard Gate.'}
+              {t('AVIV so sánh giá với True Market Mean. Ngày quan sát, ngày nhận và độ trễ khác nhau giữa các nguồn.','AVIV compares price with True Market Mean. Observation and retrieval dates vary by feed.')}
             </div>
+            <div>{t('Tín hiệu ở ma trận dùng quy tắc riêng. Điểm theo ngày chỉ để tham khảo.','The signal matrix uses separate rules. Daily values provide historical context.')}</div>
           </div>
         )}
 
         <div className="space-y-2.5">
           <div className="flex items-baseline justify-between gap-2">
             <strong className="text-sm sm:text-base font-extrabold text-[var(--text-primary)]">
-              {stageInfo.stageLabel}
+              {t('Thời gian đã qua','Elapsed time')} · 20/04/2024 UTC
             </strong>
             <span className="text-xl font-extrabold font-mono text-[#2563EB] tabular-nums">
               {cycleProgressPct}%
@@ -460,10 +323,10 @@ export const OnchainCyclesPage: React.FC = () => {
             {[
               { idx: 0, n: '1', t: isVi ? 'Tích lũy sơ khởi' : 'Warmup', r: '0–25%' },
               { idx: 1, n: '2', t: isVi ? 'Tăng trưởng & Đỉnh' : 'Expansion', r: '25–55%' },
-              { idx: 2, n: '3', t: isVi ? 'Điều chỉnh & Gom' : 'Re-Accumulate', r: '55–80%' },
+              { idx: 2, n: '3', t: isVi ? 'Điều chỉnh' : 'Correction', r: '55–80%' },
               { idx: 3, n: '4', t: isVi ? 'Tiền Halving' : 'Pre-Halving', r: '80–100%' },
             ].map((st) => {
-              const isActive = st.idx === stageInfo.stageIndex;
+              const isActive = st.idx === stageIndex;
               return (
                 <div
                   key={st.n}
@@ -488,17 +351,10 @@ export const OnchainCyclesPage: React.FC = () => {
       {/* Row 2: 8 Bitbo-Style Temperature Gauges (4x2 Grid) */}
       <SectionCard
         bodyClassName="p-4"
-        title={isVi ? '8 Đồng Hồ Nhiệt On-Chain' : '8 On-Chain Temperature Gauges'}
-        subtitle={
-          isVi
-            ? 'Tổng hợp nhiệt độ chu kỳ; mỗi thẻ ghi rõ nguồn và độ trễ riêng.'
-            : 'Cycle heat overview with explicit source and vintage labels.'
-        }
-        action={
-          <TrafficLightBadge tone={hotWarnings >= 3 ? 'negative' : hotWarnings >= 1 ? 'warning' : 'positive'}>
-            {hotWarnings}/8 {isVi ? 'cảnh báo nóng' : 'overheat alerts'}
-          </TrafficLightBadge>
-        }
+        title={t('Chỉ số định giá & chu kỳ','Valuation and cycle indicators')}
+        subtitle={dataMode === 'simulated' ? t('Mô phỏng · Loại khỏi mọi kết luận','Simulation · Excluded') :
+          [cached ? t('Bản lưu','Cached') : '', !currentDay && technical.day ? t('Cũ','Stale') : '',cm,technical.day,usd(technical.close),t('Giá đóng UTC','UTC close'),day && day !== technical.day ? t('Định giá đến ','Valuation through ')+day : ''].filter(Boolean).join(' · ')}
+        action={<TrafficLightBadge tone="neutral" showDot={false}>{available}/8 {t('có số liệu','available')}</TrafficLightBadge>}
       >
         <div data-testid="onchain-heat-gauges" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
           {gauges.map((g) => (
@@ -506,13 +362,12 @@ export const OnchainCyclesPage: React.FC = () => {
               key={g.id}
               label={g.label}
               value={g.value}
-              observedAtUtc={g.observedAtUtc}
               tone={g.tone}
               badgeText={g.badge}
-              gaugePct={g.gaugePct}
+              gaugePct={g.scale ?? undefined}
               plainExplanation={g.plain}
               alertPreset={
-                g.id === 'mvrv'
+                g.id === 'mvrv' && mvrv != null
                   ? {
                       id: 'onchain_mvrv_below_1',
                       metricKey: 'mvrv',
@@ -531,22 +386,23 @@ export const OnchainCyclesPage: React.FC = () => {
         </div>
       </SectionCard>
 
+      {dataMode === 'live' && <CanonicalLevels vi={isVi} />}
       {/* Row 3: Interactive 365D On-Chain Chart Studio (Chart-First) */}
       <OnchainHistoryChartStudio
         isVi={isVi}
         isPro={isPro}
-        history={onchainData?.history || []}
-        livePrice={unified.livePrice}
-        floorSma200w={unified.floorSma200w}
-        trueMarketMean={unified.trueMarketMeanPrice}
-        sthCostBasis={unified.sthCostBasis}
-        realizedPrice={unified.realizedPrice}
+        history={historical}
+        loading={loading}
+        livePrice={price}
+        floorSma200w={anchors?.levels.ma200w?.value ?? 0}
+        weeklyReference={anchors?.levels.ma200w}
+        trueMarketMean={tmm ?? 0}
+        sthCostBasis={!sthOld && sameDay(ct?.sthRealizedPriceDate) ? ct?.sthRealizedPriceUtxoUsd ?? 0 : 0}
+        realizedPrice={rp ?? 0}
         onAskAi={(chartCtx) =>
           openAiWithContext(
             `${chartCtx.metricName} (${chartCtx.metricValue})`,
-            isVi
-              ? `Phân tích chỉ số ${chartCtx.metricName} hiện tại ở mức ${chartCtx.metricValue} (khung ${chartCtx.timeframe}) cùng MVRV (${unified.mvrv.toFixed(2)}×) và Realized Price ($${Math.round(unified.realizedPrice).toLocaleString('en-US')}).`
-              : `Analyze ${chartCtx.metricName} at ${chartCtx.metricValue} (${chartCtx.timeframe}) alongside MVRV (${unified.mvrv.toFixed(2)}×) and Realized Price ($${Math.round(unified.realizedPrice).toLocaleString('en-US')}).`,
+            [chartCtx.metricName, chartCtx.metricValue, chartCtx.timeframe, cm, day, priceText].join(' · '),
             isVi
               ? [
                   `${chartCtx.metricName} = ${chartCtx.metricValue} đang ở vùng đáy hay trung tính?`,
@@ -598,131 +454,40 @@ export const OnchainCyclesPage: React.FC = () => {
           {/* TAB 1: Holder Cost Basis Cohorts + Miners + ETF Basis */}
           {activeTab === 'cohorts' && (
             <div className="space-y-4">
-              {ct && ct.trueMarketMeanUtxoUsd != null && (() => {
-                const spot = unified.livePrice;
-                const tmmNowcast = ct.trueMarketMeanNowcastUsd ?? ct.trueMarketMeanUtxoUsd!;
-                const tmmDiffPct = eligibleRows[4] && spot > 0 && tmmNowcast > 0 ? ((spot - tmmNowcast) / tmmNowcast) * 100 : null;
-                const sthDiffPct = eligibleRows[5] && spot > 0 && ct.sthRealizedPriceUtxoUsd ? ((spot - ct.sthRealizedPriceUtxoUsd) / ct.sthRealizedPriceUtxoUsd) * 100 : null;
-                const lthDiffPct =
-                  freshSpot && (utcAge(ct.lthRealizedPriceDate, at) ?? -1) >= 0 && (utcAge(ct.lthRealizedPriceDate, at) ?? Infinity) <= 4 * 86_400_000 && spot > 0 && ct.lthRealizedPriceUtxoUsd
-                    ? ((spot - ct.lthRealizedPriceUtxoUsd) / ct.lthRealizedPriceUtxoUsd) * 100
-                    : null;
-                const sthIsStale = staleSthBasis(
-                  { sthRealizedPriceDate: ct.sthRealizedPriceDate, sthStale: (ct as { sthStale?: boolean }).sthStale },
-                  at
-                );
+              <div className="flex flex-wrap justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                <strong>{t('Giá vốn UTXO · BGeometrics','UTXO cost basis · BGeometrics')}</strong>
+                <span>{t('Nhận','Fetched')} · Hybrid · {onchainData?.ingested_at?.slice(0,16) ?? '—'} UTC · Cointime · {cohorts?.fetchedAtUtc?.slice(0,16) ?? '—'} UTC</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3" data-testid="cohort-anchors">
+                {[
+                  { label:anchors?.levels.tmm?.estimated ? t('TMM · Ước tính','TMM · Estimated') : 'True Market Mean',
+                    value:anchors ? anchors.levels.tmm?.value : ct?.trueMarketMeanUtxoUsd,
+                    stale:anchors?.levels.tmm?.estimated, lkg:anchors?.levels.tmm?.cached, date:ct?.trueMarketMeanUtxoDate, ttl:ttl.true_market_mean },
+                  { label:t('Ngắn hạn · STH < 155 ngày','STH < 155 days'), value:ct?.sthRealizedPriceUtxoUsd, date:ct?.sthRealizedPriceDate, ttl:ttl.sth_realized_price, lkg:ct?.sthIsLkg, stale:sthOld },
+                  { label:t('Dài hạn · LTH ≥ 155 ngày','LTH ≥ 155 days'), value:ct?.lthRealizedPriceUtxoUsd, date:ct?.lthRealizedPriceDate, ttl:ttl.lth_realized_price, lkg:ct?.lthIsLkg },
+                  { label:t('Giá vốn toàn mạng','Realized price'), value:ct?.realizedPriceUtxoUsd, date:ct?.realizedPriceDate, lkg:ct?.rpIsLkg },
+                ].map(item => {
+                  const valid = positive(item.value) && dated(item.date,at);
+                  const old = !dated(ct?.fetchedAtUtc,at) || item.stale || !dated(item.date,at,item.ttl) || (!item.ttl && !sameDay(item.date));
+                  const status = !valid ? missing : cached || item.lkg ? t('Bản lưu','Cached') :
+                    old ? t('Cũ · Tham khảo','Stale · Reference') : t('Theo ngày','Daily');
+                  const diff = valid && !old && !item.lkg && sameDay(item.date) && close ? (close/item.value! - 1)*100 : null;
+                  return <div key={item.label} className="rounded-xl border border-[var(--border-card)] p-3 space-y-1 text-xs">
+                    <span>{item.label}</span>
+                    <strong className="block text-lg tabular-nums">{valid ? usd(item.value) : '—'}</strong>
+                    <div>{item.date ?? '—'} UTC · {status}</div>
+                    {diff != null && <div>{t('Giá đóng so với vốn','Close vs basis')} {diff.toFixed(1)}%</div>}
+                  </div>;
+                })}
+              </div>
+              {dataMode === 'live' && sthOld && (
+                <div data-testid="onchain-sth-reference" className="p-3 rounded-xl bg-[var(--bg-elevated)] text-xs leading-relaxed">
+                  <a href={EXPLORE21_CHART} className="underline">Explore21</a> · STH &lt; 155d · {reference.ref ?
+                    <><strong>{usd(reference.ref.usdPerBtc)} · {reference.ref.date} UTC</strong> · v2 · <a className="underline" href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> · {t('Làm tròn, chỉ tham khảo. Phương pháp riêng, không dùng cho tín hiệu.','Rounded reference only. Separate method, excluded from signals.')}</> :
+                    reference.loading ? t('Đang tải','Loading') : missing}
+                </div>
+              )}
 
-                return (
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                          {isVi ? 'Giá vốn theo nhóm nắm giữ (UTXO)' : 'Holder Cost Basis (UTXO)'}
-                        </h3>
-                        <p className="text-xs text-[var(--text-secondary)]">
-                          {isVi
-                            ? 'BGeometrics · TMM/LTH/RP cập nhật T-1; STH bị trễ 7 ngày ở gói free.'
-                            : 'BGeometrics · TMM/LTH/RP are T-1; STH lags 7 days on the free tier.'}
-                        </p>
-                      </div>
-                      <TrafficLightBadge tone="info" showDot={false}>
-                        <Layers className="w-3 h-3" /> BGeometrics
-                      </TrafficLightBadge>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-                      <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5 space-y-1.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="text-xs font-bold text-[var(--text-primary)]">True Market Mean</span>
-                          <TrafficLightBadge tone="positive" showDot={false}>
-                            {ct.avivRatio != null ? `AVIV ${ct.avivRatio.toFixed(2)}×` : 'T-1'}
-                          </TrafficLightBadge>
-                        </div>
-                        <div className="flex items-baseline gap-2 font-mono tabular-nums">
-                          <strong className="text-xl font-extrabold text-[var(--text-primary)]">
-                            ${tmmNowcast.toLocaleString('en-US')}
-                          </strong>
-                          {tmmDiffPct != null && (
-                            <span className={`text-xs font-bold ${tmmDiffPct < 0 ? 'text-[#16865C]' : 'text-[#D97706]'}`}>
-                              {tmmDiffPct >= 0 ? '+' : ''}{tmmDiffPct.toFixed(1)}%
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-[var(--text-secondary)]">
-                          {isVi ? 'Giá vốn nhóm cung đang hoạt động.' : 'Active economic investor cost basis.'}
-                        </p>
-                        <div className="text-[10.5px] font-mono text-[var(--text-muted)]">{ct.trueMarketMeanUtxoDate || '—'}</div>
-                      </div>
-
-                      <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5 space-y-1.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="text-xs font-bold text-[var(--text-primary)]">
-                            {isVi ? 'Nhóm ngắn hạn (STH)' : 'Short-Term (STH)'}
-                          </span>
-                          <TrafficLightBadge tone={sthIsStale ? 'warning' : 'positive'} showDot={false}>
-                            {sthIsStale ? (isVi ? 'Free · Trễ 7d' : 'Free · T-7') : 'Live'}
-                          </TrafficLightBadge>
-                        </div>
-                        <div className="flex items-baseline gap-2 font-mono tabular-nums">
-                          <strong className="text-xl font-extrabold text-[var(--text-primary)]">
-                            {ct.sthRealizedPriceUtxoUsd ? `$${ct.sthRealizedPriceUtxoUsd.toLocaleString('en-US')}` : '—'}
-                          </strong>
-                          {sthDiffPct != null && (
-                            <span className={`text-xs font-bold ${sthDiffPct < 0 ? 'text-[#DC5757]' : 'text-[#16865C]'}`}>
-                              {sthDiffPct >= 0 ? '+' : ''}{sthDiffPct.toFixed(1)}%
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-[var(--text-secondary)]">
-                          {isVi ? 'Nhóm nắm giữ < 155 ngày. Tự loại khỏi Hard Gate khi trễ.' : 'Holders < 155d. Excluded from Hard Gate when stale.'}
-                        </p>
-                        <div className="text-[10.5px] font-mono text-[var(--text-muted)]">{ct.sthRealizedPriceDate || '—'}</div>
-                      </div>
-
-                      <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5 space-y-1.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="text-xs font-bold text-[var(--text-primary)]">
-                            {isVi ? 'Nhóm dài hạn (LTH)' : 'Long-Term (LTH)'}
-                          </span>
-                          <TrafficLightBadge tone="positive" showDot={false}>T-1/T-2</TrafficLightBadge>
-                        </div>
-                        <div className="flex items-baseline gap-2 font-mono tabular-nums">
-                          <strong className="text-xl font-extrabold text-[var(--text-primary)]">
-                            {ct.lthRealizedPriceUtxoUsd ? `$${ct.lthRealizedPriceUtxoUsd.toLocaleString('en-US')}` : '—'}
-                          </strong>
-                          {lthDiffPct != null && (
-                            <span className={`text-xs font-bold ${lthDiffPct >= 0 ? 'text-[#16865C]' : 'text-[#DC5757]'}`}>
-                              {lthDiffPct >= 0 ? '+' : ''}{lthDiffPct.toFixed(1)}%
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-[var(--text-secondary)]">
-                          {isVi ? 'Giá vốn nhóm ≥ 155 ngày — sàn cấu trúc chu kỳ.' : 'Holders ≥ 155d — structural floor.'}
-                        </p>
-                        <div className="text-[10.5px] font-mono text-[var(--text-muted)]">{ct.lthRealizedPriceDate || '—'}</div>
-                      </div>
-
-                      <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5 space-y-1.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="text-xs font-bold text-[var(--text-primary)]">
-                            {isVi ? 'Giá vốn toàn mạng (RP)' : 'Realized Price (RP)'}
-                          </span>
-                          <TrafficLightBadge tone="positive" showDot={false}>T-1</TrafficLightBadge>
-                        </div>
-                        <div className="flex items-baseline gap-2 font-mono tabular-nums">
-                          <strong className="text-xl font-extrabold text-[var(--text-primary)]">
-                            {ct.realizedPriceUtxoUsd ? `$${ct.realizedPriceUtxoUsd.toLocaleString('en-US')}` : '—'}
-                          </strong>
-                        </div>
-                        <p className="text-[11px] text-[var(--text-secondary)]">
-                          {isVi ? 'Giá vốn UTXO trung bình của toàn bộ mạng lưới.' : 'Aggregate UTXO realized price across Bitcoin.'}
-                        </p>
-                        <div className="text-[10.5px] font-mono text-[var(--text-muted)]">{ct.realizedPriceDate || '—'}</div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
 
               {/* STH-SOPR, Sell-Side Risk, Difficulty & Hashrate */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs pt-2 border-t border-[var(--border-card)]">
@@ -739,10 +504,10 @@ export const OnchainCyclesPage: React.FC = () => {
                 <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5 space-y-1">
                   <span className="block text-[11px] font-semibold text-[var(--text-muted)]">Sell-Side Risk Ratio</span>
                   <span className="font-mono text-lg font-extrabold tabular-nums text-[var(--text-primary)]">
-                    {be?.sell_side_risk_ratio?.value != null ? be.sell_side_risk_ratio.value.toFixed(5) : '—'}
+                    {risk && dated(risk.date,at) && Number.isFinite(risk.value) && risk.value >= 0 ? risk.value.toFixed(5) : '—'}
                   </span>
                   <span className="block text-[11px] text-[var(--text-secondary)]">
-                    {be?.sell_side_risk_ratio?.date || '—'} · {isVi ? 'Chỉ tham khảo' : 'Reference only'}
+                    BGeometrics · {be?.sell_side_risk_ratio?.date ?? '—'} · {be?.sell_side_risk_ratio?.is_lkg || onchainData?.local_cache ? 'LKG · ' : ''}{be?.sell_side_risk_ratio?.delayed ? t('Trễ · ','Delayed · ') : ''}{t('Chỉ tham khảo','Reference only')}
                   </span>
                 </div>
 
@@ -750,22 +515,14 @@ export const OnchainCyclesPage: React.FC = () => {
                   <span className="block text-[11px] font-semibold text-[var(--text-muted)]">
                     {isVi ? 'Điều chỉnh độ khó & Hashrate' : 'Difficulty & Hashrate'}
                   </span>
-                  <span
-                    className={`font-mono text-lg font-extrabold tabular-nums ${
-                      typeof mempool?.difficultyChange === 'number'
-                        ? mempool.difficultyChange < 0
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-[var(--text-muted)]'
-                    }`}
-                  >
-                    {typeof mempool?.difficultyChange === 'number'
-                      ? `${mempool.difficultyChange >= 0 ? '+' : ''}${mempool.difficultyChange.toFixed(2)}%`
-                      : '—'}
-                  </span>
-                  <span className="block text-[11px] text-[var(--text-secondary)] font-mono tabular-nums">
-                    {daysToRetarget != null ? (isVi ? `Còn ~${daysToRetarget} ngày` : `~${daysToRetarget}d left`) : '—'}
-                    {hashrateDisplay ? ` · ${hashrateDisplay}` : ''}
+                  <strong className="block text-lg">
+                    {mining?.hasDifficultyLive && Number.isFinite(mining.difficultyChange) ? mining.difficultyChange.toFixed(2)+'%' : '—'}
+                    {' · '}{positive(mining?.hashrateEh) ? mining.hashrateEh.toFixed(1)+' EH/s' : '—'}
+                  </strong>
+                  <span>{mining?.hashrateSource ?? '—'} · {mining?.is_fallback !== false ? t('Dự phòng / chưa xác nhận','Fallback / unverified') : t('Nguồn mạng','Network')}
+                    {' · '}{t('Nhận','Received')} {mining?.fetchedAtUtc.slice(0,16) ?? '—'} UTC
+                    {mining?.hasDifficultyLive && mining.estimatedRetargetDate && mining.estimatedRetargetDate > at ?
+                      ' · ~'+Math.ceil((mining.estimatedRetargetDate-at)/DAY)+'d' : ''}
                   </span>
                 </div>
               </div>
@@ -790,10 +547,10 @@ export const OnchainCyclesPage: React.FC = () => {
                 </div>
                 <div className="flex items-baseline gap-3 font-mono tabular-nums shrink-0">
                   <strong className="text-lg font-extrabold text-[var(--text-primary)]">
-                    ${etfCostBasis.avgCostBasisUsd.toLocaleString('en-US')}
+                    {usd(etfCostBasis?.avgCostBasisUsd)}
                   </strong>
                   <span className="text-xs text-[var(--text-secondary)]">
-                    {freshSpot ? `${etfCostBasis.spotVsEtfCostPct.toFixed(1)}%` : '—'}
+                    {etfCostBasis ? day+' · '+etfCostBasis.spotVsEtfCostPct.toFixed(1)+'%' : '—'}
                   </span>
                 </div>
               </div>
@@ -810,13 +567,11 @@ export const OnchainCyclesPage: React.FC = () => {
                 onRefresh={() => void loadFlows(true)}
               />
 
-              {onchainData?.history && onchainData.history.some((h) => h.exchange_netflow_btc != null) && (() => {
-                const recent30 = onchainData.history
-                  .filter((h) => h.exchange_netflow_btc != null)
-                  .slice(-30);
-                if (recent30.length < 5) return null;
-                const maxAbs = Math.max(500, ...recent30.map((h) => Math.abs(h.exchange_netflow_btc ?? 0)));
-                const cum30dBtc = Math.round(recent30.reduce((s, h) => s + (h.exchange_netflow_btc ?? 0), 0));
+              {!recent30.length || recent30.some(p => !Number.isFinite(p.exchange_netflow_btc)) ?
+                <p className="text-xs">Netflow 30D · {missing}</p> : (() => {
+                const maxAbs = Math.max(...recent30.map(h => Math.abs(h.exchange_netflow_btc!)));
+                const cum30dBtc = recent30.reduce((s,h) => s + h.exchange_netflow_btc!, 0);
+                const amount = (value: number) => value.toLocaleString('en-US',{maximumFractionDigits:8});
                 const outflowDays = recent30.filter((h) => (h.exchange_netflow_btc ?? 0) < 0).length;
 
                 return (
@@ -824,31 +579,30 @@ export const OnchainCyclesPage: React.FC = () => {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <div className="text-xs font-bold text-[var(--text-primary)]">
-                          {isVi ? 'Nạp / Rút sàn 30 ngày (CoinMetrics Netflow)' : '30-Day Exchange Netflow (CoinMetrics)'}
+                          {isVi ? 'Nạp / Rút sàn 30 ngày (Coin Metrics)' : '30-Day Exchange Netflow (CoinMetrics)'}
                         </div>
                         <p className="text-[11px] text-[var(--text-secondary)]">
                           {isVi
-                            ? `${outflowDays}/${recent30.length} ngày rút ròng · Lũy kế: ${cum30dBtc >= 0 ? '+' : ''}${cum30dBtc.toLocaleString('en-US')} BTC`
-                            : `${outflowDays}/${recent30.length} outflow days · 30D net: ${cum30dBtc >= 0 ? '+' : ''}${cum30dBtc.toLocaleString('en-US')} BTC`}
+                            ? `${outflowDays}/30 ngày rút ròng · Nhãn địa chỉ sàn có thể thay đổi`
+                            : `${outflowDays}/30 net outflow days · Exchange labels can change`}
                         </p>
                       </div>
-                      <TrafficLightBadge tone={cum30dBtc <= 0 ? 'positive' : 'warning'} showDot={false}>
-                        {cum30dBtc <= 0
-                          ? isVi ? `Rút ròng: ${cum30dBtc.toLocaleString('en-US')} BTC` : `Outflow: ${cum30dBtc.toLocaleString('en-US')} BTC`
-                          : isVi ? `Nạp ròng: +${cum30dBtc.toLocaleString('en-US')} BTC` : `Inflow: +${cum30dBtc.toLocaleString('en-US')} BTC`}
-                      </TrafficLightBadge>
+                      <TrafficLightBadge tone="neutral" showDot={false}>
+                        {cum30dBtc === 0 ? t('Cân bằng','Balanced') : cum30dBtc < 0 ? t('Rút ròng','Outflow') : t('Nạp ròng','Inflow')}
+                        {' · '}{cum30dBtc > 0 ? '+' : ''}{amount(cum30dBtc)} BTC
+                    </TrafficLightBadge>
                     </div>
                     <div
                       data-testid="onchain-netflow-30d-bars"
                       className="flex items-end gap-1 h-16 px-2 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-card)]"
                     >
                       {recent30.map((pt) => {
-                        const val = pt.exchange_netflow_btc ?? 0;
-                        const pct = Math.max(16, Math.min(100, Math.round((Math.sqrt(Math.abs(val)) / Math.sqrt(maxAbs)) * 100)));
+                        const val = pt.exchange_netflow_btc!;
+                        const pct = maxAbs ? Math.abs(val) / maxAbs * 100 : 0;
                         return (
                           <div
                             key={pt.date}
-                            title={`${pt.date}: ${val >= 0 ? '+' : ''}${Math.round(val).toLocaleString('en-US')} BTC/day`}
+                            title={`${pt.date} · ${val > 0 ? '+' : ''}${amount(val)} BTC/day`}
                             className="flex-1 min-w-0 flex flex-col items-center justify-end h-full"
                           >
                             <div
@@ -859,12 +613,12 @@ export const OnchainCyclesPage: React.FC = () => {
                         );
                       })}
                     </div>
-                    <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono text-[var(--text-muted)]">
                       <span>{recent30[0]?.date}</span>
                       <span className="inline-flex items-center gap-3">
                         <span className="inline-flex items-center gap-1">
                           <span className="w-2 h-2 rounded-xs bg-[#16865C]" />
-                          {isVi ? 'Rút về ví lạnh' : 'Outflow'}
+                          {t('Rút khỏi địa chỉ gắn nhãn sàn','Out of labeled exchange addresses')}
                         </span>
                         <span className="inline-flex items-center gap-1">
                           <span className="w-2 h-2 rounded-xs bg-[#DC5757]" />
@@ -882,16 +636,20 @@ export const OnchainCyclesPage: React.FC = () => {
           {/* TAB 3: Signal Matrix & URPD Lite */}
           {activeTab === 'matrix' && (
             <div className="space-y-4">
+              <div className="text-xs text-[var(--text-secondary)]">
+                {t('Đối chiếu giá USD','USD reference')} · {spot.unit === 'USD' ? spot.source : '—'} · {spot.unit === 'USD' ? spot.received?.utc : '—'}
+                {' · '}{freshSpot ? usd(spot.price) : t('Không đủ điều kiện','Excluded')}
+              </div>
               <OnchainSignalMatrix
                 isVi={isVi}
-                onchainData={onchainData}
+                onchainData={matrixData}
                 flows={flowsData}
                 now={at}
                 freshSpot={freshSpot}
-                livePrice={unified.livePrice}
-                liveNuplPct={nuplPct}
-                trueMarketMean={unified.trueMarketMeanPrice}
-                sthCostBasis={unified.sthCostBasis}
+                livePrice={freshSpot ? spot.price! : 0}
+                liveNuplPct={freshSpot && rp ? (1-rp/spot.price!)*100 : NaN}
+                trueMarketMean={tmm ?? 0}
+                sthCostBasis={!sthOld && sameDay(ct?.sthRealizedPriceDate) ? ct?.sthRealizedPriceUtxoUsd ?? 0 : 0}
                 onAskAi={() =>
                   openAiWithContext(
                     isVi ? 'Lưới 8 Tín Hiệu On-Chain 30D' : '8-Indicator On-Chain 30D Matrix',
@@ -913,17 +671,18 @@ export const OnchainCyclesPage: React.FC = () => {
                       route: '/onchain',
                       chartTitle: isVi ? 'Lưới 8 Tín Hiệu On-Chain' : '8-Indicator On-Chain Matrix',
                       metricName: 'NUPL / MVRV / STH',
-                      metricValue: `NUPL ${nuplPct >= 0 ? '+' : ''}${nuplPct.toFixed(1)}%`,
+                      metricValue: nuplPct != null ? 'NUPL '+nuplPct.toFixed(1)+'% · '+day : missing,
                       timeframe: '30D',
                     }
                   )
                 }
               />
 
-              <UrpdLiteChart
+              {urpdData ? <UrpdLiteChart
                 isVi={isVi}
                 urpd={urpdData}
-                utxoSupplyInProfitPct={liveSupplyProfitPct}
+                utxoSupplyInProfitPct={supplyPct}
+                utxoDate={supplyDate} asOf={day}
                 onAskAi={(promptText) =>
                   openAiWithContext(
                     isVi ? 'Phân Bố Cung Theo Giá Vốn (URPD Lite)' : 'URPD Lite Supply Distribution',
@@ -941,12 +700,12 @@ export const OnchainCyclesPage: React.FC = () => {
                       route: '/onchain',
                       chartTitle: 'URPD Lite',
                       metricName: isVi ? 'Cung Có Lãi UTXO' : 'UTXO Supply in Profit',
-                      metricValue: liveSupplyProfitPct != null ? `${liveSupplyProfitPct.toFixed(1)}%` : '--',
+                      metricValue: supplyPct != null ? supplyPct.toFixed(2)+'% · '+supplyDate : '--',
                       timeframe: 'Spot Bins',
                     }
                   )
                 }
-              />
+              /> : <div className="text-xs">URPD Lite · {missing}</div>}
             </div>
           )}
 
@@ -956,22 +715,24 @@ export const OnchainCyclesPage: React.FC = () => {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs text-[var(--text-secondary)]">
                   {isVi
-                    ? 'Nguồn công khai từ CoinMetrics (Free) và BGeometrics (Free).'
-                    : 'Public feeds from CoinMetrics (Free) and BGeometrics (Free).'}
+                    ? 'Coin Metrics · BGeometrics · Ngày quan sát UTC.'
+                    : 'Coin Metrics · BGeometrics · UTC observation dates.'}
                 </p>
                 <div className="flex items-center gap-2">
                   <div className="inline-flex rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] p-0.5 text-[11px]">
                     <button
                       type="button"
+                      aria-pressed={dataMode === 'live'}
                       onClick={() => setDataMode('live')}
                       className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
                         dataMode === 'live' ? 'bg-[#16865C] text-white' : 'text-[var(--text-muted)]'
                       }`}
                     >
-                      {isVi ? 'Live' : 'Live'}
+                      {t('Quan sát','Observed')}
                     </button>
                     <button
                       type="button"
+                      aria-pressed={dataMode === 'simulated'}
                       onClick={() => setDataMode('simulated')}
                       className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
                         dataMode === 'simulated' ? 'bg-[#D97706] text-white' : 'text-[var(--text-muted)]'
@@ -982,7 +743,7 @@ export const OnchainCyclesPage: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    onClick={() => void loadOnchain(dataMode, true)}
+                    onClick={() => refresh(n => n+1)}
                     aria-label="Refresh On-Chain"
                     className="p-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] cursor-pointer"
                   >
@@ -993,31 +754,37 @@ export const OnchainCyclesPage: React.FC = () => {
 
               {!onchainData ? (
                 <div className="py-8 text-center text-xs text-[var(--text-muted)]">
-                  {isVi ? 'Đang tải dữ liệu On-Chain...' : 'Loading On-Chain telemetry...'}
+                  {loading ? t('Đang tải','Loading') : missing}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-                  {onchainData.metrics.map((m) => {
+                  {onchainData.metrics.map((original) => {
+                    const recalculated = !verifiedHistory && dataMode === 'live' && !!historyFallback?.history.length &&
+                      ['mvrv_zscore','miner_reserve_btc'].includes(original.key);
+                    const m = recalculated ? { ...original, observed_at: day,
+                      value: (original.key === 'mvrv_zscore' ? latestDaily?.mvrv_zscore : latestDaily?.puell_multiple) ?? null,
+                      freshness_status: 'delayed', source: 'Coin Metrics · UTC' } : original;
                     if (m.key === 'sopr') {
                       return (
                         <div key={m.key} className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-elevated)] p-3.5 text-xs space-y-1.5">
                           <div className="flex items-start justify-between gap-2">
                             <span className="font-bold text-[var(--text-primary)]">{sopr.proxy ? (isVi ? 'Proxy Δ vốn thực hiện' : 'Cap Δ proxy') : 'SOPR'}</span>
-                            <TrafficLightBadge tone="neutral" showDot={false}>{sopr.proxy ? 'PROXY' : 'SOPR'}</TrafficLightBadge>
+                            <TrafficLightBadge tone="neutral" showDot={false}>{dataMode === 'simulated' ? 'SIMULATED' : sopr.proxy ? 'PROXY' : 'SOPR'}</TrafficLightBadge>
                           </div>
                           <div className="text-xl font-extrabold font-mono text-[var(--text-primary)]">{sopr.value?.toFixed(4) ?? '—'}</div>
                           <p className="text-[11px] text-[var(--text-secondary)] leading-snug">{sopr.detail}</p>
                         </div>
                       );
                     }
-                    const isUnavailable = m.freshness_status === 'unavailable' || m.value === null;
+                    const isUnavailable = m.freshness_status === 'unavailable' || !Number.isFinite(m.value) ||
+                      !dated(m.observed_at, at) || (!recalculated && !verifiedHistory && dataMode === 'live' && ['mvrv_zscore','miner_reserve_btc'].includes(m.key));
                     const badgeTone: SignalTone =
                       dailyMetric(onchainData, m.key, at) != null
                         ? 'positive'
                         : m.freshness_status === 'simulated'
                         ? 'warning'
                         : 'neutral';
-                    const badgeText =
+                    const badgeText = dataMode === 'simulated' ? 'SIMULATED' : isUnavailable ? 'N/A' : cached ? 'CACHE' :
                       dailyMetric(onchainData, m.key, at) != null
                         ? 'LIVE'
                         : m.freshness_status === 'delayed'
@@ -1037,7 +804,7 @@ export const OnchainCyclesPage: React.FC = () => {
                       : m.unit === '× Puell'
                       ? `${m.value!.toFixed(2)}×`
                       : m.unit === 'BTC/day'
-                      ? `${m.value! >= 0 ? '+' : ''}${Math.round(m.value!).toLocaleString('en-US')} BTC/d`
+                      ? `${m.value! >= 0 ? '+' : ''}${m.value!.toLocaleString('en-US',{maximumFractionDigits:2})} BTC/d`
                       : m.unit === '%'
                       ? `${m.value!.toFixed(2)}%`
                       : m.key === 'nupl'
@@ -1055,7 +822,7 @@ export const OnchainCyclesPage: React.FC = () => {
                       >
                         <div className="flex items-start justify-between gap-2">
                           <span className="text-xs font-bold text-[var(--text-primary)] leading-snug">
-                            {isVi ? m.label_vi : m.label_en}
+                            {m.key === 'hodl_waves_1y_plus_pct' ? t('Ngoài địa chỉ sàn đã gắn nhãn','Outside labeled exchange addresses') : isVi ? m.label_vi : m.label_en}
                           </span>
                           <TrafficLightBadge tone={badgeTone} showDot={false} className="shrink-0">
                             {badgeText}
@@ -1065,12 +832,17 @@ export const OnchainCyclesPage: React.FC = () => {
                           {formattedVal}
                         </div>
                         <p className="text-[11px] text-[var(--text-secondary)] leading-snug">
-                          {isVi ? m.interpretation_vi : m.interpretation_en}
+                          {dataMode === 'simulated' ? t('Mẫu mô phỏng','Simulation') : isUnavailable ? missing :
+                            m.key === 'hodl_waves_1y_plus_pct' || m.key === 'exchange_netflow_btc' ?
+                              t('Nhãn sàn có thể sửa đổi. Không xác định chủ ví.','Exchange labels can change. Ownership is unknown.') :
+                              m.key === 'miner_reserve_btc' ? 'IssTotUSD / MA365(IssTotUSD)' :
+                              m.key === 'mvrv_zscore' ? '(Market cap − Realized cap) / σ365(Market cap)' :
+                              t('Theo ngày · Chỉ tham khảo','Daily · Reference only')}
                         </p>
                         <div className="pt-1.5 border-t border-[var(--border-card)] flex items-center justify-between gap-2 text-[10px] font-mono text-[var(--text-muted)]">
                           <span className="inline-flex items-center gap-1 truncate min-w-0">
                             <Database className="w-3 h-3 shrink-0" />
-                            <span className="truncate">{formatCompactOnchainSource(m.source)}</span>
+                            <span className="truncate">{formatCompactOnchainSource(m.source)}{recalculated ? t(' · Tính lại',' · Recomputed') : ''}</span>
                           </span>
                           {m.observed_at && <span className="shrink-0">{m.observed_at.slice(0, 10)}</span>}
                         </div>

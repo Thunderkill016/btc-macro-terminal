@@ -32,6 +32,7 @@ export interface ChartStudioToolbarProps {
   toggleAllModels: () => void;
   setExperienceMode: (m: ExperienceMode) => void;
   overlayReadout?: {
+    maUnit?: 'USD'|'USDT';
     ma200w?: number;
     powerLaw?: number;
     realizedPrice?: number;
@@ -143,7 +144,8 @@ export const ChartStudioToolbar: React.FC<ChartStudioToolbarProps> = ({
                 <input type="checkbox" checked={visibleModels.has(key)}
                   onChange={() => toggleModel(key)} style={{ accentColor: color }} />
                 {label}
-                {visibleModels.has(key) && value != null && <strong>{formatUSD(value, 0)}</strong>}
+                {visibleModels.has(key) && value != null && <strong>{key==='200w' && overlayReadout?.maUnit==='USDT'
+                  ? value.toLocaleString('en-US')+' USDT' : formatUSD(value, 0)}</strong>}
                 {key === 'cone90d' && visibleModels.has(key) && range &&
                   <span>{formatUSD(range.p10, 0)}–{formatUSD(range.p90, 0)}</span>}
               </label>

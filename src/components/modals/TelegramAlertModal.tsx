@@ -1,3 +1,4 @@
+import { useReferenceLabel } from '../../shared/ui/CanonicalLevels';
 import React, { useEffect, useState } from 'react';
 import {
   Bell,
@@ -129,11 +130,11 @@ export const TelegramAlertModal: React.FC = () => {
     livePrice,
     p2pRate,
     quantData,
-    unified,
     v3Allocation,
   } = useLiveV3Allocation();
 
   const isVi = locale === 'vi';
+  const weeklyLabel = useReferenceLabel('ma200w',isVi);
   const isPro = experienceMode === 'pro';
 
   const [chatIdInput, setChatIdInput] = useState('');
@@ -960,7 +961,7 @@ export const TelegramAlertModal: React.FC = () => {
                 {t3.limitPriceUsd.toLocaleString('en-US')} (${Math.round(t3.amountUsd).toLocaleString('en-US')})
               </div>
               <div className="text-slate-400">
-                • 200W Floor: ${Math.round(unified.floorSma200w).toLocaleString('en-US')} · Fee:{' '}
+                • MA 200W · {weeklyLabel} · Fee:{' '}
                 {feeSat} sat/vB
               </div>
             </div>

@@ -42,6 +42,9 @@ export interface CointimeUtxoPayload {
   lthAgeDays: number | null;
   sthAgeDays: number | null;
   sthStale?: boolean;
+  sthIsLkg?: boolean;
+  lthIsLkg?: boolean;
+  rpIsLkg?: boolean;
   maxAgeDays?: { tmm: number; lth: number; sth: number };
   excludedFromGate?: string[];
   freshnessBreakdown: {
@@ -82,19 +85,20 @@ export function extractLatestBgSeriesPoint(
   minValidValue = 0
 ): { date: string; value: number } | null {
   if (!Array.isArray(series) || series.length === 0) return null;
-  for (let i = series.length - 1; i >= 0; i--) {
-    const row = series[i] as BgSeriesPoint;
+  let latest = 0;
+  let value: number | null = null;
+  const now = Date.now();
+  for (const row of series as BgSeriesPoint[]) {
     if (!Array.isArray(row) || row.length < 2) continue;
     const ts = Number(row[0]);
-    const val = row[1] === null || row[1] === '' ? NaN : Number(row[1]);
-    if (Number.isFinite(ts) && ts > 1_200_000_000_000 && Number.isFinite(val) && val > minValidValue) {
-      return {
-        date: new Date(ts).toISOString().slice(0, 10),
-        value: val,
-      };
-    }
+    const val = row[1] == null || String(row[1]).trim() === '' ? NaN : Number(row[1]);
+    if (!Number.isFinite(ts) || ts <= 1_200_000_000_000 || ts > now || ts < latest ||
+        !Number.isFinite(val) || val <= minValidValue) continue;
+    // Conflicting values at the latest timestamp cannot be resolved by array order.
+    value = ts === latest && value !== val ? null : val;
+    latest = ts;
   }
-  return null;
+  return value == null ? null : { date: new Date(latest).toISOString().slice(0,10), value };
 }
 
 async function fetchBgStaticSeries(
@@ -183,7 +187,7 @@ export function computeCointimeNowcast(params: {
 }
 
 async function fetchBgSupplyProfitApiFallback(
-  circulatingSupplyT1Btc?: number | null
+  circulatingSupplyT1Btc?: number | null, supplyDate?: string
 ): Promise<{ date: string; value: number } | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4000);
@@ -198,12 +202,12 @@ async function fetchBgSupplyProfitApiFallback(
     if (!res.ok) return null;
     const json = (await res.json()) as { d?: string; supplyProfitBtc?: number | string };
     const profitBtc = Number(json?.supplyProfitBtc);
-    const totalSupply =
-      circulatingSupplyT1Btc && circulatingSupplyT1Btc > 18_000_000 ? circulatingSupplyT1Btc : 19_980_000;
-    if (!Number.isFinite(profitBtc) || profitBtc <= 0) return null;
-    const pct = Math.max(0, Math.min(100, (profitBtc / totalSupply) * 100));
+    if (!supplyDate || json.d !== supplyDate || !circulatingSupplyT1Btc ||
+        !Number.isFinite(circulatingSupplyT1Btc) || !Number.isFinite(profitBtc) ||
+        profitBtc <= 0 || profitBtc > circulatingSupplyT1Btc) return null;
+    const pct = 100 * profitBtc / circulatingSupplyT1Btc;
     return {
-      date: typeof json?.d === 'string' && json.d.length >= 10 ? json.d.slice(0, 10) : new Date().toISOString().slice(0, 10),
+      date: supplyDate,
       value: Number(pct.toFixed(2)),
     };
   } catch {
@@ -249,6 +253,7 @@ export async function getOrRefreshCointimeUtxo(params: {
   spotPriceUsd: number;
   realizedCapT1Usd?: number | null;
   circulatingSupplyT1Btc?: number | null;
+  supplyDate?: string;
   bgeometricsApiKey?: string;
   bypassCache?: boolean;
 }): Promise<CointimeUtxoPayload> {
@@ -305,7 +310,8 @@ export async function getOrRefreshCointimeUtxo(params: {
   const rpPt = extractLatestBgSeriesPoint(rpRaw, 5000);
   let sthSoprDelayed: boolean | null = null;
   let sthSoprPt = extractLatestBgSeriesPoint(sthSoprRaw, 0.3);
-  let profitPt = extractLatestBgSeriesPoint(profitRaw, 1);
+  let profitPt = extractLatestBgSeriesPoint(profitRaw, -1);
+  if (profitPt && (profitPt.value < 0 || profitPt.value > 100)) profitPt = null;
 
   // Authenticated BGeometrics free-tier upgrade (strictly <= 1 refresh / 12h = <= 4 req/day vs 15/day cap)
   if (bgeometricsApiKey && db) {
@@ -322,7 +328,7 @@ export async function getOrRefreshCointimeUtxo(params: {
     }
   }
   if (!profitPt) {
-    profitPt = await fetchBgSupplyProfitApiFallback(circulatingSupplyT1Btc);
+    profitPt = await fetchBgSupplyProfitApiFallback(circulatingSupplyT1Btc, params.supplyDate);
   }
 
   if (!tmmPt) {
@@ -493,6 +499,7 @@ export async function getOrRefreshCointimeUtxo(params: {
     trueMarketMeanNowcastUsd: cleanTmm,
     avivRatio: liveAviv,
     sthRealizedPriceUtxoUsd: cleanSth,
+    sthIsLkg: freshSth == null, lthIsLkg: freshLth == null, rpIsLkg: freshRp == null,
     sthRealizedPriceDate: cleanSthDate,
     lthRealizedPriceUtxoUsd: cleanLth,
     lthRealizedPriceDate: cleanLthDate,

@@ -1,3 +1,4 @@
+import { useReferenceLabel } from '../../shared/ui/CanonicalLevels';
 import React from 'react';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { formatUSD } from '../../lib/formatters';
@@ -23,7 +24,6 @@ export const InstitutionalPlaybookModal: React.FC = () => {
   const setIsOpen = useTerminalStore((s) => s.setInstitutionalModalOpen);
   const activeTab = useTerminalStore((s) => s.selectedPlaybookTab);
   const locale = useTerminalStore((s) => s.locale);
-  const ticker = useTerminalStore((s) => s.ticker);
   const confluence = useTerminalStore((s) => s.confluenceResult);
   const realCyclePoints = useTerminalStore((s) => s.realCyclePoints);
   const liveCoinMetrics = useTerminalStore((s) => s.liveCoinMetrics);
@@ -31,15 +31,13 @@ export const InstitutionalPlaybookModal: React.FC = () => {
 
   const isVi = locale === 'vi';
 
-  const price = ticker.price || 75925;
   const latestPoint = realCyclePoints.length > 0 ? realCyclePoints[realCyclePoints.length - 1] : null;
-  const piCycleTarget = latestPoint?.piCycleTop ?? 151524;
-  const fairValue = quantMaster?.axes.ahr999.expValuation ?? latestPoint?.powerLawFairValue ?? 88478;
-  const floorSma200w = quantMaster?.axes.ma200w.rawValue ?? latestPoint?.sma200w ?? 68033;
-  const realizedPrice = liveCoinMetrics?.realizedPrice || Math.round(floorSma200w * 0.82) || 55568;
-  const currentMvrv = quantMaster?.axes.mvrv.rawValue || liveCoinMetrics?.mvrv || (realizedPrice > 0 ? price / realizedPrice : 1.36);
-  const score = quantMaster?.masterScore ?? confluence?.totalScore ?? 71;
-  const activePhase = currentMvrv < 1.0 ? 1 : currentMvrv < 2.0 ? 2 : currentMvrv < 2.8 ? 3 : currentMvrv < 3.7 ? 4 : 5;
+  const piCycleTarget = latestPoint?.piCycleTop;
+  const fairValue = quantMaster?.axes.ahr999.expValuation ?? latestPoint?.powerLawFairValue;
+  const weeklyLabel = useReferenceLabel('ma200w',isVi);
+  const currentMvrv = quantMaster?.axes.mvrv.rawValue ?? liveCoinMetrics?.mvrv;
+  const score = quantMaster?.masterScore ?? confluence?.totalScore ?? NaN;
+  const activePhase = !currentMvrv ? null : currentMvrv < 1.0 ? 1 : currentMvrv < 2.0 ? 2 : currentMvrv < 2.8 ? 3 : currentMvrv < 3.7 ? 4 : 5;
 
   React.useEffect(() => {
     if (!isOpen) return;
@@ -84,9 +82,7 @@ export const InstitutionalPlaybookModal: React.FC = () => {
                 : 'Bitcoin Signal Guide & Cycle Investment Playbook'}
             </h2>
             <p className="text-xs sm:text-sm text-[var(--text-muted)]">
-              {isVi
-                ? `Cập nhật trực tiếp: Spot ${formatUSD(price, 0)} • 200W Floor ${formatUSD(floorSma200w, 0)} • MVRV ${currentMvrv.toFixed(2)}x • Điểm Chu Kỳ ${Math.round(score)}/100`
-                : `Live Anchor: Spot ${formatUSD(price, 0)} • 200W Floor ${formatUSD(floorSma200w, 0)} • MVRV ${currentMvrv.toFixed(2)}x • Cycle Score ${Math.round(score)}/100`}
+              MA 200W · {weeklyLabel} · MVRV {currentMvrv?.toFixed(2) ?? '—'} · {isVi ? 'Điểm chu kỳ' : 'Cycle score'} {!Number.isFinite(score) ? '—' : Math.round(score)}/100
             </p>
           </div>
 
@@ -194,8 +190,9 @@ export const InstitutionalPlaybookModal: React.FC = () => {
                   </div>
                   <p className="text-xs text-gray-500">
                     {isVi
-                      ? `Sử dụng đường 111DMA cắt lên trên đường 2x 350DMA. Chỉ báo này đã dự báo chính xác đỉnh chu kỳ của các năm 2013, 2017 và tháng 4/2021 với độ trễ tối đa chỉ 3 ngày. Hiện tại đường 350DMA x 2 đang ở mức ${formatUSD(piCycleTarget, 0)} — thị trường còn rất xa đỉnh.`
-                      : `111DMA crossing above 2x 350DMA predicted cycle peaks in 2013, 2017, and April 2021 within 3 days. Current 350DMA x 2 target is ~${formatUSD(piCycleTarget, 0)}.`}
+                      ? 'Pi Cycle đối chiếu MA 111 ngày với hai lần MA 350 ngày. Mốc thứ hai trong mô hình'
+                      : 'Pi Cycle compares the 111-day MA to twice the 350-day MA. Model reference'}
+                    {' · '}{piCycleTarget ? formatUSD(piCycleTarget,0) : '—'}
                   </p>
                 </div>
 
@@ -209,8 +206,9 @@ export const InstitutionalPlaybookModal: React.FC = () => {
                   </div>
                   <p className="text-xs text-gray-500">
                     {isVi
-                      ? `Mô hình vật lý định lượng tính toán giá trị hợp lý của mạng lưới theo hàm số mũ của thời gian từ khối nguyên thủy. Giá trị hợp lý hiện tại là ${formatUSD(fairValue, 0)}. Mua ở mức ${formatUSD(price, 0)} tương đương thấp hơn giá trị thực ${Math.abs(Math.round(((price - fairValue) / fairValue) * 100))}% (thời điểm vàng để gom).`
-                      : `Quantitative power law calculates fundamental network value as a function of time. Current fair value is ${formatUSD(fairValue, 0)}; buying at ${formatUSD(price, 0)} represents a ${Math.abs(Math.round(((price - fairValue) / fairValue) * 100))}% discount.`}
+                      ? 'Power Law ước tính giá theo tuổi mạng lưới. Giá trị mô hình'
+                      : 'Power Law estimates value from network age. Model reference'}
+                    {' · '}{fairValue ? formatUSD(fairValue,0) : '—'}
                   </p>
                 </div>
 
@@ -255,7 +253,7 @@ export const InstitutionalPlaybookModal: React.FC = () => {
                     {isVi ? 'Chi Tiết 5 Pha Chu Kỳ Định Giá Vĩ Mô' : 'The 5 Spatial Valuation Macro Regimes'}
                   </h4>
                   <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-bold border border-emerald-200">
-                    {isVi
+                    {!activePhase ? '—' : isVi
                       ? `HIỆN TẠI: PHA ${activePhase} (${activePhase === 1 ? 'GIÁ VÀNG' : activePhase === 2 ? 'TÍCH LŨY' : activePhase === 3 ? 'CÂN BẰNG' : activePhase === 4 ? 'TĂNG TRƯỞNG' : 'BONG BÓNG'})`
                       : `CURRENT: PHASE ${activePhase}`}
                   </span>

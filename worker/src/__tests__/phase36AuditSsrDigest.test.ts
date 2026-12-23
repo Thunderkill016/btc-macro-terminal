@@ -58,6 +58,18 @@ describe('BTC Quant Non-JS SSR Crawler Digest (Audit Fix)', () => {
     expect(html).not.toMatch(/80\.6%|78\.4%|-0\.0417|0\.1376/);
   });
 
+  it('uses dated hybrid STH readings before cached ones and rejects a wrong cohort or future date', () => {
+    const sth = { value: 0.9333, date: '2025-01-02', cohort: 'sth', delayed: true };
+    const render = (reading: typeof sth) => renderCrawlerDigestHtml(snap, {
+      onchain: { bottom_exhaustion: { sth_sopr: reading } },
+      bottomExhaustion: { sth_sopr: { ...sth, value: 0.9746, date: '2025-01-01' } },
+    });
+    expect(render(sth)).toContain('0.9333 · BGeometrics · 2025-01-02 UTC · Trễ · Chỉ tham khảo');
+    expect(render(sth)).not.toContain('0.9746');
+    expect(render({ ...sth, cohort: 'all' })).toContain('STH-SOPR:</strong> —');
+    expect(render({ ...sth, date: '2099-01-01' })).toContain('STH-SOPR:</strong> —');
+  });
+
   it('builds deterministic invalidation rules from live levels', () => {
     const rules = buildBtcInvalidationRules({
       sma200w: 44100,
@@ -88,8 +100,8 @@ describe('BTC Quant Non-JS SSR Crawler Digest (Audit Fix)', () => {
       },
       onchain: { metrics: [{ key: 'nupl', value: -0.075 }] },
       bottomExhaustion: {
-        sth_sopr: { value: 0.9915 },
-        sell_side_risk_ratio: { value: 0.000663 },
+        sth_sopr: { value: 0.9915, cohort: 'sth', date: '2025-01-01' },
+        sell_side_risk_ratio: { value: 0.000663, date: '2025-01-01' },
       },
       mempool: { hashrateEh: 920.4, difficultyChange: -3.04, hashRibbonsStatusVi: 'Thợ Đào Đầu Hàng (Vùng Gom Sâu)' },
       walkForward: {
@@ -128,7 +140,7 @@ describe('BTC Quant Non-JS SSR Crawler Digest (Audit Fix)', () => {
     expect(html).toContain('38 bản ghi đã băm chuỗi');
     expect(html).toContain('Điều kiện vô hiệu hóa tín hiệu đáy');
     expect(html).toContain('$31.98B');
-    expect(html).toContain('0.9915');
+    expect(html).toContain('0.9915 · BGeometrics · 2025-01-01 UTC · Bản lưu');
     expect(html).toContain('920 EH/s');
     expect(html).toContain('Fed Net Liquidity');
     expect(html).toContain('https://btc.thunderkill016.workers.dev/api/v1/brief?format=markdown');

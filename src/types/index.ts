@@ -884,6 +884,8 @@ export interface WalkForwardCalibrationResult {
 }
 
 export interface EdgeSsrBootstrapSnapshot {
+  strategyInputs?: Pick<EdgeSsrBootstrapSnapshot,'realizedPrice'|'trueMarketMean'|'sthCostBasis'>;
+  canonical_snapshot?: import('../domain/quant/canonicalSnapshot').CanonicalSnapshot | null;
   price: number;
   change24h: number;
   high24h: number;

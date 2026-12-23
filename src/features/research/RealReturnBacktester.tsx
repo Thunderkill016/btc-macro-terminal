@@ -478,7 +478,7 @@ export const RealReturnBacktester: React.FC = () => {
                   : 'bg-[var(--bg-elevated)] border-[var(--border-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              {isVi ? 'Hàng tháng' : 'Monthly'}
+              {isVi ? 'Hằng tháng' : 'Monthly'}
             </button>
           </div>
         </div>

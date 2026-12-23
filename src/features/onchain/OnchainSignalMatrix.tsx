@@ -1,4 +1,4 @@
-import { matrixEligibility, soprStatus } from './observation';
+import { matrixEligibility, soprStatus, utcAge } from './observation';
 import React, { useMemo } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import type {
@@ -114,51 +114,35 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
   const info = soprStatus(onchainData, now, isVi);
   const rows = useMemo<MatrixRow[]>(() => {
     const metrics = onchainData?.metrics || [];
-    const hist30 = (onchainData?.history || []).slice(-30);
+    const hist30 = (onchainData?.history || []).filter(h => {
+      const age = utcAge(h.date,now);
+      return age != null && age >= 86400000 && age < 31*86400000;
+    });
     const findVal = (key: string) => metrics.find((m) => m.key === key)?.value ?? null;
 
     const mvrvZ = findVal('mvrv_zscore');
-    const puell = findVal('puell_multiple') ?? findVal('miner_reserve_btc');
-    const aviv =
-      onchainData?.cointime_utxo?.avivRatio ??
-      (livePrice > 0 && trueMarketMean > 0 ? Number((livePrice / trueMarketMean).toFixed(2)) : null);
+    const puellMetric = metrics.find(m => m.key === 'puell_multiple') ??
+      metrics.find(m => m.key === 'miner_reserve_btc' && m.unit === '× Puell');
+    const puell = puellMetric?.value ?? null;
+    const aviv = livePrice > 0 && trueMarketMean > 0 ? livePrice / trueMarketMean : null;
     const sthRatio = livePrice > 0 && sthCostBasis > 0 ? livePrice / sthCostBasis : null;
     const cb24 = flows?.coinbasePremium?.avg24hPct ?? null;
     const ssr = flows?.stablecoinSsr?.ssr ?? null;
-    const stable30d = flows?.stablecoinSsr?.change30dPct ?? null;
+    const growth = flows?.stablecoinSsr?.change30dPct;
+    const stable30d = Number.isFinite(growth) ? growth! : null;
 
-    const mvrv30dHits = hist30.filter((h) => h.mvrv_zscore < 0.5).length;
-    const nupl30dHits = hist30.filter((h) => h.nupl < 0.25).length;
+    const mvrv30dHits = hist30.filter(h => h.mvrv_zscore != null && h.mvrv_zscore < 0.5).length;
+    const nupl30dHits = hist30.filter((h) => Number.isFinite(h.nupl) && h.nupl < 0.25).length;
     const puell30dHits = hist30.filter((h) => h.puell_multiple != null && h.puell_multiple < 0.7).length;
-    const n30 = hist30.length || 30;
-
-    const mvrvSpark = hist30.map((h) => h.mvrv_zscore).filter(Number.isFinite);
-    const nuplSpark = hist30.map((h) => h.nupl * 100).filter(Number.isFinite);
+    const n30 = hist30.filter(h => Number.isFinite(h.nupl)).length;
+    const mvrvSpark = hist30.map(h => h.mvrv_zscore).filter((v): v is number => v != null && Number.isFinite(v));
+    const nuplSpark = hist30.filter(h => Number.isFinite(h.nupl)).map(h => h.nupl * 100);
     const puellSpark = hist30
       .map((h) => h.puell_multiple)
       .filter((v): v is number => v != null && Number.isFinite(v));
-    const avivSpark =
-      trueMarketMean > 0
-        ? hist30
-            .map((h) => (h.price_usd != null ? h.price_usd / trueMarketMean : null))
-            .filter((v): v is number => v != null && Number.isFinite(v))
-        : [];
-    const sthSpark =
-      sthCostBasis > 0
-        ? hist30
-            .map((h) => (h.price_usd != null ? h.price_usd / sthCostBasis : null))
-            .filter((v): v is number => v != null && Number.isFinite(v))
-        : [];
-    const cbSpark = (flows?.coinbasePremium?.hourly168 || [])
-      .slice(-24)
-      .map((p) => p.premiumPct)
-      .filter(Number.isFinite);
-    const ssrSpark =
-      ssr != null && livePrice > 0
-        ? hist30
-            .map((h) => (h.price_usd != null && h.price_usd > 0 ? ssr * (h.price_usd / livePrice) : null))
-            .filter((v): v is number => v != null && Number.isFinite(v))
-        : [];
+    // Current cost bases are not historical measurements. Do not backfill earlier days.
+    const avivSpark: number[] = [], sthSpark: number[] = [], ssrSpark: number[] = [];
+    const cbSpark = (flows?.coinbasePremium?.hourly168 ?? []).slice(-24).map(p => p.premiumPct);
 
     const candidates: MatrixRow[] = [
       {
@@ -169,23 +153,23 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
         bottomRule: '< 0.50σ',
         topRule: '> 2.50σ',
         status: mvrvZ != null && mvrvZ < 0.5 ? 'VALUE' : mvrvZ != null && mvrvZ > 2.5 ? 'OVERHEAT' : 'NEUTRAL',
-        triggers30d: `${mvrv30dHits}/${n30}d`,
+        triggers30d: mvrvSpark.length ? mvrv30dHits+'/'+mvrvSpark.length+'d' : '—',
         sparkline: mvrvSpark,
-        noteVi: 'Vốn hóa tiệm cận giá vốn thực tế mạng lưới',
-        noteEn: 'Market cap compression toward aggregate realized cost',
+        noteVi: 'Độ lệch chuẩn mẫu của vốn hóa 365 ngày',
+        noteEn: '365-day sample deviation of market cap',
       },
       {
         id: 'nupl',
-        nameVi: 'NUPL Tức Thời (Theo Giá Spot)',
-        nameEn: 'Live Spot-Implied NUPL',
-        currentText: `${liveNuplPct >= 0 ? '+' : ''}${liveNuplPct}%`,
+        nameVi: 'NUPL ước tính · Snapshot USD',
+        nameEn: 'USD snapshot NUPL estimate',
+        currentText: `${liveNuplPct >= 0 ? '+' : ''}${liveNuplPct.toFixed(2)}%`,
         bottomRule: '< +25%',
         topRule: '> +60%',
         status: liveNuplPct < 25 ? 'VALUE' : liveNuplPct > 60 ? 'OVERHEAT' : 'NEUTRAL',
-        triggers30d: `${nupl30dHits}/${n30}d`,
+        triggers30d: n30 ? nupl30dHits+'/'+n30+'d' : '—',
         sparkline: nuplSpark,
-        noteVi: 'Biên lãi ròng toàn mạng thấp — ít áp lực chốt lời',
-        noteEn: 'Modest unrealized profit reduces distribution pressure',
+        noteVi: 'Ước tính từ giá USD và giá vốn toàn mạng',
+        noteEn: 'Estimated from USD spot and network cost basis',
       },
       {
         id: 'puell',
@@ -195,9 +179,9 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
         bottomRule: '< 0.70×',
         topRule: '> 2.20×',
         status: puell != null && puell < 0.7 ? 'VALUE' : puell != null && puell > 2.2 ? 'OVERHEAT' : 'NEUTRAL',
-        triggers30d: `${puell30dHits}/${n30}d`,
+        triggers30d: puellSpark.length ? puell30dHits+'/'+puellSpark.length+'d' : '—',
         sparkline: puellSpark,
-        noteVi: 'Doanh thu thợ đào so với trung bình 365 ngày',
+        noteVi: 'Giá trị BTC phát hành so với trung bình 365 ngày',
         noteEn: 'Daily miner USD issuance relative to 365-day mean',
       },
       {
@@ -235,22 +219,21 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
         status: sthRatio != null && sthRatio < 0.95 ? 'VALUE' : sthRatio != null && sthRatio > 1.35 ? 'OVERHEAT' : 'NEUTRAL',
         triggers30d: sthRatio != null && sthRatio < 0.95 ? (isVi ? 'Đang chiết khấu' : 'Discounted') : '—',
         sparkline: sthSpark,
-        noteVi: 'Nhóm mua ngắn hạn đang lỗ — vùng chiết khấu gom dần',
-        noteEn: 'Recent buyers underwater — historically favorable DCA band',
+        noteVi: 'Giá / giá vốn nhóm ngắn hạn', noteEn: 'Price / short-term holder cost',
       },
       {
         id: 'cb_prem',
         nameVi: 'Coinbase Premium Index (TB 24H)',
         nameEn: 'Coinbase Premium Index (24H Avg)',
         currentText: cb24 != null ? `${cb24 >= 0 ? '+' : ''}${cb24.toFixed(3)}%` : '—',
-        bottomRule: '> +0.025%',
-        topRule: '< -0.025%',
+        bottomRule: '≥ +0.025%',
+        topRule: '≤ -0.025%',
         status: cb24 != null && cb24 >= 0.025 ? 'VALUE' : cb24 != null && cb24 <= -0.025 ? 'PRESSURE' : 'NEUTRAL',
         statusLabelOverrideVi:
           cb24 != null && cb24 >= 0.025
-            ? 'Cầu Mỹ Đỡ Giá'
+            ? 'Chênh lệch dương'
             : cb24 != null && cb24 <= -0.025
-            ? 'Áp Lực Bán Mỹ'
+            ? 'Chênh lệch âm'
             : undefined,
         statusLabelOverrideEn:
           cb24 != null && cb24 >= 0.025
@@ -262,8 +245,7 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
           ? `${flows.coinbasePremium.positiveHours24h}/${flows.coinbasePremium.totalHours24h}h`
           : '—',
         sparkline: cbSpark,
-        noteVi: 'Premium dương xác nhận dòng vốn tổ chức Mỹ đang đỡ giá; âm phản ánh áp lực bán phiên Mỹ',
-        noteEn: 'Positive premium confirms US institutional spot bidding; negative signals US sell pressure',
+        noteVi: '24 nến giờ đóng · USD so với USDT', noteEn: '24 closed hourly candles · USD versus USDT',
       },
       {
         id: 'ssr',
@@ -281,15 +263,51 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
         triggers30d:
           stable30d != null ? `30D ${stable30d >= 0 ? '+' : ''}${stable30d.toFixed(1)}%` : '—',
         sparkline: ssrSpark,
-        noteVi: 'Sức mua Stablecoin dồi dào so với vốn hóa Bitcoin',
-        noteEn: 'Relative global stablecoin purchasing power vs BTC cap',
+        noteVi: 'Tỷ lệ vốn hóa BTC trên cung stablecoin cùng ngày', noteEn: 'Same-day BTC cap / stablecoin supply',
       },
     ];
     const eligible = matrixEligibility(onchainData, flows, now, freshSpot);
-    return candidates.map((row, index) => eligible[index] ? row : {
-      ...row, status: 'EXCLUDED', currentText: row.id === 'sopr' ? row.currentText : '—',
-      statusLabelOverrideVi: 'Không tính', statusLabelOverrideEn: 'Excluded',
-      noteVi: 'Thiếu, trễ hoặc chưa xác minh', noteEn: 'Missing, delayed or unverified',
+    const ct = onchainData?.cointime_utxo;
+    const premium = flows?.coinbasePremium;
+    const ssrData = flows?.stablecoinSsr;
+    const raw = [metrics.find(m => m.key === 'mvrv_zscore'), metrics.find(m => m.key === 'nupl'), puellMetric];
+    const sources = [
+      ...raw.map(m => [m?.source, m?.observed_at?.slice(0,10)]),
+      [], ['BGeometrics', ct?.trueMarketMeanUtxoDate], ['BGeometrics', ct?.sthRealizedPriceDate],
+      [premium?.benchmarkVenue, premium?.hourly168[premium.hourly168.length-1]?.tsIso.slice(0,16)], ['Coin Metrics / DefiLlama', ssrData?.observedDateUtc],
+    ];
+    return candidates.map((row, index) => {
+      const ok = eligible[index] && row.currentText !== '—' && !/NaN|Infinity/.test(row.currentText);
+      const [source, date] = sources[index];
+      const origin = [source, date && date+' UTC'].filter(Boolean).join(' · ');
+      const note = (vi: boolean) => {
+        if (row.id === 'sopr') return info.detail;
+        const reason = ok ? vi ? row.noteVi : row.noteEn :
+          onchainData?.mode === 'simulated' ? vi ? 'Mô phỏng' : 'Simulation' :
+          (index < 6 && onchainData?.local_cache) || (index === 5 && ct?.sthIsLkg) ? 'LKG' :
+          !date ? vi ? 'Thiếu ngày' : 'Missing date' :
+          (utcAge(date.length === 16 ? date+':00Z' : date, now) ?? -1) < 0 ? vi ? 'Ngày không hợp lệ' : 'Invalid date' :
+          index === 6 ? vi ? 'Cần đủ 24 giờ đã đóng gần nhất' : 'Latest 24 closed hours required' :
+          index === 1 || index === 4 || index === 5 ? vi ? 'Cần giá USD mới và giá vốn đủ điều kiện' : 'Fresh USD spot and eligible basis required' :
+          vi ? 'Trễ hoặc chưa xác minh' : 'Delayed or unverified';
+        return [origin,reason].filter(Boolean).join(' · ');
+      };
+      if (row.id === 'nupl') {
+        const ref = raw[1];
+        const dated = (utcAge(ref?.observed_at,now) ?? -1) >= 0;
+        return { ...row, status:'EXCLUDED' as const, nameVi:'NUPL · Tham khảo', nameEn:'NUPL · Reference',
+          currentText: dated && Number.isFinite(ref?.value) && !ref?.is_simulated ? (ref!.value! * 100).toFixed(2)+'%' : '—',
+          noteVi: origin+' · Cùng thông tin với MVRV', noteEn: origin+' · Derived from MVRV',
+          statusLabelOverrideVi:'Không bỏ phiếu', statusLabelOverrideEn:'No vote',
+          bottomRule:'—', topRule:'—', triggers30d:'—' };
+      }
+      const annotated = { ...row, noteVi: note(true), noteEn: note(false) };
+      if (ok) return annotated;
+      return {
+        ...annotated, status: 'EXCLUDED' as const, currentText: row.id === 'sopr' && info.date && (utcAge(info.date,now) ?? -1) >= 0 ? row.currentText : '—',
+        triggers30d: '—', sparkline: [], bottomRule: '—', topRule: '—',
+        statusLabelOverrideVi: 'Không tính', statusLabelOverrideEn: 'Excluded',
+      };
     });
   }, [now, freshSpot, info.detail, info.status, info.eligible, info.proxy, info.value, onchainData, flows, livePrice, liveNuplPct, trueMarketMean, sthCostBasis, isVi]);
 
@@ -301,13 +319,13 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
     <SectionCard
       title={
         isVi
-          ? 'Lưới Tín Hiệu Đáy / Đỉnh On-Chain (Checkonchain Signal Matrix)'
+          ? 'Ma trận 8 tín hiệu'
           : 'On-Chain Bottom & Top Signal Matrix (8 Institutional Indicators)'
       }
       subtitle={
         isVi
-          ? 'Tổng hợp tự động 8 chỉ báo On-Chain & Dòng tiền tổ chức cùng tần suất kích hoạt trong 30 ngày gần nhất.'
-          : 'Automated matrix across 8 on-chain & capital-flow indicators with trailing 30-day trigger frequency.'
+          ? 'Mẫu số chỉ gồm dữ liệu đủ điều kiện. Nguồn trễ, thiếu và ước lượng thay thế không tham gia kết luận.'
+          : 'Counts include eligible readings only. Delayed, missing and proxy readings are excluded.'
       }
       action={
         <div className="flex flex-wrap items-center gap-1.5">
@@ -323,9 +341,9 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
       askAiLabel={isVi ? 'Hỏi AI' : 'Ask AI'}
     >
       <div data-testid="sopr-status" className="mb-3 text-xs leading-relaxed break-words">
-        <strong>{included}/8 {isVi ? 'đủ điều kiện' : 'eligible'}</strong> · {info.detail}
+        <strong>{included}/7 {isVi ? 'đủ điều kiện · NUPL chỉ tham khảo' : 'eligible · NUPL is reference only'}</strong> · {info.detail}
       </div>
-      <div className="quant-table-wrapper">
+      <div className="quant-table-wrapper" tabIndex={0} role="region" aria-label={isVi ? 'Ma trận 8 tín hiệu' : 'Eight signals'}>
         <table
           data-testid="onchain-sparkline-table"
           className="w-full text-left border-collapse text-xs min-w-[740px]"
@@ -333,11 +351,11 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
           <thead>
             <tr className="border-b border-[var(--border-card)] text-[10.5px] uppercase tracking-wider text-[var(--text-muted)]">
               <th className="py-2.5 pr-3 font-bold">{isVi ? 'Chỉ Báo On-Chain' : 'Indicator'}</th>
-              <th className="py-2.5 px-3 font-bold text-center">{isVi ? 'Xu hướng 30D' : '30D Sparkline'}</th>
+              <th className="py-2.5 px-3 font-bold text-center">{isVi ? 'Xu hướng' : 'Trend'}</th>
               <th className="py-2.5 px-3 font-bold text-right">{isVi ? 'Hiện Tại' : 'Current'}</th>
               <th className="py-2.5 px-3 font-bold text-center">{isVi ? 'Ngưỡng Tích Lũy' : 'Value Rule'}</th>
               <th className="py-2.5 px-3 font-bold text-center">{isVi ? 'Ngưỡng Nóng' : 'Overheat Rule'}</th>
-              <th className="py-2.5 px-3 font-bold text-center">{isVi ? 'Kích Hoạt 30D' : '30D Triggers'}</th>
+              <th className="py-2.5 px-3 font-bold text-center">{isVi ? 'Số kỳ' : 'Periods'}</th>
               <th className="py-2.5 pl-3 font-bold text-right">{isVi ? 'Trạng Thái' : 'Status'}</th>
             </tr>
           </thead>

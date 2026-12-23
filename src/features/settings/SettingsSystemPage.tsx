@@ -188,6 +188,7 @@ export const SettingsSystemPage: React.FC = () => {
                     <button
                       key={f.id}
                       type="button"
+                      aria-pressed={dcaFrequency === f.id}
                       onClick={() => setDcaFrequency(f.id)}
                       className={`px-2.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
                         dcaFrequency === f.id
