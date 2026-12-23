@@ -2,7 +2,7 @@ import type { CandlestickData } from '../../types';
 import { candleSeries } from '../market/chart/marketBars';
 
 // The last archive row has no closing confirmation. Use the market audit cutoff.
-const ARCHIVE_CUTOFF = '2026-11-07';
+export const ARCHIVE_CUTOFF = '2026-11-07';
 
 export function overviewDailyCloses(bars: CandlestickData[], cutoff: number, limit = 30) {
   const today = new Date(cutoff).toISOString().slice(0, 10);

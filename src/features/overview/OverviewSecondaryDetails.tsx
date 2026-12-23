@@ -1,4 +1,6 @@
 import { useCanonicalSnapshot } from '../../lib/useCanonicalSnapshot';
+import { LEVEL_KEYS } from '../../domain/quant/canonicalSnapshot';
+import { anchorLabels } from './spotBitcoinBrief';
 import { usdLevel } from '../../shared/ui/CanonicalLevels';
 import React, { useState } from 'react';
 import { ArrowRight, CheckCircle2, ChevronDown } from 'lucide-react';
@@ -295,7 +297,11 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
                         </span>
                       </th>
                       <td className="py-2.5 px-3 font-mono text-[var(--text-secondary)] tabular-nums">
-                        {rawReading}
+                        {sig.indicator === '4-Level Cost Support'
+                          ? LEVEL_KEYS.map(key=><div key={key} className="whitespace-nowrap">
+                            {anchorLabels[key]} · {usdLevel(snapshot?.levels[key])}
+                          </div>)
+                          : rawReading}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono font-bold text-[var(--text-primary)] tabular-nums">
                         {Math.round(sig.score ?? 50)}/100

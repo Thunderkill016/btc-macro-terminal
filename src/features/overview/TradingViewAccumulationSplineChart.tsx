@@ -6,18 +6,21 @@ import {
   ISeriesApi,
   LineStyle,
   MouseEventParams,
+  PriceScaleMode,
   SeriesMarker,
   Time,
   createChart,
 } from 'lightweight-charts';
-import { Layers } from 'lucide-react';
+import { Download, Layers } from 'lucide-react';
 import { CanonicalLevels } from '../../shared/ui/CanonicalLevels';
 import { estimateTmm } from '../../domain/quant/canonicalSnapshot';
 import { useCanonicalSnapshot } from '../../lib/useCanonicalSnapshot';
 import { fetchHybridOnchain, type HybridOnchainResponse } from '../../infrastructure/api/institutionalQuantClient';
 import { get200WFloorAtDate } from '../../domain/quant/cycleModelMath';
 import { useTerminalStore } from '../../store/useTerminalStore';
-import { overviewDailyCloses } from './overviewDailyCloses';
+import { HISTORICAL_DAILY_CANDLES } from '../../data/historicalMultiCycleCandles';
+import { candleSeries } from '../market/chart/marketBars';
+import { ARCHIVE_CUTOFF, overviewDailyCloses } from './overviewDailyCloses';
 import { calculateDcaFairValueLine, candlesToRawKlines } from '../../domain/quant/engines/cycleSignalsAndScaleOut';
 import { CoinMetricsItem } from '../../types';
 
@@ -39,7 +42,26 @@ export interface TradingViewAccumulationSplineChartProps {
   trueMarketMean?: number;
 }
 
-export type RangeMode = '90D' | '1Y' | '1000D';
+const ranges = ['Full History','Cycle 4','Modern Era','1Y','6M','3M'] as const;
+export type RangeMode = typeof ranges[number] | '90D' | '1000D';
+const rangeStart = { 'Cycle 4':'2024-04-20', 'Modern Era':'2018-01-01' } as const;
+
+function pointHistory(bars: typeof HISTORICAL_DAILY_CANDLES) {
+  const points: ChartPoint[] = [];
+  let start = 0;
+  while (start < bars.length) {
+    let end = start+1;
+    const venue = candleSeries(bars[start]);
+    while (end < bars.length && candleSeries(bars[end]) === venue &&
+      Date.parse(bars[end].time) - Date.parse(bars[end-1].time) === 86400000) end++;
+    const segment = bars.slice(start,end);
+    const dca = calculateDcaFairValueLine(candlesToRawKlines(segment,segment.length));
+    segment.forEach((bar,i)=>points.push({date:bar.time,price:bar.close,
+      fairValue:dca[i].fairValue,isBuyZone:dca[i].isBuyZone}));
+    start=end;
+  }
+  return points;
+}
 
 export interface ProcessedAccumulationPoint {
   time: string;
@@ -60,7 +82,7 @@ function resolveIsoDate(value: string) {
 /**
  * Pure builder mapping causal full-history daily points into deduplicated, sorted
  * curves (Spot, 200D DCA Fair Value, Historical Realized Price, 200W MA Floor)
- * BEFORE applying display range slicing ('90D' | '1Y' | '1000D').
+ * before applying the selected history range.
  */
 export function buildAccumulationSeriesData(params: {
   points?: ChartPoint[];
@@ -80,20 +102,43 @@ export function buildAccumulationSeriesData(params: {
   } = params;
 
   const realizedByDate = new Map<string, number | null>();
-  function observe(date:string, rp:number) {
+  const metricFallback = new Map<string, number | null>();
+  const dollarCloses = new Map<string,number|null>();
+  function observe(map:Map<string,number|null>, date:string, rp:number) {
     if (resolveIsoDate(date) && Number.isFinite(rp) && rp > 0)
-      realizedByDate.set(date,realizedByDate.has(date) ? null : rp);
+      map.set(date,map.has(date) ? null : rp);
   }
   for (const row of params.daily ?? []) {
-    if (row.realized_price_usd != null) observe(row.date, row.realized_price_usd);
+    if (row.realized_price_usd != null) observe(realizedByDate,row.date,row.realized_price_usd);
+    if (row.price_usd != null) observe(dollarCloses,row.date,row.price_usd);
   }
   for (const item of coinMetrics) {
     if (item.time && item.PriceUSD > 0 && item.CapMVRVCur > 0.05) {
       const rp = Math.round(item.PriceUSD / item.CapMVRVCur);
       if (Number.isFinite(rp) && rp > 0) {
-        observe(item.time.slice(0, 10), rp);
+        observe(metricFallback,item.time.slice(0, 10),rp);
       }
     }
+  }
+
+  for (const [date,value] of metricFallback) {
+    if (!realizedByDate.has(date)) realizedByDate.set(date,value);
+  }
+
+  // Independently derive the USD component of TMM on USDT spot views.
+  const usdDca = new Map<string,number>();
+  let previous = 0;
+  const logs: number[] = [];
+  let sum = 0;
+  for(const [date,price] of [...dollarCloses].sort(([a],[b])=>a.localeCompare(b))) {
+    const time = Date.parse(date);
+    if(time-previous!==86400000 || price==null) {logs.length=0;sum=0;}
+    previous=time;
+    if(price==null) continue;
+    const log = Math.log(price);
+    logs.push(log); sum+=log;
+    if(logs.length>200) sum-=logs.shift()!;
+    if(logs.length===200) usdDca.set(date,Math.exp(sum/200));
   }
 
   // A trade tick is not a daily close. Omit ambiguous dates and duplicate observations.
@@ -110,7 +155,8 @@ export function buildAccumulationSeriesData(params: {
     const floorVal = Math.round(get200WFloorAtDate(iso));
     // No forward/backfill from another date. Use whitespace in missing overlays.
     const rpVal = realizedByDate.get(iso) ?? null;
-    const tmmVal = rpVal && dcaVal && params.quoteUnit !== 'USDT' ? estimateTmm(rpVal,dcaVal) : null;
+    const tmmBasis = params.quoteUnit === 'USDT' ? usdDca.get(iso) : dcaVal;
+    const tmmVal = rpVal && tmmBasis ? estimateTmm(rpVal,tmmBasis) : null;
 
     byIso.set(iso, {
       time: iso,
@@ -125,8 +171,12 @@ export function buildAccumulationSeriesData(params: {
   }
 
   const fullSorted = Array.from(byIso.values()).sort((a, b) => a.time.localeCompare(b.time));
-  const sliceLen = range === '90D' ? 90 : range === '1Y' ? 365 : 1000;
-  return fullSorted.slice(-sliceLen);
+  if (range==='Full History') return fullSorted;
+  if (range==='Cycle 4' || range==='Modern Era') return fullSorted.filter(row=>row.time>=rangeStart[range]);
+  const sliceLen = range==='3M' || range==='90D' ? 90 : range==='6M' ? 180 : range==='1Y' ? 365 : 1000;
+  const last = fullSorted[fullSorted.length-1];
+  const cutoff = last ? Date.parse(last.time)-(sliceLen-1)*86400000 : 0;
+  return fullSorted.filter(row=>Date.parse(row.time)>=cutoff);
 }
 
 export const TradingViewAccumulationSplineChart: React.FC<
@@ -138,8 +188,11 @@ export const TradingViewAccumulationSplineChart: React.FC<
   const resolvedTheme = useTerminalStore((s) => s.resolvedTheme);
   const candles = useTerminalStore(s => s.candles);
   const day = new Date().toISOString().slice(0, 10);
+  const [activeRange, setActiveRange] = useState<RangeMode>('1Y');
+  const [exportError, setExportError] = useState(false);
+  const archive = activeRange==='Full History' || activeRange==='Cycle 4' || activeRange==='Modern Era';
   const history = useMemo(() => {
-    // Keep 199 warm-up days for the longest range. Limit to one contiguous feed.
+    // Keep 199 warm-up days for the daily ranges. Limit to one contiguous feed.
     const bars = overviewDailyCloses(candles, Date.now(), 1199);
     const dca = calculateDcaFairValueLine(candlesToRawKlines(bars.points, 1199));
     return {
@@ -149,22 +202,26 @@ export const TradingViewAccumulationSplineChart: React.FC<
       })),
     };
   }, [candles, day]);
+  const archivePoints = useMemo(()=>archive && !points
+    ? pointHistory(HISTORICAL_DAILY_CANDLES.filter(bar=>bar.time<=ARCHIVE_CUTOFF && bar.time<day)) : [],[archive,day,points]);
+  const historySource = archive && !points
+    ? activeRange==='Full History' ? 'Bitstamp / 2017 archive / Binance' : 'Binance archive'
+    : history.source;
   const closeLabel = isVi ? 'Đóng 1D' : '1D close';
-  const quoteUnit = !points && history.source?.includes('BTC/USDT') ? ' USDT' : '';
+  const quoteUnit = !points && !archive && history.source?.includes('BTC/USDT') ? ' USDT' : '';
   const canonical = useCanonicalSnapshot();
   const [daily,setDaily] = useState<HybridOnchainResponse['history']>([]);
   const quantCoinMetrics = useTerminalStore((s) => s.quantCoinMetrics);
   useEffect(() => {
-    if (points || quantCoinMetrics.length || !history.points.length) return;
+    if (points) return;
     let disposed = false;
     void fetchHybridOnchain('live').then(res => {
       if (!disposed && res?.mode === 'live' && res.history_version === 2 && Array.isArray(res.history)) setDaily(res.history);
     }).catch(() => { /* Other overlays remain independent. */ });
     return () => { disposed = true; };
-  },[!!points,!!history.points.length,quantCoinMetrics.length,day]);
+  },[!!points,day]);
   const isDark = resolvedTheme === 'dark';
 
-  const [activeRange, setActiveRange] = useState<RangeMode>('1Y');
   const [showDcaLayer, setShowDcaLayer] = useState<boolean>(true);
   const [showTmmLayer, setShowTmmLayer] = useState<boolean>(true);
   const [showRealizedLayer, setShowRealizedLayer] = useState<boolean>(true);
@@ -195,13 +252,13 @@ export const TradingViewAccumulationSplineChart: React.FC<
   const processedData = useMemo(
     () =>
       buildAccumulationSeriesData({
-        points: points ?? history.points,
+        points: points ?? (archive ? archivePoints : history.points),
         coinMetrics: quantCoinMetrics,
-        daily: points || quantCoinMetrics.length ? [] : daily,
+        daily: points ? [] : daily,
         quoteUnit: quoteUnit ? 'USDT' : 'USD',
         range: activeRange,
       }),
-    [points, history, quantCoinMetrics, activeRange, daily, quoteUnit]
+    [points, history, archive, archivePoints, quantCoinMetrics, activeRange, daily, quoteUnit]
   );
 
   const lookupMap = useMemo(() => {
@@ -252,7 +309,7 @@ export const TradingViewAccumulationSplineChart: React.FC<
         timeVisible: false,
         fixLeftEdge: true,
         rightOffset: 8,
-        minBarSpacing: 1.5,
+        minBarSpacing: 0.04,
       },
       handleScroll: {
         mouseWheel: true,
@@ -266,7 +323,7 @@ export const TradingViewAccumulationSplineChart: React.FC<
         axisPressedMouseMove: true,
       },
       localization: {
-        priceFormatter: (price: number) => `${(price / 1000).toFixed(1)}k`,
+        priceFormatter: (price: number) => price < 1000 ? price.toLocaleString('en-US',{maximumFractionDigits:2}) : `${(price / 1000).toFixed(1)}k`,
       },
     });
 
@@ -305,9 +362,11 @@ export const TradingViewAccumulationSplineChart: React.FC<
     });
 
     const realizedSeries = chart.addLineSeries({
-      color: '#06B6D4',
-      lineWidth: 2,
-      lineStyle: LineStyle.Dotted,
+      color: isDark ? '#67E8F9' : '#0E7490',
+      lineWidth: 3,
+      lineStyle: LineStyle.Solid,
+      pointMarkersVisible: true,
+      pointMarkersRadius: 1,
       priceLineVisible: false,
       lastValueVisible: false,
       title: '',
@@ -374,6 +433,7 @@ export const TradingViewAccumulationSplineChart: React.FC<
         borderColor: isDark ? '#232C40' : '#E2E8F0',
       },
     });
+    realizedSeriesRef.current?.applyOptions({color:isDark?'#67E8F9':'#0E7490'});
     spotSeriesRef.current.applyOptions({
       title: closeLabel,
       topColor: isDark ? 'rgba(139, 92, 246, 0.28)' : 'rgba(139, 92, 246, 0.22)',
@@ -528,12 +588,44 @@ export const TradingViewAccumulationSplineChart: React.FC<
 
     const rangeKey = activeRange;
     if (lastFittedRangeKeyRef.current !== rangeKey) {
+      chart.priceScale('right').applyOptions({mode:archive ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal});
       chart.timeScale().fitContent();
       lastFittedRangeKeyRef.current = rangeKey;
     }
-  }, [processedData, showDcaLayer, showTmmLayer, showRealizedLayer, show200wLayer, isVi, activeRange]);
+  }, [processedData, showDcaLayer, showTmmLayer, showRealizedLayer, show200wLayer, isVi, activeRange, archive]);
 
   const latest = processedData[processedData.length - 1];
+  const exportPng = () => {
+    setExportError(false);
+    try {
+      const shot = chartRef.current?.takeScreenshot();
+      if (!shot || !shot.width || !shot.height || !latest) throw new Error('No chart');
+      const canvas = document.createElement('canvas');
+      canvas.width=shot.width;
+      canvas.height=shot.height+84;
+      const ctx=canvas.getContext('2d');
+      if(!ctx) throw new Error('Canvas unavailable');
+      ctx.fillStyle=isDark?'#0f172a':'#fff';
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.drawImage(shot,0,79);
+      ctx.fillStyle=isDark?'#f8fafc':'#0f172a';
+      ctx.font='bold 15px system-ui';
+      ctx.fillText('BTC QUANT · '+activeRange+' · '+latest.time+' UTC',12,21,canvas.width-24);
+      ctx.font='12px system-ui';
+      ctx.fillText(historySource ?? 'BTC daily closes',12,42,canvas.width-24);
+      const layers = [
+        [true,'Spot'], [showDcaLayer,'DCA'], [showRealizedLayer,'RP (USD)'],
+        [showTmmLayer,'TMM (est.)'],[show200wLayer,'MA 200W (est.)'],
+      ].filter(([visible])=>visible).map(([,name])=>name).join(' · ');
+      ctx.fillText(layers,12,63,canvas.width-24);
+      const download=document.createElement('a');
+      download.href=canvas.toDataURL('image/png');
+      download.download='btc-quant-'+latest.time+'-'+activeRange.toLowerCase().replace(/ /g,'-')+'.png';
+      download.click();
+    } catch {
+      setExportError(true);
+    }
+  };
   const displayHud = (latest && hoverHud) ?? (latest
     ? {
         date: latest.time,
@@ -555,7 +647,7 @@ export const TradingViewAccumulationSplineChart: React.FC<
       className="w-full h-full flex flex-col gap-3 min-inline-0"
     >
       <p className="text-xs text-[var(--text-secondary)]">
-        {!points && <strong>{history.source ?? '—'} · {processedData.length} {isVi ? 'nến đến' : 'bars through'} {latest?.time ?? '—'}. </strong>}
+        {!points && <strong>{historySource ?? '—'} · {processedData.length} {isVi ? 'nến đến' : 'bars through'} {latest?.time ?? '—'}. </strong>}
         {isVi ? 'Giá đóng cửa ngày UTC, tách khỏi giá tức thời. DCA dùng tối đa 200 nến. 200W và TMM là ước tính. Realized Price chỉ hiện ngày có dữ liệu Coin Metrics.' :
           'Daily UTC closes, separate from the ticker. DCA uses up to 200 bars. Estimated 200W and TMM. Realized price requires same-day Coin Metrics data.'}
       </p>
@@ -625,11 +717,11 @@ export const TradingViewAccumulationSplineChart: React.FC<
         </div>
 
         <div
-          className="inline-flex items-center gap-1 bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-0.5 rounded-xl"
+          className="inline-flex flex-wrap items-center gap-1 bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-0.5 rounded-xl"
           role="group"
           aria-label={isVi ? 'Khung thời gian' : 'Time range'}
         >
-          {(['90D', '1Y', '1000D'] as const).map((r) => (
+          {ranges.map((r) => (
             <button
               key={r}
               type="button"
@@ -647,6 +739,18 @@ export const TradingViewAccumulationSplineChart: React.FC<
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+        <button type="button" disabled={!latest} onClick={exportPng}
+          className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-card)] px-3 py-2 font-semibold text-[var(--text-primary)] disabled:opacity-50">
+          <Download className="h-4 w-4" aria-hidden="true" /> {isVi?'Xuất PNG':'Export PNG'}
+        </button>
+        {exportError && <span role="status">{isVi?'Không xuất được ảnh.':'Could not export image.'}</span>}
+        {archive && <span>{isVi?'Kho lịch sử · Log · Modern Era từ 01/01/2018':'Archive · Log · Modern Era from 2018-01-01'}</span>}
+        {latest && showRealizedLayer && <span data-testid="realized-series-coverage">
+          RP · {processedData.filter(row=>row.realizedPrice!=null).length}/{processedData.length} {isVi?'ngày có dữ liệu':'days observed'}
+        </span>}
+        {quoteUnit && <span>{isVi?'Giá và DCA bằng USDT · RP và TMM bằng USD':'Spot and DCA in USDT · RP and TMM in USD'}</span>}
+      </div>
       {/* Last closed day or historical crosshair selection. */}
       {displayHud && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] min-inline-0">

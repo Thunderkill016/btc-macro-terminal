@@ -31,7 +31,8 @@ try {
     for(const level of expected) assert.ok(digest.includes(level),'SSR missing '+level);
     let api = 0.73;
     const publicData = ()=>({canonical_snapshot:canonical,applied_multiplier:api,effective_gate:{applied_multiplier:api},
-      freshness_registry:[{metric:'true_market_mean',stale:true,source:'stale API alias'}],
+      freshness_registry:[{metric:'true_market_mean',stale:true,source:'stale API alias'},
+        {metric:'sth_realized_price',license:'verify_subscription_and_terms'}],
       valuation:{dcaMultiplier:api},quant:{recommendedMultiplier:api},credit_stress:{hy_oas_pct:null},
       cron_usage:{rows_read:17,rows_written:3,subrequests_observed:9,finished_at:day(0),cron:'*/5 * * * *'}});
     await ctx.routeWebSocket(/.*/,()=>{});
@@ -41,7 +42,7 @@ try {
       if(/^\/assets\/[\w.-]+$/.test(path)||path==='/status-parity.js')return route.fulfill({path:'dist'+path});
       if(path==='/api/v1/canonical') return route.fulfill({json:canonical});
       if(path==='/api/v1/public/snapshot') return route.fulfill({json:publicData()});
-      if(path==='/status'){
+      if(path==='/status'||path==='/methodology'){
         const response=await front.fetch(new Request(url),{EDGE_WORKER:{fetch:async()=>Response.json(publicData())}});
         return route.fulfill({contentType:'text/html',body:await response.text()});
       }
@@ -53,6 +54,9 @@ try {
       return route.abort();
     });
     const page=await ctx.newPage();
+    await page.addInitScript(()=>{
+      Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.fixtureBrief=text;}}});
+    });
     const errors=[];
     page.on('pageerror',e=>errors.push(e.message.slice(0,140)));
     page.setDefaultTimeout(12000);
@@ -68,6 +72,9 @@ try {
       assert.ok(body.includes('Purged walk-forward'));
       assert.match(await page.locator('tr').filter({hasText:'true_market_mean'}).innerText(),/FRESH/);
       assert.ok(!body.includes('?/?'));
+      const sth=page.locator('tr').filter({hasText:'sth_realized_price'});
+      assert.equal(await sth.locator('td').first().evaluate(el=>getComputedStyle(el).whiteSpace),'nowrap');
+      assert.equal(await sth.locator('td').last().evaluate(el=>getComputedStyle(el).whiteSpace),'nowrap');
       await overflow('/status');
     };
     await status('CHECK');
@@ -90,10 +97,36 @@ try {
           assert.match(await audit.innerText(),/Purged walk-forward/);
         }
         if(path==='/'){
+          const theme=page.getByRole('button',{name:/Chuyển sang giao diện|Switch to .* theme/});
+          const initialTheme=await theme.getAttribute('aria-label');
+          await theme.press('Enter');
+          assert.notEqual(await theme.getAttribute('aria-label'),initialTheme);
+          await theme.press('Enter');
           await page.getByTestId('model-reliability').waitFor();
           const card = await page.getByTestId('overview-3tier-plan-card').innerText();
           assert.match(card,/Hard Gate \/ (tháng|month)/i);
           assert.match(card,/\$365\b/);
+          await page.getByRole('heading',{name:/The Read/}).waitFor();
+          const copy=page.getByRole('button',{name:'Copy Brief 1-Click'});
+          await copy.press('Enter');
+          const brief=await page.evaluate(()=>window.fixtureBrief);
+          assert.match(brief,/@spotbtc9999/);
+          for(const value of expected) assert.ok(brief.includes(value));
+          const btn=page.getByRole('button',{name:'Clean Capture Mode'});
+          await btn.press('Enter');
+          assert.equal(await btn.getAttribute('aria-pressed'),'true');
+          await page.getByTestId('desktop-sidebar').waitFor({state:'hidden'});
+          await overflow('/');
+          await btn.press('Enter');
+          assert.equal(await btn.getAttribute('aria-pressed'),'false');
+          for(const name of ['Full History','Cycle 4','Modern Era','6M','3M','1Y']){
+            const range=page.getByRole('button',{name,exact:true});
+            await range.press('Enter');
+            assert.equal(await range.getAttribute('aria-pressed'),'true');
+          }
+          const pngPromise=page.waitForEvent('download');
+          await page.getByRole('button',{name:/Xuất PNG|Export PNG/}).click();
+          assert.match((await pngPromise).suggestedFilename(),/^btc-quant-.*-1y\.png$/);
         }
       }
       await overflow(path);
@@ -139,8 +172,10 @@ try {
     await visit('/research');
     assert.equal(await page.getByRole('radio',{name:/^Hằng tháng$|^Monthly$/}).getAttribute('aria-checked'),'true');
     await overflow('/research');
+    await visit('/methodology');
+    await overflow('/methodology');
     assert.deepEqual(errors,[]);
-    console.log('PASS',width,'9 routes, SSR, monthly defaults, delayed STH, partial snapshot and parity CHECK / PASS / MISMATCH');
+    console.log('PASS',width,'11 routes · SSR · brief · ranges · PNG · capture · theme · parity');
     await ctx.close();
   }
 } finally {await browser.close();}

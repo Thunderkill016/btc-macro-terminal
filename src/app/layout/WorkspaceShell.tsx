@@ -219,15 +219,11 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
 
-  const toggleCleanCapture = () => {
-    setCleanCapture((prev) => {
-      const next = !prev;
-      if (typeof document !== 'undefined') {
-        document.documentElement.classList.toggle('clean-capture', next);
-      }
-      return next;
-    });
-  };
+  function toggleCleanCapture() {
+    closeMobileDrawer();
+    setMoreMenuOpen(false);
+    setCleanCapture(prev=>!prev);
+  }
 
   // Close the secondary tools menu on outside click / Escape
   useEffect(() => {
@@ -511,7 +507,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
 
   return (
     <div
-      className={`institutional-workspace ${sidebarCollapsed ? 'is-sidebar-collapsed' : ''}`}
+      className={`institutional-workspace ${sidebarCollapsed ? 'is-sidebar-collapsed' : ''}${cleanCapture ? ' clean-capture' : ''}`}
       data-testid="institutional-workspace"
     >
       {/* Skip link for keyboard accessibility */}
@@ -848,7 +844,13 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                 )}
               </button>
 
-              {/* Secondary tools menu: Guide, Currency, Language, Refresh, Clean Capture */}
+              <button type="button" onClick={toggleCleanCapture} aria-pressed={cleanCapture}
+                className="capture-toggle min-h-8 px-2 rounded-lg border border-[var(--border-card)] inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]"
+                aria-label="Clean Capture Mode">
+                <Camera className="h-4 w-4" aria-hidden="true" />
+                {cleanCapture ? (isVi?'Thoát chế độ chụp':'Exit capture') : (isVi?'Chụp gọn':'Clean Capture')}
+              </button>
+              {/* Secondary tools menu */}
               <div ref={moreMenuRef} className="relative">
                 <button
                   type="button"
@@ -919,27 +921,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
                         {isVi ? 'Làm mới dữ liệu ngay' : 'Refresh data now'}
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      role="menuitemcheckbox"
-                      aria-checked={cleanCapture}
-                      onClick={toggleCleanCapture}
-                      title={
-                        isVi
-                          ? 'Ẩn thanh công cụ phụ để chụp màn hình gọn'
-                          : 'Hide secondary toolbars for clean screenshots'
-                      }
-                      className="hidden md:flex w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] transition-colors cursor-pointer text-left whitespace-nowrap disabled:opacity-50"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                        {isVi ? 'Chế độ chụp gọn' : 'Clean Capture'}
-                      </span>
-                      <span className={cleanCapture ? 'text-[#2563EB] font-bold' : 'text-[var(--text-muted)]'}>
-                        {cleanCapture ? (isVi ? 'BẬT' : 'ON') : isVi ? 'TẮT' : 'OFF'}
-                      </span>
-                    </button>
-                  </div>
+                   </div>
                 )}
               </div>
 

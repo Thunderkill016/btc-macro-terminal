@@ -153,6 +153,7 @@ interface InvalidationBoxProps extends InvalidationRiskInput {
   isPro?: boolean;
   daysSinceAth?: number;
   sthDiscountPct?: number;
+  referenceRatios?: React.ReactNode;
 }
 
 export const InvalidationBox: React.FC<InvalidationBoxProps> = ({
@@ -167,6 +168,7 @@ export const InvalidationBox: React.FC<InvalidationBoxProps> = ({
   headwindIndex,
   daysSinceAth,
   sthDiscountPct,
+  referenceRatios,
 }) => {
   const [showTechnicalDetails, setShowTechnicalDetails] = React.useState(false);
   const evaluation = useMemo(
@@ -192,11 +194,11 @@ export const InvalidationBox: React.FC<InvalidationBoxProps> = ({
     return <section data-testid="invalidation-box" className="rounded-xl border border-[var(--border-card)] p-3 text-xs leading-relaxed">
       <strong>{isVi ? 'Phản biện ngược' : 'Counter-thesis'}</strong>
       <div data-testid="partial-invalidation" className="text-[var(--text-secondary)]">
-        <p>{isVi ? 'Chỉ so giá còn hạn, cùng đơn vị. Chưa đủ dữ liệu để kết luận chung.'
-          : 'Only comparable current quotes are used. Insufficient data for a joint conclusion.'}</p>
+        <p>{isVi ? 'Chưa đủ dữ liệu còn hạn để kết luận chung.' : 'Insufficient current data for a joint conclusion.'}</p>
+        {referenceRatios}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mt-1 tabular-nums">
-          <span>Spot / RP · {gap(realizedPrice)}</span>
-          <span>Spot / MA 200W · {gap(sma200w)}</span>
+          {!referenceRatios && <><span>Spot / RP · {gap(realizedPrice)}</span>
+          <span>Spot / MA 200W · {gap(sma200w)}</span></>}
           <span>DVOL · {dvol}</span>
           <span>ETF 7D · {Number.isFinite(etfFlow7dUsdM) ? etfFlow7dUsdM+' M USD' : '—'}</span>
         </div>
@@ -247,6 +249,7 @@ export const InvalidationBox: React.FC<InvalidationBoxProps> = ({
         </div>
       )}
 
+      {referenceRatios}
       {/* Zero-Leverage Enforcement Banner */}
       <div
         data-testid="zero-leverage-warning"

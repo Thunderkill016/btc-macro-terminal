@@ -8,6 +8,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { CyclePanel } from './CyclePanel';
+import { MarketCompass, OverviewEvidence, OverviewRatios } from './MarketCompass';
+import { buildSpotBrief, marketStance } from './spotBitcoinBrief';
 import { EdgeValuationPanel, useEdgeValuation } from './EdgeValuationPanel';
 import {
   PendingAction,
@@ -68,7 +70,8 @@ export const OverviewPage: React.FC = () => {
   const openAiWithPrompt = useTerminalStore((s) => s.openAiWithPrompt);
   const surface = useTerminalStore((s) => s.institutionalDerivatives?.options_surface);
 
-  const [copiedBrief, setCopiedBrief] = useState(false);
+  const candles = useTerminalStore(s => s.candles);
+  const [copyStatus, setCopyStatus] = useState<'idle'|'copied'|'failed'>('idle');
 
   const isVi = locale === 'vi';
   const isPro = experienceMode === 'pro';
@@ -192,93 +195,22 @@ export const OverviewPage: React.FC = () => {
 
   return (
     <div className="space-y-4" data-testid="overview-page">
-      {/* CHART-FIRST 70/30 HERO (Glassnode / Checkonchain style) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-        {/* Left ~68%: Spot Header + Live Interactive Cost-Basis Chart */}
-        <section
-          className="xl:col-span-8 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-[var(--shadow-card)] overflow-hidden min-w-0"
-          aria-label={isVi ? 'Biểu đồ giá và mốc giá vốn Bitcoin' : 'Bitcoin Spot vs Cost Basis Chart'}
-        >
-          <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-card)] flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
-                <span>Bitcoin · Spot vs Cost Basis</span>
-                <TrafficLightBadge tone={quoteStatusTone} showDot={spot.fresh}>
-                  {quoteStatusLabel}
-                </TrafficLightBadge>
-              </div>
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 tabular-nums">
-                <strong
-                  data-testid="overview-quote"
-                  className="text-2xl sm:text-[30px] font-extrabold tracking-tight leading-tight text-[var(--text-primary)]"
-                >
-                  {missingPrice ? (isVi ? 'Chưa có giá' : 'Unavailable') : quoteText(spot)}
-                </strong>
-                {spot.feed && Number.isFinite(ticker.change24h) && (
-                  <span
-                    className={`text-xs font-mono font-bold ${
-                      ticker.change24h >= 0
-                        ? 'text-[#16865C] dark:text-emerald-400'
-                        : 'text-[#DC5757] dark:text-rose-400'
-                    }`}
-                  >
-                    {ticker.change24h >= 0 ? '+' : ''}
-                    {ticker.change24h.toFixed(2)}%
-                  </span>
-                )}
-              </div>
-              <div className="text-xs text-[var(--text-secondary)] leading-snug break-words">
-                {missingPrice
-                  ? isVi ? 'Chưa nhận báo giá' : 'No quote received'
-                  : spot.source.replace('Edge SSR · snapshot · ', '')}
-                {time && (
-                  <>
-                    {' '}· {time.utc.slice(11)} · {time.seconds}s {isVi ? 'trước' : 'ago'}
-                  </>
-                )}
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => navigateToTab('candles')}
-              className="shrink-0 text-xs font-semibold text-[#2563EB] dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
-            >
-              <span>{isVi ? 'Mở Studio' : 'Open Studio'}</span>
-              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div className="p-3 sm:p-4 space-y-4">
-            <ModuleBoundary vi={isVi}>
-              <Suspense
-                fallback={
-                  <div className="h-[340px] w-full animate-pulse rounded-xl bg-slate-200/60 dark:bg-slate-800/50" />
-                }
-              >
-                <TradingViewAccumulationSplineChart isVi={isVi} />
-              </Suspense>
-            </ModuleBoundary>
-
-            {!canRenderModel && (
-              <div className="space-y-3 pt-2 border-t border-[var(--border-card)]">
-                {valuation && (
-                  <EdgeValuationPanel data={valuation} vi={isVi} now={sources.now} />
-                )}
-                <span hidden><DisplayedGate route="overview" value={null} /></span>
-                <PendingAction sources={sources} vi={isVi} />
-              </div>
-            )}
-          </div>
-        </section>
-
+      <MarketCompass snapshot={canonical} now={sources.now} vi={isVi} />
+      <div className="overview-workbench grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
         {/* Cycle evidence and the separate allocation plan */}
         <aside
           data-testid="overview-decision-rail"
-          className="xl:col-span-4 xl:sticky xl:top-[calc(var(--terminal-header-h,96px)+12px)] rounded-xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-[var(--shadow-card)] p-4 space-y-4 min-w-0"
+          className="xl:col-span-4 xl:col-start-9 xl:row-start-1 xl:sticky xl:top-[calc(var(--terminal-header-h,96px)+12px)] rounded-xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-[var(--shadow-card)] p-4 space-y-4 min-w-0"
         >
-          <CyclePanel vi={isVi} sources={sources} score={displayedScore}
-            fromModel={canRenderModel} valuation={valuation} />
+          <div>
+            <h2 className="text-sm font-extrabold">The Read · {isVi ? 'Hành động' : 'Action'}</h2>
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">
+              {marketStance(canonical,sources.now,isVi)?.reason ??
+                (isVi ? 'Cần dữ liệu dòng vốn và xu hướng còn hạn để tổng hợp.' : 'Current flow and trend data are required.')}
+            </p>
+          </div>
+          <div className="capture-hide"><CyclePanel vi={isVi} sources={sources} score={displayedScore}
+            fromModel={canRenderModel} valuation={valuation} /></div>
 
           {/* 2. Hard Gate Allocation Plan */}
           <div
@@ -446,14 +378,14 @@ export const OverviewPage: React.FC = () => {
               <PlusCircle className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{isVi ? 'Ghi nhận lệnh' : 'Log DCA Purchase'}</span>
             </button>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 onClick={() => setBudgetModalOpen(true)}
                 className="min-h-[36px] px-2 py-1.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] text-[11px] font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-1 cursor-pointer"
               >
                 <SlidersHorizontal className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
-                <span className="truncate">{isVi ? 'Ngân sách' : 'Budget'}</span>
+                <span>{isVi ? 'Ngân sách' : 'Budget'}</span>
               </button>
               <button
                 type="button"
@@ -471,35 +403,111 @@ export const OverviewPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  const brief = [
-                    'BTC Quant · ' + new Date().toISOString(),
-                    quoteText(spot) + (spot.fresh ? ' (live)' : ' (snapshot)'),
-                    ...(displayedScore != null ? [`Cycle score: ${displayedScore}/100`] : []),
-                    canRenderModel
-                      ? `Hard Gate: ${mult.toFixed(2)}× · Budget: $${suggestedUsd}`
-                      : 'No confirmed action',
-                  ].join('\n');
-                  void navigator.clipboard
-                    ?.writeText(brief)
-                    .then(() => {
-                      setCopiedBrief(true);
-                      setTimeout(() => setCopiedBrief(false), 2000);
-                    })
-                    .catch(() => setCopiedBrief(false));
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(buildSpotBrief({
+                      snapshot:canonical,spot,change24h:ticker.change24h,candles,surface,
+                      now:sources.now,vi:isVi,
+                    }));
+                    setCopyStatus('copied');
+                  } catch {
+                    setCopyStatus('failed');
+                  }
                 }}
-                className="min-h-[36px] px-2 py-1.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] text-[11px] font-semibold text-[var(--text-secondary)] inline-flex items-center justify-center gap-1 cursor-pointer"
+                className="col-span-2 min-h-[36px] px-2 py-1.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-subtle)] border border-[var(--border-card)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Copy className="w-3 h-3 shrink-0" aria-hidden="true" />
-                <span className="truncate">{copiedBrief ? (isVi ? 'Đã chép' : 'Copied') : isVi ? 'Sao chép' : 'Copy'}</span>
+                <span>Copy Brief 1-Click</span>
               </button>
+              <span className="col-span-2 text-xs text-[var(--text-secondary)]" role="status">
+                {copyStatus==='copied' ? (isVi?'Đã sao chép Markdown.':'Markdown copied.')
+                  : copyStatus==='failed' ? (isVi?'Trình duyệt từ chối truy cập clipboard.':'Clipboard access failed.') : ''}
+              </span>
             </div>
           </div>
         </aside>
+
+        {/* Left ~68%: Spot Header + Live Interactive Cost-Basis Chart */}
+        <section
+          className="xl:col-span-8 xl:col-start-1 xl:row-start-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-[var(--shadow-card)] overflow-hidden min-w-0"
+          aria-label={isVi ? 'Biểu đồ giá và mốc giá vốn Bitcoin' : 'Bitcoin Spot vs Cost Basis Chart'}
+        >
+          <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-card)] flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
+                <span>Bitcoin · Spot vs Cost Basis</span>
+                <TrafficLightBadge tone={quoteStatusTone} showDot={spot.fresh}>
+                  {quoteStatusLabel}
+                </TrafficLightBadge>
+              </div>
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 tabular-nums">
+                <strong
+                  data-testid="overview-quote"
+                  className="text-2xl sm:text-[30px] font-extrabold tracking-tight leading-tight text-[var(--text-primary)]"
+                >
+                  {missingPrice ? (isVi ? 'Chưa có giá' : 'Unavailable') : quoteText(spot)}
+                </strong>
+                {spot.feed && Number.isFinite(ticker.change24h) && (
+                  <span
+                    className={`text-xs font-mono font-bold ${
+                      ticker.change24h >= 0
+                        ? 'text-[#16865C] dark:text-emerald-400'
+                        : 'text-[#DC5757] dark:text-rose-400'
+                    }`}
+                  >
+                    {ticker.change24h >= 0 ? '+' : ''}
+                    {ticker.change24h.toFixed(2)}%
+                  </span>
+                )}
+              </div>
+              <div className="text-xs text-[var(--text-secondary)] leading-snug break-words">
+                {missingPrice
+                  ? isVi ? 'Chưa nhận báo giá' : 'No quote received'
+                  : spot.source.replace('Edge SSR · snapshot · ', '')}
+                {time && (
+                  <>
+                    {' '}· {time.utc.slice(11)} · {time.seconds}s {isVi ? 'trước' : 'ago'}
+                  </>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => navigateToTab('candles')}
+              className="shrink-0 text-xs font-semibold text-[#2563EB] dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+            >
+              <span>{isVi ? 'Mở Studio' : 'Open Studio'}</span>
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="p-3 sm:p-4 space-y-4">
+            <ModuleBoundary vi={isVi}>
+              <Suspense
+                fallback={
+                  <div className="h-[340px] w-full animate-pulse rounded-xl bg-slate-200/60 dark:bg-slate-800/50" />
+                }
+              >
+                <TradingViewAccumulationSplineChart isVi={isVi} />
+              </Suspense>
+            </ModuleBoundary>
+
+            {!canRenderModel && (
+              <div className="space-y-3 pt-2 border-t border-[var(--border-card)]">
+                {valuation && (
+                  <EdgeValuationPanel data={valuation} vi={isVi} now={sources.now} />
+                )}
+                <span hidden><DisplayedGate route="overview" value={null} /></span>
+                <PendingAction sources={sources} vi={isVi} />
+              </div>
+            )}
+          </div>
+        </section>
       </div>
 
       {/* ROW 2: 4-COLUMN COMPACT KPI STRIP */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="capture-hide grid grid-cols-2 lg:grid-cols-4 gap-3">
         <button
           type="button"
           onClick={() => navigateToTab('candles')}
@@ -572,22 +580,20 @@ export const OverviewPage: React.FC = () => {
       </div>
 
       {/* ROW 3: COLLAPSIBLE SOURCES ACCORDION */}
-      <SourcesAccordion
+      <div className="capture-hide"><SourcesAccordion
         vi={isVi}
         sources={sources}
         fxLabel={fxLabel}
         refreshing={isSwrRevalidating || (isLoadingRealData && !isQuantPipelineInitialized)}
-      />
+      /></div>
 
-      <div data-testid="model-reliability" className="rounded-xl border border-[var(--border-card)] p-3 text-xs leading-relaxed text-[var(--text-secondary)]">
-        <strong>{isVi ? 'Độ tin cậy mô hình' : 'Model reliability'}</strong>
-        {' · '}<a className="underline" href="/status">{isVi ? 'Chờ kiểm định Pha 2 (Purged CV)' : 'Awaiting Phase 2 validation (Purged CV)'}</a>
-      </div>
+      <OverviewEvidence snapshot={canonical} now={sources.now} vi={isVi} />
 
       <Suspense fallback={null}>
         <InvalidationBox
           isVi={isVi}
           isPro={isPro}
+          referenceRatios={<OverviewRatios snapshot={canonical} now={sources.now} vi={isVi} />}
           spotPrice={canRenderModel && spot.received?.stale === false ? livePrice : NaN}
           realizedPrice={referenceRp ?? NaN}
           sma200w={referenceMa ?? NaN}

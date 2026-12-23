@@ -1035,15 +1035,37 @@ td,
   }
 }
 
-html.clean-capture aside,
-html.clean-capture [data-testid="overview-ai-sidebar"] {
+.institutional-workspace.clean-capture {
+  grid-template-columns: minmax(0, 1fr);
+  --text-secondary: var(--text-primary);
+  --text-muted: var(--text-primary);
+  --shadow-card: none;
+}
+.clean-capture [data-testid="desktop-sidebar"],
+.clean-capture .capture-hide,
+.clean-capture .terminal-persistent-header button:not(.capture-toggle),
+.clean-capture .terminal-persistent-header > div + div,
+.clean-capture [data-testid="mobile-route-title"],
+.clean-capture [data-testid="global-legal-disclaimer"] {
   display: none !important;
 }
-html.clean-capture .institutional-workspace {
-  grid-template-columns: 1fr !important;
+.clean-capture .terminal-persistent-header .capture-toggle[aria-pressed="true"] {
+  background: var(--text-primary);
+  color: var(--bg-surface);
 }
-html.clean-capture #main-content {
-  max-width: 100% !important;
+.clean-capture #main-content {
+  max-width: 560px;
+}
+.clean-capture [data-testid="overview-page"] > .overview-workbench {
+  display: flex;
+  flex-direction: column;
+}
+.clean-capture .overview-workbench > * {
+  width: 100%;
+  position: static;
+}
+.institutional-workspace :is(.font-mono, dd, td) {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Mobile readability floor: prevent sub-12px micro text across badges, captions & labels */
