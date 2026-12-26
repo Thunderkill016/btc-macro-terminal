@@ -53,8 +53,8 @@ export function DisplayedGate({route, value}:{route:'overview'|'quant';value:num
     const node = ref.current;
     const key = 'btc.gate.' + route;
     try {
-      if (!s || !node || value == null || !Number.isFinite(value)) sessionStorage.removeItem(key);
-      else sessionStorage.setItem(key,JSON.stringify({ id:s.id, text:node.textContent, at:Date.now() }));
+      if (!s || !node || value == null || !Number.isFinite(value)) return;
+      sessionStorage.setItem(key,JSON.stringify({ id:s.id, text:node.textContent, at:Date.now() }));
     } catch { /* No session storage means no verification. */ }
   },[route,value,s]);
   return <span ref={ref} data-testid={'rendered-gate-'+route} data-snapshot={s?.id}>

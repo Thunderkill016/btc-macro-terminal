@@ -40,7 +40,11 @@ export function CyclePanel({ vi, sources, score, fromModel, valuation }: {
   };
   const closeAudit = () => {
     setAuditOpen(false);
-    queueMicrotask(() => triggerRef.current?.focus());
+    // Native dialogs normally restore focus. A queued close event can arrive
+    // after the user has already moved on to another control.
+    if (document.activeElement === document.body || dialog.current?.contains(document.activeElement)) {
+      triggerRef.current?.focus();
+    }
   };
   const today = Math.floor(sources.now / DAY);
   const trend = useMemo(() => closedCycleTrend(candles, Date.now()), [candles, today]);

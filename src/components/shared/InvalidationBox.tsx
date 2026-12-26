@@ -68,19 +68,11 @@ export function evaluateInvalidationAndLeverageRisk(
   const conditions: InvalidationConditionItem[] = [
     {
       id: 'realized_floor',
-      titleVi: belowRealized
-        ? `Thủng dưới Realized Price ($${Math.round(rp).toLocaleString('en-US')})`
-        : `Đóng nến tuần thủng Realized Price ($${Math.round(rp).toLocaleString('en-US')}) & 200W MA ($${Math.round(sma200w).toLocaleString('en-US')})`,
-      titleEn: belowRealized
-        ? `Trading below Realized Price ($${Math.round(rp).toLocaleString('en-US')})`
-        : `Weekly close below Realized Price ($${Math.round(rp).toLocaleString('en-US')}) & 200W MA ($${Math.round(sma200w).toLocaleString('en-US')})`,
-      detailVi: belowRealized || below200w
-        ? `Spot đang dưới mốc giá vốn cấu trúc ($${Math.round(rp).toLocaleString('en-US')}). Nếu mất thêm vùng phòng thủ sâu ~$${deepBreakFloor.toLocaleString('en-US')}, luận điểm hồi quy chữ V bị vô hiệu — ưu tiên giãn nhịp Limit thay vì bắt đáy một lần.`
-        : `Giữ vững trên $${Math.round(rp).toLocaleString('en-US')} duy trì cấu trúc tích lũy lành mạnh; mất mốc này sẽ mở rủi ro kiểm định vùng ~$${deepBreakFloor.toLocaleString('en-US')}.`,
-      detailEn: belowRealized || below200w
-        ? `Spot sits beneath structural cost basis ($${Math.round(rp).toLocaleString('en-US')}). Losing ~$${deepBreakFloor.toLocaleString('en-US')} invalidates quick V-recovery expectations; stagger Limit tranches instead of lump-sum buying.`
-        : `Holding above $${Math.round(rp).toLocaleString('en-US')} preserves structural support; losing it shifts risk toward ~$${deepBreakFloor.toLocaleString('en-US')}.`,
-      status: belowRealized && below200w ? 'TRIGGERED' : belowRealized || below200w ? 'WATCHING' : 'SAFE',
+      titleVi: 'Mất hỗ trợ sâu · RP $'+rp.toLocaleString('en-US')+' / MA 200W $'+sma200w.toLocaleString('en-US'),
+      titleEn: 'Deep support break · RP $'+rp.toLocaleString('en-US')+' / MA 200W $'+sma200w.toLocaleString('en-US'),
+      detailVi: 'Spot dưới $'+deepBreakFloor.toLocaleString('en-US')+' (85% mốc thấp hơn) vô hiệu hóa giả thuyết hồi phục nhanh.',
+      detailEn: 'Spot below $'+deepBreakFloor.toLocaleString('en-US')+' (85% of the lower level) invalidates a rapid recovery.',
+      status: spot < deepBreakFloor ? 'TRIGGERED' : belowRealized || below200w ? 'WATCHING' : 'SAFE',
     },
     {
       id: 'macro_yield_vol',
@@ -196,6 +188,8 @@ export const InvalidationBox: React.FC<InvalidationBoxProps> = ({
       <div data-testid="partial-invalidation" className="text-[var(--text-secondary)]">
         <p>{isVi ? 'Chưa đủ dữ liệu còn hạn để kết luận chung.' : 'Insufficient current data for a joint conclusion.'}</p>
         {referenceRatios}
+        <p>{isVi ? 'Vô hiệu hóa hồi phục nhanh nếu giá thủng 85% mốc thấp hơn giữa RP và MA 200W. ETF rút ròng ≥ 750 triệu USD trong 7 ngày phủ định lực cầu quỹ.' : 'Rapid recovery invalidated below 85% of the lower of RP and 200W MA. ETF outflows ≥ $750M in 7 days contradict fund demand.'}</p>
+        <p>{isVi ? 'Xác nhận tăng riêng · Đóng tuần trên MA 200W' : 'Separate upside confirmation · Weekly close above 200W MA'}</p>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mt-1 tabular-nums">
           {!referenceRatios && <><span>Spot / RP · {gap(realizedPrice)}</span>
           <span>Spot / MA 200W · {gap(sma200w)}</span></>}
@@ -250,7 +244,7 @@ export const InvalidationBox: React.FC<InvalidationBoxProps> = ({
       )}
 
       {referenceRatios}
-      {/* Zero-Leverage Enforcement Banner */}
+      <p className="text-xs">{isVi ? 'Xác nhận tăng riêng · Đóng tuần trên MA 200W' : 'Separate upside confirmation · Weekly close above 200W MA'}</p>
       <div
         data-testid="zero-leverage-warning"
         className={`rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px] ${

@@ -1,3 +1,4 @@
+import {publicLabel,publicUsage} from '../src/domain/quant/publicLabels';
 import { sthReferenceResponse } from './sthReference';
 import { STH_REFERENCE_PATH } from '../src/features/overview/sthReference';
 import { pricePairs30d } from '../src/domain/quant/ledgerMaturity';
@@ -152,7 +153,7 @@ export function buildSnapshotFromTerminalPayload(
 // Render-only projection. The strategy still hydrates its original trading inputs.
 export function displaySnapshot(base: EdgeSsrBootstrapSnapshot, s?: CanonicalSnapshot | null): EdgeSsrBootstrapSnapshot {
   if (!s) return base;
-  return {...base, canonical_snapshot:s,
+  return {...base, canonical_snapshot:s, fngValue:s.market?.fearGreed?.value ?? null, fngLabel:s.market?.fearGreed?.date ?? null, mvrv:s.lenses?.leading.investorBehaviour.primary.observation?.value ?? null,
     strategyInputs:base.strategyInputs ?? {realizedPrice:base.realizedPrice, trueMarketMean:base.trueMarketMean, sthCostBasis:base.sthCostBasis},
     realizedPrice:s.levels.realized?.value ?? null, valuationRealizedPrice:s.levels.realized?.value ?? null,
     valuationRealizedDate:s.levels.realized?.asOf ?? null,
@@ -236,31 +237,14 @@ export function buildBtcInvalidationRules(params: {
   fedNetLiquidityT: number | null;
 }): Array<{ axis: string; ruleVi: string }> {
   const rules: Array<{ axis: string; ruleVi: string }> = [];
-  const spot = params.spotPrice != null && Number.isFinite(params.spotPrice) ? params.spotPrice : null;
-  if (params.sma200w != null) {
-    const below200w = spot != null && spot < params.sma200w;
-    rules.push({
-      axis: 'Cấu trúc giá (Weekly Close)',
-      ruleVi: below200w
-        ? `Hiện giá (${fmtUsdInt(spot)}) đang nằm DƯỚI MA 200 tuần (${fmtUsdInt(params.sma200w)}) — tín hiệu đáy đang ở pha rũ bỏ sâu; cần đóng cửa tuần trở lại trên ${fmtUsdInt(params.sma200w)} để xác nhận kết thúc xu hướng giảm.`
-        : `Vô hiệu hóa tín hiệu đáy nếu nến tuần đóng cửa bền vững dưới MA 200 tuần (${fmtUsdInt(params.sma200w)}) kèm khối lượng bán tăng mạnh 2 tuần liên tiếp.`,
-    });
+  const {sma200w,realizedPrice} = params;
+  if (sma200w != null && realizedPrice != null && Number.isFinite(sma200w) && Number.isFinite(realizedPrice)) {
+    rules.push({axis:'Hỗ trợ sâu',ruleVi:'Giá thủng '+fmtUsdInt(0.85*Math.min(realizedPrice,sma200w))+
+      ' (85% mốc thấp hơn giữa RP và MA 200 tuần '+fmtUsdInt(sma200w)+') phủ định kịch bản hồi phục nhanh.'});
   }
-  if (params.realizedPrice != null) {
-    const belowRealized = spot != null && spot < params.realizedPrice;
-    rules.push({
-      axis: 'Giá vốn On-Chain',
-      ruleVi: belowRealized
-        ? `Giá (${fmtUsdInt(spot)}) đang dưới Realized Price (${fmtUsdInt(params.realizedPrice)}) — vùng đầu hàng lịch sử; mất cân bằng tiếp diễn nếu không giành lại ${fmtUsdInt(params.realizedPrice)} trong 4 tuần.`
-        : `Nếu giá phá vỡ Realized Price (${fmtUsdInt(params.realizedPrice)}) và không giành lại được trong 4 tuần, thị trường chuyển từ tích lũy vùng rẻ sang đầu hàng sâu.`,
-    });
-  }
-  if (params.sthCostBasis != null) {
-    rules.push({
-      axis: 'Xác nhận thoát đáy',
-      ruleVi: `Mốc cần vượt để xác nhận lực cầu mới: giá vốn nhà đầu tư ngắn hạn STH Cost Basis (${fmtUsdInt(params.sthCostBasis)}).`,
-    });
-  }
+  if (realizedPrice != null && Number.isFinite(realizedPrice)) rules.push({
+    axis:'Giá vốn On-Chain',ruleVi:'Mất Realized Price '+fmtUsdInt(realizedPrice)+' và không giành lại trong 4 tuần.'});
+  rules.push({axis:'Cầu quỹ',ruleVi:'ETF rút ròng từ 750 triệu USD trong 7 ngày phủ định lực mua từ quỹ.'});
   rules.push({
     axis: 'Thanh khoản & Điều kiện tài chính vĩ mô',
     ruleVi: `Cảnh báo rủi ro hệ thống nếu Chicago Fed NFCI vượt +0.50 (hiện ${params.nfci != null ? params.nfci.toFixed(2) : '—'}) hoặc Fed Net Liquidity (${params.fedNetLiquidityT != null ? `$${params.fedNetLiquidityT.toFixed(2)}T` : '—'}) suy giảm > 5% trong 4 tuần.`,
@@ -291,7 +275,7 @@ export function renderCrawlerDigestHtml(
   const mp = ext.mempool ?? termLive?.mempool ?? {};
   const onchainMetrics: any[] = Array.isArray(ext.onchain?.metrics) ? ext.onchain.metrics : [];
   const nuplMetric = onchainMetrics.find((m) => m?.key === 'nupl');
-  const nuplVal = nuplMetric?.value ?? null;
+  const nuplVal = snap.canonical_snapshot ? snap.canonical_snapshot.lenses?.leading.investorBehaviour.referenceOnly.observation?.value ?? null : nuplMetric?.value ?? null;
 
   // Match /onchain. A standalone last-known value is a fallback, never a live signal.
   const reference = (key: 'sth_sopr' | 'sell_side_risk_ratio', decimals: number) => {
@@ -307,7 +291,7 @@ export function renderCrawlerDigestHtml(
       'Chỉ tham khảo'].filter(Boolean).join(' · ');
   };
 
-  const totalOiUsd = derivSum?.aggregated_oi_usd ?? derivSum?.total_oi_usd ?? null;
+  const totalOiUsd = snap.canonical_snapshot?.market ? snap.canonical_snapshot.market.oiUsd : derivSum?.aggregated_oi_usd ?? derivSum?.total_oi_usd ?? null;
   const fundingPct = derivSum?.avg_funding_8h_pct ?? derivSum?.weighted_funding_rate_pct ?? (typeof termLive?.fundingRate === 'number' ? termLive.fundingRate * 100 : null);
   const trackedVenues = derivSum?.tracked_venues_count ?? null;
   const totalVenues = derivSum?.total_venues_count ?? null;
@@ -406,7 +390,9 @@ export function renderCrawlerDigestHtml(
   const canonicalBand90 = scenarioVol != null && scenarioVol > 0 && snap.price > 0
     ? computeCanonicalForwardBand({ spotUsd: snap.price, annualVolPct: scenarioVol, horizonDays: 90 })
     : null;
-  const oiIngestedMs = ext.deriv?.ingested_at ? Date.parse(ext.deriv.ingested_at) : NaN;
+  const oiAt = snap.canonical_snapshot?.market ? snap.canonical_snapshot.market.oiAt : ext.deriv?.ingested_at;
+  const oiIngestedMs = Date.parse(oiAt ?? '');
+  const fx = snap.canonical_snapshot?.lenses?.standalone.vietnamCrossAsset.observation;
   const oiStale = !Number.isFinite(oiIngestedMs) || oiIngestedMs > Date.now() || Date.now() - oiIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
   const unifiedGate = currentStrategy(snap.canonical_snapshot ?? null)?.effective;
   const hardGateText = unifiedGate ? `${unifiedGate.labelVi} (${unifiedGate.appliedMultiplier.toFixed(2)}×)` : 'Chưa xác nhận';
@@ -451,7 +437,7 @@ export function renderCrawlerDigestHtml(
     `<h1>BTC Quant Analytics — Ảnh chụp dữ liệu (${escapeHtml(updatedUtc)})</h1>`,
     '<p>Bản kết xuất HTML không cần JavaScript từ Cloudflare D1 (<code>btc-macro-db</code>) đồng bộ với hệ sinh thái ThunderFeed SSOT.</p>',
     '<section><h2>1. Giá Spot &amp; Định giá Chu kỳ (Valuation)</h2><ul>',
-    `<li><strong>BTC Spot (${escapeHtml(snap.spotSources?.join(', ') || 'chưa rõ nguồn')}):</strong> ${escapeHtml(fmtUsdInt(snap.price))} (24h: ${escapeHtml(fmtNum(snap.change24h, 2, '%'))}) · Quy đổi VND tham khảo (${escapeHtml(snap.p2pSource ?? 'snapshot')} · USDT/VND ${escapeHtml(Math.round(snap.p2pUsdtVndRate).toLocaleString('vi-VN'))} ₫): ${escapeHtml(Math.round(snap.price * snap.p2pUsdtVndRate).toLocaleString('vi-VN'))} ₫</li>`,
+    `<li><strong>BTC Spot (${escapeHtml(snap.spotSources?.join(', ') || 'chưa rõ nguồn')}):</strong> ${escapeHtml(fmtUsdInt(snap.price))} (24h: ${escapeHtml(fmtNum(snap.change24h, 2, '%'))}) · USDT/VND ${fx ? escapeHtml(publicLabel(fx.source))+' '+Math.round(fx.value).toLocaleString('vi-VN')+' ₫' : '—'}</li>`,
     snap.canonical_snapshot ? levelsHtml(snap.canonical_snapshot) +
       `<li>MVRV ${escapeHtml(fmtNum(snap.mvrv,2,'×'))} · STH ${escapeHtml(fmtUsdInt(snap.sthCostBasis))} · ${escapeHtml(snap.valuationSthDate ?? '—')}${sthStale ? ' · Chỉ tham khảo' : ''} · Mayer ${escapeHtml(fmtNum(termQuant?.mayerMultiple,2,'×'))} · Ahr999 ${escapeHtml(fmtNum(termQuant?.ahr999,2))}</li>`
       : [`<li><strong>MVRV:</strong> ${escapeHtml(fmtNum(snap.mvrv, 2, '×'))} · <strong>Realized Price:</strong> ${escapeHtml(fmtUsdInt(snap.realizedPrice))} · <strong>True Market Mean:</strong> ${escapeHtml(fmtUsdInt(snap.trueMarketMean))}</li>`,
@@ -461,7 +447,7 @@ export function renderCrawlerDigestHtml(
     '</ul></section>',
     '<section><h2>2. Điểm Tích sản, Kiểm định Out-of-Sample &amp; Sổ SHA-256</h2><ul>',
     `<li><strong>Điểm hội tụ 6 trụ cột:</strong> ${escapeHtml(snap.score ?? '—')}/100 (${escapeHtml(snap.zoneVi || snap.zoneEn || '—')}) — ${escapeHtml(scoreMeaning)}</li>`,
-    `<li><strong>Mô phỏng Hard Gate v6.1:</strong> ${escapeHtml(hardGateText)} · Hệ số thô (raw_pillar_multiplier, chỉ tham chiếu): ${escapeHtml(fmtNum(unifiedGate?.rawPillarMultiplier ?? null, 2, '×'))}</li>`,
+    `<li><strong>Mô phỏng Hard Gate v6.1:</strong> ${escapeHtml(hardGateText)} · Hệ số thô (chỉ tham chiếu): ${escapeHtml(fmtNum(unifiedGate?.rawPillarMultiplier ?? null, 2, '×'))}</li>`,
     canonicalBand90
       ? `<li><strong>Kịch bản 90 ngày</strong> · P10 ${escapeHtml(fmtUsdInt(canonicalBand90.p10))} · P50 (trung vị) ${escapeHtml(fmtUsdInt(canonicalBand90.p50))} · P90 ${escapeHtml(fmtUsdInt(canonicalBand90.p90))} · Biến động năm ${escapeHtml(fmtNum(canonicalBand90.annualVolPct, 1, '%'))}. Khoảng danh nghĩa 80%, chưa xác minh độ phủ thực tế.</li>`
       : '<li>Chưa đủ dữ liệu giá hoặc biến động cho kịch bản 90 ngày.</li>',
@@ -471,6 +457,7 @@ export function renderCrawlerDigestHtml(
     `<li><strong>Sổ dự báo SHA-256 &amp; OpenTimestamps:</strong> ${escapeHtml(ledgerInfo.totalEntries)} bản ghi đã băm chuỗi (${escapeHtml(ledgerInfo.firstDate || '—')} → ${escapeHtml(ledgerInfo.lastDate || '—')}) · ${escapeHtml(ledgerInfo.otsAnchors)} mốc neo Bitcoin Mainnet${ledgerInfo.matured30d ? ` · ${escapeHtml(ledgerInfo.matured30d)} cặp giá đủ 30 ngày thuộc ${escapeHtml(ledgerInfo.weeklyMatured)} tuần ISO, biến động trung bình ${escapeHtml(fmtNum(ledgerInfo.avgRet30dPct, 2, "%"))}. Chưa chấm chất lượng dự báo.` : ""} Xác minh độc lập tại <a href="https://btc.thunderkill016.workers.dev/verify">/verify</a>.</li>`,
     ledgerInfo.dcaVerdictVi ? `<li><strong>So sánh Equal-DCA vs Score-DCA:</strong> ${escapeHtml(ledgerInfo.dcaVerdictVi)}</li>` : '',
     '</ul></section>',
+    snap.sma200w ? '<p>Xác nhận tăng riêng · Đóng tuần trên MA 200W ('+escapeHtml(fmtUsdInt(snap.sma200w))+').</p>' : '',
     '<section><h2>3. Điều kiện vô hiệu hóa tín hiệu đáy (Invalidation Rules)</h2><ul>',
     ...invalidationRules.map((r) => `<li><strong>${escapeHtml(r.axis)}:</strong> ${escapeHtml(r.ruleVi)}</li>`),
     '</ul></section>',
@@ -483,7 +470,7 @@ export function renderCrawlerDigestHtml(
     '<section><h2>5. On-Chain, Khai thác &amp; Dòng tiền Tổ chức</h2><ul>',
     `<li><strong>STH-SOPR:</strong> ${escapeHtml(reference('sth_sopr', 4))} · <strong>NUPL:</strong> ${escapeHtml(fmtNum(nuplVal, 4))} · <strong>Sell-Side Risk Ratio:</strong> ${escapeHtml(reference('sell_side_risk_ratio', 6))}</li>`,
     `<li><strong>Hashrate:</strong> ${escapeHtml(mp?.hashrateEh != null ? `${Math.round(Number(mp.hashrateEh))} EH/s` : '—')} · <strong>Difficulty Change:</strong> ${escapeHtml(fmtNum(mp?.difficultyChange, 2, '%'))} · <strong>Hash Ribbons:</strong> ${escapeHtml(mp?.hashRibbonsStatusVi || mp?.hashRibbonsStatus || '—')}</li>`,
-    `<li><strong>US Spot BTC ETF:</strong> ${escapeHtml(etf.freshness.source)}${etf7d == null ? ' (thiếu hoặc cũ)' : ''} 1D ${escapeHtml(fmtNum(etfDay, 1, 'M USD'))} · 7D ${escapeHtml(fmtNum(etf7d, 1, 'M USD'))} · 30D ${escapeHtml(fmtNum(etf30d, 1, 'M USD'))}</li>`,
+    `<li><strong>US Spot BTC ETF:</strong> ${escapeHtml(publicLabel(etf.freshness.source))}${etf7d == null ? ' (thiếu hoặc cũ)' : ''} 1D ${escapeHtml(fmtNum(etfDay, 1, 'M USD'))} · 7D ${escapeHtml(fmtNum(etf7d, 1, 'M USD'))} · 30D ${escapeHtml(fmtNum(etf30d, 1, 'M USD'))}</li>`,
     `<li><strong>Stablecoins:</strong> ${escapeHtml(stable?.totalSupplyBillionsUsd != null ? `$${Number(stable.totalSupplyBillionsUsd).toFixed(1)}B` : '—')} (7D: ${escapeHtml(fmtNum(stable?.change7dPct, 2, '%'))})</li>`,
     '</ul></section>',
     '<section><h2>6. Bối cảnh Vĩ mô Đồng bộ (ThunderFeed SSOT)</h2><ul>',
@@ -491,7 +478,7 @@ export function renderCrawlerDigestHtml(
     `<li><strong>Lãi suất Fed:</strong> ${escapeHtml(fedFunds)}${fomc.effective_rate_valid ? '' : ` · <em>Cảnh báo EFFR: ${escapeHtml(fomc.effective_rate_warning || 'ngoài dải mục tiêu')}</em>`} · <strong>FOMC kế tiếp (${escapeHtml(fomc.next_meeting ?? '—')}):</strong> +25bp ${escapeHtml(fmtNum(fomc.hike_25bp_pct, 1, '%'))} · Giữ nguyên ${escapeHtml(fmtNum(fomc.hold_pct, 1, '%'))} · Cắt 25bp ${escapeHtml(fmtNum(fomc.cut_25bp_pct, 1, '%'))} · Đỉnh ${escapeHtml(fomc.terminal_rate != null ? `${fomc.terminal_rate.toFixed(2)}%` : `ẩn (thiếu hợp đồng ${fomc.contracts_used ?? '?'}/${fomc.contracts_expected})`)} (${escapeHtml(fomc.contracts_used ?? '?')}/${escapeHtml(fomc.contracts_expected)} hợp đồng) [${escapeHtml(fomc.source)}]</li>`,
     `<li><strong>TPCP Mỹ 10Y:</strong> ${escapeHtml(fmtNum(snap.us10y, 2, '%'))} · <strong>Real Yield 10Y:</strong> ${escapeHtml(fmtNum(real10y, 2, '%'))} · <strong>Chicago Fed NFCI:</strong> ${escapeHtml(fmtNum(nfciVal, 2))}</li>`,
     `<li><strong>ICE DXY (Spot 6 cặp):</strong> ${escapeHtml(fmtNum(iceDxy, 2))} · <strong>FRED Broad USD (DTWEXBGS):</strong> ${escapeHtml(fmtNum(broadDxy, 2))} · <strong>VIX:</strong> ${escapeHtml(fmtNum(vixVal, 2))} · <strong>Brent:</strong> ${escapeHtml(brentVal != null ? `$${Number(brentVal).toFixed(2)}` : '—')}</li>`,
-    `<li><strong>As-of từng chỉ báo:</strong> Spot ${escapeHtml(updatedUtc)} · OI ${escapeHtml(ext.deriv?.ingested_at ?? '—')}${oiStale ? ' (thiếu, cũ hoặc sai giờ)' : ''} · ETF ${escapeHtml(ext.etf?.latestDateIso ?? '—')} · FedLiq ${escapeHtml(fred?.fedNetLiquidityUpdatedAt ?? fred?.fedWalclDate ?? '—')} · VIX ${escapeHtml(fred?.vixDate ?? '—')} · Hash Ribbons ${escapeHtml(mp?.fetchedAtUtc ?? '—')} · NUPL ${escapeHtml(nuplMetric?.observed_at ?? '—')} · Gate ${escapeHtml(ledgerInfo.latestGateUtc ?? '—')}</li>`,
+    `<li><strong>As-of từng chỉ báo:</strong> Spot ${escapeHtml(updatedUtc)} · OI ${escapeHtml(oiAt ?? '—')}${oiStale ? ' (thiếu, cũ hoặc sai giờ)' : ''} · ETF ${escapeHtml(ext.etf?.latestDateIso ?? '—')} · FedLiq ${escapeHtml(fred?.fedNetLiquidityUpdatedAt ?? fred?.fedWalclDate ?? '—')} · VIX ${escapeHtml(fred?.vixDate ?? '—')} · Hash Ribbons ${escapeHtml(mp?.fetchedAtUtc ?? '—')} · NUPL ${escapeHtml(nuplMetric?.observed_at ?? '—')} · Gate ${escapeHtml(ledgerInfo.latestGateUtc ?? '—')}</li>`,
     '</ul></section>',
     '<section><h2>7. Nguồn dữ liệu máy đọc (AI / API / MCP)</h2><ul>',
     '<li><a href="https://btc.thunderkill016.workers.dev/api/v1/brief?format=markdown">BTC Quant Brief (Markdown)</a></li>',
@@ -783,7 +770,7 @@ const FULL_BTC_LLMS_TXT = [
   '',
 ].join('\n');
 
-export default {
+const frontend = {
   async fetch(request: Request, env: FrontendWorkerEnv): Promise<Response> {
     const reqUrl = new URL(request.url);
     if (reqUrl.pathname === STH_REFERENCE_PATH) return sthReferenceResponse(request);
@@ -837,9 +824,9 @@ export default {
         snap?.quant?.recommendedMultiplier];
       const apiOk = expected == null || mirrors.some(v => !Number.isFinite(v)) ? null
         : mirrors.every(v => Math.abs(v - expected) < 1e-6);
-      const usage = snap?.cron_usage;
+      const usage = publicUsage(snap?.cron_usage);
       const count = (v:unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? String(v) : '?';
-      const usageHtml = usage ? `<p>${escapeHtml(usage.task || usage.cron)} · ${escapeHtml(usage.finished_at)}
+      const usageHtml = usage ? `<p>${escapeHtml('Lần đo gần nhất')} · ${escapeHtml(String(usage.finished_at ?? "—"))}
         ${usage.failed ? ' · Có lỗi' : ''}</p>
         <p>rows_read <b>${count(usage.rows_read)}</b> · rows_written <b>${count(usage.rows_written)}</b>
         · Subrequests quan sát được <b>${count(usage.subrequests_observed)}</b>
@@ -885,10 +872,10 @@ export default {
             ? '<span class="warn">STALE</span>'
             : '<span class="ok">FRESH</span>';
           const excl = f.excluded_from_gate ? ' (excluded from gate)' : '';
-          return `<tr><td><code>${escapeRssXml(String(f.metric))}</code></td><td>${badge}${excl}</td><td>${escapeRssXml(String(f.as_of ?? '—'))}</td><td>${escapeRssXml(String(f.source ?? '—'))}</td><td>${escapeRssXml(String(f.license ?? '—'))}</td></tr>`;
+          return `<tr><td><code>${escapeRssXml(publicLabel(String(f.metric)))}</code></td><td>${badge}${excl}</td><td>${escapeRssXml(String(f.as_of ?? '—'))}</td><td>${escapeRssXml(publicLabel(String(f.source ?? '—')))}</td><td>${escapeRssXml(publicLabel(String(f.license ?? '—')))}</td></tr>`;
         })
         .join('\n');
-      const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BTC Quant — System Status</title><style>body{font-family:system-ui,sans-serif;background:#020617;color:#e2e8f0;max-width:960px;margin:0 auto;padding:24px;line-height:1.5}a{color:#38bdf8}table{width:100%;border-collapse:collapse;margin-top:16px;font-size:14px}th,td{border:1px solid #1e293b;padding:8px 10px;text-align:left}th{background:#0f172a;color:#94a3b8}body{overflow-wrap:anywhere}table{display:block;overflow:auto}td:first-child,td:last-child{white-space:nowrap}td:nth-child(4){min-width:12ch}:root{color-scheme:light dark}@media(prefers-color-scheme:light){body{background:#f8fafc;color:#0f172a}.card{background:white;border-color:#cbd5e1}th{background:#e2e8f0;color:#334155}th,td{border-color:#cbd5e1}a{color:#1d4ed8}.ok{color:#166534}.warn{color:#92400e}}h1{font-size:clamp(20px,4vw,30px)}h2{font-size:18px}.card{border:1px solid #334155;border-radius:12px;padding:16px;margin-top:16px}@media(prefers-color-scheme:dark){.card{background:#0f172a}.ok{color:#34d399}.warn{color:#fbbf24}}</style></head><body><h1>BTC Quant — Trạng Thái Hệ Thống (<code>/status</code>)</h1><p><a href="/">← Trang chính</a> · <a href="/methodology">Phương pháp &amp; Giấy phép</a> · <a href="/status?format=json">JSON</a></p><div class="card"><p>Trạng thái: <strong class="${payload.status === 'healthy' ? 'ok' : 'warn'}">${payload.status.toUpperCase()}</strong> · Schema: <code>${escapeRssXml(String(payload.schema_version ?? '—'))}</code> · Kiểm tra: <code>${payload.checked_at_utc}</code></p>${verification}<p>HY OAS Redacted: <strong>${payload.hy_oas_redacted ? 'YES (NFCI public)' : 'CHECK'}</strong> · FOMC Contracts: <code>${escapeRssXml(String(payload.fomc_contracts ?? '—'))}</code></p>${fetchError ? `<p class="warn">Lỗi lấy snapshot: ${escapeRssXml(fetchError)}</p>` : ''}</div><table><thead><tr><th>Metric</th><th>Freshness</th><th>As Of</th><th>Source</th><th>License</th></tr></thead><tbody>${rowsHtml || '<tr><td colspan="5">Chưa có dữ liệu freshness_registry.</td></tr>'}</tbody></table></body></html>`;
+      const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="robots" content="noindex, nofollow"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BTC Quant — System Status</title><style>body{font-family:system-ui,sans-serif;background:#020617;color:#e2e8f0;max-width:960px;margin:0 auto;padding:24px;line-height:1.5}a{color:#38bdf8}table{width:100%;border-collapse:collapse;margin-top:16px;font-size:14px}th,td{border:1px solid #1e293b;padding:8px 10px;text-align:left}th{background:#0f172a;color:#94a3b8}body{overflow-wrap:anywhere}table{display:block;overflow:auto}td:first-child,td:last-child{white-space:nowrap}td:nth-child(4){min-width:12ch}:root{color-scheme:light dark}@media(prefers-color-scheme:light){body{background:#f8fafc;color:#0f172a}.card{background:white;border-color:#cbd5e1}th{background:#e2e8f0;color:#334155}th,td{border-color:#cbd5e1}a{color:#1d4ed8}.ok{color:#166534}.warn{color:#92400e}}h1{font-size:clamp(20px,4vw,30px)}h2{font-size:18px}.card{border:1px solid #334155;border-radius:12px;padding:16px;margin-top:16px}@media(prefers-color-scheme:dark){.card{background:#0f172a}.ok{color:#34d399}.warn{color:#fbbf24}}</style></head><body><h1>BTC Quant — Trạng Thái Hệ Thống (<code>/status</code>)</h1><p><a href="/">← Trang chính</a> · <a href="/methodology">Phương pháp &amp; Giấy phép</a> · <a href="/status?format=json">JSON</a></p><div class="card"><p>Trạng thái: <strong class="${payload.status === 'healthy' ? 'ok' : 'warn'}">${payload.status.toUpperCase()}</strong> · Schema: <code>${escapeRssXml(String(payload.schema_version ?? '—'))}</code> · Kiểm tra: <code>${payload.checked_at_utc}</code></p>${verification}<p>HY OAS Redacted: <strong>${payload.hy_oas_redacted ? 'YES (NFCI public)' : 'CHECK'}</strong> · FOMC Contracts: <code>${escapeRssXml(String(payload.fomc_contracts ?? '—'))}</code></p>${fetchError ? `<p class="warn">Lỗi lấy snapshot: ${escapeRssXml(fetchError)}</p>` : ''}</div><table><thead><tr><th>Metric</th><th>Freshness</th><th>As Of</th><th>Source</th><th>License</th></tr></thead><tbody>${rowsHtml || '<tr><td colspan="5">Chưa có dữ liệu freshness_registry.</td></tr>'}</tbody></table></body></html>`;
       return new Response(html, {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
@@ -896,7 +883,7 @@ export default {
     }
 
     if (request.method === 'GET' && reqUrl.pathname === '/methodology') {
-      const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BTC Quant — Methodology, Limitations &amp; Licenses</title><style>body{font-family:system-ui,sans-serif;background:#020617;color:#e2e8f0;max-width:960px;margin:0 auto;padding:24px;line-height:1.6}a{color:#38bdf8}h2{margin-top:28px;border-bottom:1px solid #1e293b;padding-bottom:6px}table{width:100%;border-collapse:collapse;margin-top:12px;font-size:14px}th,td{border:1px solid #1e293b;padding:8px 10px;text-align:left}th{background:#0f172a;color:#94a3b8}.box{background:#0f172a;border:1px solid #334155;border-radius:12px;padding:16px;margin-top:14px}table{display:block;overflow:auto}body{overflow-wrap:anywhere}:root{color-scheme:light dark}@media(prefers-color-scheme:light){body{background:#f8fafc;color:#0f172a}.box{background:white;border-color:#cbd5e1}th{background:#e2e8f0;color:#334155}th,td,h2{border-color:#cbd5e1}a{color:#1d4ed8}}</style></head><body><h1>Phương Pháp Luận, Hạn Chế &amp; Giấy Phép Dữ Liệu</h1><p><a href="/">← Trang chính</a> · <a href="/status">Trạng thái (/status)</a> · <a href="/verify">Xác minh SHA-256</a></p><div class="box"><strong>Định giá và ngữ cảnh</strong><p>Các báo cáo cũ trộn nến ngày và tuần. Tạm ẩn điểm Brier và độ phủ từ các báo cáo đó. Xem <a href="/market">kiểm định trên nến ngày</a> để đối chiếu cùng kỳ với dự báo cơ sở.</p></div><h2>1. Kiểm định lịch sử</h2><p>Kết quả ngoài mẫu phụ thuộc dữ liệu, thời gian và mô hình. Điểm Brier thấp hơn chưa đủ để kết luận xác suất được hiệu chuẩn tốt hơn.</p><h2>2. Kịch bản và sổ dự báo</h2><p>P50 là trung vị. P10–P90 là khoảng danh nghĩa 80%. Các hệ số và đầu vào biến động khác thí nghiệm EWMA. Chưa xác minh độ phủ thực tế. Chỉ đối soát các phân vị đã lưu trước kết quả với giá cùng kỳ. Kiểm tra hash đánh giá tính toàn vẹn của bản ghi.</p><h2>3. Ma Trận Giấy Phép &amp; Nguồn Dữ Liệu</h2><table><thead><tr><th>Nguồn</th><th>Điều khoản / Rủi ro</th><th>Chính sách sử dụng</th></tr></thead><tbody><tr><td>FRED: ICE BofA HY OAS</td><td>Chỉ nội bộ, cấm phân phối lại (Cao)</td><td>Ẩn trên mọi API &amp; UI công khai; thay bằng Chicago Fed NFCI</td></tr><tr><td>Coin Metrics Community</td><td>CC BY-NC 4.0, ghi công (Cao nếu công khai)</td><td>Đánh dấu benchmark nghiên cứu nội bộ; đang chuẩn bị nguồn thay thế Gói 3</td></tr><tr><td>BGeometrics</td><td>Chưa xác minh gói truy cập</td><td>Loại giá vốn STH thiếu ngày, quá hạn hoặc bị báo trễ khỏi Hard Gate</td></tr><tr><td>FRED (Fed, BLS, Treasury, NFCI)</td><td>Công khai, ghi nguồn (Thấp)</td><td>Ghi nguồn &amp; ngày as_of</td></tr><tr><td>Binance Vision / Deribit / OKX / Coinbase</td><td>API công khai, cache (Trung bình)</td><td>Không phát lại tick thô; alias chuẩn tập sàn OI</td></tr><tr><td>Farside ETF / Yahoo ZQ</td><td>Chưa xác minh ToS / không chính thức</td><td>Ẩn terminal FOMC khi thiếu hợp đồng (&lt;6)</td></tr></tbody></table><h2>4. Miễn Trừ Trách Nhiệm &amp; Quyền Riêng Tư</h2><p>Đây là công cụ nghiên cứu định lượng cá nhân mã nguồn mở nội bộ, <strong>không phải tư vấn đầu tư tài chính</strong>. Hệ thống không lưu dữ liệu danh mục người dùng lên máy chủ. Xác minh độc lập chuỗi băm và chữ ký Ed25519 (Ledger v2) thực thi phía client qua WebCrypto.</p></body></html>`;
+      const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="robots" content="noindex, nofollow"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BTC Quant — Methodology, Limitations &amp; Licenses</title><style>body{font-family:system-ui,sans-serif;background:#020617;color:#e2e8f0;max-width:960px;margin:0 auto;padding:24px;line-height:1.6}a{color:#38bdf8}h2{margin-top:28px;border-bottom:1px solid #1e293b;padding-bottom:6px}table{width:100%;border-collapse:collapse;margin-top:12px;font-size:14px}th,td{border:1px solid #1e293b;padding:8px 10px;text-align:left}th{background:#0f172a;color:#94a3b8}.box{background:#0f172a;border:1px solid #334155;border-radius:12px;padding:16px;margin-top:14px}table{display:block;overflow:auto}body{overflow-wrap:anywhere}:root{color-scheme:light dark}@media(prefers-color-scheme:light){body{background:#f8fafc;color:#0f172a}.box{background:white;border-color:#cbd5e1}th{background:#e2e8f0;color:#334155}th,td,h2{border-color:#cbd5e1}a{color:#1d4ed8}}</style></head><body><h1>Phương Pháp Luận, Hạn Chế &amp; Giấy Phép Dữ Liệu</h1><p><a href="/">← Trang chính</a> · <a href="/status">Trạng thái (/status)</a> · <a href="/verify">Xác minh SHA-256</a></p><div class="box"><strong>Định giá và ngữ cảnh</strong><p>Các báo cáo cũ trộn nến ngày và tuần. Tạm ẩn điểm Brier và độ phủ từ các báo cáo đó. Xem <a href="/market">kiểm định trên nến ngày</a> để đối chiếu cùng kỳ với dự báo cơ sở.</p></div><h2>1. Kiểm định lịch sử</h2><p>Kết quả ngoài mẫu phụ thuộc dữ liệu, thời gian và mô hình. Điểm Brier thấp hơn chưa đủ để kết luận xác suất được hiệu chuẩn tốt hơn.</p><h2>2. Kịch bản và sổ dự báo</h2><p>P50 là trung vị. P10–P90 là khoảng danh nghĩa 80%. Các hệ số và đầu vào biến động khác thí nghiệm EWMA. Chưa xác minh độ phủ thực tế. Chỉ đối soát các phân vị đã lưu trước kết quả với giá cùng kỳ. Kiểm tra hash đánh giá tính toàn vẹn của bản ghi.</p><h2>3. Ma Trận Giấy Phép &amp; Nguồn Dữ Liệu</h2><table><thead><tr><th>Nguồn</th><th>Điều khoản / Rủi ro</th><th>Chính sách sử dụng</th></tr></thead><tbody><tr><td>FRED: ICE BofA HY OAS</td><td>Chỉ nội bộ, cấm phân phối lại (Cao)</td><td>Ẩn trên mọi API &amp; UI công khai; thay bằng Chicago Fed NFCI</td></tr><tr><td>Coin Metrics Community</td><td>CC BY-NC 4.0, ghi công (Cao nếu công khai)</td><td>Đánh dấu benchmark nghiên cứu nội bộ; đang chuẩn bị nguồn thay thế Gói 3</td></tr><tr><td>BGeometrics</td><td>Chưa xác minh gói truy cập</td><td>Loại giá vốn STH thiếu ngày, quá hạn hoặc bị báo trễ khỏi Hard Gate</td></tr><tr><td>FRED (Fed, BLS, Treasury, NFCI)</td><td>Công khai, ghi nguồn (Thấp)</td><td>Ghi nguồn &amp; ngày as_of</td></tr><tr><td>Binance Vision / Deribit / OKX / Coinbase</td><td>API công khai, cache (Trung bình)</td><td>Không phát lại tick thô; alias chuẩn tập sàn OI</td></tr><tr><td>Farside ETF / Yahoo ZQ</td><td>Chưa xác minh ToS / không chính thức</td><td>Ẩn terminal FOMC khi thiếu hợp đồng (&lt;6)</td></tr></tbody></table><h2>4. Miễn Trừ Trách Nhiệm &amp; Quyền Riêng Tư</h2><p>Đây là công cụ nghiên cứu định lượng cá nhân mã nguồn mở nội bộ, <strong>không phải tư vấn đầu tư tài chính</strong>. Hệ thống không lưu dữ liệu danh mục người dùng lên máy chủ. Xác minh độc lập chuỗi băm và chữ ký Ed25519 (Ledger v2) thực thi phía client qua WebCrypto.</p></body></html>`;
       return new Response(html, {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=3600' },
@@ -1075,5 +1062,14 @@ export default {
       statusText: transformed.statusText,
       headers,
     });
+  },
+};
+
+export default {
+  async fetch(request:Request,env:FrontendWorkerEnv):Promise<Response> {
+    const result = await frontend.fetch(request,env);
+    const response = new Response(result.body,result);
+    response.headers.set('X-Robots-Tag','noindex, nofollow');
+    return response;
   },
 };

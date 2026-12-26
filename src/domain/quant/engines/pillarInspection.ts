@@ -1,3 +1,4 @@
+import {cycleWindowLabel} from '../cycleWindowLabel';
 import { useEffect, useMemo } from 'react';
 import { useQuantTerminalStore } from '../../../store/useQuantTerminalStore';
 import { useTickerStore } from '../../../store/useTickerStore';
@@ -80,7 +81,7 @@ export function buildQuantPillarInspection(params: {
   const legacyAhr999 = master.legacyAhr999 ?? 0.34;
   const ma200w = master.axes.ma200w.sma200w;
   const sma200d = master.axes.mayer.sma200d;
-  const daysSinceCyclePeak = master.daysSinceCyclePeak ?? 409;
+  const daysSinceCyclePeak = master.daysSinceCyclePeak;
   const fearGreed = master.axes.sentimentAndFlow.fngValue;
   const nuplPctInt = Math.round((1 - 1 / Math.max(0.1, mvrvRatioDisplay)) * 100);
   const trueMarketMean =
@@ -184,11 +185,12 @@ export function buildQuantPillarInspection(params: {
       weightTag: '15% • Chu kỳ',
       rawScore: clamp(master.axes.weeklyRsi.score, 0, 100),
       benchmark: benchmarks[4] ?? 85,
-      subValue: `${Math.round(daysSinceCyclePeak)} ngày từ đỉnh ATH (Tâm 380D)`,
+      subValue: typeof daysSinceCyclePeak==='number' && Number.isFinite(daysSinceCyclePeak)
+        ? `${Math.round(daysSinceCyclePeak)} ngày từ đỉnh ATH (Tâm 380D)` : '—',
       triggerPrice: `${380 - 45}–${380 + 45} Ngày`,
       triggerNote: 'Phân phối Gauss σ=45D',
       formulaHint: '100 × exp(-(D_fromATH - 380)² / (2 × 45²))',
-      action: master.axes.weeklyRsi.score >= 75 ? 'TROUGH ZONE' : 'WAIT WINDOW',
+      action: cycleWindowLabel(daysSinceCyclePeak,false),
       isPositive: master.axes.weeklyRsi.score >= 55,
     },
     {

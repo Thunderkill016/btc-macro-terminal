@@ -112,9 +112,11 @@ try {
     }
     await modal.locator('summary').last().press('Enter');
     assert.match(await modal.innerText(), /trượt giá/);
+    await modal.evaluate(el => el.addEventListener('close', () => { el.dataset.closed = 'true'; }, { once: true }));
     await page.keyboard.press('Escape');
     assert.ok(await button.evaluate(el => el === document.activeElement));
     await page.getByTestId('cycle-sources').press('Enter');
+    await page.locator('[data-testid="cycle-audit"][data-closed="true"]').waitFor({ state: 'attached' });
     await page.getByTestId('source-summary').waitFor();
     assert.equal(await page.evaluate(() => document.activeElement.tagName), 'SUMMARY');
   });

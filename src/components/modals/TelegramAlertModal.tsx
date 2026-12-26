@@ -477,8 +477,8 @@ export const TelegramAlertModal: React.FC = () => {
       key: 'alertLimitTier',
       titleVi: 'Chạm vùng Limit T2 / T3 (Mặc định BẬT)',
       titleEn: 'Limit Tier 2 / Tier 3 Fill Zone (Default ON)',
-      descVi: `Nhắc ngay khi Spot chạm mốc chờ $${t2.limitPriceUsd.toLocaleString('en-US')} hoặc $${t3.limitPriceUsd.toLocaleString('en-US')}.`,
-      descEn: `Triggers when live Spot reaches anchored limit levels $${t2.limitPriceUsd.toLocaleString('en-US')} or $${t3.limitPriceUsd.toLocaleString('en-US')}.`,
+      descVi: Number.isFinite(t2.limitPriceUsd) ? `Nhắc khi Spot chạm $${t2.limitPriceUsd.toLocaleString('en-US')} hoặc $${t3.limitPriceUsd.toLocaleString('en-US')}.` : 'Chờ nến đóng ngày UTC.',
+      descEn: Number.isFinite(t2.limitPriceUsd) ? `Alert at $${t2.limitPriceUsd.toLocaleString('en-US')} or $${t3.limitPriceUsd.toLocaleString('en-US')}.` : 'Awaiting UTC close.',
       defaultBadge: true,
     },
     {
@@ -953,12 +953,12 @@ export const TelegramAlertModal: React.FC = () => {
                   {v3Allocation.valuationMultiplier.toFixed(2)}x
                 </strong>{' '}
                 = <strong>${Math.round(v3Allocation.totalBudgetUsd).toLocaleString('en-US')}</strong> (~
-                {Math.round(v3Allocation.totalBudgetUsd * p2pRate).toLocaleString('vi-VN')} ₫)
+                {p2pRate ? Math.round(v3Allocation.totalBudgetUsd * p2pRate).toLocaleString('vi-VN')+' ₫' : '—'})
               </div>
               <div>
                 • T1 ${t1.limitPriceUsd.toLocaleString('en-US')} (${Math.round(t1.amountUsd).toLocaleString('en-US')}) | T2 $
-                {t2.limitPriceUsd.toLocaleString('en-US')} (${Math.round(t2.amountUsd).toLocaleString('en-US')}) | T3 $
-                {t3.limitPriceUsd.toLocaleString('en-US')} (${Math.round(t3.amountUsd).toLocaleString('en-US')})
+                {Number.isFinite(t2.limitPriceUsd) ? t2.limitPriceUsd.toLocaleString('en-US') : '—'} (${Math.round(t2.amountUsd).toLocaleString('en-US')}) | T3 $
+                {Number.isFinite(t3.limitPriceUsd) ? t3.limitPriceUsd.toLocaleString('en-US') : '—'} (${Math.round(t3.amountUsd).toLocaleString('en-US')})
               </div>
               <div className="text-slate-400">
                 • MA 200W · {weeklyLabel} · Fee:{' '}

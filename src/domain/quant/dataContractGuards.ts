@@ -379,6 +379,31 @@ export function staleSthBasis(data?: { sthStale?: boolean; sthRealizedPriceDate?
     ms > now || now - ms > DEFAULT_MAX_AGE_MS.sth_realized_price;
 }
 
+type EtfSession = {dateIso:string; netFlowMillionsUSD:number};
+// Inclusive UTC dates [anchor - 29 days, anchor]. Without an exchange calendar,
+// conservatively report only observed sessions if a weekday is absent (including holidays).
+export function etfMonth(rows?: readonly EtfSession[], anchor?:string|null) {
+  const end = Date.parse(anchor ?? '');
+  const sessions = new Map<string,number>();
+  const empty = {total:null,observed:null,count:0};
+  if (typeof anchor !== "string" || !Array.isArray(rows) || !Number.isFinite(end) || new Date(end).toISOString().slice(0,10)!==anchor) return empty;
+  const start = end - 29*86400000;
+  for (const row of rows) {
+    const at = Date.parse(row?.dateIso);
+    if (!Number.isFinite(at) || at < start || at > end || new Date(at).toISOString().slice(0,10)!==row.dateIso) continue;
+    if (!Number.isFinite(row.netFlowMillionsUSD) || (sessions.has(row.dateIso) && sessions.get(row.dateIso)!==row.netFlowMillionsUSD)) return empty;
+    sessions.set(row.dateIso,row.netFlowMillionsUSD);
+  }
+  if (!sessions.has(anchor)) return empty;
+  const observed = Number([...sessions.values()].reduce((s,v)=>s+v,0).toFixed(1));
+  let complete = true;
+  for (let t=start;t<=end;t+=86400000) {
+    const date = new Date(t);
+    if (date.getUTCDay()%6 && !sessions.has(date.toISOString().slice(0,10))) complete=false;
+  }
+  return {total:complete ? observed : null,observed,count:sessions.size};
+}
+
 /** ETF cache timestamps describe receipt. Only the source observation dates the flow. */
 export interface EtfGatePayload {
   latestDateIso?: string | null;
@@ -386,6 +411,7 @@ export interface EtfGatePayload {
   flow7dMillionsUSD?: number | null;
   rolling7dNetFlowMillionsUSD?: number | null;
   flow30dMillionsUSD?: number | null;
+  dailyHistory?: readonly EtfSession[];
   source?: string;
 }
 
@@ -406,7 +432,7 @@ export function etfGateObservation(data?: EtfGatePayload | null, nowMs = Date.no
   return {
     freshness: { ...freshness, excluded_from_gate: !usable },
     flow7d: usable ? flow : null,
-    flow30d: usable && Number.isFinite(data?.flow30dMillionsUSD) ? data?.flow30dMillionsUSD ?? null : null,
+    flow30d: usable ? etfMonth(data?.dailyHistory,date).total : null,
   };
 }
 

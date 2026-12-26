@@ -1,3 +1,5 @@
+import {publicLabel} from '../../domain/quant/publicLabels';
+import {CanonicalMarket} from '../../shared/ui/CanonicalMarket';
 import React, { Suspense, lazy, useState } from 'react';
 import {
   ArrowRight,
@@ -84,11 +86,11 @@ export const OverviewPage: React.FC = () => {
   const {
     dcaFrequency,
     livePrice,
-    p2pRate,
+    strategy,
     quantData,
     unified,
     instDesk,
-    v3Allocation,
+    v3Allocation, limits,
     v61HardGate,
     isAllocationHydrated,
     isSwrRevalidating,
@@ -104,12 +106,17 @@ export const OverviewPage: React.FC = () => {
         fed_net_liquidity: isVi ? 'Thanh khoản Fed' : 'Fed Net Liquidity',
         true_market_mean: 'True Market Mean',
       } as Record<string, string>
-    )[key] ?? key;
+    )[key] ?? publicLabel(key);
+  const fx = canonical?.lenses?.standalone.vietnamCrossAsset.observation;
+  const p2pRate = fx?.value ?? 0;
+  const investor = canonical?.lenses?.leading.investorBehaviour.primary.observation;
+  const fallback = !strategy || strategy.regimeFallback;
 
   const hasUsableQuote = isSpotHydrated && spot.price != null && spot.price > 0 && livePrice > 0;
   const canRenderModel = hasUsableQuote && !!v61HardGate && isAllocationHydrated;
-  const showPrimarySth = inputs.sthOk && !unified.sthCostBasisIsEstimate &&
-    (!canonical || !!canonical.sth && !isStale(canonical.sth,'sth',sources.now) && canonical.sth.value === unified.sthCostBasis);
+  const primarySth = canonical?.sth;
+  const showPrimarySth = !!primarySth && !isStale(primarySth,'sth',sources.now);
+  const sthGap = canonical?.spot && primarySth ? 100*(canonical.spot.value/primarySth.value-1) : null;
   const referenceRp = freshLevel(canonical,'realized',sources.now,spot.unit);
   const referenceMa = freshLevel(canonical,'ma200w',sources.now,spot.unit);
   const measuredDvol =
@@ -129,20 +136,21 @@ export const OverviewPage: React.FC = () => {
   const suggestedVnd = Math.round(suggestedUsd * p2pRate);
   const weightPcts = getTrancheWeightPcts(v3Allocation.tranches);
 
-  const fngVal = canRenderModel ? quantData.fearGreed : valuation?.fearGreed;
+  const fg = canonical?.market?.fearGreed;
+  const fngVal = fg?.value;
   const bmaProbUp = modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? null;
   const feeSat = mempool?.halfHourFee ?? 2;
   const valPct =
     unified.powerLawFairValue > 0
       ? ((livePrice - unified.powerLawFairValue) / unified.powerLawFairValue) * 100
       : 0;
-  const mvrvGainPct = Math.round((unified.mvrv - 1) * 100);
-  const displayedMvrv = canRenderModel ? unified.mvrv : valuation?.mvrv ?? null;
-  const daysSinceAth = quantData.daysSinceCyclePeak ?? 409;
+  const displayedMvrv = investor?.value ?? null;
+  const mvrvGainPct = displayedMvrv == null ? null : Math.round((displayedMvrv - 1) * 100);
+  const daysSinceAth = quantData.daysSinceCyclePeak;
 
   const formatMoney = (usd: number) =>
     currency === 'VND'
-      ? `${Math.round(usd * p2pRate).toLocaleString('vi-VN')} ₫`
+      ? !p2pRate ? "—" : `${Math.round(usd * p2pRate).toLocaleString('vi-VN')} ₫`
       : `$${Math.round(usd).toLocaleString('en-US')}`;
 
   const time = spot.event ?? spot.received;
@@ -170,8 +178,8 @@ export const OverviewPage: React.FC = () => {
     bmaProbUpPct: bmaProbUp,
     bmaBias: modernForecastSuite?.bmaConsensus?.consensusBias ?? null,
     headwindIndex: v3Allocation.headwindIndex,
-    markovRegimeLabelVi: instDesk.regimeResult.labelVi,
-    markovRegimeLabelEn: instDesk.regimeResult.labelEn,
+    markovRegimeLabelVi: fallback ? "Dự phòng" : instDesk.regimeResult.labelVi,
+    markovRegimeLabelEn: fallback ? "Fallback" : instDesk.regimeResult.labelEn,
     hardGateDecision: v61HardGate,
     isVi,
     isPro,
@@ -180,22 +188,13 @@ export const OverviewPage: React.FC = () => {
   const sjcGoldTaelVnd = VIETNAM_FINANCIAL_BENCHMARKS.sjcGoldPriceTrieuVndPerLuong * 1_000_000;
   const btcInSjcGoldTaels =
     livePrice > 1000 && p2pRate > 1000 ? (livePrice * p2pRate) / sjcGoldTaelVnd : 0;
-  const fxLabel =
-    (
-      {
-        thunderfeed: 'ThunderFeed',
-        okx_p2p_live: 'OKX P2P',
-        binance_p2p_live: 'Binance P2P',
-        coingecko_vnd_live: 'CoinGecko',
-        local_cache: isVi ? 'bộ nhớ máy' : 'local cache',
-        snapshot: 'snapshot',
-      } as Record<string, string>
-    )[ticker.p2pSource ?? ''] ?? (isVi ? 'ước tính' : 'estimated');
+  const fxLabel = fx ? publicLabel(fx.source) : '—';
   const p2pPremiumPct = Number.isFinite(ticker.p2pPremiumPercent) ? ticker.p2pPremiumPercent : 0;
 
   return (
     <div className="space-y-4" data-testid="overview-page">
       <MarketCompass snapshot={canonical} now={sources.now} vi={isVi} />
+      <CanonicalMarket />
       <div className="overview-workbench grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
         {/* Cycle evidence and the separate allocation plan */}
         <aside
@@ -237,9 +236,9 @@ export const OverviewPage: React.FC = () => {
                     </div>
                     <div className="text-[11px] font-mono text-[var(--text-secondary)] tabular-nums">
                       {currency === 'USD'
-                        ? `≈ ${suggestedVnd.toLocaleString('vi-VN')} ₫`
+                        ? !p2pRate ? "—" : `≈ ${suggestedVnd.toLocaleString('vi-VN')} ₫`
                         : `≈ $${suggestedUsd.toLocaleString('en-US')}`}
-                      {isPro && ` · HMM / Kelly Edge ${v61HardGate.rawOptimalKelly.toFixed(2)}×`}
+                      {isPro && !fallback && ` · HMM / Kelly Edge ${v61HardGate.rawOptimalKelly.toFixed(2)}×`}
                     </div>
                   </div>
                   <span
@@ -250,6 +249,10 @@ export const OverviewPage: React.FC = () => {
                   </span>
                 </div>
 
+                {strategy?.effective.frozenByMissingData && <p className="text-xs font-semibold text-amber-800 dark:text-amber-300">
+                  {isVi ? 'Đang khóa do thiếu hoặc trễ dữ liệu' : 'Frozen due to missing or delayed inputs'}
+                  {' · '}{strategy.effective.excludedStaleMetrics.map(formatStaleMetricLabel).join(', ')}
+                </p>}
                 {/* 3-segment visual bar */}
                 <div className="flex h-2 rounded-full overflow-hidden gap-0.5" aria-hidden="true">
                   <span className="bg-[#2563EB]" style={{ flex: Math.max(1, weightPcts[0]) }} />
@@ -275,11 +278,16 @@ export const OverviewPage: React.FC = () => {
                           {label} ({weightPcts[idx]}%)
                         </span>
                         <span>
-                          {formatMoney(tr.amountUsd)} @ ${tr.limitPriceUsd.toLocaleString('en-US')}
+                          {formatMoney(tr.amountUsd)} @ {Number.isFinite(tr.limitPriceUsd) ? '$'+tr.limitPriceUsd.toLocaleString('en-US') : '—'}
                         </span>
                       </div>
                     );
                   })}
+                  <span className="block text-[var(--text-muted)]">
+                    {limits ? (isVi?'Neo Limit · Đóng ngày ':'Limit basis · Close ')+limits.basis.date+' UTC · '+
+                      limits.basis.venue+' '+limits.basis.close.toLocaleString('en-US')+' '+limits.basis.unit+
+                      (limits.basis.unit==='USDT'?' ≈ USD':'') : isVi?'Limit · Chưa có nến đóng ngày UTC':'Limits · Awaiting UTC close'}
+                  </span>
                 </div>
 
                 {(isPro
@@ -323,7 +331,7 @@ export const OverviewPage: React.FC = () => {
           {/* 3. Key Signal Rows */}
           <dl className="divide-y divide-[var(--border-card)] text-xs font-mono tabular-nums">
             <div className="flex items-center justify-between gap-2 py-2">
-              <dt className="font-sans text-[var(--text-secondary)]">MVRV</dt>
+              <dt className="font-sans text-[var(--text-secondary)]">MVRV · {investor?.asOf.slice(0,10) ?? "—"}</dt>
               <dd className="font-bold text-[var(--text-primary)]">
                 {displayedMvrv != null ? `${displayedMvrv.toFixed(2)}×` : '—'}
               </dd>
@@ -361,7 +369,7 @@ export const OverviewPage: React.FC = () => {
               </dd>
             </div>
             <div className="flex items-center justify-between gap-2 py-2">
-              <dt className="font-sans text-[var(--text-secondary)]">{isVi ? 'Tâm lý (F&G)' : 'Fear & Greed'}{fngVal != null && (canRenderModel ? isVi ? ' · Mô hình' : ' · Model' : ' · Edge')}</dt>
+              <dt className="font-sans text-[var(--text-secondary)]">{isVi ? 'Tâm lý (F&G)' : 'Fear & Greed'}{fg && ' · Alternative.me · '+fg.date}</dt>
               <dd data-testid="cycle-fear-greed" className="font-bold text-[var(--text-primary)]">
                 {fngVal != null ? `${Math.round(fngVal)}/100` : '—'}
               </dd>
@@ -498,7 +506,7 @@ export const OverviewPage: React.FC = () => {
                 {valuation && (
                   <EdgeValuationPanel data={valuation} vi={isVi} now={sources.now} />
                 )}
-                <span hidden><DisplayedGate route="overview" value={null} /></span>
+                {strategy && <p>Hard Gate · <DisplayedGate route="overview" value={strategy.effective.appliedMultiplier} /> · {isVi ? strategy.effective.labelVi : strategy.effective.labelEn}</p>}
                 <PendingAction sources={sources} vi={isVi} />
               </div>
             )}
@@ -533,11 +541,11 @@ export const OverviewPage: React.FC = () => {
             {isVi ? '2. Lãi / Lỗ toàn mạng' : '2. Network P/L'}
           </div>
           <div className="mt-1 text-lg sm:text-xl font-extrabold font-mono tabular-nums text-[var(--text-primary)]">
-            {canRenderModel ? `${mvrvGainPct >= 0 ? '+' : ''}${mvrvGainPct}%` : '—'}
+            {mvrvGainPct != null ? `${mvrvGainPct >= 0 ? '+' : ''}${mvrvGainPct}%` : '—'}
           </div>
           <div className="text-[11px] text-[var(--text-secondary)] truncate">
-            {canRenderModel && showPrimarySth
-              ? `STH ${unified.sthDiscountPct >= 0 ? '+' : ''}${unified.sthDiscountPct.toFixed(1)}%`
+            {showPrimarySth && sthGap != null
+              ? `STH ${sthGap >= 0 ? '+' : ''}${sthGap.toFixed(1)}%`
               : isVi ? 'STH chưa xác nhận' : 'STH unconfirmed'}
           </div>
         </button>
@@ -551,14 +559,11 @@ export const OverviewPage: React.FC = () => {
             {isVi ? '3. Pha thị trường' : '3. Market Regime'}
           </div>
           <div className="mt-1 text-sm font-extrabold text-[var(--text-primary)] leading-snug line-clamp-2">
-            {canRenderModel
-              ? isVi ? instDesk.regimeResult.labelVi : instDesk.regimeResult.labelEn
-              : '—'}
+            {fallback ? (isVi ? 'Dự phòng · Chưa xác nhận' : 'Fallback · Unconfirmed') :
+              canRenderModel ? (isVi ? instDesk.regimeResult.labelVi : instDesk.regimeResult.labelEn) : '—'}
           </div>
           <div className="text-[11px] text-[var(--text-secondary)] truncate">
-            {canRenderModel
-              ? `${isVi ? 'Tin cậy' : 'Conf.'} ${instDesk.regimeResult.probabilityPct}% · 0% Margin`
-              : '—'}
+            {canRenderModel && !fallback ? `${isVi ? 'Tin cậy' : 'Conf.'} ${instDesk.regimeResult.probabilityPct}%` : '—'}
           </div>
         </button>
 
@@ -574,7 +579,7 @@ export const OverviewPage: React.FC = () => {
             {feeSat} sat/vB
           </div>
           <div className="text-[11px] text-[var(--text-secondary)] truncate">
-            {Math.round(p2pRate).toLocaleString('vi-VN')} ₫ ({fxLabel})
+            {p2pRate ? Math.round(p2pRate).toLocaleString('vi-VN')+' ₫ ('+fxLabel+')' : '—'}
           </div>
         </button>
       </div>
@@ -602,7 +607,7 @@ export const OverviewPage: React.FC = () => {
           etfFlow7dUsdM={etf.flow7d}
           headwindIndex={v3Allocation.headwindIndex}
           daysSinceAth={daysSinceAth}
-          sthDiscountPct={showPrimarySth ? unified.sthDiscountPct : undefined}
+          sthDiscountPct={showPrimarySth ? sthGap ?? undefined : undefined}
         />
       </Suspense>
 

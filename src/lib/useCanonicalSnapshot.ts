@@ -13,13 +13,13 @@ const listeners = new Set<() => void>();
 let controller: AbortController | null = null;
 let timer: number | undefined;
 let checked = current ? Date.parse(current.generatedAt) : 0;
-const interval = 300_000;
+const interval = 60_000;
 async function refresh() {
   if (document.hidden || controller || Date.now() - checked < interval) return;
   const request = new AbortController();
   controller = request;
   try {
-    const response = await fetch('/api/v1/canonical', { credentials:'omit',
+    const response = await fetch('/api/v1/canonical', { credentials:'omit', cache:'no-store',
       signal: AbortSignal.any([request.signal,AbortSignal.timeout(10_000)]) });
     if (!response.ok) return;
     const next = parseCanonical(await response.json());

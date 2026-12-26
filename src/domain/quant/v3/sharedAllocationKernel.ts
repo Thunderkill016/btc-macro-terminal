@@ -120,8 +120,9 @@ export function computeSharedAllocation(
     frame.mvrvPercentile4y != null &&
     Number.isFinite(frame.mvrvPercentile4y) &&
     frame.mvrvPercentile4y <= 12;
-  const isGateLocked = frame.mvrvRatio > 1.05 && frame.rsi14w > 35 && !isPercentileCapitulation;
-  const maxGateCap = isGateLocked ? 1.85 : 2.50;
+  const missingSizing = ![frame.mvrvRatio,frame.rsi14w,frame.pillarMultiplier,frame.kellyMultiplier].every(Number.isFinite);
+  const isGateLocked = missingSizing || (frame.mvrvRatio > 1.05 && frame.rsi14w > 35 && !isPercentileCapitulation);
+  const maxGateCap = missingSizing ? 0 : isGateLocked ? 1.85 : 2.50;
 
   const mPillar = clip(Number.isFinite(frame.pillarMultiplier) ? frame.pillarMultiplier : 1.0, 0, 2.5);
   const mKelly = clip(Number.isFinite(frame.kellyMultiplier) ? frame.kellyMultiplier : mPillar, 0, 2.5);
@@ -150,7 +151,7 @@ export function computeSharedAllocation(
     let s2 = clip(-frame.etfAbsorb7dRatio / 3.0, 0, 1);
     let tag = `ETF_OUTFLOW:${(s2 * 100).toFixed(1)}%`;
     if (s2 > 0 && frame.usSpotPremiumPct != null && Number.isFinite(frame.usSpotPremiumPct)) {
-      if (frame.usSpotPremiumPct >= -0.05 && (frame.vixIndex == null || frame.vixIndex < 22)) {
+      if (frame.usSpotPremiumPct >= -0.05 && (frame.vixIndex == null || (Number.isFinite(frame.vixIndex) && frame.vixIndex < 22))) {
         s2 = Number((s2 * 0.55).toFixed(4));
         tag = `ETF_BASIS_UNWIND_ATTEN:${(s2 * 100).toFixed(1)}%`;
       } else if (frame.usSpotPremiumPct <= -0.15) {
@@ -234,7 +235,7 @@ export function computeSharedAllocation(
     frame.oiChange3dPct != null &&
     Number.isFinite(frame.oiChange3dPct) &&
     frame.oiChange3dPct <= -18 &&
-    (frame.funding8hPct == null || frame.funding8hPct <= 0.005)
+    (frame.funding8hPct == null || (Number.isFinite(frame.funding8hPct) && frame.funding8hPct <= 0.005))
   ) {
     rawHeadwind = clip(rawHeadwind * 0.72, 0, 1);
     activeHeadwindSignals.push(`OI_FLUSH_RESET:${frame.oiChange3dPct.toFixed(1)}%`);

@@ -1,5 +1,6 @@
+
 import React, { useEffect, useId, useMemo, useState } from 'react';
-import { etfGateObservation } from '../../domain/quant/dataContractGuards';
+import { etfMonth, etfGateObservation } from '../../domain/quant/dataContractGuards';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { useUnifiedMetrics } from '../../lib/metricsSelector';
 import {
@@ -68,10 +69,8 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
     isLiveEtf && liveEtf?.dayNetInflowMillionsUSD != null
       ? liveEtf.dayNetInflowMillionsUSD
       : ETF_AGGREGATE_SUMMARY.dayNetInflowMillionsUSD;
-  const activeFlow30dB =
-    isLiveEtf && liveEtf?.flow30dMillionsUSD != null
-      ? Number((liveEtf.flow30dMillionsUSD / 1000).toFixed(2))
-      : ETF_AGGREGATE_SUMMARY.flow30dBillionsUSD;
+  const month = etfMonth(liveEtf?.dailyHistory,liveEtf?.latestDateIso);
+  const activeFlow30dB = month.observed == null ? null : month.observed/1000;
   const dynamicBtcAbsorbed =
     isLiveEtf && liveEtf?.dayBtcAbsorbed != null
       ? liveEtf.dayBtcAbsorbed
@@ -290,7 +289,7 @@ export const UsSpotEtfFlowDashboard: React.FC = () => {
                 ? 'text-emerald-700 dark:text-emerald-300'
                 : 'text-rose-700 dark:text-rose-300'
             }`}>
-              {isVi ? 'Lũy kế 30D:' : '30D Net:'} {activeFlow30dB >= 0 ? '+' : '-'}${Math.abs(activeFlow30dB).toFixed(2)}B · {activeLatestDateShort}: {activeDayFlowM >= 0 ? '+' : '-'}${Math.abs(activeDayFlowM).toFixed(1)}M
+              {month.total != null ? '30D' : month.count+' '+(isVi?'phiên':'sessions')} · {activeFlow30dB == null ? '—' : (activeFlow30dB>=0?'+':'−')+'$'+Math.abs(activeFlow30dB).toFixed(2)+'B'} · {activeLatestDateShort}: {activeDayFlowM >= 0 ? '+' : '-'}${Math.abs(activeDayFlowM).toFixed(1)}M
             </span>
           </div>
         </div>

@@ -1,3 +1,4 @@
+import {CanonicalMarket} from '../../shared/ui/CanonicalMarket';
 import { storedCentral80 } from './ledgerEvidence';
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import {
@@ -302,6 +303,7 @@ export const VerifyProofPage: React.FC = () => {
 
   return (
     <div className="space-y-4" data-testid="verify-proof-page">
+      <CanonicalMarket />
       {/* Unified compact header */}
       <header className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 space-y-0.5">

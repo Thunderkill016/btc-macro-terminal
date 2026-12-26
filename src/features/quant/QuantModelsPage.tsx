@@ -263,7 +263,7 @@ export const QuantModelsPage: React.FC = () => {
             ? 'Hệ thống phân loại thị trường vào 1 trong 4 pha để bạn biết lúc nào nên tăng tốc mua, lúc nào nên giữ tiền.'
             : 'Classifies the market into 4 distinct quantitative regimes with volatility-targeted Kelly position sizing.'
         }
-        onAskAi={() =>
+        onAskAi={!strategy || strategy.regimeFallback ? undefined : () =>
           openAiWithContext(
             isVi ? 'Pha Markov 4 Trạng Thái & Kelly' : '4-State Markov Regime & Kelly',
             isVi
@@ -297,10 +297,10 @@ export const QuantModelsPage: React.FC = () => {
               {isVi ? 'Pha thị trường hiện tại' : 'Current Active Regime'}
             </div>
             <div className="text-base font-extrabold text-[var(--text-primary)] mt-1">
-              {isVi ? instDesk.regimeResult.labelVi : instDesk.regimeResult.labelEn}
+              {!strategy || strategy.regimeFallback ? (isVi ? 'Dự phòng · Chưa xác nhận' : 'Fallback · Unconfirmed') : isVi ? instDesk.regimeResult.labelVi : instDesk.regimeResult.labelEn}
             </div>
             <div className="text-xs font-mono text-[#2563EB] font-bold mt-1">
-              {isVi ? 'Độ tin cậy:' : 'Posterior:'} {instDesk.regimeResult.probabilityPct}%
+              {strategy && !strategy.regimeFallback ? (isVi ? 'Độ tin cậy: ' : 'Posterior: ')+instDesk.regimeResult.probabilityPct+'%' : '—'}
             </div>
           </div>
 
@@ -313,7 +313,8 @@ export const QuantModelsPage: React.FC = () => {
             </div>
             <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
               {strategy ? `Payoff ${instDesk.payoffRatio.toFixed(2)}× · HMM Edge${strategy.regimeFallback ? ' (proxy)' : ''}` : (isVi ? 'Chờ dữ liệu Edge' : 'Waiting for Edge')} · Hard Gate v6.1{' '}
-              <DisplayedGate route="quant" value={isAllocationHydrated && quote.price != null && livePrice > 0 ? v3Allocation.valuationMultiplier : null} />
+              <DisplayedGate route="quant" value={strategy?.effective.appliedMultiplier ?? null} />
+              {strategy?.effective.frozenByMissingData && (isVi?' · Khóa do thiếu dữ liệu':' · Frozen due to missing data')}
             </div>
           </div>
 
@@ -322,7 +323,7 @@ export const QuantModelsPage: React.FC = () => {
               {isVi ? 'Rủi ro chuyển pha đột ngột' : 'Regime Transition Risk'}
             </div>
             <div className="text-xl font-extrabold font-mono text-[var(--text-primary)] tabular-nums mt-1">
-              {instDesk.regimeResult.transitionRiskPct}%
+              {strategy && !strategy.regimeFallback ? instDesk.regimeResult.transitionRiskPct+'%' : '—'}
             </div>
             <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
               {isVi ? 'Xác suất đổi trạng thái 30 ngày' : '30D regime shift probability'}
@@ -345,11 +346,7 @@ export const QuantModelsPage: React.FC = () => {
           </div>
         </div>
 
-        <MarkovRegimeChart
-          candles={activeCandles}
-          currentRegime={instDesk.regimeResult}
-          isVi={isVi}
-        />
+        {strategy && !strategy.regimeFallback && <MarkovRegimeChart candles={activeCandles} currentRegime={instDesk.regimeResult} isVi={isVi} />}
       </SectionCard>
 
       {/* Block 2.2: Exogenous Cross-Asset & Liquidity Stress Gate (v5.5) */}

@@ -308,12 +308,12 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({ children }) => {
   const livePrice = hasValidLiveSpot ? ticker.price : 0;
   const change24h = Number.isFinite(ticker.change24h) ? ticker.change24h : 0;
   const isPriceUp = change24h >= 0;
-  const p2pRate = ticker.p2pUsdtVndRate || 25850;
+  const p2pRate = snapshot?.lenses?.standalone.vietnamCrossAsset.observation?.value;
   const floor200w = snapshot?.levels.ma200w;
   const mempoolFee = mempool?.halfHourFee || 2;
 
   const formattedSpot = hasValidLiveSpot
-    ? currency === 'VND'
+    ? currency === 'VND' && p2pRate
       ? `≈${((livePrice * p2pRate) / 1e9).toFixed(2)} tỷ ₫`
       : quoteText(currentSpot)
     : '';

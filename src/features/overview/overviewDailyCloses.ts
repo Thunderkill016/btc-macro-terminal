@@ -34,3 +34,9 @@ export function overviewDailyCloses(bars: CandlestickData[], cutoff: number, lim
   }
   return { source, points: points.reverse() };
 }
+
+/** Only confirmed Binance closes may extend the archive. Never replace an archived date. */
+export function archiveExtension(candles:CandlestickData[], now:number) {
+  const binance = candles.filter(bar => candleSeries(bar) === 'Binance BTC/USDT' && !!bar.receivedAt);
+  return overviewDailyCloses(binance,now,binance.length).points.filter(bar => bar.time > ARCHIVE_CUTOFF);
+}

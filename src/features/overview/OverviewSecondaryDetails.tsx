@@ -1,3 +1,4 @@
+import {cycleWindowLabel} from '../../domain/quant/cycleWindowLabel';
 import { useCanonicalSnapshot } from '../../lib/useCanonicalSnapshot';
 import { LEVEL_KEYS } from '../../domain/quant/canonicalSnapshot';
 import { anchorLabels } from './spotBitcoinBrief';
@@ -66,25 +67,28 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
   p2pRate,
 }) => {
   const snapshot = useCanonicalSnapshot();
-  const realizedLabel = snapshot ? usdLevel(snapshot.levels.realized) : '~$'+Math.round(unified.realizedPrice).toLocaleString('en-US');
+
   const [activeTab, setActiveTab] = useState<TabKey>(() => (canRenderModel ? 'pillars' : 'faq'));
 
   const valCopy = describeValuationVsFair(livePrice, unified.powerLawFairValue, isVi);
-  const mvrvCopy = describeMvrvPlain(unified.mvrv, isVi);
+  const investor = snapshot?.lenses?.leading.investorBehaviour;
+  const multiple = investor?.primary.observation?.value;
+  const mvrvCopy = multiple == null ? null : describeMvrvPlain(multiple,isVi);
   const valPct =
     unified.powerLawFairValue > 0
       ? ((livePrice - unified.powerLawFairValue) / unified.powerLawFairValue) * 100
       : 0;
-  const mvrvGainPct = Math.round((unified.mvrv - 1) * 100);
-  const nuplPct = Math.round((1 - 1 / Math.max(0.1, unified.mvrv)) * 100);
-  const sthUnderWater = showPrimarySth && livePrice < unified.sthCostBasis;
-  const sthLabel = showPrimarySth
-    ? 'STH ~$' + Math.round(unified.sthCostBasis).toLocaleString('en-US')
+  const mvrvGainPct = multiple == null ? null : Math.round((multiple-1)*100);
+  const nupl = investor?.referenceOnly.observation?.value;
+  const nuplPct = nupl == null ? null : Math.round(nupl*100);
+  const sthUnderWater = showPrimarySth && !!snapshot?.spot && !!snapshot.sth && snapshot.spot.value < snapshot.sth.value;
+  const sthLabel = snapshot?.sth
+    ? 'STH $'+snapshot.sth.value.toLocaleString('en-US')+' · '+snapshot.sth.asOf.slice(0,10)+(showPrimarySth?'':isVi?' · Trễ':' · Delayed')
     : isVi ? 'STH chưa xác nhận' : 'STH unconfirmed';
 
   const formatMoney = (usd: number) =>
     currency === 'VND'
-      ? `${Math.round(usd * p2pRate).toLocaleString('vi-VN')} ₫`
+      ? !p2pRate ? "—" : `${Math.round(usd * p2pRate).toLocaleString('vi-VN')} ₫`
       : `$${Math.round(usd).toLocaleString('en-US')}`;
 
   const coreQuestions: Array<{
@@ -117,23 +121,15 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
       num: '02',
       qVi: 'Dữ liệu On-Chain & Chu kỳ nói gì?',
       qEn: 'What do On-Chain & Cycles indicate?',
-      aVi: !canRenderModel
-        ? 'Chờ đồng bộ'
-        : isPro
-        ? `MVRV − 1: ${formatSignedPct(mvrvGainPct, 0)} · NUPL: ${formatSignedPct(nuplPct, 0)}`
-        : mvrvCopy.headline,
-      aEn: !canRenderModel
-        ? 'Syncing'
-        : isPro
-        ? `MVRV − 1: ${formatSignedPct(mvrvGainPct, 0)} · NUPL: ${formatSignedPct(nuplPct, 0)}`
-        : mvrvCopy.headline,
-      detailVi: canRenderModel
-        ? `MVRV ở ${unified.mvrv.toFixed(2)}× (Realized ${realizedLabel}), ${sthLabel}.`
-        : 'Đang chờ đồng bộ dữ liệu chu kỳ & on-chain.',
-      detailEn: canRenderModel
-        ? `MVRV ${unified.mvrv.toFixed(2)}× (Realized ${realizedLabel}), ${sthLabel}.`
-        : 'Waiting for cycle and on-chain telemetry.',
-      tone: canRenderModel ? (sthUnderWater ? 'warning' : unified.mvrv <= 1.5 ? 'positive' : 'warning') : 'neutral',
+      aVi: mvrvGainPct == null ? 'Chờ đồng bộ' : isPro
+        ? 'MVRV − 1: '+formatSignedPct(mvrvGainPct,0)+' · NUPL: '+(nuplPct == null?'—':formatSignedPct(nuplPct,0))
+        : mvrvCopy?.headline ?? '—',
+      aEn: mvrvGainPct == null ? 'Syncing' : isPro
+        ? 'MVRV − 1: '+formatSignedPct(mvrvGainPct,0)+' · NUPL: '+(nuplPct == null?'—':formatSignedPct(nuplPct,0))
+        : mvrvCopy?.headline ?? '—',
+      detailVi: multiple == null ? '—' : 'MVRV '+multiple.toFixed(2)+'× · '+investor?.primary.observation?.asOf+' · '+sthLabel,
+      detailEn: multiple == null ? '—' : 'MVRV '+multiple.toFixed(2)+'× · '+investor?.primary.observation?.asOf+' · '+sthLabel,
+      tone: multiple == null ? 'neutral' : sthUnderWater || multiple > 1.5 ? 'warning' : 'positive',
       targetTab: 'models',
     },
     {
@@ -271,8 +267,7 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
                           'DCA LAYER': 'Trên mốc hỗ trợ',
                           EXHAUSTION: 'Tín hiệu cạn bán',
                           NORMAL: 'Bình thường',
-                          'TROUGH ZONE': 'Gần cửa sổ đáy',
-                          'WAIT WINDOW': 'Chưa tới tâm 380D',
+
                           'EXTREME FEAR': 'Sợ hãi tột độ',
                           INFLOW: 'Dòng tiền vào',
                           NEUTRAL: 'Trung tính',
@@ -286,8 +281,19 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
                         (_m, n: string, d?: string) =>
                           `$${Number(n).toLocaleString('en-US')}${d || ''}M`
                       );
-                    const statusLabel =
-                      statusMap[sig.action || ''] ?? (sig.action || '').replace(/(\d)x\b/g, '$1×');
+                    const aviv = snapshot?.market?.aviv;
+                    const fear = snapshot?.market?.fearGreed;
+                    const cycle = sig.indicator === 'Peak-to-Trough Window';
+                    const valuation = sig.indicator === 'Cointime AVIV & MVRV';
+                    const sentiment = sig.indicator === 'Fear & Global M2';
+                    const reading = valuation
+                      ? 'AVIV '+(aviv == null ? '—' : aviv.toFixed(2)+'×')+' · MVRV '+(multiple==null ? '—' : multiple.toFixed(2)+'×')+' · NUPL '+(nupl==null?'—':(nupl*100).toFixed(2)+'%')
+                      : sentiment ? 'F&G '+(fear ? fear.value+'/100 · '+fear.date : '—')+' · '+rawReading.split(' • ').slice(1).join(' • ')
+                      : rawReading;
+                    const action = valuation ? (aviv == null ? '—' : aviv <= 0.9 ? 'UNDERVALUED' : aviv <= 1.25 ? 'DCA ZONE' : 'WARM')
+                      : sentiment ? (fear ? fear.value <= 25 ? 'EXTREME FEAR' : '—' : '—') : sig.action || '';
+                    const statusLabel = cycle ? cycleWindowLabel(quantData.daysSinceCyclePeak,isVi)
+                      : statusMap[action] ?? action.replace(/(\d)x\b/g, '$1×');
                     return (
                     <tr key={sig.pillarId || idx} className="hover:bg-[var(--bg-elevated)]/60">
                       <th className="py-2.5 px-3 font-semibold text-[var(--text-primary)] whitespace-nowrap">
@@ -301,7 +307,7 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
                           ? LEVEL_KEYS.map(key=><div key={key} className="whitespace-nowrap">
                             {anchorLabels[key]} · {usdLevel(snapshot?.levels[key])}
                           </div>)
-                          : rawReading}
+                          : reading}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono font-bold text-[var(--text-primary)] tabular-nums">
                         {Math.round(sig.score ?? 50)}/100
@@ -401,7 +407,7 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
               <span className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-card)] text-[var(--text-secondary)] tabular-nums">
                 USDT/VND ({fxLabel}):{' '}
                 <strong className="text-[var(--text-primary)]">
-                  {Math.round(p2pRate).toLocaleString('vi-VN')} ₫
+                  {p2pRate ? Math.round(p2pRate).toLocaleString('vi-VN')+' ₫' : '—'}
                 </strong>{' '}
                 <span className={p2pPremiumPct > 2.5 ? 'text-[#D97706]' : 'text-[#16865C]'}>
                   ({p2pPremiumPct >= 0 ? '+' : ''}
@@ -527,16 +533,7 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
                             HIGH
                           </span>
                         )}
-                        {item.sentiment === 'BULLISH' && (
-                          <span className="text-[#16865C] dark:text-emerald-400 font-bold">
-                            {isVi ? 'TÍCH CỰC' : 'BULL'}
-                          </span>
-                        )}
-                        {item.sentiment === 'BEARISH' && (
-                          <span className="text-[#DC5757] dark:text-rose-400 font-bold">
-                            {isVi ? 'RỦI RO' : 'BEAR'}
-                          </span>
-                        )}
+
                       </div>
                       <span className="text-[10px] font-semibold text-[#2563EB]">
                         {isVi ? 'Phân tích →' : 'Analyze →'}
@@ -545,6 +542,8 @@ export const OverviewSecondaryDetails: React.FC<OverviewSecondaryDetailsProps> =
                     <div className="font-semibold text-[var(--text-primary)] leading-snug line-clamp-2">
                       {isVi && item.titleVi ? item.titleVi : item.title}
                     </div>
+                    {isVi && item.titleVi && item.titleVi !== item.title &&
+                      <div lang="en" className="mt-1 text-xs text-[var(--text-secondary)]">{item.title}</div>}
                   </div>
                 ))}
               </div>

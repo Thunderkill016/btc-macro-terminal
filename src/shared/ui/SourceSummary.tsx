@@ -1,3 +1,4 @@
+import {useCanonicalSnapshot} from '../../lib/useCanonicalSnapshot';
 import { useSyncExternalStore } from 'react';
 import { ageAt, describeAge, spotStatus } from '../../lib/spotStatus';
 import { etfGateObservation, staleSthBasis, DEFAULT_MAX_AGE_MS as maxAge } from '../../domain/quant/dataContractGuards';
@@ -73,8 +74,8 @@ export function useSourceSummary(vi: boolean, reference?: { sthDate: string | nu
     : etf.freshness.source === 'farside_etf_live' ? 'Farside'
     : etf.freshness.source === 'bitbo_etf_live' ? 'Bitbo' : etf.freshness.source;
   const metrics = useTerminalStore(s => s.liveCoinMetrics);
-  const oi = useTerminalStore(s => s.institutionalDerivatives);
-  const oiAge = ageAt(Date.parse(oi?.ingested_at ?? ''), now, maxAge.oi_aggregated);
+  const oi = useCanonicalSnapshot()?.market;
+  const oiAge = ageAt(Date.parse(oi?.oiAt ?? ''), now, maxAge.oi_aggregated);
   const spot = spotStatus(ticker, now, vi);
   const fedAge = ageAt(Date.parse(fred?.fedNetLiquidityUpdatedAt ?? ''), now, maxAge.fed_net_liquidity);
   const fedOk = !!fedAge && !fedAge.stale && !fred?.fedNetLiquidityIsStale &&
@@ -106,7 +107,7 @@ export function useSourceSummary(vi: boolean, reference?: { sthDate: string | nu
     ['ETF 7D · ' + etfLabel + (observation?.fromSnapshot ? ' · snapshot' : ''), etf.freshness.as_of ?? '—', etf.flow7d != null],
     [vi ? 'Giá vốn STH' : 'STH basis', sthDetail, sthOk],
     [vi ? 'OI · lúc nhận' : 'OI · receipt', describeAge(oiAge, vi),
-      !!oiAge && !oiAge.stale && (oi?.summary?.aggregated_oi_usd ?? 0) > 0],
+      !!oiAge && !oiAge.stale && (oi?.oiUsd ?? 0) > 0],
   ] as const;
   const pendingCount = rows.filter(row => !row[2]).length;
   return {

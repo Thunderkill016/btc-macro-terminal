@@ -77,7 +77,7 @@ describe('Phase 26 Sprint 2 + 3 Upgrades', () => {
     });
     expect(extremeYield.leverageAlertLevel).toBe('EXTREME');
     expect(extremeYield.conditions).toHaveLength(3);
-    expect(extremeYield.conditions.find((c) => c.id === 'realized_floor')?.status).toBe('TRIGGERED');
+    expect(extremeYield.conditions.find((c) => c.id === 'realized_floor')?.status).toBe('WATCHING');
     expect(extremeYield.conditions.find((c) => c.id === 'macro_yield_vol')?.status).toBe('TRIGGERED');
     expect(extremeYield.conditions.find((c) => c.id === 'etf_outflow')?.status).toBe('TRIGGERED');
 

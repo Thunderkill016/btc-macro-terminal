@@ -24,6 +24,9 @@ try {
       realizedPriceUtxoUsd:53214,realizedPriceDate:day(1),trueMarketMeanUtxoUsd:58700,trueMarketMeanUtxoDate:day(1),
       sthRealizedPriceUtxoUsd:69987,sthRealizedPriceDate:day(8)};
     let canonical = buildCanonical(term,basis,now);
+    canonical.market = {oiUsd:27e9, venues:['Fixture A','Fixture B'],oiAt:new Date(now).toISOString(),
+      premiumPct:-0.1292,premiumAt:new Date(now).toISOString(),reference:'fixture',cached:false,
+      aviv:64000/58700,fearGreed:{value:0,date:day(0)}};
     const expected = ['$60,412.5','$46,567','$53,214','$58,700'];
     const base = {price:64000,change24h:0,lastUpdated:now,spotSources:['Kraken'],score:52,mvrv:1.2,
       p2pUsdtVndRate:25000,officialUsdVndRate:25000,realizedPrice:55555,sma200w:44444};
@@ -44,6 +47,7 @@ try {
       if(path==='/api/v1/public/snapshot') return route.fulfill({json:publicData()});
       if(path==='/status'||path==='/methodology'){
         const response=await front.fetch(new Request(url),{EDGE_WORKER:{fetch:async()=>Response.json(publicData())}});
+        assert.equal(response.headers.get('X-Robots-Tag'),'noindex, nofollow');
         return route.fulfill({contentType:'text/html',body:await response.text()});
       }
       if(['/', '/onchain','/quant','/market','/research','/settings','/portfolio','/derivatives','/verify'].includes(path)){
@@ -67,12 +71,14 @@ try {
       await page.waitForLoadState('load');
       assert.equal(await page.locator('#gate-result').innerText(),state,await page.locator('#gate-detail').innerText());
       const body=await page.locator('body').innerText();
+      assert.equal(await page.locator('meta[name=robots]').getAttribute('content'),'noindex, nofollow');
       assert.ok(body.includes('rows_read 17') && body.includes('rows_written 3'));
       for (const name of ['DSR','PBO','Conformal 80%']) assert.ok(body.includes(name+' · '));
       assert.ok(body.includes('Purged walk-forward'));
-      assert.match(await page.locator('tr').filter({hasText:'true_market_mean'}).innerText(),/FRESH/);
+      assert.match(await page.locator('tr').filter({hasText:'True Market Mean'}).innerText(),/FRESH/);
+      assert.ok(!body.includes('*/5 * * * *') && !body.includes('sth_realized_price'));
       assert.ok(!body.includes('?/?'));
-      const sth=page.locator('tr').filter({hasText:'sth_realized_price'});
+      const sth=page.locator('tr').filter({hasText:'Giá vốn STH'});
       assert.equal(await sth.locator('td').first().evaluate(el=>getComputedStyle(el).whiteSpace),'nowrap');
       assert.equal(await sth.locator('td').last().evaluate(el=>getComputedStyle(el).whiteSpace),'nowrap');
       await overflow('/status');
@@ -97,13 +103,18 @@ try {
           assert.match(await audit.innerText(),/Purged walk-forward/);
         }
         if(path==='/'){
+          assert.match(await page.locator('body').innerText(),/Fixture A, Fixture B/);
+          assert.match(await page.locator('body').innerText(),/-0\.1292%/);
           const theme=page.getByRole('button',{name:/Chuyển sang giao diện|Switch to .* theme/});
           const initialTheme=await theme.getAttribute('aria-label');
           await theme.press('Enter');
           assert.notEqual(await theme.getAttribute('aria-label'),initialTheme);
           await theme.press('Enter');
           await page.getByTestId('model-reliability').waitFor();
-          const card = await page.getByTestId('overview-3tier-plan-card').innerText();
+          // The published multiplier can render before the local budget has hydrated.
+          const plan = page.getByTestId('overview-3tier-plan-card');
+          await plan.getByTestId('hard-gate-applied-mult').waitFor();
+          const card = await plan.innerText();
           assert.match(card,/Hard Gate \/ (tháng|month)/i);
           assert.match(card,/\$365\b/);
           await page.getByRole('heading',{name:/The Read/}).waitFor();

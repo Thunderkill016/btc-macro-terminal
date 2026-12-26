@@ -44,7 +44,7 @@ export function useEdgeValuation() {
     };
   }, []);
   if (!canonical || !data) return data;
-  return { ...data, realized:canonical.levels.realized?.value ?? null,
+  return { ...data, mvrv:canonical.lenses?.leading.investorBehaviour.primary.observation?.value ?? null, realized:canonical.levels.realized?.value ?? null,
     sthDate:canonical.sth?.asOf.slice(0,10) ?? null,
     sthSource:canonical.sth?.cached ? 'd1_cached_cointime' : canonical.sth ? 'bgeometrics_cointime_cdn' : null,
     sthStale:!canonical.sth || isStale(canonical.sth,'sth',Date.now()),

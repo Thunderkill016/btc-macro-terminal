@@ -1,3 +1,4 @@
+import {useCanonicalSnapshot} from '../../lib/useCanonicalSnapshot';
 import { useReferenceLabel } from '../../shared/ui/CanonicalLevels';
 import React, { useId, useMemo, useState } from 'react';
 import {
@@ -223,7 +224,8 @@ export const PortfolioCustodyPage: React.FC = () => {
   );
 
   const livePrice = unified.livePrice;
-  const p2pRate = resolveSsotVndRate(unified.p2pRate);
+  const fx = useCanonicalSnapshot()?.lenses?.standalone.vietnamCrossAsset.observation;
+  const p2pRate = resolveSsotVndRate(fx?.value);
 
   const combined = useMemo(
     () =>
@@ -461,7 +463,7 @@ export const PortfolioCustodyPage: React.FC = () => {
           }
           plainExplanation={
             isVi
-              ? `Quy đổi: ${fmtMoney(currentValUsd)} (P2P ${p2pRate.toLocaleString('vi-VN')} ₫).`
+              ? `Quy đổi: ${fmtMoney(currentValUsd)} (${fx?'P2P':'ước tính'} ${p2pRate.toLocaleString('vi-VN')} ₫).`
               : `Reference value: ${fmtMoney(currentValUsd)}.`
           }
         />

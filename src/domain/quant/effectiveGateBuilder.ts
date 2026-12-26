@@ -26,6 +26,9 @@ export interface EffectiveGateBuilderInput {
   trueMarketMean?: number | null;
   sthCostBasis?: number | null;
   sma200w?: number | null;
+  sma200d?: number | null;
+  oiUsd?: number | null;
+  lastValidGate?: EffectiveGateSnapshot | null;
   powerLawFairValue?: number | null;
   etfNetFlow7dUsdM?: number | null;
   etfNetFlow30dUsdM?: number | null;
@@ -143,9 +146,7 @@ function deriveZoneLabels(
  * Does NOT alter any Hard Gate thresholds (delegates strictly to evaluateV61HardGate).
  */
 export function buildEffectiveGate(input: EffectiveGateBuilderInput, onCandidate?: (candidate: V61HardGateDecision) => void): EffectiveGateSnapshot {
-  const safeSpot = typeof input.spotPrice === 'number' && Number.isFinite(input.spotPrice) && input.spotPrice > 0
-    ? input.spotPrice
-    : 1;
+  const safeSpot = input.spotPrice ?? NaN;
   const rawPillar = toFiniteOrNull(input.rawPillarMultiplier);
   const rawKelly = toFiniteOrNull(input.rawKellyMultiplier);
 
@@ -177,11 +178,10 @@ export function buildEffectiveGate(input: EffectiveGateBuilderInput, onCandidate
     realizedPrice: input.realizedPrice ?? null,
     trueMarketMean: input.trueMarketMean ?? null,
     sthCostBasis: effectiveSthCostBasis,
-    sma200w: typeof input.sma200w === 'number' && Number.isFinite(input.sma200w) ? input.sma200w : safeSpot,
-    powerLawFairValue:
-      typeof input.powerLawFairValue === 'number' && Number.isFinite(input.powerLawFairValue)
-        ? input.powerLawFairValue
-        : safeSpot,
+    sma200w: input.sma200w ?? NaN,
+    sma200d: input.sma200d,
+    oiUsd: input.oiUsd,
+    powerLawFairValue: input.powerLawFairValue ?? NaN,
     etfNetFlow7dUsdM: input.etfNetFlow7dUsdM ?? null,
     etfNetFlow30dUsdM: input.etfNetFlow30dUsdM ?? null,
     etfStale: Boolean(input.etfStale),
@@ -192,8 +192,8 @@ export function buildEffectiveGate(input: EffectiveGateBuilderInput, onCandidate
     bmaProbUpPct: input.bmaProbUpPct ?? null,
     bmaBias: input.bmaBias ?? null,
     hmmBearishProb: input.hmmBearishProb ?? null,
-    rawKellyMultiplier: rawKelly ?? 1.0,
-    rawPillarMultiplier: rawPillar ?? 1.0,
+    rawKellyMultiplier: rawKelly ?? NaN,
+    rawPillarMultiplier: rawPillar ?? NaN,
     isVi: input.isVi ?? true,
   };
 
@@ -212,9 +212,46 @@ export function buildEffectiveGate(input: EffectiveGateBuilderInput, onCandidate
     };
   }
   v61Decision.excludedStaleMetrics = excludedStaleMetrics;
-  // Hysteresis needs the candidate before applying a persisted limit.
-  onCandidate?.(v61Decision);
   const persisted = input.persistedGate;
+  const valid = (x: unknown, max = Infinity): x is number =>
+    typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= max;
+  const required = ['spotPrice','realizedPrice','sma200w','sma200d','powerLawFairValue','sthCostBasis','oiUsd'] as const;
+  for (const k of required) if (!valid(input[k]) || input[k] === 0) excludedStaleMetrics.push(k);
+  for (const k of ['coinbasePremiumPct','rawKellyMultiplier','rawPillarMultiplier'] as const) {
+    if (!Number.isFinite(input[k]) || (k !== 'coinbasePremiumPct' && !valid(input[k]))) excludedStaleMetrics.push(k);
+  }
+  // Production supplies HMM only. A supplied but corrupt model must not silently switch families.
+  if ('bmaProbUpPct' in input && !valid(input.bmaProbUpPct,100)) excludedStaleMetrics.push('bma');
+  if (('hmmBearishProb' in input || !('bmaProbUpPct' in input)) && !valid(input.hmmBearishProb,1)) excludedStaleMetrics.push('hmm');
+  // Additional flow/stress inputs supplied by Edge cannot disappear and relax the cap.
+  for (const k of ['etfNetFlow30dUsdM','fedNetLiquidity4wRocPct','vixIndex','yieldCurve10y2y','trueMarketMean'] as const) {
+    if (k in input && !Number.isFinite(input[k])) excludedStaleMetrics.push(k);
+  }
+  if (input.sthStale || excludedStaleMetrics.length) {
+    const last = input.lastValidGate;
+    const held = last && valid(last.appliedMultiplier,2.5) ? last : null;
+    const limit = valid(persisted?.appliedMultiplier,2.5) ? persisted.appliedMultiplier : null;
+    const appliedMultiplier = held?.appliedMultiplier ?? Math.min(limit ?? 0,0.8);
+    const state = held && held.appliedMultiplier === appliedMultiplier ? held.gateState :
+      normalizeGateState(limit === appliedMultiplier ? persisted?.gateState : null,'DEEP_DISCOUNT_UNCONFIRMED');
+    const labelVi = 'Thiếu dữ liệu · Khóa tại ' + appliedMultiplier.toFixed(2) + '×';
+    const labelEn = 'Missing data · Frozen at ' + appliedMultiplier.toFixed(2) + '×';
+    const lock = {gateState:state, appliedMultiplier, minMultiplier:appliedMultiplier, maxMultiplier:appliedMultiplier,
+      labelVi,labelEn,isHardGateLocked:true,excludedStaleMetrics};
+    return {
+      ...lock, schemaVersion:PUBLIC_SNAPSHOT_SCHEMA_VERSION, effectiveCapitulationUnlocked:false,
+      zoneVi:labelVi,zoneEn:labelEn,summaryVi:labelVi,summaryEn:labelEn,reasonCode:'missing_data_freeze',
+      rawPillarMultiplier:rawPillar,rawKellyMultiplier:rawKelly ?? held?.rawKellyMultiplier ?? null,
+      rawCapitulationUnlocked:false,rawZoneVi:null,rawZoneEn:null,
+      source:held || limit !== null ? 'persisted_hysteresis_gate' : 'v61_hard_gate_live',
+      decisionDateUtc:held?.decisionDateUtc ?? persisted?.decisionDateUtc ?? null, frozenByMissingData:true,
+      v61Decision:{...v61Decision,...lock,
+        layer3Trend:v61Decision.layer3Trend === 'BULLISH_CONFIRMED' ? 'NEUTRAL_CONSOLIDATING' : v61Decision.layer3Trend,
+        reasonVi:labelVi,reasonEn:labelEn,badgeTone:'warning',
+        rawOptimalKelly:rawKelly ?? held?.v61Decision.rawOptimalKelly ?? 0,scaleOutActive:state === 'DISTRIBUTION_TAKE_PROFIT'},
+    };
+  }
+  onCandidate?.(v61Decision);
   const hasPersisted =
     persisted != null &&
     typeof persisted.appliedMultiplier === 'number' &&

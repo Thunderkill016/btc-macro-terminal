@@ -114,8 +114,11 @@ export const DerivativesRiskPage: React.FC = () => {
   );
 
   // Live Interactive Crash / Rally Stress Simulator (normalize decimal impliedVolDvol to % for UI, pass decimal back to engine)
-  const rawImpliedVol = unified.institutionalInput.impliedVolDvol;
-  const baseDvolPct = rawImpliedVol <= 2.5 ? rawImpliedVol * 100 : rawImpliedVol;
+
+  const observedDvol = derivData?.options_surface;
+  const baseDvolPct = observedDvol?.freshness_status === 'live' && observedDvol.dvol_observed &&
+    typeof observedDvol.dvol_index==='number' && Number.isFinite(observedDvol.dvol_index) && observedDvol.dvol_index>0
+    ? observedDvol.dvol_index : NaN;
   const snapshot = useCanonicalSnapshot();
   const now = useObservationClock();
   const rp = freshLevel(snapshot,'realized',now,'USD');
@@ -129,7 +132,7 @@ export const DerivativesRiskPage: React.FC = () => {
       Math.max(25, baseDvolPct + (shockPct < 0 ? Math.abs(shockPct) * 0.65 : -shockPct * 0.2))
     );
     // Scenario only. Missing current cost bases do not suppress the independent price shock.
-    const desk = rp && tmm && shockedSpot ? calculateInstitutionalCommandDesk({
+    const desk = Number.isFinite(baseDvolPct) && rp && tmm && shockedSpot ? calculateInstitutionalCommandDesk({
       ...unified.institutionalInput,
       spotPrice: shockedSpot,
       mvrv: Number((shockedSpot / Math.max(1000,rp)).toFixed(2)),
@@ -153,10 +156,7 @@ export const DerivativesRiskPage: React.FC = () => {
 
   const funding = venueFunding(derivData);
   const funding8h = funding.mean;
-  const oiBillions =
-    derivData?.summary?.aggregated_oi_usd != null
-      ? derivData.summary.aggregated_oi_usd / 1e9
-      : null;
+  const oiBillions = snapshot?.market?.oiUsd == null ? null : snapshot.market.oiUsd / 1e9;
   const surface = derivData?.options_surface?.freshness_status === 'live' ? derivData.options_surface : null;
   const atmIv = surface?.atm_observed && surface.atm_iv_pct != null && Number.isFinite(surface.atm_iv_pct) && surface.atm_iv_pct > 0 ? surface.atm_iv_pct : null;
   const skew = surface?.skew_observed ? surface.put_call_25d_skew_pct : null;
@@ -192,9 +192,9 @@ export const DerivativesRiskPage: React.FC = () => {
 
   const fundingTone: SignalTone =
     funding8h == null ? 'neutral' : funding8h > 0.03 ? 'negative' : funding8h < 0 ? 'positive' : 'info';
-  const p2pRate = unified.p2pRate || 25850;
+  const p2pRate = snapshot?.lenses?.standalone.vietnamCrossAsset.observation?.value;
   const fmtCurrency = (usd: number) =>
-    currency === 'VND'
+    currency === 'VND' && p2pRate
       ? `${Math.round(usd * p2pRate).toLocaleString('vi-VN')} ₫`
       : `$${Math.round(usd).toLocaleString('en-US')}`;
 
@@ -223,13 +223,8 @@ export const DerivativesRiskPage: React.FC = () => {
           value={oiBillions != null ? `$${oiBillions.toFixed(2)}B` : '—'}
           delta={(() => {
             if (oiBillions == null) return undefined;
-            const oiBtcK =
-              derivData?.summary?.aggregated_oi_btc != null
-                ? derivData.summary.aggregated_oi_btc / 1000
-                : unified.livePrice > 1000
-                ? (oiBillions * 1e9) / unified.livePrice / 1000
-                : null;
-            const chg24h = derivData?.summary?.oi_change_24h_pct ?? null;
+            const oiBtcK = spotUsd ? oiBillions * 1e6 / spotUsd : null;
+            const chg24h = snapshot?.market?.oiAt === derivData?.ingested_at ? derivData?.summary?.oi_change_24h_pct ?? null : null;
             const btcText = oiBtcK != null ? `${oiBtcK.toFixed(1)}K BTC` : '';
             const chgText =
               chg24h != null ? ` (${chg24h >= 0 ? '+' : ''}${chg24h.toFixed(1)}% 24h)` : '';
@@ -253,53 +248,10 @@ export const DerivativesRiskPage: React.FC = () => {
                 ? 'Tạm Khuyết Dữ Liệu'
                 : 'Unavailable';
             }
-            const exchangeList = derivData?.exchanges ?? [];
-            const liveCount =
-              derivData?.summary?.tracked_venues_count ??
-              exchangeList.filter(
-                (ex) => (ex.status === 'live' || ex.status === 'delayed') && ex.open_interest_usd != null && ex.open_interest_usd > 0
-              ).length;
-            const totalCount =
-              derivData?.summary?.total_venues_count ??
-              (exchangeList.length > 0 ? exchangeList.length : liveCount);
-            if (liveCount > 0 && totalCount >= liveCount) {
-              return isVi ? `${liveCount}/${totalCount} sàn Live` : `${liveCount}/${totalCount} Venues Live`;
-            }
-            return isVi ? 'Đa Sàn Live' : 'Multi-Venue Live';
+            const count = snapshot?.market?.venues.length;
+            return count ? count+(isVi?' sàn theo dõi':' tracked venues') : '—';
           })()}
-          badgeTooltip={(() => {
-            const degradedList =
-              derivData?.summary?.degraded_venues ??
-              (derivData?.exchanges ?? [])
-                .filter(
-                  (ex) => (ex.status !== 'live' && ex.status !== 'delayed') || ex.open_interest_usd == null || ex.open_interest_usd <= 0
-                )
-                .map((ex) => ({ exchange: ex.exchange, status: ex.status }));
-            if (degradedList.length > 0) {
-              const formatted = degradedList
-                .map(
-                  (v) =>
-                    `${v.exchange} (${
-                      v.status === 'maintenance_geo' || v.status === 'geo_blocked'
-                        ? isVi
-                          ? 'geo-block'
-                          : 'geo-blocked'
-                        : v.status
-                    })`
-                )
-                .join(', ');
-              return isVi
-                ? `Cô lập ${degradedList.length} sàn lỗi/geo-block khỏi mẫu số trung bình: ${formatted}`
-                : `Isolated ${degradedList.length} degraded/geo-blocked venue(s) from mean denominator: ${formatted}`;
-            }
-            const totalCount =
-              derivData?.summary?.total_venues_count ?? derivData?.exchanges?.length ?? 0;
-            return totalCount > 0
-              ? isVi
-                ? `Toàn bộ ${totalCount}/${totalCount} sàn đang kết nối Live và tham gia mẫu số bình quân.`
-                : `All ${totalCount}/${totalCount} venues reporting Live and included in mean averages.`
-              : undefined;
-          })()}
+          badgeTooltip={snapshot?.market?.venues.join(', ') || undefined}
           secondaryBadge={
             crowdedLongEval.badgeText
               ? {
@@ -310,13 +262,7 @@ export const DerivativesRiskPage: React.FC = () => {
               : null
           }
           warningNote={crowdedLongEval.warningLine}
-          plainExplanation={
-            isVi
-              ? derivData?.summary?.oi_coverage_note_vi ||
-                'Tổng OI hợp nhất từ các sàn công khai lớn (Binance Futures, CME Bitcoin Futures, Bybit, OKX, Bitget, Gate.io, Hyperliquid, Deribit...).'
-              : derivData?.summary?.oi_coverage_note_en ||
-                'Consolidated live Open Interest across Binance Futures, CME Bitcoin Futures, Bybit, OKX, Bitget, Gate.io, Hyperliquid & Deribit.'
-          }
+          plainExplanation={[snapshot?.market?.venues.join(', '),snapshot?.market?.oiAt].filter(Boolean).join(' · ') || '—'}
           defaultOpenTechnical={isPro}
           technicalDetails={
             <>
@@ -1065,7 +1011,8 @@ export const DerivativesRiskPage: React.FC = () => {
       {/* Row 1.3 (V3 Sprint 1.3 & 3.1): Coinbase Premium, Taker Buy % (1H/4H/24H) & Key Liquidation Levels 3+3 */}
       {(() => {
         const dAny = derivData as any;
-        const cb = dAny?.coinbase_premium;
+        const cb = snapshot?.market ? {coinbasePremiumPct:snapshot.market.premiumPct,
+          labelVi:[snapshot.market.reference,snapshot.market.premiumAt,snapshot.market.cached?'stale':''].filter(Boolean).join(' · ')} : null;
         const tb = dAny?.taker_buy_ratios;
         const kl = dAny?.key_liquidation_levels;
         if (!cb && !tb && !kl) return null;
@@ -1683,7 +1630,7 @@ export const DerivativesRiskPage: React.FC = () => {
                 {stressPreview.shockedSpot ? fmtCurrency(stressPreview.shockedSpot) : '—'}
               </div>
               <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                DVOL ~{stressPreview.shockedDvol}%
+                {dvolIndex != null ? (isVi?'DVOL giả lập ':'Simulated DVOL ')+stressPreview.shockedDvol+'%' : 'DVOL —'}
               </div>
             </div>
 

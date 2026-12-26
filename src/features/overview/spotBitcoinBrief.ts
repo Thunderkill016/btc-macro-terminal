@@ -1,3 +1,4 @@
+import {publicLabel} from '../../domain/quant/publicLabels';
 import { currentStrategy, formatReference, isStale, LEVEL_KEYS, validTime, type CanonicalSnapshot, type Reference } from '../../domain/quant/canonicalSnapshot';
 import { separateLenses } from '../../domain/quant/canonicalLenses';
 import { DEFAULT_MAX_AGE_MS } from '../../domain/quant/dataContractGuards';
@@ -43,7 +44,7 @@ export function utcStamp(asOf: string) {
 
 export function marketStance(snapshot: CanonicalSnapshot | null, now:number, vi:boolean) {
   const strategy = currentStrategy(snapshot,now);
-  if (!strategy || strategy.regimeFallback || !snapshot?.etf7d ||
+  if (!strategy || strategy.regimeFallback || strategy.effective.frozenByMissingData || !snapshot?.etf7d ||
       !validTime(snapshot.etf7d.asOf,now) || now-Date.parse(snapshot.etf7d.asOf)>DEFAULT_MAX_AGE_MS.etf_flows) return null;
   const {layer2Flow,layer3Trend} = strategy.effective.v61Decision;
   const flow = {NEGATIVE_FLOW:-1, NEUTRAL_STABILIZING:0, POSITIVE_FLOW:1}[layer2Flow];
@@ -96,7 +97,7 @@ export function buildSpotBrief({snapshot,spot,change24h,candles,surface,now,vi}:
   const lensLine = (title:string,lens:Lens) => {
     const o=lens.observation;
     return '- '+title+' · '+lens.series+' '+lensValue(lens)+(o
-      ? ' · '+o.source+' · '+(o.clock==='received'?'received ':'as-of ')+utcStamp(o.asOf)+(o.delayed?' · '+(vi?'Trễ':'Delayed'):'')
+      ? ' · '+publicLabel(o.source)+' · '+(o.clock==='received'?'received ':'as-of ')+utcStamp(o.asOf)+(o.delayed?' · '+(vi?'Trễ':'Delayed'):'')
       : '');
   };
   const observedOptions = surface?.source==='deribit_public_v2' && surface.freshness_status==='live' &&
@@ -127,8 +128,8 @@ export function buildSpotBrief({snapshot,spot,change24h,candles,surface,now,vi}:
     '- '+(gate ? formatNumber(gate.appliedMultiplier)+'× · '+(vi?gate.labelVi:gate.labelEn)+
       ' · as-of '+utcStamp(snapshot!.spot!.asOf) : msg),
     ...counterRatios(snapshot,now,vi).map(r=>'- '+r.label+' · '+r.value+(r.asOf?' · '+r.asOf:'')),
-    vi ? '- Nếu nến tuần đóng dưới cả RP và MA 200W, xem lại luận điểm tích lũy và kiểm tra lại nguồn giá.'
-      : '- If the weekly close is below both RP and MA 200W, review the accumulation thesis and verify the price sources.',
+    vi ? '- Vô hiệu hóa hồi phục nhanh nếu Spot thủng 85% mốc thấp hơn giữa RP và MA 200W. Xác nhận tăng riêng khi đóng tuần trên MA 200W.'
+      : '- Rapid recovery invalidated below 85% of the lower of RP and MA 200W. Separate upside confirmation on a weekly close above MA 200W.',
     '### OOS · Shadow Mode',
     ...auditLines(vi).filter((_,i)=>i===1 || i===2 || i===4).map(line=>'- '+line),
     vi ? '- Shadow chỉ ghi log. Chưa kiểm chứng hiệu quả live.' : '- Shadow logs only. Live performance remains unverified.',

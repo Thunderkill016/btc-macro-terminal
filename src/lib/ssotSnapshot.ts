@@ -1,3 +1,4 @@
+import {currentLimits} from '../domain/quant/v3/dailyLimits';
 import { DEFAULT_MAX_AGE_MS, etfGateObservation } from '../domain/quant/dataContractGuards';
 import { generateOrnsteinUhlenbeckCone } from '../domain/quant/institutionalQuantEngine';
 import { computeSharedAllocation } from '../domain/quant/v3/sharedAllocationKernel';
@@ -64,7 +65,7 @@ export interface SsotAiSnapshot {
   quant: {
     markovRegime: string;
     markovRegimeVi: string;
-    markovProbPct: number;
+    markovProbPct: number|null;
     bmaUpProb30dPct: number | null;
     ouConeP10Usd: number;
     ouConeP50Usd: number;
@@ -189,8 +190,10 @@ export function buildSsotAiSnapshotFromState(
   }
 
   const locale = options?.localeOverride ?? state.locale ?? 'vi';
-  const strategy = currentStrategy(readCanonicalSnapshot());
-  if (!strategy) return null;
+  const canonical = readCanonicalSnapshot();
+  const strategy = currentStrategy(canonical);
+  const limits = currentLimits(canonical?.limits,Date.now());
+  if (!strategy || !limits) return null;
   const baseInstDesk = strategy.desk;
 
   const periodBaseBudget =
@@ -286,8 +289,8 @@ export function buildSsotAiSnapshotFromState(
   const effectiveMultiplier = v61HardGate.appliedMultiplier;
   const weeklyBudgetUsd = Math.round(periodBaseBudget * effectiveMultiplier);
   const tiers = buildExact3Tiers(weeklyBudgetUsd, liveSpotUsd, {
-    limitPullbackUsd: rawV3.tranches[1].limitPriceUsd,
-    limitDeepFloorUsd: rawV3.tranches[2].limitPriceUsd,
+    limitPullbackUsd: limits.tier2LimitUsd,
+    limitDeepFloorUsd: limits.tier3LimitUsd,
     pullbackWeight: rawV3.tranches[1].weight,
     deepFloorWeight: rawV3.tranches[2].weight,
   });
@@ -357,9 +360,9 @@ export function buildSsotAiSnapshotFromState(
       ),
     },
     quant: {
-      markovRegime: instDesk.regimeResult.regime,
-      markovRegimeVi: instDesk.regimeResult.labelVi,
-      markovProbPct: Number(instDesk.regimeResult.probabilityPct.toFixed(1)),
+      markovRegime: strategy.regimeFallback ? 'FALLBACK' : instDesk.regimeResult.regime,
+      markovRegimeVi: strategy.regimeFallback ? 'Dự phòng' : instDesk.regimeResult.labelVi,
+      markovProbPct: strategy.regimeFallback ? null : Number(instDesk.regimeResult.probabilityPct.toFixed(1)),
       bmaUpProb30dPct: state.modernForecastSuite?.bmaConsensus?.bmaProbUpPct ?? null,
       ouConeP10Usd: Math.round(instDesk.cone90d.p10),
       ouConeP50Usd: Math.round(instDesk.cone90d.p50),

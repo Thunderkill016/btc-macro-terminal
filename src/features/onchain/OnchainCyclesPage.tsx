@@ -10,7 +10,7 @@ import { alignFlows, dated, mergeCohorts, positive, priceIndicators, readCoinHis
 import { useSthReference } from '../overview/useSthReference';
 import { EXPLORE21_CHART } from '../overview/sthReference';
 import { soprStatus, sthStatus, dailyMetric, utcAge } from './observation';
-import { spotStatus } from '../../lib/spotStatus';
+
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { computeUsSpotEtfCostBasis } from '../../domain/quant/etfAndTreasuryMetrics';
 import { computeUrpdLiteDistribution } from '../../domain/quant/urpdLiteEngine';
@@ -50,7 +50,7 @@ function formatCompactOnchainSource(rawSource: string): string {
 export const OnchainCyclesPage: React.FC = () => {
   const locale = useTerminalStore((s) => s.locale);
   const experienceMode = useTerminalStore((s) => s.experienceMode);
-  const ticker = useTerminalStore((s) => s.ticker);
+
   const macro = useTerminalStore(s => s.macro);
   const openAiWithContext = useTerminalStore(s => s.openAiWithContext);
   const isVi = locale === 'vi';
@@ -68,7 +68,7 @@ export const OnchainCyclesPage: React.FC = () => {
   const [loadingFlows, setLoadingFlows] = useState(false);
   const [reload, refresh] = useState(0);
   const [historyFallback, setHistory] = useState<CoinSeries | null>(null);
-  const [fngObservation, setFng] = useState<{date:string; value:number} | null>(null);
+
   const [network, setMining] = useState<Mining | null>(null);
   const mining = dataMode === 'live' ? network : null;
 
@@ -112,15 +112,9 @@ export const OnchainCyclesPage: React.FC = () => {
       const r = await fetch(url, options);
       return r.ok ? r.json() : null;
     };
-    setFng(null);
+
     setMining(null);
-    void get('https://api.alternative.me/fng/?limit=1').then(data => {
-      const point = data?.data?.[0];
-      const ms = Number(point?.timestamp)*1000;
-      const value = Number(point?.value);
-      if (!controller.signal.aborted && /^\d{1,3}$/.test(String(point?.value)) && value <= 100 &&
-          ms > 0 && ms <= Date.now()) setFng({ date: new Date(ms).toISOString().slice(0,10), value });
-    }).catch(() => {});
+
     void get('/api/v1/network/mempool').then(m => {
       if (!controller.signal.aborted && m && dated(m.fetchedAtUtc, Date.now())) setMining(m);
     }).catch(() => {});
@@ -154,9 +148,10 @@ export const OnchainCyclesPage: React.FC = () => {
   const be = dataMode === 'live' ? onchainData?.bottom_exhaustion : null;
   const matrixData = onchainData && { ...onchainData, history: historical, cointime_utxo:ct };
   const risk = be?.sell_side_risk_ratio;
-  const spot = spotStatus(ticker, at, isVi);
-  const freshSpot = dataMode === 'live' && !onchainData?.local_cache && spot.unit === 'USD' &&
-    spot.received?.stale === false && ticker.lastUpdated <= at && positive(spot.price) && !!ticker.spotVenues?.length;
+
+  const canonicalSpot = anchors?.spot;
+  const freshSpot = !onchainData?.local_cache && canonicalSpot?.unit === 'USD' &&
+    dated(canonicalSpot.asOf,at,ttl.spot) && positive(canonicalSpot.value);
   const sopr = soprStatus(onchainData, at, isVi);
   const sth = sthStatus(dataMode === 'live' ? onchainData : null, at, isVi);
   const cached = !!onchainData?.local_cache || ct?.source === 'd1_cached_cointime';
@@ -171,10 +166,11 @@ export const OnchainCyclesPage: React.FC = () => {
     dated(ct.fetchedAtUtc, at) && ['bgeometrics_cointime_cdn','bgeometrics_cointime_hybrid'].includes(ct.source);
   const rp = sameDay(ct?.realizedPriceDate) && !ct?.rpIsLkg && positive(ct?.realizedPriceUtxoUsd) ? ct.realizedPriceUtxoUsd : null;
   const tmm = !anchors?.levels.tmm?.cached && sameDay(ct?.trueMarketMeanUtxoDate) && positive(ct?.trueMarketMeanUtxoUsd) ? ct.trueMarketMeanUtxoUsd : null;
-  const mvrv = positive(latestDaily?.market_cap_usd) && positive(latestDaily.realized_cap_b)
-    ? latestDaily.market_cap_usd / (latestDaily.realized_cap_b * 1e9) : null;
-  const aviv = close && tmm ? close / tmm : null;
-  const nuplPct = mvrv ? (1 - 1/mvrv)*100 : null;
+  const investor = anchors?.lenses?.leading.investorBehaviour;
+  const mvrv = investor?.primary.observation?.value ?? null;
+  const mvrvDay = investor?.primary.observation?.asOf.slice(0,10);
+  const aviv = anchors?.market?.aviv ?? null;
+  const nuplPct = investor?.referenceOnly.observation ? investor.referenceOnly.observation.value*100 : null;
   const supply = ct?.supplyInProfitPct;
   const supplyDate = ct?.supplyInProfitDate;
   const supplyPct = supply != null && Number.isFinite(supply) && supply >= 0 && supply <= 100 && dated(supplyDate, at) ? supply : null;
@@ -199,7 +195,7 @@ export const OnchainCyclesPage: React.FC = () => {
   const missing = t('Chưa đủ dữ liệu', 'Insufficient data');
   const cm = 'Coin Metrics · BTC/USD';
   const bg = 'BGeometrics';
-  const fng = dataMode === 'live' ? fngObservation : null;
+  const fng = anchors?.market?.fearGreed;
   const gauge = (id: string, label: string, value: string | null, date: string | null | undefined,
     plain: string, tech: string, status?: string) => {
     const ok = value != null && dated(date, at);
@@ -217,7 +213,7 @@ export const OnchainCyclesPage: React.FC = () => {
     };
   };
   const gauges = [
-    gauge('mvrv','MVRV · NUPL',mvrv ? mvrv.toFixed(2)+'×' : null,day,
+    gauge('mvrv','MVRV · NUPL',mvrv ? mvrv.toFixed(2)+'×' : null,mvrvDay,
       'NUPL ' + (nuplPct?.toFixed(2) ?? '—') + '% · ' + cm,
       'Coin Metrics · Market cap / Realized cap · NUPL = 1 − 1/MVRV'),
     gauge('mayer','Mayer Multiple',technical.mayer ? technical.mayer.toFixed(2)+'×' : null,technical.day,
@@ -238,7 +234,10 @@ export const OnchainCyclesPage: React.FC = () => {
     gauge('supply_profit',t('Nguồn cung có lãi','Supply in profit'),supplyPct != null ? supplyPct.toFixed(2)+'%' : null,supplyDate,
       bg+' · UTXO', 'BGeometrics · Supply in profit',
       ct?.supplyInProfitIsLkg ? 'LKG' : supplyDate !== today ? t('Trễ · Tham khảo','Delayed · Reference') : undefined),
-    gauge('aviv','AVIV',aviv ? aviv.toFixed(2)+'×' : null,day, cm+' / TMM · '+bg, priceText+' / '+usd(tmm)+' · '+t('Cùng ngày UTC','Same UTC date')),
+    gauge('aviv','AVIV',aviv ? aviv.toFixed(2)+'×' : null,anchors?.levels.tmm?.asOf,
+      'Spot '+usd(anchors?.spot?.value ?? null)+' · '+(anchors?.spot?.asOf ?? '—')+' / TMM · '+bg,
+      'Edge BTC/USD / BGeometrics TMM · '+usd(anchors?.levels.tmm?.value ?? null),
+      anchors?.levels.tmm && isStale(anchors.levels.tmm,'tmm',at) ? t('Trễ · Tham khảo','Delayed · Reference') : undefined),
   ];
   const currentDay = technical.day && (utcAge(technical.day, at) ?? 0) < 2*DAY;
   const available = gauges.filter(g => g.value !== '—').length;
@@ -637,8 +636,8 @@ export const OnchainCyclesPage: React.FC = () => {
           {activeTab === 'matrix' && (
             <div className="space-y-4">
               <div className="text-xs text-[var(--text-secondary)]">
-                {t('Đối chiếu giá USD','USD reference')} · {spot.unit === 'USD' ? spot.source : '—'} · {spot.unit === 'USD' ? spot.received?.utc : '—'}
-                {' · '}{freshSpot ? usd(spot.price) : t('Không đủ điều kiện','Excluded')}
+                {t('Đối chiếu giá USD','USD reference')} · {canonicalSpot?.source ?? '—'} · {canonicalSpot?.asOf ?? '—'}
+                {' · '}{freshSpot ? usd(canonicalSpot?.value) : t('Không đủ điều kiện','Excluded')}
               </div>
               <OnchainSignalMatrix
                 isVi={isVi}
@@ -646,9 +645,10 @@ export const OnchainCyclesPage: React.FC = () => {
                 flows={flowsData}
                 now={at}
                 freshSpot={freshSpot}
-                livePrice={freshSpot ? spot.price! : 0}
-                liveNuplPct={freshSpot && rp ? (1-rp/spot.price!)*100 : NaN}
-                trueMarketMean={tmm ?? 0}
+                livePrice={freshSpot ? canonicalSpot!.value : 0}
+                liveNuplPct={nuplPct ?? NaN}
+                nuplDate={mvrvDay}
+                trueMarketMean={anchors?.levels.tmm && !anchors.levels.tmm.estimated && !isStale(anchors.levels.tmm,'tmm',at) ? anchors.levels.tmm.value : 0}
                 sthCostBasis={!sthOld && sameDay(ct?.sthRealizedPriceDate) ? ct?.sthRealizedPriceUtxoUsd ?? 0 : 0}
                 onAskAi={() =>
                   openAiWithContext(
@@ -671,7 +671,7 @@ export const OnchainCyclesPage: React.FC = () => {
                       route: '/onchain',
                       chartTitle: isVi ? 'Lưới 8 Tín Hiệu On-Chain' : '8-Indicator On-Chain Matrix',
                       metricName: 'NUPL / MVRV / STH',
-                      metricValue: nuplPct != null ? 'NUPL '+nuplPct.toFixed(1)+'% · '+day : missing,
+                      metricValue: nuplPct != null ? 'NUPL '+nuplPct.toFixed(1)+'% · '+mvrvDay : missing,
                       timeframe: '30D',
                     }
                   )

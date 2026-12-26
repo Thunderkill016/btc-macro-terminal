@@ -20,7 +20,7 @@ import { get200WFloorAtDate } from '../../domain/quant/cycleModelMath';
 import { useTerminalStore } from '../../store/useTerminalStore';
 import { HISTORICAL_DAILY_CANDLES } from '../../data/historicalMultiCycleCandles';
 import { candleSeries } from '../market/chart/marketBars';
-import { ARCHIVE_CUTOFF, overviewDailyCloses } from './overviewDailyCloses';
+import { ARCHIVE_CUTOFF, overviewDailyCloses, archiveExtension } from './overviewDailyCloses';
 import { calculateDcaFairValueLine, candlesToRawKlines } from '../../domain/quant/engines/cycleSignalsAndScaleOut';
 import { CoinMetricsItem } from '../../types';
 
@@ -202,13 +202,20 @@ export const TradingViewAccumulationSplineChart: React.FC<
       })),
     };
   }, [candles, day]);
-  const archivePoints = useMemo(()=>archive && !points
-    ? pointHistory(HISTORICAL_DAILY_CANDLES.filter(bar=>bar.time<=ARCHIVE_CUTOFF && bar.time<day)) : [],[archive,day,points]);
+  const archivePoints = useMemo(() => {
+    if (!archive || points) return [];
+    const seed = HISTORICAL_DAILY_CANDLES.filter(bar=>bar.time<=ARCHIVE_CUTOFF && bar.time<day);
+    const extension = archiveExtension(candles,Date.now());
+    // Preserve the live series' own DCA warm-up history at the seam.
+    const live = new Map(history.points.map(p=>[p.date,p]));
+    return [...pointHistory(seed), ...pointHistory(extension).map(p=>live.get(p.date) ?? p)];
+  },[archive,day,points,candles,history]);
   const historySource = archive && !points
-    ? activeRange==='Full History' ? 'Bitstamp / 2017 archive / Binance' : 'Binance archive'
+    ? (activeRange==='Full History' ? 'Bitstamp / 2017 archive / Binance' : 'Binance archive') +
+      (archivePoints.some(p=>p.date > ARCHIVE_CUTOFF) ? ' + Binance BTC/USDT' : '')
     : history.source;
-  const closeLabel = isVi ? 'Đóng 1D' : '1D close';
-  const quoteUnit = !points && !archive && history.source?.includes('BTC/USDT') ? ' USDT' : '';
+  const quoteUnit = !points && (archive || history.source?.includes('BTC/USDT')) ? ' USDT' : '';
+  const closeLabel = (isVi ? 'Đóng 1D' : '1D close')+(quoteUnit || ' USD');
   const canonical = useCanonicalSnapshot();
   const [daily,setDaily] = useState<HybridOnchainResponse['history']>([]);
   const quantCoinMetrics = useTerminalStore((s) => s.quantCoinMetrics);
@@ -323,7 +330,7 @@ export const TradingViewAccumulationSplineChart: React.FC<
         axisPressedMouseMove: true,
       },
       localization: {
-        priceFormatter: (price: number) => price < 1000 ? price.toLocaleString('en-US',{maximumFractionDigits:2}) : `${(price / 1000).toFixed(1)}k`,
+        priceFormatter: (price: number) => price.toLocaleString('en-US',{maximumFractionDigits:2}),
       },
     });
 
@@ -757,16 +764,16 @@ export const TradingViewAccumulationSplineChart: React.FC<
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <span className="font-mono font-semibold text-[var(--text-muted)]">{displayHud.date}</span>
             <span className="font-bold text-[var(--text-primary)]">
-              <span data-testid="overview-daily-close-label">{closeLabel} UTC</span>{' '}
+              <span data-testid="overview-daily-close-label">{isVi ? "Đóng 1D" : "1D close"} UTC</span>{' '}
               <span className="font-mono text-[var(--brand-accent)]">
-                {displayHud.price.toLocaleString('en-US')}{quoteUnit}
+                {displayHud.price.toLocaleString('en-US')}{archive && displayHud.date < '2018' ? (displayHud.date < '2017' ? ' USD' : '') : quoteUnit}
               </span>
             </span>
             {(!canonical || hoverHud) && showDcaLayer && (
               <span className="font-semibold text-[var(--text-secondary)]">
                 DCA 200D:{' '}
                 <span className="font-mono text-amber-500">
-                  {displayHud.dcaFairValue == null ? '—' : displayHud.dcaFairValue.toLocaleString('en-US') + quoteUnit}
+                  {displayHud.dcaFairValue == null ? '—' : displayHud.dcaFairValue.toLocaleString('en-US') + (archive && displayHud.date < '2018' ? (displayHud.date < '2017' ? ' USD' : '') : quoteUnit)}
                 </span>
               </span>
             )}

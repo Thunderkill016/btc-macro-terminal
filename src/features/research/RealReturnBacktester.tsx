@@ -1,3 +1,4 @@
+import {useCanonicalSnapshot} from '../../lib/useCanonicalSnapshot';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   createChart,
@@ -48,7 +49,8 @@ export const RealReturnBacktester: React.FC = () => {
   const resolvedTheme = useTerminalStore((s) => s.resolvedTheme);
   const isDarkChart = resolvedTheme === 'dark';
   const metrics = useUnifiedMetrics();
-  const p2pRate = resolveSsotVndRate(metrics.p2pRate);
+  const fx = useCanonicalSnapshot()?.lenses?.standalone.vietnamCrossAsset.observation;
+  const p2pRate = resolveSsotVndRate(fx?.value);
 
   const btc = result.btcPortfolio;
   const gold = result.goldPortfolio;
@@ -501,7 +503,7 @@ export const RealReturnBacktester: React.FC = () => {
           <span className="text-[11px] text-[var(--text-muted)] mt-1 block tabular-nums">
             {params.frequency === 'weekly'
               ? `≈ $${((params.monthlyBudgetUsd * 12) / 52).toFixed(1)}/${isVi ? 'tuần' : 'wk'}`
-              : `≈ ${formatVND(convertUsdToVndSsot(params.monthlyBudgetUsd, p2pRate))}/${isVi ? 'tháng' : 'mo'}`}
+              : !fx ? "—" : `≈ ${formatVND(convertUsdToVndSsot(params.monthlyBudgetUsd, p2pRate))}/${isVi ? 'tháng' : 'mo'}`}
           </span>
         </div>
 

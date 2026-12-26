@@ -1,3 +1,4 @@
+import {currentLimits} from '../domain/quant/v3/dailyLimits';
 import { useMemo } from 'react';
 import { useTerminalStore } from '../store/useTerminalStore';
 import {
@@ -78,14 +79,14 @@ export function useLiveV3Allocation() {
   useObservationClock(60_000);
   const now = Date.now();
   const strategy = currentStrategy(canonical, now);
+  const limits = useMemo(()=>currentLimits(canonical?.limits,now),[canonical,now]);
   const v61HardGate = strategy?.effective.v61Decision;
   const etf = etfGateObservation(macro?.etfObservation, now);
-  const oiTime = Date.parse(institutionalDerivatives?.ingested_at ?? '');
-  const oiStale =
-    !Number.isFinite(oiTime) ||
-    oiTime > now + 10_000 ||
-    Math.max(0, now - oiTime) > DEFAULT_MAX_AGE_MS.oi_aggregated ||
-    !((institutionalDerivatives?.summary?.aggregated_oi_usd ?? 0) > 0);
+  const market = canonical?.market;
+  const oiTime = Date.parse(market?.oiAt ?? '');
+  const oiStale = !Number.isFinite(oiTime) || oiTime > now ||
+    now - oiTime > DEFAULT_MAX_AGE_MS.oi_aggregated ||
+    !(typeof market?.oiUsd==='number' && Number.isFinite(market.oiUsd) && market.oiUsd>0);
 
   const periodBaseBudget =
     dcaFrequency === 'daily'
@@ -102,7 +103,7 @@ export function useLiveV3Allocation() {
       etf7dUsdM !== null && livePrice > 1000
         ? Number(((etf7dUsdM * 1_000_000) / livePrice / (7 * 450)).toFixed(2))
         : null;
-    const hmmBearishProb = strategy?.hmmBearishProb ?? 0;
+    const hmmBearishProb = strategy?.hmmBearishProb ?? null;
 
     const liveLongMagnetUsd =
       institutionalDerivatives?.liquidation_heatmap?.top_long_magnet?.priceUsd ?? null;
@@ -116,7 +117,7 @@ export function useLiveV3Allocation() {
       null;
     const oiChange3dPct = institutionalDerivatives?.summary?.oi_change_3d_pct ?? null;
     const funding8hPct = institutionalDerivatives?.summary?.avg_funding_8h_pct ?? null;
-    const usSpotPremiumPct = oiStale ? null : onchainFlows?.coinbasePremium?.currentPct ?? null;
+    const usSpotPremiumPct = oiStale || market?.cached ? null : market?.premiumPct ?? null;
 
     // Causal trailing 4Y (1,460D) MVRV percentile rank when >= 365 real bars exist
     const mvrvHistory = realCyclePoints
@@ -166,7 +167,7 @@ export function useLiveV3Allocation() {
     quantData.rsi14w,
     quantData.dcaMultiplier,
     strategy,
-    etf.flow7d, oiStale,
+    etf.flow7d, oiStale, market,
     fredMacro?.vixIndex,
     fredMacro?.fedNetLiquidity4wRocPct,
     deribitOptions?.putCall25DeltaSkewPct,
@@ -239,18 +240,19 @@ export function useLiveV3Allocation() {
       effectiveDeploymentUsd,
       tranches: [
         { ...rawV3Allocation.tranches[0], amountUsd: mktUsd },
-        { ...rawV3Allocation.tranches[1], amountUsd: liqUsd },
-        { ...rawV3Allocation.tranches[2], amountUsd: floorUsd },
+        { ...rawV3Allocation.tranches[1], limitPriceUsd:limits?.tier2LimitUsd ?? NaN, amountUsd: liqUsd },
+        { ...rawV3Allocation.tranches[2], limitPriceUsd:limits?.tier3LimitUsd ?? NaN, amountUsd: floorUsd },
       ] as typeof rawV3Allocation.tranches,
       formulaBreakdown: !v61HardGate ? 'PENDING_INPUTS' : `${rawV3Allocation.formulaBreakdown} · v6.1 HardGate=${appliedMult.toFixed(2)}x (${v61HardGate.gateState})`,
     };
-  }, [rawV3Allocation, v61HardGate, periodBaseBudget, isAllocationHydrated]);
+  }, [rawV3Allocation, v61HardGate, periodBaseBudget, isAllocationHydrated, limits]);
 
   return {
     userBaseBudget,
     dcaFrequency,
     livePrice,
-    p2pRate: unified.p2pRate,
+    limits,
+    p2pRate: canonical?.lenses?.standalone.vietnamCrossAsset.observation?.value ?? null,
     quantData,
     unified,
     institutionalInputWithHeadwind,

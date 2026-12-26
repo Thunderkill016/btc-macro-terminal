@@ -27,6 +27,8 @@ export interface V61HardGateInput {
   trueMarketMean?: number | null;
   sthCostBasis?: number | null;
   sma200w: number;
+  sma200d?: number | null;
+  oiUsd?: number | null;
   powerLawFairValue: number;
   etfNetFlow7dUsdM: number | null;
   etfNetFlow30dUsdM?: number | null;
@@ -81,27 +83,27 @@ export function evaluateIndicatorHealth(params: {
   powerLawFairValue: number;
 }): IndicatorHealthStatus {
   const spot = Number.isFinite(params.spotPrice) ? params.spotPrice : 0;
-  const sma200w = Number.isFinite(params.sma200w) && params.sma200w > 0 ? params.sma200w : 68033;
+  const sma200w = Number.isFinite(params.sma200w) && params.sma200w > 0 ? params.sma200w : 0;
   const fair = Number.isFinite(params.powerLawFairValue) ? params.powerLawFairValue : 0;
 
   const dist200wPct =
     spot > 0 && sma200w > 0 ? Number((((spot - sma200w) / sma200w) * 100).toFixed(1)) : 0;
-  const is200wBreached = spot > 0 && sma200w > 0 && dist200wPct <= -5.0;
+  const is200wBreached = Number.isFinite(params.spotPrice) && spot > 0 && sma200w > 0 && dist200wPct <= -5.0;
   const isPowerLawDiverged = spot > 0 && fair > 0 && spot < fair * 0.65;
   const isCapitalProtectionActive = is200wBreached || isPowerLawDiverged;
   // Strictly < 20% weighting for historical regression indicators (Power Law, Mod-AHR999, 200W MA, OU 90D)
   const legacyRegressionWeightPct = is200wBreached ? 12 : 18;
 
   const alertTextVi = is200wBreached
-    ? `200W MA đã bị thủng ${dist200wPct.toFixed(1)}% — Đang bật chế độ Bảo vệ vốn, giảm trọng số chỉ báo hồi quy quá khứ còn ${legacyRegressionWeightPct}% (< 20%).`
+    ? `200W MA đã bị thủng ${dist200wPct.toFixed(1)}% — Bảo vệ vốn. Trong điểm Gate v6.1, hệ số tổng hợp 6 trụ chiếm ${legacyRegressionWeightPct}%. Trong bảng 6 trụ, Mod-AHR999 vẫn chiếm 25%.`
     : isPowerLawDiverged
-    ? `Giá chiết khấu sâu hơn 35% dưới Power Law — Chỉ báo hồi quy chỉ giữ vai trò tham chiếu (${legacyRegressionWeightPct}%).`
+    ? `Giá thấp hơn Power Law trên 35%. Hệ số tổng hợp 6 trụ chiếm ${legacyRegressionWeightPct}% điểm Gate v6.1. Mod-AHR999 chiếm 25% điểm 6 trụ.`
     : null;
 
   const alertTextEn = is200wBreached
-    ? `200W MA breached by ${dist200wPct.toFixed(1)}% — Capital Protection active, historical regression weight capped at ${legacyRegressionWeightPct}% (< 20%).`
+    ? `200W MA breached by ${dist200wPct.toFixed(1)}% — Capital protection. The six-pillar multiplier contributes ${legacyRegressionWeightPct}% to the Gate score. Mod-AHR999 carries 25% within the six pillars.`
     : isPowerLawDiverged
-    ? `Spot sits >35% below Power Law regression — legacy regression anchors demoted to ${legacyRegressionWeightPct}% reference weight.`
+    ? `Spot is over 35% below Power Law. The six-pillar multiplier carries ${legacyRegressionWeightPct}% of the Gate score. Mod-AHR999 carries 25% within the six pillars.`
     : null;
 
   return {
@@ -119,11 +121,11 @@ export function evaluateIndicatorHealth(params: {
  * 3-Layer Independent Regime & Risk Engine v6.1 (Hard Gate Matrix, Spec Section 3.1–3.3).
  */
 export function evaluateV61HardGate(input: V61HardGateInput): V61HardGateDecision {
-  const spot = Math.max(1, Number.isFinite(input.spotPrice) ? input.spotPrice : 68000);
+  const spot = Math.max(1, Number.isFinite(input.spotPrice) ? input.spotPrice : 0);
   const mvrvMissing = input.mvrv === null || !Number.isFinite(input.mvrv) || input.mvrv <= 0;
   const mvrv = !mvrvMissing ? (input.mvrv as number) : 1.0;
-  const rawKelly = Number(clamp(Number.isFinite(input.rawKellyMultiplier) ? input.rawKellyMultiplier : 1.0, 0, 2.5).toFixed(2));
-  const rawPillar = Number(clamp(Number.isFinite(input.rawPillarMultiplier) ? input.rawPillarMultiplier : 1.0, 0, 2.5).toFixed(2));
+  const rawKelly = Number(clamp(Number.isFinite(input.rawKellyMultiplier) ? input.rawKellyMultiplier : 0, 0, 2.5).toFixed(2));
+  const rawPillar = Number(clamp(Number.isFinite(input.rawPillarMultiplier) ? input.rawPillarMultiplier : 0, 0, 2.5).toFixed(2));
 
   const indicatorHealth = evaluateIndicatorHealth({
     spotPrice: spot,
@@ -146,11 +148,11 @@ export function evaluateV61HardGate(input: V61HardGateInput): V61HardGateDecisio
   const hasNegativeCb = cbPrem !== null && Number.isFinite(cbPrem) && cbPrem < -0.02;
   const hasStrongPositiveCb = cbPrem !== null && Number.isFinite(cbPrem) && cbPrem >= 0;
   const hasEtfOutflow =
-    (!hasMissingEtfFlow && etf7d !== null && etf7d < -50) ||
+    (!hasMissingEtfFlow && etf7d !== null && Number.isFinite(etf7d) && etf7d < -50) ||
     (etf30d !== null && Number.isFinite(etf30d) && etf30d < -200);
   const hasEtfInflow =
     !hasMissingEtfFlow &&
-    ((etf7d !== null && etf7d > 25) ||
+    ((etf7d !== null && Number.isFinite(etf7d) && etf7d > 25) ||
       (etf30d !== null && Number.isFinite(etf30d) && etf30d > 100));
   const hasLiquidityStress =
     (vix !== null && Number.isFinite(vix) && vix >= 28) ||
@@ -166,18 +168,22 @@ export function evaluateV61HardGate(input: V61HardGateInput): V61HardGateDecisio
 
   // Layer 3: Short-Term Trend Confirmation (BMA 5-Family 30D + HMM regime fallback)
   const bmaP = input.bmaProbUpPct;
-  const bmaBearish =
-    bmaP !== null && Number.isFinite(bmaP)
-      ? bmaP < 40
-      : input.bmaBias === 'BEARISH' || (input.hmmBearishProb != null && input.hmmBearishProb >= 0.55);
-  const bmaBullish =
-    bmaP !== null && Number.isFinite(bmaP)
-      ? bmaP >= 50
-      : input.bmaBias === 'BULLISH' || (input.hmmBearishProb != null && input.hmmBearishProb < 0.35);
-
+  const hmm = input.hmmBearishProb;
+  const hasBma = typeof bmaP === 'number' && Number.isFinite(bmaP) && bmaP >= 0 && bmaP <= 100;
+  const hasHmm = typeof hmm === 'number' && Number.isFinite(hmm) && hmm >= 0 && hmm <= 1;
+  const bmaBearish = hasBma ? bmaP < 40 : input.bmaBias === 'BEARISH' || (hasHmm && hmm >= 0.55);
+  const bmaBullish = hasBma ? bmaP >= 50 : input.bmaBias === 'BULLISH' || (hasHmm && hmm < 0.35);
+  const belowAll = [input.sma200w, input.sma200d, input.realizedPrice].every(
+    x => typeof x === 'number' && Number.isFinite(x) && spot < x);
+  const missing = hasMissingEtfFlow || mvrvMissing || !Number.isFinite(cbPrem) ||
+    !Number.isFinite(input.rawKellyMultiplier) || !Number.isFinite(input.rawPillarMultiplier) ||
+    ![input.spotPrice,input.sma200w,input.powerLawFairValue].every(x => Number.isFinite(x) && x > 0) ||
+    (!hasBma && !hasHmm) || (bmaP !== null && !hasBma) || (hmm != null && !hasHmm) ||
+    (['sthCostBasis','oiUsd','realizedPrice','sma200d'] as const).some(k =>
+      k in input && !(typeof input[k] === 'number' && Number.isFinite(input[k]) && input[k] > 0));
   const layer3Trend: V61Layer3Trend = bmaBearish
     ? 'BEARISH_UNCONFIRMED'
-    : bmaBullish
+    : bmaBullish && !belowAll && !missing
     ? 'BULLISH_CONFIRMED'
     : 'NEUTRAL_CONSOLIDATING';
 
@@ -269,8 +275,8 @@ export function evaluateV61HardGate(input: V61HardGateInput): V61HardGateDecisio
       appliedMultiplier = Number(
         clamp(Math.max(rawKelly, Math.min(rawPillar, 1.85)), 1.25, 1.85).toFixed(2)
       );
-      reasonVi = `Chiết khấu sâu (MVRV ${mvrv.toFixed(2)}×) đồng thuận cùng dòng tiền ETF/Coinbase dương & BMA >= 50% — Mở khóa trần phân bổ ${appliedMultiplier.toFixed(2)}×.`;
-      reasonEn = `Deep valuation (MVRV ${mvrv.toFixed(2)}x) aligned with positive ETF/Coinbase inflows and BMA >= 50% — high-conviction ${appliedMultiplier.toFixed(2)}x sizing unlocked.`;
+      reasonVi = `Chiết khấu sâu (MVRV ${mvrv.toFixed(2)}×) đồng thuận cùng dòng tiền ETF/Coinbase dương & xu hướng xác nhận — Mở khóa trần phân bổ ${appliedMultiplier.toFixed(2)}×.`;
+      reasonEn = `Deep valuation (MVRV ${mvrv.toFixed(2)}x) aligned with positive ETF/Coinbase inflows and trend confirmation — high-conviction ${appliedMultiplier.toFixed(2)}x sizing unlocked.`;
     } else {
       gateState = 'ACCUMULATION_STABILIZING';
       labelVi = 'Vùng tích lũy — Áp lực bán suy yếu';
@@ -310,6 +316,16 @@ export function evaluateV61HardGate(input: V61HardGateInput): V61HardGateDecisio
     }
   }
 
+  // Stateless callers have no last valid allocation. Never authorize a purchase on gaps.
+  if (missing) {
+    gateState = 'DEEP_DISCOUNT_UNCONFIRMED';
+    minMultiplier = maxMultiplier = appliedMultiplier = 0;
+    isHardGateLocked = true;
+    scaleOutActive = false;
+    badgeTone = 'warning';
+    labelVi = reasonVi = 'Thiếu dữ liệu · Tạm khóa';
+    labelEn = reasonEn = 'Missing data · Locked';
+  }
   return {
     gateState,
     layer1Valuation,

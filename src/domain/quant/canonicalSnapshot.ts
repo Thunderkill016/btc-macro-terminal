@@ -34,6 +34,13 @@ export interface CanonicalStrategy {
 export interface CanonicalSnapshot {
   schema: 1;
   lenses?: ReturnType<typeof separateLenses>;
+  limits?: import('./v3/dailyLimits').DailyLimits | null;
+  market?: {
+    aviv:number|null;
+    oiUsd:number|null; venues:string[]; oiAt:string|null;
+    premiumPct:number|null; reference:string|null; premiumAt:string|null; cached:boolean;
+    fearGreed:{value:number;date:string}|null;
+  };
   id: string;
   generatedAt: string;
   spot: Reference | null;
@@ -45,7 +52,7 @@ export interface CanonicalSnapshot {
 }
 
 export type CandleBasis = {
-  source:'Binance'|'OKX'|'Coinbase'|'Coin Metrics 7D';
+  source:'Binance'|'OKX'|'Coinbase'|'Kraken'|'Coin Metrics 7D';
   receivedAt:number;
   count:number;
   cached?:boolean;

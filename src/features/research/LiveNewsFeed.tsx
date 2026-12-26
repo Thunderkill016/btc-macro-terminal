@@ -221,24 +221,6 @@ export const LiveNewsFeed: React.FC = () => {
               );
             }
 
-            let sentimentBadge = (
-              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-card)]">
-                {isVi ? 'TRUNG LẬP' : 'NEUTRAL'}
-              </span>
-            );
-            if (item.sentiment === 'BULLISH') {
-              sentimentBadge = (
-                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
-                  {isVi ? 'TÍCH CỰC' : 'BULLISH'}
-                </span>
-              );
-            } else if (item.sentiment === 'BEARISH') {
-              sentimentBadge = (
-                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/12 text-rose-700 dark:text-rose-300 border border-rose-500/25">
-                  {isVi ? 'RỦI RO NGẮN HẠN' : 'BEARISH'}
-                </span>
-              );
-            }
 
             const displayTitle = decodeHtmlEntities(isVi && item.titleVi ? item.titleVi : item.title);
             const displayDesc = decodeHtmlEntities(
@@ -277,7 +259,7 @@ export const LiveNewsFeed: React.FC = () => {
                       </span>
                     )}
                     {categoryBadge}
-                    {sentimentBadge}
+
                   </div>
                   <span className="text-[var(--text-muted)] text-[10px]">
                     {item.timeMs ? timeAgo(item.timeMs, locale) : item.pubDate?.slice(0, 16)}
@@ -285,7 +267,8 @@ export const LiveNewsFeed: React.FC = () => {
                 </div>
 
                 <h3 className="font-bold text-[var(--text-primary)] group-hover:text-[#2563EB] dark:group-hover:text-blue-400 text-xs sm:text-sm leading-snug mb-1.5 transition-colors flex items-start justify-between gap-2">
-                  <span>{displayTitle}</span>
+                  <span>{displayTitle}{isVi && item.titleVi && item.titleVi !== item.title &&
+                    <small lang="en" className="block mt-1 font-normal text-[var(--text-secondary)]">{decodeHtmlEntities(item.title)}</small>}</span>
                   <a
                     href={sanitizeNewsHref(item.link)}
                     target="_blank"

@@ -15,6 +15,7 @@ interface OnchainSignalMatrixProps {
   flows: InstitutionalOnchainFlowsResponse | null;
   livePrice: number;
   liveNuplPct: number;
+  nuplDate?:string;
   trueMarketMean: number;
   sthCostBasis: number;
   onAskAi?: () => void;
@@ -106,7 +107,7 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
   onchainData,
   flows,
   livePrice,
-  liveNuplPct,
+  liveNuplPct, nuplDate,
   trueMarketMean,
   sthCostBasis,
   onAskAi, now = Date.now(), freshSpot = false,
@@ -293,11 +294,11 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
         return [origin,reason].filter(Boolean).join(' · ');
       };
       if (row.id === 'nupl') {
-        const ref = raw[1];
-        const dated = (utcAge(ref?.observed_at,now) ?? -1) >= 0;
+        const dated = (utcAge(nuplDate,now) ?? -1) >= 0;
+        const basis = 'Coin Metrics · '+(nuplDate ?? '—');
         return { ...row, status:'EXCLUDED' as const, nameVi:'NUPL · Tham khảo', nameEn:'NUPL · Reference',
-          currentText: dated && Number.isFinite(ref?.value) && !ref?.is_simulated ? (ref!.value! * 100).toFixed(2)+'%' : '—',
-          noteVi: origin+' · Cùng thông tin với MVRV', noteEn: origin+' · Derived from MVRV',
+          currentText: dated && Number.isFinite(liveNuplPct) ? liveNuplPct.toFixed(2)+'%' : '—',
+          noteVi: basis+' · Cùng thông tin với MVRV', noteEn: basis+' · Derived from MVRV',
           statusLabelOverrideVi:'Không bỏ phiếu', statusLabelOverrideEn:'No vote',
           bottomRule:'—', topRule:'—', triggers30d:'—' };
       }
@@ -309,7 +310,7 @@ export const OnchainSignalMatrix: React.FC<OnchainSignalMatrixProps> = ({
         statusLabelOverrideVi: 'Không tính', statusLabelOverrideEn: 'Excluded',
       };
     });
-  }, [now, freshSpot, info.detail, info.status, info.eligible, info.proxy, info.value, onchainData, flows, livePrice, liveNuplPct, trueMarketMean, sthCostBasis, isVi]);
+  }, [now, freshSpot, info.detail, info.status, info.eligible, info.proxy, info.value, onchainData, flows, livePrice, liveNuplPct, nuplDate, trueMarketMean, sthCostBasis, isVi]);
 
   const included = rows.filter(r => r.status !== 'EXCLUDED').length;
   const valueCount = rows.filter((r) => r.status === 'VALUE').length;
