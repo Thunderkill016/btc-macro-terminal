@@ -1,3 +1,4 @@
+import {currentLimits} from '../../../src/domain/quant/v3/dailyLimits';
 
 import {
   fetchLiveDeribitOptionsSurface,
@@ -36,22 +37,35 @@ import {
   upgradePendingOtsAnchors,
 } from '../services/otsAnchorService';
 import { fetchLiveStablecoinLiquidity } from '../services/stablecoinLiquidityService';
-import { refreshInstitutionalNewsFeed } from '../services/newsFeed';
+import { refreshInstitutionalNewsFeed, THUNDERFEED_BRIDGE_CACHE_KEY } from '../services/newsFeed';
 import { runAndPersistDataIntegrityAudit } from '../services/dataIntegrityAuditService';
 import { buildEdgeQuantSnapshot, getLiveMarketSnapshot } from '../services/marketSnapshot';
-import { evaluateCustomAlertsCron } from './alerts';
+import { evaluateCustomAlertsCron, MAX_DM_FANOUT_PER_INVOCATION } from './alerts';
+import { evaluateComboAlertsCron } from './comboAlerts';
+import { NEWS_CACHE_KEY } from '../services/newsFeed';
+import { updateNewsEventStudyCron } from '../services/newsEventStudyService';
+import { evaluateWatchdogAlertCron } from './watchdogAlert';
 import { recordStrategyGateTransition, readStrategyGateEvents } from '../services/strategyGateLedgerService';
 import { countCacheCall } from '../core/cronUsage';
 import { recordVintages } from '../services/macroVintages';
 import { buildCanonical, CANDLE_REUSE_MS, CANONICAL_KEY, parseCanonical, currentStrategy, type CanonicalStrategy, type BasisData } from '../../../src/domain/quant/canonicalSnapshot';
 import { buildEffectiveGate } from '../../../src/domain/quant/effectiveGateBuilder';
 import { DEFAULT_MAX_AGE_MS, etfGateObservation, staleSthBasis, type EtfGatePayload } from '../../../src/domain/quant/dataContractGuards';
-import { getUserProfile } from '../telegram/userRepo';
+import { loadEdgeTelegramState } from '../telegram/edgeStateReader';
+import { getUserProfile, isWithinQuietHours } from '../telegram/userRepo';
 import {
+  buildBreakingCatalystChannelPost,
+  buildDailyBriefChannelPost,
   buildDailyLimitAnchor,
+  buildDerivativesPulseChannelPost,
+  buildEtfDailyPrintChannelPost,
+  buildMacroPreEventChannelPost,
   computeEdgeV3AllocationPlan,
   ensureTelegramCommandsV9Synced,
+  ensureTelegramWebhookAllowedUpdatesSynced,
+  evaluateDerivativesExtremePulse,
   evaluateLimitTierTrigger,
+  findImminentHighImpactMacroEvent,
   getFeesKeyboard,
   getInlineDashboardKeyboard,
   isValidTelegramSubscriberChatId,
@@ -64,6 +78,21 @@ import {
 const BEAR_TRAP_COOLDOWN_MS = 12 * 3600 * 1000;
 const FEE_SNIPER_D1_COOLDOWN_MS = 24 * 3600 * 1000;
 const LIMIT_TIER_COOLDOWN_MS = 12 * 3600 * 1000;
+const BREAKING_CATALYST_MAX_AGE_MS = 45 * 60 * 1000;
+
+function parseOptionalThreadId(raw?: string): number | undefined {
+  const n = Number(raw?.trim());
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
+const PUBLIC_CHANNEL_CTA_MARKUP = {
+  inline_keyboard: [
+    [
+      { text: '🤖 Mở @AtorynBot', url: 'https://t.me/AtorynBot?start=from_channel' },
+      { text: '🌐 Terminal', url: 'https://btc.thunderkill016.workers.dev' },
+    ],
+  ],
+};
 
 // Keep a genuine realized-vol input distinct from a measured Deribit index.
 // Without either input the caller may read the ledger but must not seal a forecast.
@@ -100,8 +129,8 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   const cachedEtf = read<EtfGatePayload & {dayNetInflowMillionsUSD?:number}>('etf_flows_live_v4');
   const cachedDerivOpts = read<{
       ingested_at?: string | null;
-      coinbase_premium?: { coinbasePremiumPct?: number | null };
-      summary?: { avg_funding_8h_pct?: number | null };
+      coinbase_premium?: { coinbasePremiumPct?: number | null; referenceVenue?:string; updatedAtUtc?:string; coinbaseSource?:string };
+      summary?: { avg_funding_8h_pct?: number | null; aggregated_oi_usd?:number|null; oi_change_24h_pct?: number | null; tracked_venues_names?:string[] };
       options_surface?: {
         fetched_at_utc?:string;
         dvol_index?: number | null;
@@ -130,8 +159,9 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   const baseQuant = buildEdgeQuantSnapshot(live, false, ctOverrides);
 
   // Check Bear-Trap Flash conditions (requires GENUINE negative funding flush < 0, matching client SSOT)
-  const isLeverageFlushed = live.fundingRate < 0;
-  const isPriceDumped = live.pctChange1h <= -2.5 || live.priceChange24h <= -4.0;
+  const isLeverageFlushed = Number.isFinite(live.fundingRate) && live.fundingRate < 0;
+  const isPriceDumped = (Number.isFinite(live.pctChange1h) && live.pctChange1h <= -2.5) ||
+    (Number.isFinite(live.priceChange24h) && live.priceChange24h <= -4.0);
   const isBearTrap = isPriceDumped && isLeverageFlushed && baseQuant.ahr999 < 1.2;
 
   const activeSnap = isBearTrap ? buildEdgeQuantSnapshot(live, true, ctOverrides) : baseQuant;
@@ -158,18 +188,36 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         const subscribers = await env.DB.prepare(
           'SELECT * FROM alert_subscribers WHERE COALESCE(alert_bear_trap, 1) = 1 LIMIT 250'
         ).all<AlertSubscriberRow>();
-        const validSubs = (subscribers.results || []).filter((s) =>
-          isValidTelegramSubscriberChatId(s.telegram_chat_id)
-        );
+        const validSubs = (subscribers.results || [])
+          .filter((s) => isValidTelegramSubscriberChatId(s.telegram_chat_id))
+          .slice(0, MAX_DM_FANOUT_PER_INVOCATION);
+        const nowMs = Date.now();
+        const channelId = env.TELEGRAM_PUBLIC_CHANNEL_ID?.trim();
+        const derivTopic = parseOptionalThreadId(env.TELEGRAM_TOPIC_DERIVATIVES);
         ctx.waitUntil(
-          runInBatches(
-            validSubs.map((sub) => async () => {
-              const userProf = await getUserProfile(env, sub.telegram_chat_id);
-              const { text, markup } = renderLiveBearTrapAlert(live, activeSnap, userProf.lang || 'vi');
-              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, sub.telegram_chat_id, text, markup);
-            }),
-            3
-          )
+          (async () => {
+            if (channelId) {
+              const { text } = renderLiveBearTrapAlert(live, activeSnap, 'vi');
+              await sendTelegramMessage(
+                env.TELEGRAM_BOT_TOKEN,
+                channelId,
+                text,
+                PUBLIC_CHANNEL_CTA_MARKUP,
+                derivTopic ? { messageThreadId: derivTopic } : undefined
+              );
+            }
+            await runInBatches(
+              validSubs.map((sub) => async () => {
+                const userProf = await getUserProfile(env, sub.telegram_chat_id);
+                if (isWithinQuietHours(userProf.quiet_start_utc, userProf.quiet_end_utc, nowMs)) {
+                  return;
+                }
+                const { text, markup } = renderLiveBearTrapAlert(live, activeSnap, userProf.lang || 'vi');
+                await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, sub.telegram_chat_id, text, markup);
+              }),
+              3
+            );
+          })()
         );
       }
     } catch (e) {
@@ -257,22 +305,25 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     }
   }
 
-  // V3 Limit Tier 2 & Tier 3 Execution Touch Sniper (checks live Spot vs daily anchored Tier 2/3 limits)
-  if (live.price > 1000) {
+  // Lock the first valid set of targets for this UTC day, independent of subsequent spot ticks.
+  const previous = parseCanonical(read(CANONICAL_KEY)?.data);
+  let activeAnchor = currentLimits(read<V3DailyLimitAnchor>(V3_LIMIT_ANCHOR_CACHE_KEY)?.data,Date.now());
+  if (Number.isFinite(live.price) && live.price > 1000) {
     try {
-      const todayUtc = new Date().toISOString().slice(0, 10);
-      const cachedAnchor = read<V3DailyLimitAnchor>(V3_LIMIT_ANCHOR_CACHE_KEY);
-      let activeAnchor = cachedAnchor?.data ?? null;
-
-      // Lazily anchor today's V3 Limit Tier 2/3 targets on first cron tick of the UTC day
-      if (!activeAnchor || activeAnchor.dateUtc !== todayUtc) {
-        const v3Ctx = await computeEdgeV3AllocationPlan(env, live, activeSnap, 500);
-        activeAnchor = buildDailyLimitAnchor(live, v3Ctx);
-        await writeD1EdgeCache(env.DB, V3_LIMIT_ANCHOR_CACHE_KEY, activeAnchor).catch(() => {});
+      const dailyClose = live.dailyClose;
+      if (!activeAnchor && dailyClose && dailyClose.date === new Date(Date.now()-86400000).toISOString().slice(0,10) &&
+          Number.isFinite(dailyClose.close) && dailyClose.close > 0 && Number.isFinite(activeSnap.realizedPrice) &&
+          Number.isFinite(sma200w)) {
+        const basisLive = {...live,dailyClose,price:dailyClose.close};
+        const v3Ctx = await computeEdgeV3AllocationPlan(env, basisLive, activeSnap, 500);
+        const proposed = currentLimits(buildDailyLimitAnchor(basisLive,v3Ctx),Date.now());
+        if (proposed) {
+          await writeD1EdgeCache(env.DB,V3_LIMIT_ANCHOR_CACHE_KEY,proposed);
+          activeAnchor = proposed;
+        }
       }
-
       const hitTier = evaluateLimitTierTrigger(live.price, activeAnchor);
-      if (hitTier && env.TELEGRAM_BOT_TOKEN) {
+      if (hitTier && activeAnchor && env.TELEGRAM_BOT_TOKEN) {
         const cooldownKey =
           hitTier === 'TIER3_FLOOR' ? 'LIMIT_TIER3:global' : 'LIMIT_TIER2:global';
         const canFireLimitAlert = await claimD1AlertCooldown(
@@ -287,22 +338,51 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
                     COALESCE(p.lang, 'vi') AS lang,
                     COALESCE(p.mode, 'simple') AS mode,
                     COALESCE(p.dca_frequency, 'monthly') AS dca_frequency,
-                    COALESCE(p.monthly_budget, 500) AS monthly_budget
+                    COALESCE(p.monthly_budget, 500) AS monthly_budget,
+                    p.quiet_start_utc,
+                    p.quiet_end_utc
              FROM alert_subscribers s
              LEFT JOIN user_profiles p ON p.telegram_chat_id = s.telegram_chat_id
              WHERE COALESCE(s.alert_limit_tier, 1) = 1
              LIMIT 250`
-          ).all<{
-            telegram_chat_id: string;
-            lang?: string;
-            mode?: string;
-            dca_frequency?: string;
-            monthly_budget?: number;
-          }>();
+          )
+            .all<{
+              telegram_chat_id: string;
+              lang?: string;
+              mode?: string;
+              dca_frequency?: string;
+              monthly_budget?: number;
+              quiet_start_utc?: number | null;
+              quiet_end_utc?: number | null;
+            }>()
+            .catch(async () =>
+              env.DB.prepare(
+                `SELECT s.telegram_chat_id,
+                        COALESCE(p.lang, 'vi') AS lang,
+                        COALESCE(p.mode, 'simple') AS mode,
+                        COALESCE(p.dca_frequency, 'monthly') AS dca_frequency,
+                        COALESCE(p.monthly_budget, 500) AS monthly_budget
+                 FROM alert_subscribers s
+                 LEFT JOIN user_profiles p ON p.telegram_chat_id = s.telegram_chat_id
+                 WHERE COALESCE(s.alert_limit_tier, 1) = 1
+                 LIMIT 250`
+              ).all<{
+                telegram_chat_id: string;
+                lang?: string;
+                mode?: string;
+                dca_frequency?: string;
+                monthly_budget?: number;
+              }>()
+            );
 
-          const validSubs = (joinedSubs.results || []).filter((s) =>
-            isValidTelegramSubscriberChatId(s.telegram_chat_id)
-          );
+          const nowMs = Date.now();
+          const validSubs = (joinedSubs.results || [])
+            .filter((s) => isValidTelegramSubscriberChatId(s.telegram_chat_id))
+            .filter((s) => {
+              const row = s as { quiet_start_utc?: number | null; quiet_end_utc?: number | null };
+              return !isWithinQuietHours(row.quiet_start_utc, row.quiet_end_utc, nowMs);
+            })
+            .slice(0, MAX_DM_FANOUT_PER_INVOCATION);
           if (validSubs.length > 0) {
             const anchorForPush = activeAnchor;
             ctx.waitUntil(
@@ -353,22 +433,31 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     !Number.isFinite(derivIngestedMs) || derivIngestedMs > Date.now() ||
     Date.now() - derivIngestedMs > DEFAULT_MAX_AGE_MS.oi_aggregated;
   const sthStale = staleSthBasis(cachedCointimeForGate?.data);
-  const cbPremForGate = !oiStale
-    ? cachedDerivOpts?.data?.coinbase_premium?.coinbasePremiumPct ?? null
-    : null;
+  const last = previous?.strategy?.effective;
+  const premium = cachedDerivOpts?.data.coinbase_premium;
+  const premiumAt = Date.parse(premium?.updatedAtUtc ?? '');
+  const premiumCached = premium?.coinbaseSource === 'd1_lkg' || !Number.isFinite(premiumAt) ||
+    premiumAt > Date.now() || Date.now()-premiumAt > DEFAULT_MAX_AGE_MS.oi_aggregated;
+  const cbPremForGate = premiumCached ? null : premium?.coinbasePremiumPct;
+  const summary = cachedDerivOpts?.data.summary;
+  const venues = summary?.tracked_venues_names ?? [];
+  const oiUsd = venues.length && Number.isFinite(summary?.aggregated_oi_usd) ? summary?.aggregated_oi_usd ?? null : null;
   const etfForGate = etfGateObservation(cachedEtf?.data);
-  const hmmBearishProbForGate = institutional.regimeResult.probabilities.DISTRIBUTION_BEAR / 100;
+  const bear = institutional.regimeResult?.probabilities?.DISTRIBUTION_BEAR;
+  const hmmBearishProbForGate = Number.isFinite(bear) ? bear / 100 : NaN;
   let candidate: CanonicalStrategy['effective']['v61Decision'] | undefined;
   const terminalEffectiveGate = buildEffectiveGate({
     spotPrice: live.price,
     mvrv: activeSnap.mvrv,
+    lastValidGate: last ? {...last,decisionDateUtc:previous?.gate?.asOf ?? null} : null,
+    sma200d:live.dailyCloses.length >= 200 ? sma200d : null, oiUsd,
     realizedPrice: activeSnap.realizedPrice,
     trueMarketMean: activeSnap.trueMarketMean,
-    sthCostBasis: activeSnap.sth155dVwap,
+    sthCostBasis: cointime?.sthRealizedPriceUtxoUsd,
     sthStale,
     oiStale,
     etfStale: etfForGate.flow7d == null,
-    sma200w,
+    sma200w:live.weeklyCloses.length >= 200 ? sma200w : null,
     powerLawFairValue: fairValue,
     etfNetFlow7dUsdM: etfForGate.flow7d,
     etfNetFlow30dUsdM: etfForGate.flow30d,
@@ -378,7 +467,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
     yieldCurve10y2y: cachedMacro?.data?.fred?.yieldCurve10y2yBps ?? null,
     hmmBearishProb: hmmBearishProbForGate,
     rawPillarMultiplier: conf.multiplier,
-    rawKellyMultiplier: institutional?.kellyMultiplier ?? conf.multiplier,
+    rawKellyMultiplier: Number.isFinite(hmmBearishProbForGate) && hmmBearishProbForGate >= 0 && hmmBearishProbForGate <= 1 ? institutional?.kellyMultiplier : null,
     rawCapitulationUnlocked: Boolean(conf.capitulationUnlocked),
     rawZoneVi: conf.zoneVi,
     rawZoneEn: conf.zoneEn,
@@ -393,10 +482,14 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       : null,
   }, raw => { candidate = raw; });
 
+  const missingModel = !Number.isFinite(hmmBearishProbForGate) || hmmBearishProbForGate < 0 ||
+    hmmBearishProbForGate > 1 || !Number.isFinite(institutional.kellyMultiplier);
+  const heldModel = missingModel ? previous?.strategy : null;
   const strategy: CanonicalStrategy = {
-    source: 'edge-v6.1', spotTime: live.timestamp, bmaProbUpPct: null, hmmBearishProb: hmmBearishProbForGate,
-    regimeFallback: institutional.dataProvenance?.regime_is_fallback ?? true,
-    desk: { regimeResult: institutional.regimeResult, kellyMultiplier: institutional.kellyMultiplier, payoffRatio: institutional.payoffRatio },
+    source: 'edge-v6.1', spotTime: live.timestamp, bmaProbUpPct: null,
+    hmmBearishProb: heldModel?.hmmBearishProb ?? hmmBearishProbForGate,
+    regimeFallback: missingModel || (institutional.dataProvenance?.regime_is_fallback ?? true),
+    desk: heldModel?.desk ?? { regimeResult: institutional.regimeResult, kellyMultiplier: institutional.kellyMultiplier, payoffRatio: institutional.payoffRatio },
     effective: terminalEffectiveGate,
   };
 
@@ -439,12 +532,13 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
       dcaMultiplier: terminalEffectiveGate.appliedMultiplier,
       capitulationUnlocked: terminalEffectiveGate.effectiveCapitulationUnlocked,
       hardGateLocked: terminalEffectiveGate.isHardGateLocked,
-      raw_recommended_multiplier: Number(conf.multiplier.toFixed(2)),
-      raw_kelly_multiplier: Number((institutional?.kellyMultiplier ?? conf.multiplier).toFixed(2)),
+      raw_recommended_multiplier: terminalEffectiveGate.rawPillarMultiplier,
+      raw_kelly_multiplier: terminalEffectiveGate.rawKellyMultiplier,
       raw_capitulation_unlocked: Boolean(conf.capitulationUnlocked),
       zone: terminalEffectiveGate.zoneEn,
       zoneVi: terminalEffectiveGate.zoneVi,
       effectiveGate: {
+        frozenByMissingData: terminalEffectiveGate.frozenByMissingData,
         schemaVersion: terminalEffectiveGate.schemaVersion,
         gateState: terminalEffectiveGate.gateState,
         appliedMultiplier: terminalEffectiveGate.appliedMultiplier,
@@ -471,7 +565,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
   const cache = typeof caches !== 'undefined' ? (caches as unknown as { default?: Cache }).default : undefined;
   // Publish independently. A missing series cannot prevent updates to its neighbours.
   const complete = live.dailyCloses.length >= 30 && live.weeklyCloses.length >= 30;
-  const prior = read(CANONICAL_KEY);
+  const fg = live.fearGreed;
   const fredLens = cachedMacro?.data?.fred;
   const cm = read<{research?:{at:string; mvrv:number; nupl:number; activity:number}}>('onchain_hybrid_live_v8')?.data?.research;
   const coinDay = {source:'Coin Metrics Community',at:cm?.at,delayed:true};
@@ -497,9 +591,20 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         ? {...slow.dailyBasis,cached:true,scheduledReuse:true} : live.dailyBasis,
       weeklyBasis:slow?.weeklyBasis && !slow.weeklyBasis.cached
         ? {...slow.weeklyBasis,cached:true,scheduledReuse:true} : live.weeklyBasis,
-      strategy: complete ? strategy : undefined},
-  }, cointime ?? null, Date.now(), parseCanonical(prior?.data),
+      strategy: complete || terminalEffectiveGate.frozenByMissingData ? strategy : undefined},
+  }, cointime ?? null, Date.now(), previous,
     etfForGate.flow7d == null ? null : {usdM:etfForGate.flow7d,asOf:etfForGate.freshness.as_of ?? ''});
+  const anchor = activeAnchor ?? currentLimits(previous?.limits,Date.now());
+  canonical.limits = anchor ? {dateUtc:anchor.dateUtc,basis:anchor.basis,anchoredAtUtc:anchor.anchoredAtUtc,
+    tier2LimitUsd:anchor.tier2LimitUsd,tier3LimitUsd:anchor.tier3LimitUsd} : null;
+  canonical.market = {
+    aviv:canonical.spot && canonical.levels.tmm && !canonical.levels.tmm.estimated
+      ? canonical.spot.value / canonical.levels.tmm.value : null,
+    oiUsd, venues, oiAt:cachedDerivOpts?.data.ingested_at ?? null,
+    premiumPct:Number.isFinite(premium?.coinbasePremiumPct) ? premium?.coinbasePremiumPct ?? null : null,
+    reference:premium?.referenceVenue ?? null, premiumAt:premium?.updatedAtUtc ?? null, cached:premiumCached,
+    fearGreed:fg?.asOf && Number.isFinite(fg.value) && fg.value >= 0 && fg.value <= 100 ? {value:fg.value,date:fg.asOf} : null,
+  };
   if (canonical.spot) await publishCacheSet(env.DB, {
     [CANONICAL_KEY]: canonical,
     ...(!slow && reusableBasis(live) ? {[SLOW_KEY]:live} : {}),
@@ -559,12 +664,10 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
 
   // Record Hard Gate v6.1 transition state into additive strategy_gate_events SHA-256 log (0 outbound sockets)
   try {
-    if (live.price > 1000 && currentStrategy(canonical)) {
+    if (candidate && !terminalEffectiveGate.frozenByMissingData && Number.isFinite(live.price) && live.price > 1000 && currentStrategy(canonical)) {
       // Use the same observations and cutoffs as the decision above.
-      const cachedDeriv = cachedDerivOpts;
-      const cbPrem = cachedDeriv?.data?.coinbase_premium?.coinbasePremiumPct ?? null;
-      // Keep the original observed values in the event payload, even if excluded from sizing.
-      const etf = etfGateObservation(cachedEtf?.data);
+      const cbPrem = cbPremForGate;
+      const etf = etfForGate;
       await recordStrategyGateTransition(env.DB, {
         candidate, latest: latestPersistedGate,
         spotPrice: live.price,
@@ -584,7 +687,7 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         fedNetLiquidity4wRocPct: cachedMacro?.data?.fred?.fedNetLiquidity4wRocPct ?? null,
         bmaProbUpPct: null,
         hmmBearishProb: hmmBearishProbForGate,
-        rawKellyMultiplier: activeSnap.institutional?.kellyMultiplier ?? conf.multiplier,
+        rawKellyMultiplier: institutional.kellyMultiplier,
         rawPillarMultiplier: conf.multiplier,
       });
     }
@@ -613,6 +716,23 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         mempoolFeeSat: live.mempool?.halfHourFee ?? 2,
         btcPriceUsd: live.price,
       });
+      const skew25d = cachedDeriv?.data?.options_surface?.put_call_25d_skew_pct ?? null;
+      const oiChg24h = cachedDeriv?.data?.summary?.oi_change_24h_pct ?? null;
+      await evaluateComboAlertsCron(env, ctx, {
+        confluenceScore: conf.scoreExact,
+        mvrvZScore: typeof mvrvZ === 'number' && Number.isFinite(mvrvZ) ? mvrvZ : null,
+        funding8hPct: typeof funding8h === 'number' && Number.isFinite(funding8h) ? funding8h : null,
+        etfNetFlowM: typeof etfFlowM === 'number' && Number.isFinite(etfFlowM) ? etfFlowM : null,
+        mempoolFeeSat: live.mempool?.halfHourFee ?? 2,
+        btcPriceUsd: live.price,
+        skew25dPct: typeof skew25d === 'number' && Number.isFinite(skew25d) ? skew25d : null,
+        oiChange24hPct: typeof oiChg24h === 'number' && Number.isFinite(oiChg24h) ? oiChg24h : null,
+      });
+      const cachedNewsStudy = await readD1EdgeCache<any[]>(env.DB, NEWS_CACHE_KEY).catch(() => null);
+      if (Array.isArray(cachedNewsStudy?.data) && cachedNewsStudy.data.length > 0) {
+        await updateNewsEventStudyCron(env, cachedNewsStudy.data, live.price).catch(() => {});
+      }
+      await evaluateWatchdogAlertCron(env, live.timestamp).catch(() => {});
     } catch (e) {
       console.error('Custom alerts cron evaluation failed:', e);
     }
@@ -655,6 +775,7 @@ export async function handleMaintenance(env: Env, scheduledTime: number) {
   if (task === 'ots') {
     await upgradePendingOtsAnchors(env.DB);
     await ensureTelegramCommandsV9Synced(env);
+    await ensureTelegramWebhookAllowedUpdatesSynced(env);
     return;
   }
   if (task === 'basis') {
@@ -737,6 +858,34 @@ export async function handleMaintenance(env: Env, scheduledTime: number) {
           ) {
             const nowUtc = new Date().toISOString();
             await writeD1EdgeCache(env.DB, 'etf_flows_live_v4', etfFlows);
+            if (
+              env.TELEGRAM_BOT_TOKEN &&
+              env.TELEGRAM_PUBLIC_CHANNEL_ID?.trim() &&
+              etfFlows.latestDateIso &&
+              etfFlows.dayNetInflowMillionsUSD != null &&
+              Math.abs(etfFlows.dayNetInflowMillionsUSD) >= 1
+            ) {
+              const etfDateMs = Date.parse(`${etfFlows.latestDateIso}T00:00:00.000Z`);
+              if (Number.isFinite(etfDateMs) && Math.abs(Date.now() - etfDateMs) <= 4 * 86400_000) {
+                const canFireEtf = await claimD1AlertCooldown(
+                  env.DB,
+                  `ETF_PRINT:${etfFlows.latestDateIso}`,
+                  36 * 3600_000,
+                  Date.now()
+                );
+                if (canFireEtf) {
+                  const signalsTopic = parseOptionalThreadId(env.TELEGRAM_TOPIC_SIGNALS);
+                  const etfPost = buildEtfDailyPrintChannelPost(etfFlows, live.price, 'vi');
+                  await sendTelegramMessage(
+                    env.TELEGRAM_BOT_TOKEN,
+                    env.TELEGRAM_PUBLIC_CHANNEL_ID.trim(),
+                    etfPost.text,
+                    etfPost.markup,
+                    signalsTopic ? { messageThreadId: signalsTopic } : undefined
+                  );
+                }
+              }
+            }
             await upsertD1PitFeatureSnapshot(env.DB, {
               featureDate: etfFlows.latestDateIso || nowUtc.slice(0, 10),
               availableAtUtc: nowUtc,
@@ -874,6 +1023,28 @@ export async function handleMaintenance(env: Env, scheduledTime: number) {
           ) {
             const nowUtc = new Date().toISOString();
             await writeD1EdgeCache(env.DB, 'derivatives_inst_live_v9', drvJson);
+            if (env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_PUBLIC_CHANNEL_ID?.trim()) {
+              const pulse = evaluateDerivativesExtremePulse(drvJson);
+              if (pulse) {
+                const canFirePulse = await claimD1AlertCooldown(
+                  env.DB,
+                  `DERIV_PULSE:${pulse.kind}`,
+                  12 * 3600_000,
+                  Date.now()
+                );
+                if (canFirePulse) {
+                  const derivTopic = parseOptionalThreadId(env.TELEGRAM_TOPIC_DERIVATIVES);
+                  const pulsePost = buildDerivativesPulseChannelPost(pulse, live.price, 'vi');
+                  await sendTelegramMessage(
+                    env.TELEGRAM_BOT_TOKEN,
+                    env.TELEGRAM_PUBLIC_CHANNEL_ID.trim(),
+                    pulsePost.text,
+                    pulsePost.markup,
+                    derivTopic ? { messageThreadId: derivTopic } : undefined
+                  );
+                }
+              }
+            }
             await upsertD1PitFeatureSnapshot(env.DB, {
               featureDate: nowUtc.slice(0, 10),
               availableAtUtc: nowUtc,
@@ -918,8 +1089,168 @@ export async function handleMaintenance(env: Env, scheduledTime: number) {
           throw e;
         }
   } else if (task === 'news') {
-    await refreshInstitutionalNewsFeed(env.DB,env.AI,env.THUNDERFEED);
+    const items = await refreshInstitutionalNewsFeed(env.DB, env.AI, env.THUNDERFEED);
+    if (env.TELEGRAM_BOT_TOKEN && Array.isArray(items) && items.length > 0) {
+      try {
+        const nowMs = Date.now();
+        const topHigh = items
+          .filter(
+            (i) =>
+              i.impactLevel === 'HIGH' &&
+              Number.isFinite(i.timeMs) &&
+              i.timeMs <= nowMs + 5 * 60_000 &&
+              nowMs - i.timeMs <= BREAKING_CATALYST_MAX_AGE_MS
+          )
+          .sort((a, b) => b.timeMs - a.timeMs)[0];
+
+        if (topHigh) {
+          const canFire = await claimD1AlertCooldown(
+            env.DB,
+            `CATALYST:${topHigh.id}`,
+            24 * 3600_000,
+            nowMs
+          );
+          if (canFire) {
+            const state = await loadEdgeTelegramState(env, 500, 'monthly');
+            const channelId = env.TELEGRAM_PUBLIC_CHANNEL_ID?.trim();
+            const catalystTopic = parseOptionalThreadId(env.TELEGRAM_TOPIC_CATALYST);
+            if (channelId) {
+              const post = buildBreakingCatalystChannelPost(topHigh, state, 'vi');
+              await sendTelegramMessage(
+                env.TELEGRAM_BOT_TOKEN,
+                channelId,
+                post.text,
+                post.markup,
+                catalystTopic ? { messageThreadId: catalystTopic } : undefined
+              );
+            }
+
+            const newsSubs = await env.DB.prepare(
+              `SELECT s.telegram_chat_id,
+                      COALESCE(p.lang, 'vi') AS lang,
+                      p.quiet_start_utc,
+                      p.quiet_end_utc
+               FROM alert_subscribers s
+               LEFT JOIN user_profiles p ON p.telegram_chat_id = s.telegram_chat_id
+               WHERE COALESCE(s.alert_breaking_news, 0) = 1
+               LIMIT 250`
+            )
+              .all<{
+                telegram_chat_id: string;
+                lang?: string;
+                quiet_start_utc?: number | null;
+                quiet_end_utc?: number | null;
+              }>()
+              .catch(() => ({ results: [] }));
+
+            const eligibleNewsSubs = (newsSubs.results || [])
+              .filter((s) => isValidTelegramSubscriberChatId(s.telegram_chat_id))
+              .filter((s) => !isWithinQuietHours(s.quiet_start_utc, s.quiet_end_utc, nowMs))
+              .slice(0, MAX_DM_FANOUT_PER_INVOCATION);
+
+            if (eligibleNewsSubs.length > 0) {
+              await runInBatches(
+                eligibleNewsSubs.map((sub) => async () => {
+                  const lang: Locale = sub.lang === 'en' ? 'en' : 'vi';
+                  const post = buildBreakingCatalystChannelPost(topHigh, state, lang);
+                  await sendTelegramMessage(
+                    env.TELEGRAM_BOT_TOKEN,
+                    sub.telegram_chat_id,
+                    post.text,
+                    post.markup
+                  );
+                }),
+                3
+              );
+            }
+          }
+        }
+      } catch (e) {
+        console.error('Breaking catalyst HIGH dispatch error:', e);
+      }
+    }
+    await dispatchMacroPreEventAlerts(env, Date.now()).catch((e) => {
+      console.error('Macro pre-event countdown dispatch error:', e);
+    });
   }
+}
+
+export async function dispatchMacroPreEventAlerts(
+  env: Env,
+  nowMs = Date.now()
+): Promise<{ fired: boolean; eventKey?: string; dmSent: number }> {
+  if (!env.TELEGRAM_BOT_TOKEN) return { fired: false, dmSent: 0 };
+  const bridge = await readD1EdgeCache<any>(env.DB, THUNDERFEED_BRIDGE_CACHE_KEY).catch(() => null);
+  const rawCal = Array.isArray(bridge?.data?.economicCalendar)
+    ? bridge!.data.economicCalendar
+    : [];
+  const imminent = findImminentHighImpactMacroEvent(rawCal, nowMs);
+  if (!imminent) return { fired: false, dmSent: 0 };
+
+  const canFire = await claimD1AlertCooldown(
+    env.DB,
+    `MACRO_PRE:${imminent.eventKey}`,
+    12 * 3600_000,
+    nowMs
+  );
+  if (!canFire) return { fired: false, eventKey: imminent.eventKey, dmSent: 0 };
+
+  const state = await loadEdgeTelegramState(env, 500, 'monthly');
+  const channelId = env.TELEGRAM_PUBLIC_CHANNEL_ID?.trim();
+  const catalystTopic = parseOptionalThreadId(env.TELEGRAM_TOPIC_CATALYST);
+  if (channelId) {
+    const chPost = buildMacroPreEventChannelPost(imminent, state, 'vi');
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      channelId,
+      chPost.text,
+      chPost.markup,
+      catalystTopic ? { messageThreadId: catalystTopic } : undefined
+    );
+  }
+
+  const calSubs = await env.DB.prepare(
+    `SELECT s.telegram_chat_id,
+            COALESCE(p.lang, 'vi') AS lang,
+            p.quiet_start_utc,
+            p.quiet_end_utc
+     FROM alert_subscribers s
+     LEFT JOIN user_profiles p ON p.telegram_chat_id = s.telegram_chat_id
+     WHERE COALESCE(s.alert_macro_calendar, 0) = 1
+     LIMIT 250`
+  )
+    .all<{
+      telegram_chat_id: string;
+      lang?: string;
+      quiet_start_utc?: number | null;
+      quiet_end_utc?: number | null;
+    }>()
+    .catch(() => ({ results: [] }));
+
+  const eligibleSubs = (calSubs.results || [])
+    .filter((s) => isValidTelegramSubscriberChatId(s.telegram_chat_id))
+    .filter((s) => !isWithinQuietHours(s.quiet_start_utc, s.quiet_end_utc, nowMs))
+    .slice(0, MAX_DM_FANOUT_PER_INVOCATION);
+
+  let dmSent = 0;
+  if (eligibleSubs.length > 0) {
+    await runInBatches(
+      eligibleSubs.map((sub) => async () => {
+        const lang: Locale = sub.lang === 'en' ? 'en' : 'vi';
+        const post = buildMacroPreEventChannelPost(imminent, state, lang);
+        const ok = await sendTelegramMessage(
+          env.TELEGRAM_BOT_TOKEN,
+          sub.telegram_chat_id,
+          post.text,
+          post.markup
+        );
+        if (ok) dmSent += 1;
+      }),
+      3
+    );
+  }
+
+  return { fired: true, eventKey: imminent.eventKey, dmSent };
 }
 
 export async function handleDaily0005Cron(env: Env): Promise<void> {
@@ -1047,7 +1378,7 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
       funding_8h_pct: Number((live.fundingRate * 100).toFixed(4)),
     });
 
-    // Broadcast Daily Morning Briefing / Overheat / Gate Flip via @AtorynBot (Per-Channel D1 Opt-in)
+    // Broadcast Daily Morning Briefing / Overheat / Gate Flip via @AtorynBot (Per-Channel D1 Opt-in + Public Channel)
     if (env.TELEGRAM_BOT_TOKEN) {
       try {
         const joinedSubs = await env.DB.prepare(
@@ -1057,18 +1388,46 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
                   COALESCE(s.alert_daily_briefing, 0) AS alert_daily_briefing,
                   COALESCE(s.alert_cycle_exit, 0) AS alert_cycle_exit,
                   COALESCE(p.lang, 'vi') AS lang,
-                  COALESCE(p.mode, 'simple') AS mode
+                  COALESCE(p.mode, 'simple') AS mode,
+                  p.quiet_start_utc,
+                  p.quiet_end_utc
            FROM alert_subscribers s
            LEFT JOIN user_profiles p ON p.telegram_chat_id = s.telegram_chat_id
            LIMIT 500`
-        ).all<
-          AlertSubscriberRow & {
-            lang?: string;
-            mode?: string;
-            alert_daily_briefing?: number;
-            alert_cycle_exit?: number;
-          }
-        >();
+        )
+          .all<
+            AlertSubscriberRow & {
+              lang?: string;
+              mode?: string;
+              alert_daily_briefing?: number;
+              alert_cycle_exit?: number;
+              quiet_start_utc?: number | null;
+              quiet_end_utc?: number | null;
+            }
+          >()
+          .catch(async () =>
+            env.DB.prepare(
+              `SELECT s.telegram_chat_id,
+                      s.min_confluence_score,
+                      s.max_mempool_fee,
+                      COALESCE(s.alert_daily_briefing, 0) AS alert_daily_briefing,
+                      COALESCE(s.alert_cycle_exit, 0) AS alert_cycle_exit,
+                      COALESCE(p.lang, 'vi') AS lang,
+                      COALESCE(p.mode, 'simple') AS mode
+               FROM alert_subscribers s
+               LEFT JOIN user_profiles p ON p.telegram_chat_id = s.telegram_chat_id
+               LIMIT 500`
+            ).all<
+              AlertSubscriberRow & {
+                lang?: string;
+                mode?: string;
+                alert_daily_briefing?: number;
+                alert_cycle_exit?: number;
+                quiet_start_utc?: number | null;
+                quiet_end_utc?: number | null;
+              }
+            >()
+          );
 
         // Detect UTXO Capitulation Gate transition (uses effective Hard Gate v6.1 state)
         const prevGateCache = await readD1EdgeCache<{ unlocked: boolean }>(
@@ -1092,6 +1451,51 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
             effectiveCapUnlocked ? 1 : 0
           ));
 
+        const channelId = env.TELEGRAM_PUBLIC_CHANNEL_ID?.trim();
+        if (channelId) {
+          const briefTopic = parseOptionalThreadId(env.TELEGRAM_TOPIC_BRIEF);
+          const channelPost = buildDailyBriefChannelPost({
+            liveSpotUsd: live.price,
+            change24hPct: live.priceChange24h,
+            scoreExact: conf.scoreExact,
+            zoneVi: dailyEffectiveGate.zoneVi,
+            appliedMultiplier: dailyEffectiveGate.appliedMultiplier,
+            labelVi: dailyEffectiveGate.labelVi,
+            halfHourFee: live.mempool.halfHourFee,
+            fedNetLiquidityTrillions: fred?.fedNetLiquidityTrillions ?? null,
+            vixIndex: fred?.vixIndex ?? null,
+            nfci: fred?.nfci ?? null,
+          });
+          await sendTelegramMessage(
+            env.TELEGRAM_BOT_TOKEN,
+            channelId,
+            channelPost.text,
+            channelPost.markup,
+            briefTopic ? { messageThreadId: briefTopic } : undefined
+          );
+
+          if (allowGateAlert) {
+            const signalsTopic = parseOptionalThreadId(env.TELEGRAM_TOPIC_SIGNALS);
+            const gatePostText =
+              (effectiveCapUnlocked
+                ? `🔓 <b>ATORYN GATE FLIP · UNLOCKED (1.85x → 2.50x)</b>`
+                : `🔒 <b>ATORYN GATE FLIP · LOCKED (Hard Gate v6.1)</b>`) +
+              `\n<blockquote>` +
+              `₿ <b>BTC Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code>\n` +
+              `🛡 <b>Hard Gate hiệu lực:</b> <b>${dailyEffectiveGate.appliedMultiplier.toFixed(2)}x</b> (${dailyEffectiveGate.labelVi})\n` +
+              `📊 <b>Điểm 6 Trụ:</b> <b>${conf.scoreExact.toFixed(1)}/100</b> (${dailyEffectiveGate.zoneVi})` +
+              `</blockquote>\n` +
+              `<i>Kiểm chứng chuyển trạng thái tại <a href="https://btc.thunderkill016.workers.dev/verify">/verify</a></i>`;
+            await sendTelegramMessage(
+              env.TELEGRAM_BOT_TOKEN,
+              channelId,
+              gatePostText,
+              PUBLIC_CHANNEL_CTA_MARKUP,
+              signalsTopic ? { messageThreadId: signalsTopic } : undefined
+            );
+          }
+        }
+
         const isOverheatedAlert = conf.score < 30;
         const nfText =
           freeBrief.exchangeNetflowBtc !== null
@@ -1106,12 +1510,20 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
             ? `$${(freeBrief.totalLiq24hUsd / 1e6).toFixed(2)}M`
             : 'N/A';
 
+        const nowMs = Date.now();
+        let dmSentCount = 0;
         for (const sub of joinedSubs.results || []) {
+          if (dmSentCount >= MAX_DM_FANOUT_PER_INVOCATION) break;
           if (!isValidTelegramSubscriberChatId(sub.telegram_chat_id)) continue;
-          const minScore = Number.isFinite(sub.min_confluence_score) ? sub.min_confluence_score : 75;
           const wantsExitAlert = (sub.alert_cycle_exit ?? 0) === 1 && (isOverheatedAlert || allowGateAlert);
-          const wantsDailyBriefing = (sub.alert_daily_briefing ?? 0) === 1 && conf.score >= minScore;
+          const wantsDailyBriefing = (sub.alert_daily_briefing ?? 0) === 1;
           if (!wantsExitAlert && !wantsDailyBriefing) continue;
+          if (
+            !wantsExitAlert &&
+            isWithinQuietHours(sub.quiet_start_utc, sub.quiet_end_utc, nowMs)
+          ) {
+            continue;
+          }
 
           const lang: Locale = sub.lang === 'en' ? 'en' : 'vi';
           const isVi = lang === 'vi';
@@ -1182,6 +1594,7 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
             briefingHtml,
             getInlineDashboardKeyboard(lang)
           );
+          dmSentCount += 1;
         }
       } catch (e) {
         console.error('Daily Telegram briefing broadcast error', e);

@@ -1,3 +1,5 @@
+import {publicLabel,publicUsage} from '../../../src/domain/quant/publicLabels';
+import { etfMonth } from '../../../src/domain/quant/dataContractGuards';
 import { pricePairs30d } from '../../../src/domain/quant/ledgerMaturity';
 import { readD1EdgeCache } from '../core/edgeCache';
 import type { Env } from '../core/types';
@@ -26,6 +28,7 @@ import {
   type InstitutionalNewsItem,
 } from './newsFeed';
 import { readStrategyGateEvents } from './strategyGateLedgerService';
+import { CALIBRATION_MODEL_CARD, buildCalibratedRwAciCone90d } from './calibrationService';
 
 export const COMPANION_THUNDERFEED_URL = 'https://thunderfeed.thunderkill016.workers.dev';
 export const BTC_FRONTEND_URL = 'https://btc.thunderkill016.workers.dev';
@@ -559,11 +562,16 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
   const newsTop5 = allNews.slice(0, 5);
   const newsFull = allNews.slice(0, 25);
   const rawDerivSummary = deriv?.data?.summary ?? null;
-  const totalOiUsd =
-    rawDerivSummary?.aggregated_oi_usd ??
-    rawDerivSummary?.total_oi_usd ??
-    term?.data?.live?.openInterestUsd ??
-    null;
+  const canonical = parseCanonical(snapshotRow?.data);
+  const market = canonical?.market;
+  const investor = canonical?.lenses?.leading.investorBehaviour;
+  const isCoinMetricsSource = (src: unknown) =>
+    typeof src === 'string' && /coin\s*metrics/i.test(src);
+  const displayMvrv =
+    investor?.primary.observation && !isCoinMetricsSource(investor.primary.observation.source)
+      ? investor.primary.observation.value ?? null
+      : null;
+  const totalOiUsd = market ? market.oiUsd : rawDerivSummary?.aggregated_oi_usd ?? rawDerivSummary?.total_oi_usd ?? null;
   const weightedFundingPct =
     rawDerivSummary?.avg_funding_8h_pct ??
     rawDerivSummary?.weighted_funding_rate_pct ??
@@ -617,7 +625,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
 
   const latestGate = gateEvents[0] ?? null;
   const termQuant = term?.data?.quant ?? null;
-  const oiAsOf = deriv?.data?.ingested_at ?? null;
+  const oiAsOf = market ? market.oiAt : deriv?.data?.ingested_at ?? null;
   const oiFreshness = evaluateFreshnessRecord({
     metric: 'oi_aggregated',
     asOf: oiAsOf,
@@ -628,6 +636,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
   });
   const etfObservation = etfGateObservation(etf?.data);
   const etfFreshness = etfObservation.freshness;
+  const month = etfMonth(etf?.data?.dailyHistory,etf?.data?.latestDateIso);
   const sthStale = staleSthBasis(cointime?.data) || !(cointime?.data?.sthRealizedPriceUtxoUsd > 0);
   const spotMs = term?.data?.live?.timestamp;
   const spotAsOf = Number.isFinite(spotMs) && spotMs > 0 && spotMs <= Date.now()
@@ -638,7 +647,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
   const plainSummaryVi = buildPlainSummaryVi({
     spotPrice: typeof term?.data?.live?.price === 'number' ? term.data.live.price : null,
     confluenceScore: !spotStale && typeof term?.data?.quant?.confluenceScore === 'number' ? term.data.quant.confluenceScore : null,
-    mvrv: typeof term?.data?.quant?.mvrv === 'number' ? term.data.quant.mvrv : null,
+    mvrv: canonical ? displayMvrv : term?.data?.quant?.mvrv ?? null,
     etf7dMillions: etfObservation.flow7d,
     weightedFundingPct: !oiFreshness.stale && Number.isFinite(rawDerivSummary?.avg_funding_8h_pct ?? rawDerivSummary?.weighted_funding_rate_pct) ? weightedFundingPct : null,
   });
@@ -646,7 +655,6 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
   if (spotStale || sthStale || etfObservation.flow7d == null || oiFreshness.stale) {
     plainSummaryVi.actionGuidanceVi = 'Chưa đủ dữ liệu để xác nhận hành động.';
   }
-  const canonical = parseCanonical(snapshotRow?.data);
   const strategy = currentStrategy(canonical);
   const unifiedGate = strategy?.effective ?? null;
   if (!unifiedGate) plainSummaryVi.actionGuidanceVi = 'Chưa đủ dữ liệu để xác nhận Hard Gate.';
@@ -657,7 +665,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     cointime: cointime?.data,
     effectiveGate: unifiedGate,
   });
-
+  if (canonical) valuation.mvrv = displayMvrv;
   const macroFred = macro?.data?.fred ?? null;
   const stable = macro?.data?.stablecoinLiquidity ?? null;
   const liveZqMeetingsCount = Array.isArray(macroFred?.fomcOdds?.meetings)
@@ -734,10 +742,10 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
           };
         }
         // Keep USDT P2P synchronized with terminal-state live spot FX inside one snapshot response
-        const liveP2p = Number(term?.data?.live?.p2pUsdtVnd);
-        if (Number.isFinite(liveP2p) && liveP2p > 20000) {
-          copy.usdtP2pVnd = Math.round(liveP2p);
-        }
+        const liveP2p = canonical ? canonical.lenses?.standalone.vietnamCrossAsset.observation?.value :
+          term?.data?.live?.p2pUsdtVnd;
+        if (typeof liveP2p === 'number' && Number.isFinite(liveP2p) && liveP2p > 20000) copy.usdtP2pVnd = Math.round(liveP2p);
+        else if (canonical) copy.usdtP2pVnd = null;
         return copy;
       })()
     : null;
@@ -768,14 +776,19 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     stablecoin_mcap_b: stable?.totalSupplyBillionsUsd ?? null,
     stablecoin_7d_pct: stable?.change7dPct ?? null,
     usdt_7d_b: stable?.usdtChange7dBillions ?? null,
-    coinbase_premium_pct: deriv?.data?.coinbase_premium?.coinbasePremiumPct ?? null,
+    coinbase_premium_pct: market ? market.premiumPct : deriv?.data?.coinbase_premium?.coinbasePremiumPct ?? null,
+    coinbase_premium_as_of: market?.premiumAt ?? null,
+    coinbase_reference: market?.reference ?? null,
+    coinbase_cached: market?.cached ?? null,
     etf_total_cum_b: 49.14,
     oi_btc_1y_percentile: deriv?.data?.leverage_percentile_1y?.current_pct ?? null,
   };
 
   const spotNum = typeof term?.data?.live?.price === 'number' && Number.isFinite(term.data.live.price) ? term.data.live.price : null;
-  const sma200wNum = typeof term?.data?.quant?.sma200w === 'number' && Number.isFinite(term.data.quant.sma200w) ? term.data.quant.sma200w : null;
-  const realizedNum = typeof cointime?.data?.realizedPriceUtxoUsd === 'number' && Number.isFinite(cointime.data.realizedPriceUtxoUsd)
+  const sma200wNum = canonical ? canonical.levels.ma200w?.value ?? null :
+    typeof term?.data?.quant?.sma200w === 'number' && Number.isFinite(term.data.quant.sma200w) ? term.data.quant.sma200w : null;
+  const realizedNum = canonical ? canonical.levels.realized?.value ?? null :
+    typeof cointime?.data?.realizedPriceUtxoUsd === 'number' && Number.isFinite(cointime.data.realizedPriceUtxoUsd)
     ? cointime.data.realizedPriceUtxoUsd
     : typeof term?.data?.quant?.realizedPrice === 'number' && Number.isFinite(term.data.quant.realizedPrice)
     ? term.data.quant.realizedPrice
@@ -798,6 +811,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     raw_capitulation_unlocked: unifiedGate.rawCapitulationUnlocked,
     effective_capitulation_unlocked: unifiedGate.effectiveCapitulationUnlocked,
     is_hard_gate_locked: unifiedGate.isHardGateLocked,
+    frozenByMissingData: unifiedGate.frozenByMissingData,
     excluded_stale_metrics: unifiedGate.excludedStaleMetrics,
     decision_date_utc: unifiedGate.decisionDateUtc,
     source: unifiedGate.source,
@@ -805,22 +819,15 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
   };
   const scoreCalibrationNote =
     '80-100 = Vùng chiết khấu sâu lịch sử (chờ xác nhận dòng tiền trước khi tăng tỷ trọng); 60-79 = Hấp dẫn; 40-59 = Trung tính; 0-39 = Nóng/Phân phối. Tín hiệu vùng, không phải ngày đáy tuyệt đối.';
+  const confirmationRules = [
+    ...(sma200wNum != null ? ['Weekly close back above 200W MA ($'+Math.round(sma200wNum).toLocaleString('en-US')+').'] : []),
+    ...(!sthStale && sthNum != null ? ['Reclaim STH cost basis ($'+Math.round(sthNum).toLocaleString('en-US')+').'] : []),
+  ];
   const invalidationRules = [
-    ...(sma200wNum != null
-      ? [
-          spotNum != null && spotNum < sma200wNum
-            ? `Spot ($${Math.round(spotNum).toLocaleString('en-US')}) is currently BELOW 200W MA ($${Math.round(sma200wNum).toLocaleString('en-US')}) — structural bottom is NOT confirmed; weekly close back above 200W MA is required to confirm trend reversal.`
-            : `Weekly close sustainably below 200W MA ($${Math.round(sma200wNum).toLocaleString('en-US')}) invalidates the structural bottom thesis.`,
-        ]
-      : []),
-    ...(realizedNum != null
-      ? [
-          spotNum != null && spotNum < realizedNum
-            ? `Spot ($${Math.round(spotNum).toLocaleString('en-US')}) is currently BELOW Realized Price ($${Math.round(realizedNum).toLocaleString('en-US')}) — deep capitulation regime; failure to reclaim within 4 weeks extends downside risk.`
-            : `Failure to reclaim Realized Price ($${Math.round(realizedNum).toLocaleString('en-US')}) within 4 weeks shifts regime to deep capitulation.`,
-        ]
-      : []),
-    ...(!sthStale && sthNum != null ? ['STH cost basis reference (USD): ' + Math.round(sthNum).toLocaleString('en-US')] : []),
+    ...(sma200wNum != null && realizedNum != null ? ['Spot below deep support ($'+
+      Math.round(0.85*Math.min(sma200wNum,realizedNum)).toLocaleString('en-US')+
+      ', 85% of the lower of Realized Price and 200W MA) invalidates the quick recovery thesis.'] : []),
+    'ETF net outflows of at least $750M over 7 days invalidate a demand-led bottom.',
     `Macro liquidity invalidation if Chicago Fed NFCI > +0.50 (current: ${nfciNum != null ? nfciNum.toFixed(2) : '—'}) or Fed Net Liquidity (${fedNetLiqNum != null ? `$${fedNetLiqNum.toFixed(2)}T` : '—'}) drops >5% in 4W.`,
   ];
   const distributionAndExitRules = {
@@ -903,7 +910,11 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
   const sanitizePublicCone = (cone: any) => {
     if (!cone || typeof cone !== 'object') return null;
     const copy = { ...cone };
-    delete copy.winProbPct;
+    if (strategy?.regimeFallback || !strategy) {
+          delete copy.regimeResult;
+          copy.dataProvenance = {...termQuant.institutional.dataProvenance,regime_is_fallback:true};
+        }
+        delete copy.winProbPct;
     delete copy.fullKellyPct;
     delete copy.fractionalKellyPct;
     delete copy.kellyMultiplier;
@@ -917,6 +928,10 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
   const publicInstitutional = termQuant?.institutional
     ? (() => {
         const copy: Record<string, unknown> = { ...termQuant.institutional, ...strategy?.desk };
+        if (strategy?.regimeFallback || !strategy) {
+          delete copy.regimeResult;
+          copy.dataProvenance = {...termQuant.institutional.dataProvenance,regime_is_fallback:true};
+        }
         delete copy.winProbPct;
         delete copy.fullKellyPct;
         delete copy.fractionalKellyPct;
@@ -958,8 +973,76 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     headline_vi: `Mô phỏng phân bổ: ${unifiedGate.appliedMultiplier.toFixed(2)}× (${unifiedGate.labelVi}) — điểm chu kỳ ${termQuant?.confluenceScore ?? '—'}/100 & hệ số thô ${unifiedGate.rawPillarMultiplier ?? '—'}× chỉ là ngữ cảnh định giá, không dùng để đặt lệnh trực tiếp.`,
     headline_en: `Allocation scenario: ${unifiedGate.appliedMultiplier.toFixed(2)}x (${unifiedGate.labelEn}) — raw cycle score ${termQuant?.confluenceScore ?? '—'}/100 and raw multiplier ${unifiedGate.rawPillarMultiplier ?? '—'}x are valuation context only.`,
   };
+  const redactIfCoinMetrics = (node: any): any => {
+    if (!node || typeof node !== 'object') return node;
+    if (isCoinMetricsSource(node.source)) {
+      return {
+        ...node,
+        value: null,
+        source: 'redacted_cc_by_nc_4_internal_only',
+        clock: 'internal_only',
+        redacted: true,
+      };
+    }
+    return node;
+  };
+  const publicCanonical = canonical
+    ? {
+        ...canonical,
+        levels: canonical.levels
+          ? {
+              ...canonical.levels,
+              ma200w: redactIfCoinMetrics(canonical.levels.ma200w),
+            }
+          : canonical.levels,
+        lenses: canonical.lenses?.leading
+          ? {
+              ...canonical.lenses,
+              leading: {
+                ...canonical.lenses.leading,
+                investorBehaviour: canonical.lenses.leading.investorBehaviour
+                  ? {
+                      ...canonical.lenses.leading.investorBehaviour,
+                      primary: canonical.lenses.leading.investorBehaviour.primary
+                        ? {
+                            ...canonical.lenses.leading.investorBehaviour.primary,
+                            observation: redactIfCoinMetrics(
+                              canonical.lenses.leading.investorBehaviour.primary.observation
+                            ),
+                          }
+                        : canonical.lenses.leading.investorBehaviour.primary,
+                      referenceOnly: canonical.lenses.leading.investorBehaviour.referenceOnly
+                        ? {
+                            ...canonical.lenses.leading.investorBehaviour.referenceOnly,
+                            observation: redactIfCoinMetrics(
+                              canonical.lenses.leading.investorBehaviour.referenceOnly.observation
+                            ),
+                          }
+                        : canonical.lenses.leading.investorBehaviour.referenceOnly,
+                    }
+                  : canonical.lenses.leading.investorBehaviour,
+                onChainActivity: canonical.lenses.leading.onChainActivity
+                  ? {
+                      ...canonical.lenses.leading.onChainActivity,
+                      observation: redactIfCoinMetrics(
+                        canonical.lenses.leading.onChainActivity.observation
+                      ),
+                    }
+                  : canonical.lenses.leading.onChainActivity,
+              },
+            }
+          : canonical.lenses,
+      }
+    : canonical;
+  const publicInvestor = publicCanonical?.lenses?.leading?.investorBehaviour;
   const unifiedQuant = {
     ...(termQuant || {}),
+    ...(publicCanonical ? {
+      mvrv: publicInvestor?.primary?.observation?.value ?? null,
+      nupl: publicInvestor?.referenceOnly?.observation?.value ?? null,
+      mvrv_as_of: publicInvestor?.primary?.observation?.asOf ?? null,
+      avivRatio: publicCanonical.market?.aviv ?? null,
+    } : {}),
     ...(publicInstitutional ? { institutional: publicInstitutional } : {}),
     ...gateFields(canonical),
   };
@@ -967,8 +1050,8 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
   return {
     schema_version: PUBLIC_SNAPSHOT_SCHEMA_VERSION,
     version: '6.7.0',
-    canonical_snapshot: canonical,
-    cron_usage: usageRow?.data ?? null,
+    canonical_snapshot: publicCanonical,
+    cron_usage: publicUsage(usageRow?.data),
     read_only: true,
     companion_thunderfeed_url: COMPANION_THUNDERFEED_URL,
     generated_at_utc: new Date().toISOString(),
@@ -980,17 +1063,38 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     valuation,
     effective_gate: effectiveGate,
     forward_band_90d: forwardBand90d,
+    calibrated_cone_90d: buildCalibratedRwAciCone90d(
+      valuation.spotPriceUsd,
+      (termQuant as any)?.institutional?.dvolPct ?? (forwardBand90d as any)?.annualizedVolPct ?? 55
+    ),
+    model_card: {
+      schema_version: CALIBRATION_MODEL_CARD.schema_version,
+      ui_language_tier: CALIBRATION_MODEL_CARD.honest_verdict.ui_language_tier,
+      commit: CALIBRATION_MODEL_CARD.model_card_commit,
+      config_hash: CALIBRATION_MODEL_CARD.config_hash,
+      leakage_passed:
+        CALIBRATION_MODEL_CARD.leakage_checks.permutation_test.passed &&
+        CALIBRATION_MODEL_CARD.leakage_checks.lag_1_step_check.passed,
+      aci_12m_coverage_pct: CALIBRATION_MODEL_CARD.adaptive_conformal_inference.last_12m_coverage_pct,
+      aci_within_target: CALIBRATION_MODEL_CARD.adaptive_conformal_inference.within_80_pm_3pp_last_12m,
+      best_cone_90d: CALIBRATION_MODEL_CARD.cone_comparison_90d.best_by_pinball,
+      best_pinball_loss: CALIBRATION_MODEL_CARD.cone_comparison_90d.models[0].meanPinballLoss,
+    },
     ou_90d_cone: sanitizePublicCone(termQuant?.institutional?.cone90d ?? null),
     dxy_disambiguation: dxyDisambiguation,
     score_calibration_note: scoreCalibrationNote,
     invalidation_rules: invalidationRules,
+    confirmation_rules: confirmationRules,
     distribution_and_exit_rules: distributionAndExitRules,
     sha256_ledger_summary: sha256LedgerSummary,
     fomc_odds: fomcOdds,
     credit_stress: creditStress,
     vietnam_liquidity: vietnamLiquidity,
     crypto_liquidity: cryptoLiquidity,
-    spot: term?.data?.live ?? null,
+    spot: term?.data?.live ? {...term.data.live, ...(market ? {
+      openInterestUsd:market.oiUsd, tracked_venues_names:market.venues, fearGreed:market.fearGreed,
+      p2pUsdtVnd:canonical?.lenses?.standalone.vietnamCrossAsset.observation?.value ?? null,
+    } : {})} : null,
     quant: unifiedQuant,
     cointime_utxo: publicCointime,
     macro_fred: publicMacroFred,
@@ -1036,13 +1140,16 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
           excluded_from_gate: etfFreshness.excluded_from_gate,
           dayNetInflowMillionsUSD: etf.data.dayNetInflowMillionsUSD,
           flow7dMillionsUSD: etf.data.flow7dMillionsUSD,
-          flow30dMillionsUSD: etf.data.flow30dMillionsUSD,
+          flow30dMillionsUSD: month.total,
+          observed_sessions: month.count,
+          observed_sum_usd_m:month.observed,
         }
       : null,
     derivatives_summary:
       rawDerivSummary || totalOiUsd != null || weightedFundingPct != null
         ? {
-            ...(rawDerivSummary || {}),
+            ...(!market || market.oiAt === deriv?.data?.ingested_at ? rawDerivSummary || {} : {}),
+            ...(market ? {aggregated_oi_usd:totalOiUsd,tracked_venues_names:market.venues,tracked_venues_count:market.venues.length,oi_as_of:market.oiAt} : {}),
             total_oi_usd: totalOiUsd,
             weighted_funding_rate_pct: weightedFundingPct,
           }
@@ -1051,6 +1158,7 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     recent_strategy_gate_events: gateEvents,
     news_catalysts_top5: newsTop5.map((n) => ({
       title: n.titleVi || n.title,
+      original_title:n.title,
       category: n.category,
       sentiment: n.sentiment,
       impactLevel: n.impactLevel,
@@ -1112,7 +1220,7 @@ export function renderBtcBriefMarkdown(payload: Record<string, any>): string {
     `- Snapshot ${payload.as_of?.spot_utc ?? '—'} · ${spot.spotSources?.join(', ') || 'unknown'} · Spot BTC: $${spot.price ?? '—'} (24h: ${spot.priceChange24h ?? '—'}%)`,
     `- 6-Pillar Score: ${quant.confluenceScore ?? '—'}/100 (${quant.zoneVi || quant.zone || '—'})`,
     `- MVRV: ${quant.mvrv ?? '—'} | 200W MA: $${quant.sma200w ?? '—'}`,
-    `- US Spot ETF: ${etf.source ?? '—'} · ${etf.as_of ?? '—'} ${etf.excluded_from_gate ? '(excluded)' : ''} · Day ${etf.dayNetInflowMillionsUSD ?? '—'}M USD | 7D ${etf.flow7dMillionsUSD ?? '—'}M USD | 30D ${etf.flow30dMillionsUSD ?? '—'}M USD`,
+    `- US Spot ETF: ${publicLabel(etf.source ?? '—')} · ${etf.as_of ?? '—'} ${etf.excluded_from_gate ? '(excluded)' : ''} · Day ${etf.dayNetInflowMillionsUSD ?? '—'}M USD | 7D ${etf.flow7dMillionsUSD ?? '—'}M USD | 30D ${etf.flow30dMillionsUSD ?? '—'}M USD`,
     `- Derivatives: OI ${deriv.total_oi_usd ?? deriv.aggregated_oi_usd ?? '—'} | Avg Funding 8h ${deriv.weighted_funding_rate_pct ?? deriv.avg_funding_8h_pct ?? '—'}%`,
     `- Macro FRED: US M2 YoY ${macro.usM2YoYPct ?? '—'}% | US 10Y ${macro.us10yYieldPct ?? '—'}% | Fed Net Liq ${macro.fedNetLiquidityTrillions ?? macro.fedNetLiquidityT ?? '—'}T | ON RRP $${macro.fedRrpBillions ?? '—'}B`,
     `- FOMC Odds: next ${payload.fomc_odds?.next_meeting ?? '—'} | +25bp ${payload.fomc_odds?.hike_25bp_pct ?? '—'}% | hold ${payload.fomc_odds?.hold_pct ?? '—'}% | cut ${payload.fomc_odds?.cut_25bp_pct ?? '—'}% | terminal ${payload.fomc_odds?.terminal_rate != null ? `${payload.fomc_odds.terminal_rate}%` : `hidden (${payload.fomc_odds?.contracts_used ?? '?'}/${payload.fomc_odds?.contracts_expected ?? 6} contracts)`} | src=${payload.fomc_odds?.source ?? '—'}`,
@@ -1142,6 +1250,7 @@ export function renderBtcBriefMarkdown(payload: Record<string, any>): string {
     }
     if (payload.score_calibration_note) lines.push(`- **Score Meaning:** ${payload.score_calibration_note}`);
     for (const r of payload.invalidation_rules) lines.push(`- ${r}`);
+    for (const r of payload.confirmation_rules ?? []) lines.push(`- Confirmation: ${r}`);
     if (payload.distribution_and_exit_rules?.shorting_risk_guard_vi) {
       lines.push(`- **Distribution/Exit Ladder:** 5 tiers from MVRV 2.0x to 3.6x. ${payload.distribution_and_exit_rules.shorting_risk_guard_vi}`);
     }
@@ -1182,7 +1291,7 @@ export function renderBtcBriefMarkdown(payload: Record<string, any>): string {
     for (const c of catalysts) {
       const srcs = Array.isArray(c.sources) ? c.sources.join(', ') : '';
       const axisSummary = c.quantAxes?.transmissionSummaryVi ? ` — *${c.quantAxes.transmissionSummaryVi}*` : '';
-      lines.push(`- **[${c.category} · ${c.sentiment}]** ${c.titleVi || c.title} (${srcs})${axisSummary} — [Source](${c.link})`);
+      lines.push(`- **[${c.category}]** ${c.titleVi || c.title} (${srcs})${axisSummary} — [Source](${c.link})`);
     }
     lines.push('');
   }
@@ -1238,7 +1347,7 @@ export function renderBtcRssXml(items: InstitutionalNewsItem[]): string {
   const rows = items.slice(0, 30).map((n) => {
     const pubDate = Number.isFinite(n.timeMs) ? new Date(n.timeMs).toUTCString() : new Date().toUTCString();
     const title = n.titleVi || n.title;
-    const desc = `${n.descriptionVi || n.description || title} [${n.category} · ${n.sentiment} · ${n.sources.join(', ')}]`;
+    const desc = `${n.descriptionVi || n.description || title} [${n.category} · ${n.sources.join(', ')}]`;
     return [
       '    <item>',
       `      <title>${escapeXml(title)}</title>`,

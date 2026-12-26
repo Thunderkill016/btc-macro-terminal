@@ -216,15 +216,16 @@ describe('Phase 29: 3-Tier AI Timeout Resilience & Farside US Spot ETF Parser', 
     expect(summary!.latestNetFlowM).toBeCloseTo(275.0, 1);
     // Calendar 7D cutoff > 2026-11-27 includes Dec 01..04: -314.4 + 160.5 - 10 + 275 = 111.1
     expect(summary!.rolling7dNetFlowM).toBeCloseTo(111.1, 1);
-    // Calendar 30D includes all 6 sessions: 110 + 30 - 314.4 + 160.5 - 10 + 275 = 251.1
-    expect(summary!.rolling30dNetFlowM).toBeCloseTo(251.1, 1);
+    // Six observed sessions cannot establish a calendar month.
+    expect(summary!.rolling30dNetFlowM).toBeNull();
 
     const unifiedPayload = await fetchLiveUsSpotEtfFlows(47250);
     expect(unifiedPayload.source).toBe('farside_etf_live');
     expect(unifiedPayload.latestDateIso).toBe('2026-12-04');
     expect(unifiedPayload.dailyHistory.at(-1)?.dateIso).toBe('2026-12-04');
     expect(unifiedPayload.flow7dMillionsUSD).toBeCloseTo(111.1, 1);
-    expect(unifiedPayload.flow30dMillionsUSD).toBeCloseTo(251.1, 1);
+    expect(unifiedPayload.flow30dMillionsUSD).toBeNull();
+    expect(unifiedPayload.dailyHistory).toHaveLength(6);
 
     // Verify graceful D1 LKG fallback when Farside is unreachable
     vi.stubGlobal(

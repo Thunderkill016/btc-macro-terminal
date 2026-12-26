@@ -7,6 +7,7 @@ const ALLOWED_ORIGIN_PATTERNS = [
   /^https:\/\/btc\.thunderkill016\.workers\.dev$/i,
   /^https:\/\/[a-z0-9-]+\.btc\.thunderkill016\.workers\.dev$/i,
   /^https:\/\/thunderfeed\.thunderkill016\.workers\.dev$/i,
+  /^https:\/\/atoryn-audit\.thunderkill016\.workers\.dev$/i,
   /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i,
 ];
 
@@ -20,11 +21,12 @@ function resolveAllowedOrigin(origin: string | null): string {
 export function getCorsHeaders(request?: Request): Record<string, string> {
   const origin = request?.headers.get('Origin') ?? null;
   return {
+    'X-Robots-Tag': 'noindex, nofollow',
     'Access-Control-Allow-Origin': resolveAllowedOrigin(origin),
     Vary: 'Origin',
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
-      'Content-Type, Authorization, X-Admin-Secret, X-Telegram-Bot-Api-Secret-Token, X-Binance-API-Key, X-Binance-API-Secret, x-binance-api-key, x-binance-api-secret, X-AI-Provider, X-AI-Key, X-AI-Model',
+      'Content-Type, Authorization, X-Admin-Secret, X-Telegram-Link-Token, X-Telegram-Bot-Api-Secret-Token, X-Binance-API-Key, X-Binance-API-Secret, x-binance-api-key, x-binance-api-secret, X-AI-Provider, X-AI-Key, X-AI-Model',
     'Content-Type': 'application/json',
     'X-Content-Type-Options': 'nosniff',
   };

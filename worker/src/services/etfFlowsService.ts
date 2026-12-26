@@ -1,3 +1,4 @@
+import { etfMonth } from '../../../src/domain/quant/dataContractGuards';
 /**
  * ==============================================================================
  * Automated Live US Spot Bitcoin ETF Daily Flows Service
@@ -210,8 +211,8 @@ function computeCalendar7d30dCutoffs(latestDateIso: string): {
 function computeSeries7d30dFlows(
   rows: readonly LiveEtfDailyRow[],
   anchorIso: string
-): { flow7d: number; flow30d: number } {
-  const { cutoff7d, cutoff30d } = computeCalendar7d30dCutoffs(anchorIso);
+): { flow7d: number; flow30d: number|null } {
+  const { cutoff7d } = computeCalendar7d30dCutoffs(anchorIso);
   const sumAfter = (cutoff: string) =>
     Number(
       rows
@@ -219,7 +220,7 @@ function computeSeries7d30dFlows(
         .reduce((acc, r) => acc + r.netFlowMillionsUSD, 0)
         .toFixed(1)
     );
-  return { flow7d: sumAfter(cutoff7d), flow30d: sumAfter(cutoff30d) };
+  return { flow7d: sumAfter(cutoff7d), flow30d: etfMonth(rows,anchorIso).total };
 }
 
 export async function fetchLiveUsSpotEtfFlows(spotPriceUsd: number): Promise<LiveEtfFlowsPayload> {
@@ -302,7 +303,7 @@ export async function fetchLiveUsSpotEtfFlows(spotPriceUsd: number): Promise<Liv
       dayBtcAbsorbed,
       absorptionMultiple,
       flow7dMillionsUSD: farside.rolling7dNetFlowM,
-      flow30dMillionsUSD: farside.rolling30dNetFlowM,
+      flow30dMillionsUSD: etfMonth(dailyHistory,latest.dateIso).total,
       perFundLatestMillionsUSD: latest.byFundM,
       perFund7dMillionsUSD: perFund7d,
       recent20Sessions,
@@ -316,16 +317,12 @@ export async function fetchLiveUsSpotEtfFlows(spotPriceUsd: number): Promise<Liv
 
   if (bitboRows.length >= 5) {
     const latest = bitboRows[0];
-    const { cutoff7d, cutoff30d } = computeCalendar7d30dCutoffs(latest.dateIso);
+    const { cutoff7d } = computeCalendar7d30dCutoffs(latest.dateIso);
 
     const rows7d = bitboRows.filter((r) => r.dateIso > cutoff7d);
-    const rows30d = bitboRows.filter((r) => r.dateIso > cutoff30d);
 
     const flow7dMillionsUSD = Number(
       rows7d.reduce((s, r) => s + r.totalMillionsUSD, 0).toFixed(1)
-    );
-    const flow30dMillionsUSD = Number(
-      rows30d.reduce((s, r) => s + r.totalMillionsUSD, 0).toFixed(1)
     );
 
     const perFund7d: Record<string, number> = {};
@@ -363,7 +360,7 @@ export async function fetchLiveUsSpotEtfFlows(spotPriceUsd: number): Promise<Liv
       dayBtcAbsorbed,
       absorptionMultiple,
       flow7dMillionsUSD,
-      flow30dMillionsUSD,
+      flow30dMillionsUSD: etfMonth(dailyHistory,latest.dateIso).total,
       perFundLatestMillionsUSD: latest.perFundMillionsUSD,
       perFund7dMillionsUSD: perFund7d,
       recent20Sessions,

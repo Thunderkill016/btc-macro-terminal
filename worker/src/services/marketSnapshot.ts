@@ -1,3 +1,4 @@
+import {previousUtcClose} from '../../../src/domain/quant/v3/dailyLimits';
 import { DEFAULT_MAX_AGE_MS } from '../../../src/domain/quant/dataContractGuards';
 
 import {
@@ -313,7 +314,7 @@ export async function getLiveMarketSnapshot(slow?: LiveMarketSnapshot, force = f
   const defaultVnd = CANONICAL_P2P_FX_BENCHMARKS.p2pUsdtVndRate;
   const defaultOfficial = CANONICAL_P2P_FX_BENCHMARKS.officialUsdVndRate;
   // Do not borrow old funding or fees from a candle refresh.
-  const prevGood = slow ? {...cachedSnapshot, dailyCloses:slow.dailyCloses, dailyBasis:slow.dailyBasis,
+  const prevGood = slow ? {...cachedSnapshot, dailyCloses:slow.dailyCloses, dailyBasis:slow.dailyBasis, dailyClose:slow.dailyClose,
     weeklyCloses:slow.weeklyCloses, weeklyBasis:slow.weeklyBasis, fearGreed:slow.fearGreed,
     coinMetricsRealizedPrice:slow.coinMetricsRealizedPrice, sth155dVwap:slow.sth155dVwap} : cachedSnapshot;
   // Reuse dated low-frequency inputs only. Composite tick, funding, hourly bars
@@ -646,20 +647,19 @@ export async function getLiveMarketSnapshot(slow?: LiveMarketSnapshot, force = f
         weeklyCloses = prevGood.weeklyCloses;
         weeklyBasis = prevGood.weeklyBasis && {...prevGood.weeklyBasis,cached:true};
       } else {
-        const start4y = new Date(Date.now() - 1450 * 86400_000).toISOString().slice(0, 10);
-        const cm4y = await fetchJsonTimed(
-          `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=PriceUSD&frequency=1d&start_time=${start4y}&page_size=1600`,
-          4000
+        const krakenWeekly = await fetchJsonTimed(
+          'https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=10080',
+          4500
         );
-        const cmDailyRows = Array.isArray(cm4y?.data) ? cm4y.data : [];
-        const sampledWeeks: number[] = [];
-        for (let i = cmDailyRows.length - 1; i >= 0; i -= 7) {
-          const px = parseFloat(cmDailyRows[i]?.PriceUSD);
-          if (Number.isFinite(px) && px > 0) sampledWeeks.push(px);
-        }
-        if (sampledWeeks.length >= 180) {
-          weeklyCloses = sampledWeeks.reverse().slice(-200);
-          weeklyBasis = {source:'Coin Metrics 7D',receivedAt:Date.now(),count:weeklyCloses.length};
+        const kRows = krakenWeekly?.result?.XXBTZUSD;
+        if (Array.isArray(kRows) && kRows.length >= 180) {
+          const parsed = kRows
+            .map((k: any) => parseFloat(k?.[4]))
+            .filter((n: number) => Number.isFinite(n) && n > 0);
+          if (parsed.length >= 180) {
+            weeklyCloses = parsed.slice(-200);
+            weeklyBasis = { source: 'Kraken', receivedAt: Date.now(), count: weeklyCloses.length };
+          }
         }
       }
     }
@@ -713,6 +713,10 @@ export async function getLiveMarketSnapshot(slow?: LiveMarketSnapshot, force = f
       },
       fearGreed: {
         value: fngVal,
+        asOf: fngValObj?.data?.[0]?.value
+          ? (Number(fngValObj.data[0].timestamp) > 0 && Number(fngValObj.data[0].timestamp)*1000 <= Date.now()
+            ? new Date(Number(fngValObj.data[0].timestamp)*1000).toISOString().slice(0,10) : undefined)
+          : prevGood?.fearGreed.asOf,
         labelVi,
         labelEn,
       },
@@ -720,6 +724,10 @@ export async function getLiveMarketSnapshot(slow?: LiveMarketSnapshot, force = f
       p2pSource: liveP2P?.source ?? 'fallback_model',
       officialUsdVnd,
       p2pPremiumPercent,
+      // Reuse only candles already fetched. A non-UTC OKX bucket fails the timestamp check.
+      dailyClose: previousUtcClose(binanceDailyRaw,'Binance',now) ??
+        previousUtcClose(cbDailyVal,'Coinbase',now) ?? previousUtcClose(okxDailyVal?.data,'OKX',now) ??
+        (slow ? slow.dailyClose : null),
       dailyCloses,
       weeklyCloses,
       dailyBasis,

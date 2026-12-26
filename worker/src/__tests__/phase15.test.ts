@@ -35,7 +35,7 @@ const basis = (time:number) => ({
 describe('Phase 1.5 single published decision',()=>{
   it('reproduces the BMA disagreement and rejects mixed, stale, future and incomplete snapshots',()=>{
     const now=Date.now(), s=canonicalFixture(0.8,now), x=s.strategy!;
-    const inputs={spotPrice:46404,mvrv:0.94,realizedPrice:49900,sma200w:44100,
+    const inputs={sma200d:47000,sthCostBasis:49000,oiUsd:1e9,powerLawFairValue:60000,coinbasePremiumPct:0,spotPrice:46404,mvrv:0.94,realizedPrice:49900,sma200w:44100,
       etfNetFlow7dUsdM:-660.6,rawPillarMultiplier:2,rawKellyMultiplier:1.41,hmmBearishProb:0.1813};
     expect(buildEffectiveGate(inputs).appliedMultiplier).toBe(0.8);
     expect(buildEffectiveGate({...inputs,bmaProbUpPct:39.4,rawKellyMultiplier:1.58}).appliedMultiplier).toBe(0.65);
@@ -51,7 +51,7 @@ describe('Phase 1.5 single published decision',()=>{
   });
   it('retains restrictive hysteresis without feeding a held value back as a candidate',()=>{
     let proposed;
-    const gate=buildEffectiveGate({spotPrice:46404,mvrv:0.94,realizedPrice:49900,rawKellyMultiplier:1.41,
+    const gate=buildEffectiveGate({sma200w:44100,sma200d:47000,sthCostBasis:49000,oiUsd:1e9,powerLawFairValue:60000,coinbasePremiumPct:0,rawPillarMultiplier:2,spotPrice:46404,mvrv:0.94,realizedPrice:49900,rawKellyMultiplier:1.41,
       etfNetFlow7dUsdM:-660.6,hmmBearishProb:0.1813,persistedGate:{appliedMultiplier:0.5}},
       d=>{proposed=d.appliedMultiplier;});
     expect(proposed).toBe(0.8);

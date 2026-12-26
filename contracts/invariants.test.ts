@@ -70,6 +70,8 @@ describe('Gói 0 Contracts & Invariants CI', () => {
     const gate = buildEffectiveGate({
       spotPrice: 43922,
       sma200w: 68358,
+      sma200d: 60100,
+      oiUsd: 25e9,
       powerLawFairValue: 89646,
       mvrv: 0.85,
       realizedPrice: 51670,
@@ -410,5 +412,55 @@ describe('Gói 0 Contracts & Invariants CI', () => {
     expect(cov.missing_canonical_venues).toEqual(['Bitget Futures']);
     expect(cov.same_venue_comparable).toBe(false);
     expect(cov.coverage_pct).toBe(85.7);
+  });
+
+  it('redacts Coin Metrics Community observations and preserves non-CM Kraken MA200W in public snapshot', async () => {
+    const canonical = canonicalFixture() as any;
+    canonical.levels.ma200w = {
+      value: 68719,
+      unit: 'USD',
+      asOf: '2026-12-26T00:00:00.000Z',
+      source: 'Coin Metrics 7D · SMA 1W (200)',
+      estimated: true,
+      cached: true,
+    };
+    canonical.lenses.leading.investorBehaviour = {
+      primary: {
+        observation: {
+          value: 1.01,
+          asOf: '2026-12-25T00:00:00.000Z',
+          source: 'Coin Metrics Community',
+          clock: 'observed',
+          delayed: true,
+        },
+      },
+      referenceOnly: {
+        observation: {
+          value: 0.009,
+          asOf: '2026-12-25T00:00:00.000Z',
+          source: 'Coin Metrics Community',
+          clock: 'observed',
+          delayed: true,
+        },
+      },
+    };
+    canonical.lenses.leading.onChainActivity = {
+      observation: {
+        value: 507616,
+        asOf: '2026-12-25T00:00:00.000Z',
+        source: 'Coin Metrics Community',
+        clock: 'observed',
+        delayed: true,
+      },
+    };
+    const mockDb = createContractsMockDb({ canonical_snapshot: canonical });
+    const pubSnap = await buildPublicSnapshotData({ DB: mockDb } as any);
+    const canonRaw = JSON.stringify(pubSnap.canonical_snapshot);
+    expect(canonRaw.toLowerCase()).not.toContain('coin metrics');
+    expect((pubSnap.canonical_snapshot as any).levels.ma200w.value).toBeNull();
+    expect((pubSnap.canonical_snapshot as any).levels.ma200w.redacted).toBe(true);
+    expect((pubSnap.valuation as any).mvrv).toBeNull();
+    expect((pubSnap.quant as any).mvrv).toBeNull();
+    expect((pubSnap.quant as any).nupl).toBeNull();
   });
 });

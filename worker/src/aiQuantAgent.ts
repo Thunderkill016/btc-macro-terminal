@@ -1,3 +1,4 @@
+import { btcAnswer, relevant, readFrame } from './btcEvidence';
 /**
  * ==============================================================================
  * Cloudflare Workers AI Quantitative Copilot & Agentic Tool-Calling Engine
@@ -1240,8 +1241,26 @@ export async function runTelegramQuantAiQuestion(
   question: string,
   locale: 'vi' | 'en',
   telemetry: Record<string, unknown>,
-  mode: 'simple' | 'pro' = 'simple'
+  mode: 'simple' | 'pro' = 'simple',
+  db?: D1Database,
+  riskLocked = false
 ): Promise<{ text: string; model: string }> {
+  if (db && locale === 'vi' && relevant(question)) {
+    return btcAnswer(db, question, riskLocked, async (prompt) => {
+      if (!aiBinding) return '';
+      const model = WORKERS_AI_MODEL_TIERS.fast[0];
+      const input = buildWorkersAiInputPayload(model, [
+        { role: 'system', content: prompt },
+        { role: 'user', content: question.slice(0, 600) },
+      ], undefined, false, 'fast');
+      const raw = await withTimeout(aiBinding.run(model, input), 4300, 'btc-methods');
+      return normalizeWorkersAiResponse(raw).content || '';
+    });
+  }
+  if (db && /\b(btc|bitcoin)\b/i.test(question)) {
+    const evidence = await readFrame(db);
+    if (evidence) telemetry = { ...telemetry, btcTechnicalEvidence: evidence };
+  }
   if (!aiBinding) {
     return {
       text: buildTelegramDeterministicQuantReply(question, locale, telemetry, mode),

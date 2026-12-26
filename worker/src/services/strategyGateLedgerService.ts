@@ -112,7 +112,12 @@ export function shouldTransitionStrategyGate(params: {
 }): { allow: boolean; reason: 'initial' | 'same_state' | 'missing_data_freeze' | 'hysteresis_hold' | 'safety_override' | 'transition' } {
   const { latest, candidateState, candidateMultiplier, etfNetFlow7dUsdM, etfStale, coinbasePremiumPct } = params;
   const nowMs = params.nowMs ?? Date.now();
-  if (!latest) return { allow: true, reason: 'initial' };
+  const missing = !Number.isFinite(etfNetFlow7dUsdM) || !!etfStale || !Number.isFinite(coinbasePremiumPct);
+  if ((!latest && missing) || (latest && !Number.isFinite(latest.applied_multiplier)) ||
+      ('candidateMultiplier' in params && !Number.isFinite(candidateMultiplier))) {
+    return {allow:false,reason:'missing_data_freeze'};
+  }
+  if (!latest) return { allow:true,reason:'initial' };
   // A lower risk rank is not a safety override if it actually increases sizing.
   const delta = typeof candidateMultiplier === 'number' && Number.isFinite(candidateMultiplier)
     ? candidateMultiplier - latest.applied_multiplier : 0;
@@ -124,11 +129,7 @@ export function shouldTransitionStrategyGate(params: {
   if (delta < -1e-6 || (delta <= 1e-6 && saferState)) {
     return { allow: true, reason: 'safety_override' };
   }
-  // Missing/Stale-Data Freeze (fail-closed): NEVER loosen gate state when ETF 7D flow is null/stale
-  // OR when both flow sensors transiently report null.
-  const etfMissingOrStale =
-    etfNetFlow7dUsdM === null || !Number.isFinite(etfNetFlow7dUsdM) || Boolean(etfStale);
-  if (etfMissingOrStale || (etfNetFlow7dUsdM === null && coinbasePremiumPct === null)) {
+  if (missing) {
     return { allow: false, reason: 'missing_data_freeze' };
   }
   // Hysteresis Dwell Guard: require >= 6 hours since last transition before loosening again
@@ -186,7 +187,7 @@ export async function recordStrategyGateTransition(
     isVi: true,
   });
 
-  if (!db || params.spotPrice <= 1000) {
+  if (!db || !Number.isFinite(params.spotPrice) || params.spotPrice <= 1000) {
     return {
       inserted: false,
       gateState: decision.gateState,
@@ -219,11 +220,11 @@ export async function recordStrategyGateTransition(
     coinbasePremiumPct: params.coinbasePremiumPct,
   });
 
-  if (!transitionCheck.allow && latest) {
+  if (!transitionCheck.allow) {
     return {
       inserted: false,
-      gateState: latest.new_gate_state,
-      appliedMultiplier: Number(latest.applied_multiplier ?? decision.appliedMultiplier),
+      gateState: latest?.new_gate_state ?? decision.gateState,
+      appliedMultiplier: latest && Number.isFinite(latest.applied_multiplier) ? latest.applied_multiplier : 0,
     };
   }
   // Hash purity: NEVER backfill stale ETF/Coinbase values into the immutable SHA-256 event log!

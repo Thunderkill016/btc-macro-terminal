@@ -1,3 +1,4 @@
+import { etfMonth } from '../../../src/domain/quant/dataContractGuards';
 export interface EtfDailyRow {
   dateIso: string; // YYYY-MM-DD
   totalM: number; // USD Millions
@@ -9,7 +10,7 @@ export interface EtfFlowSummary {
   latestDate: string;
   latestNetFlowM: number;
   rolling7dNetFlowM: number;
-  rolling30dNetFlowM: number;
+  rolling30dNetFlowM: number | null;
   rows: EtfDailyRow[];
 }
 
@@ -137,9 +138,7 @@ export async function fetchFarsideEtfFlows(
     const cutoff7d = new Date(Date.parse(`${latest.dateIso}T00:00:00Z`) - 7 * 86_400_000)
       .toISOString()
       .slice(0, 10);
-    const cutoff30d = new Date(Date.parse(`${latest.dateIso}T00:00:00Z`) - 30 * 86_400_000)
-      .toISOString()
-      .slice(0, 10);
+    const month = etfMonth(rows.map(r=>({dateIso:r.dateIso,netFlowMillionsUSD:r.totalM})),latest.dateIso);
 
     const sumSince = (cutoff: string) =>
       Number(
@@ -154,7 +153,7 @@ export async function fetchFarsideEtfFlows(
       latestDate: latest.dateIso,
       latestNetFlowM: latest.totalM,
       rolling7dNetFlowM: sumSince(cutoff7d),
-      rolling30dNetFlowM: sumSince(cutoff30d),
+      rolling30dNetFlowM: month.total,
       rows: rows.slice(-60),
     };
   } catch (err) {

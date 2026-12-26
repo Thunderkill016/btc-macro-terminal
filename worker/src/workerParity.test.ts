@@ -267,7 +267,7 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
       ctx
     );
     expect(subRes.status).toBe(200);
-    expect(bindSpy).toHaveBeenCalledWith('123456', 0, 5, null, 1, 1, 0, 0, 0, expect.any(Number));
+    expect(bindSpy).toHaveBeenCalledWith('123456', 0, 5, null, 1, 1, 0, 0, 0, 0, 0, expect.any(Number));
 
     const badSubRes = await workerDefault.fetch(
       new Request('https://btc-macro-edge-worker.example/api/alerts/subscribe', {
@@ -543,14 +543,17 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     expect(sentTexts.some((t) => t.includes('Atoryn AI') && !t.includes('**'))).toBe(true);
     expect(sentTexts.some((t) => t.includes('ref=TERMINAL20'))).toBe(false);
 
-    // Home inline keyboard stays clean & compact (6 buttons across 3 rows)
+    // Home inline keyboard stays compact (9 buttons across 5 rows in Atoryn v10.0)
     const homePayload = dispatchedPayloads.find((p) =>
       String(p.body?.text || '').includes('TRẠM ĐỊNH LƯỢNG')
     );
     const flatHomeButtons = (homePayload?.body?.reply_markup?.inline_keyboard || []).flat();
-    expect(flatHomeButtons.length).toBe(6);
+    expect(flatHomeButtons.length).toBe(9);
     expect(flatHomeButtons.map((b: any) => b.callback_data)).toContain('nav:plan');
     expect(flatHomeButtons.map((b: any) => b.callback_data)).toContain('nav:wallet');
+    expect(flatHomeButtons.map((b: any) => b.callback_data)).toContain('nav:news');
+    expect(flatHomeButtons.map((b: any) => b.callback_data)).toContain('nav:alerts');
+    expect(flatHomeButtons.map((b: any) => b.callback_data)).toContain('nav:proof');
     expect(flatHomeButtons.map((b: any) => b.callback_data)).toContain('nav:settings');
   });
 

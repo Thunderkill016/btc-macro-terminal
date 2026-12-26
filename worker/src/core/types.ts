@@ -13,7 +13,13 @@ export interface Env {
   AI?: Ai;
   THUNDERFEED?: Fetcher;
   TELEGRAM_BOT_TOKEN?: string;
+  TELEGRAM_ADMIN_CHAT_ID?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
+  TELEGRAM_PUBLIC_CHANNEL_ID?: string;
+  TELEGRAM_TOPIC_CATALYST?: string;
+  TELEGRAM_TOPIC_DERIVATIVES?: string;
+  TELEGRAM_TOPIC_SIGNALS?: string;
+  TELEGRAM_TOPIC_BRIEF?: string;
   ADMIN_API_SECRET?: string;
   BINANCE_API_KEY?: string;
   BINANCE_API_SECRET?: string;
@@ -31,6 +37,7 @@ export interface Env {
 export type Locale = 'vi' | 'en';
 export type ExperienceMode = 'simple' | 'pro';
 export type DcaFrequency = 'daily' | 'weekly' | 'monthly';
+export type UserPersona = 'spot' | 'trader' | 'hybrid';
 
 export interface DailyMetricRow {
   date: string;
@@ -69,6 +76,8 @@ export interface AlertSubscriberRow {
   alert_daily_briefing?: number;
   alert_fee_sniper?: number;
   alert_cycle_exit?: number;
+  alert_breaking_news?: number;
+  alert_macro_calendar?: number;
   last_fee_above_threshold?: number;
   created_at: number;
 }
@@ -77,7 +86,11 @@ export interface UserProfileRow {
   telegram_chat_id: string;
   lang: Locale;
   mode?: ExperienceMode;
+  persona?: UserPersona;
   dca_frequency?: DcaFrequency;
+  quiet_start_utc?: number | null;
+  quiet_end_utc?: number | null;
+  referred_by?: string | null;
   monthly_budget: number;
   min_confluence_score: number;
   max_mempool_fee: number;
@@ -108,6 +121,7 @@ export interface UserWatchWalletRow {
 }
 
 export interface V3DailyLimitAnchor {
+  basis?: import('../../../src/domain/quant/v3/dailyLimits').ClosedDay;
   dateUtc: string;
   openSpotUsd: number;
   tier2LimitUsd: number;
@@ -138,6 +152,7 @@ export interface LiveMarketSnapshot {
     economyFee: number;
   };
   fearGreed: {
+    asOf?: string;
     value: number;
     labelVi: string;
     labelEn: string;
@@ -146,6 +161,7 @@ export interface LiveMarketSnapshot {
   p2pSource?: import('../services/vietnamFxService').LiveVietnamFxSnapshot['source'];
   officialUsdVnd: number;
   p2pPremiumPercent: number;
+  dailyClose?: import('../../../src/domain/quant/v3/dailyLimits').ClosedDay | null;
   dailyBasis?: import('../../../src/domain/quant/canonicalSnapshot').CandleBasis;
   weeklyBasis?: import('../../../src/domain/quant/canonicalSnapshot').CandleBasis;
   dailyCloses: number[];

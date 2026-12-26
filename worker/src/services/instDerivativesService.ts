@@ -1008,7 +1008,7 @@ export async function handleInstitutionalDerivativesEndpoint(
 
   const isVenueHealthy = (e: ExchangeVenueRow) =>
     e.open_interest_usd !== null &&
-    e.open_interest_usd > 0 &&
+    Number.isFinite(e.open_interest_usd) && e.open_interest_usd > 0 &&
     e.status !== 'degraded' &&
     e.status !== 'maintenance_geo' &&
     e.status !== 'geo_blocked';

@@ -1,4 +1,4 @@
-import { etfGateObservation, type EtfGatePayload } from '../../src/domain/quant/dataContractGuards';
+import { etfMonth, etfGateObservation, type EtfGatePayload } from '../../src/domain/quant/dataContractGuards';
 /**
  * ==============================================================================
  * BTC Quant Analytics — Modular Cloudflare Edge Worker Router
@@ -36,6 +36,15 @@ import {
   type CustomAlertRule,
   type CustomAlertSsotSnapshot,
 } from './cron/alerts';
+import {
+  buildComboPresetConditions,
+  COMBO_ALERT_PRESETS,
+  createComboAlert,
+  deleteComboAlert,
+  listComboAlerts,
+  toggleComboAlert,
+  validateComboConditions,
+} from './cron/comboAlerts';
 import {
   fetchCrossExchangeConsistency,
   handleDataHealthEndpoint,
@@ -131,15 +140,31 @@ import {
   registerTelegramCommands,
   sendTelegramMessage,
 } from './telegram/botService';
-import { verifyTelegramChatOwnerToken } from './telegram/chatAuthToken';
+import { runTelegramQuantAiQuestion } from './aiQuantAgent';
+import { loadEdgeTelegramState } from './telegram/edgeStateReader';
+import { issueTelegramLinkToken, verifyTelegramChatOwnerToken } from './telegram/chatAuthToken';
+import { verifyTelegramWebAppInitData } from './telegram/webappAuth';
 import {
+  deleteLastSpotTransaction,
+  deleteUserWatchWallet,
+  ensureSubscriberDefaults,
   getAlertSubscription,
+  getPortfolioSummary,
+  getReferralCount,
+  getUserProfile,
+  listUserWatchWallets,
+  logSpotSellTransaction,
+  logSpotTransaction,
+  logSpotTransactionsBatch,
   scrubLegacyBinanceKeys,
   setUserDcaFrequency,
   setUserLang,
   setUserMode,
+  setUserPersona,
+  setUserQuietHours,
   updateUserBudget,
   upsertAlertSubscription,
+  upsertUserWatchWallet,
 } from './telegram/userRepo';
 import {
   handle15MinCron, handleMaintenance, scheduledTask,
@@ -218,6 +243,36 @@ export default {
       const { handlePublicSnapshotEndpoint } = await import('./services/mcpServerService');
       const slim = url.searchParams.get('slim') === '1';
       return handlePublicSnapshotEndpoint(env, corsHeaders, { slim });
+    }
+    if (url.pathname === '/api/v1/calibration/model-card' && request.method === 'GET') {
+      const { CALIBRATION_MODEL_CARD, buildCalibratedRwAciCone90d } = await import('./services/calibrationService');
+      const { CANONICAL_KEY, parseCanonical } = await import('../../src/domain/quant/canonicalSnapshot');
+      const [canonRow, derivRow] = await Promise.all([
+        readD1EdgeCache(env.DB, CANONICAL_KEY).catch(() => null),
+        readD1EdgeCache<any>(env.DB, 'inst_derivatives_v1').catch(() => null),
+      ]);
+      const canon = parseCanonical(canonRow?.data);
+      const spotUsd = canon?.spot?.value ?? derivRow?.data?.spot_price_usd ?? null;
+      const volPct = derivRow?.data?.options_surface?.atm_iv_pct ?? null;
+      const calibrated_cone_90d = buildCalibratedRwAciCone90d(spotUsd, volPct);
+      return Response.json(
+        { ...CALIBRATION_MODEL_CARD, calibrated_cone_90d },
+        { headers: { ...corsHeaders, 'Cache-Control': 'public, max-age=300' } }
+      );
+    }
+    if (url.pathname === '/api/v1/news/event-study' && request.method === 'GET') {
+      const { readNewsEventStudySummary } = await import('./services/newsEventStudyService');
+      const summary = await readNewsEventStudySummary(env);
+      return Response.json(summary, {
+        headers: { ...corsHeaders, 'Cache-Control': 'public, max-age=180' },
+      });
+    }
+    if (url.pathname === '/api/v1/watchdog/status' && request.method === 'GET') {
+      const { readWatchdogStatusSummary } = await import('./cron/watchdogAlert');
+      const summary = await readWatchdogStatusSummary(env);
+      return Response.json(summary, {
+        headers: { ...corsHeaders, 'Cache-Control': 'public, max-age=60' },
+      });
     }
     if (url.pathname === '/api/v1/brief' && request.method === 'GET') {
       const { handleBtcBriefEndpoint } = await import('./services/mcpServerService');
@@ -372,8 +427,22 @@ export default {
         ]);
         const snapshot = parseCanonical(latest?.data);
         const quant = corePayload.quant as Record<string,any> | undefined;
+        const published = currentStrategy(snapshot);
+        const investor = snapshot?.lenses?.leading.investorBehaviour;
         if (quant) corePayload.quant = {...quant, ...gateFields(snapshot),
-          institutional:{...quant.institutional,...currentStrategy(snapshot)?.desk}};
+          ...(snapshot ? {mvrv:investor?.primary.observation?.value ?? null,
+            mvrv_as_of:investor?.primary.observation?.asOf ?? null,
+            nupl:investor?.referenceOnly.observation?.value ?? null,avivRatio:snapshot.market?.aviv ?? null} : {}),
+          institutional:{...quant.institutional,...published?.desk,
+            dataProvenance:{...quant.institutional?.dataProvenance,regime_is_fallback:published?.regimeFallback ?? true}}};
+        if (snapshot?.market && corePayload.live) {
+          const live = corePayload.live as Record<string,any>;
+          const fx = snapshot.lenses?.standalone.vietnamCrossAsset.observation;
+          corePayload.live = {...live, openInterestUsd:snapshot.market.oiUsd, tracked_venues_names:snapshot.market.venues,
+            coinbase_premium_pct:snapshot.market.premiumPct,coinbase_premium_as_of:snapshot.market.premiumAt,
+            fearGreed:snapshot.market.fearGreed, p2pUsdtVnd:fx?.value ?? null, p2pSource:fx?.source ?? null,
+            priceVnd:fx && Number.isFinite(live.price) ? Math.round(live.price*fx.value) : null};
+        }
         return new Response(
           JSON.stringify({
             ...corePayload,
@@ -395,9 +464,480 @@ export default {
       }
     }
 
-    // 2. Telegram Webhook & Admin Command Setup
+    // 2. Telegram Webhook, Mini App Auto-Auth, Portfolio Sync & Admin Setup
     if (url.pathname === '/api/telegram-webhook' && request.method === 'POST') {
       return handleTelegramWebhook(request, env);
+    }
+    if (url.pathname === '/api/telegram/webapp-auth' && request.method === 'POST') {
+      const ip = getClientIp(request);
+      const rl = await checkEdgeRateLimit(env.DB, env, `tma_auth:${ip}`, 20, 10 * 60_000, {
+        failClosed: true,
+      });
+      if (!rl.allowed) {
+        return new Response(
+          JSON.stringify({
+            error: rl.unavailable ? 'Rate limiter unavailable.' : 'Too many auth attempts.',
+          }),
+          { status: rl.unavailable ? 503 : 429, headers: corsHeaders }
+        );
+      }
+      const body = (await request.json().catch(() => null)) as { initData?: string } | null;
+      const auth = await verifyTelegramWebAppInitData(
+        String(body?.initData || ''),
+        env.TELEGRAM_BOT_TOKEN
+      );
+      if (!auth.ok) {
+        return new Response(JSON.stringify({ ok: false, error: auth.error }), {
+          status: 401,
+          headers: corsHeaders,
+        });
+      }
+      await ensureSubscriberDefaults(env, auth.chatId);
+      const [linkToken, profile, subscription, termCached, watchWallets, referralCount] =
+        await Promise.all([
+          issueTelegramLinkToken(env.DB, auth.chatId),
+          getUserProfile(env, auth.chatId),
+          getAlertSubscription(env, auth.chatId),
+          readD1EdgeCache<{ live?: { price?: number } }>(env.DB, 'terminal_state_v4').catch(() => null),
+          listUserWatchWallets(env, auth.chatId),
+          getReferralCount(env, auth.chatId),
+        ]);
+      const spotUsd =
+        typeof termCached?.data?.live?.price === 'number' && termCached.data.live.price > 100
+          ? termCached.data.live.price
+          : 0;
+      const portfolio = await getPortfolioSummary(env, auth.chatId, spotUsd || 1);
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          chatId: auth.chatId,
+          linkToken,
+          user: auth.user,
+          profile,
+          subscription,
+          spotUsd,
+          portfolio,
+          watchWalletsCount: watchWallets.length,
+          referralCount,
+        }),
+        { headers: corsHeaders }
+      );
+    }
+    if (url.pathname === '/api/telegram/portfolio' && request.method === 'GET') {
+      const chatId = String(url.searchParams.get('chatId') || '').trim();
+      if (!isValidTelegramSubscriberChatId(chatId)) {
+        return new Response(JSON.stringify({ error: 'Numeric Telegram Chat ID is required.' }), {
+          status: 400,
+          headers: corsHeaders,
+        });
+      }
+      if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+        return new Response(
+          JSON.stringify({ error: 'Unauthorized: valid X-Telegram-Link-Token is required.' }),
+          { status: 401, headers: corsHeaders }
+        );
+      }
+      const [termCached, watchWallets, referralCount] = await Promise.all([
+        readD1EdgeCache<{ live?: { price?: number } }>(env.DB, 'terminal_state_v4').catch(() => null),
+        listUserWatchWallets(env, chatId),
+        getReferralCount(env, chatId),
+      ]);
+      const spotUsd =
+        typeof termCached?.data?.live?.price === 'number' && termCached.data.live.price > 100
+          ? termCached.data.live.price
+          : 0;
+      const portfolio = await getPortfolioSummary(env, chatId, spotUsd || 1);
+      return new Response(
+        JSON.stringify({ ok: true, chatId, spotUsd, portfolio, watchWallets, referralCount }),
+        { headers: corsHeaders }
+      );
+    }
+    if (url.pathname === '/api/admin/sync-telegram-webhook' && request.method === 'POST') {
+      if (!isAdminReq) {
+        return new Response(JSON.stringify({ error: 'Unauthorized: X-Admin-Secret required' }), {
+          status: 401,
+          headers: corsHeaders,
+        });
+      }
+      const token = env.TELEGRAM_BOT_TOKEN?.trim();
+      const secret = env.TELEGRAM_WEBHOOK_SECRET?.trim();
+      if (!token || !secret) {
+        return new Response(
+          JSON.stringify({ error: 'TELEGRAM_BOT_TOKEN or TELEGRAM_WEBHOOK_SECRET missing.' }),
+          { status: 500, headers: corsHeaders }
+        );
+      }
+      const allowedUpdates = ['message', 'callback_query', 'inline_query'];
+      const tgRes = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: 'https://btc-macro-edge-worker.thunderkill016.workers.dev/api/telegram-webhook',
+          secret_token: secret,
+          allowed_updates: allowedUpdates,
+        }),
+      });
+      const tgJson = (await tgRes.json().catch(() => ({ ok: false }))) as { ok?: boolean };
+      return new Response(
+        JSON.stringify({ ok: Boolean(tgJson?.ok), allowed_updates: allowedUpdates }),
+        { status: tgJson?.ok ? 200 : 502, headers: corsHeaders }
+      );
+    }
+    if (url.pathname === '/api/telegram/spot-tx' && request.method === 'POST') {
+      const body = (await request.json().catch(() => null)) as {
+        chatId?: string;
+        action?: string;
+        usdAmount?: number;
+        btcPrice?: number;
+      } | null;
+      const chatId = String(body?.chatId || '').trim();
+      if (!isValidTelegramSubscriberChatId(chatId)) {
+        return new Response(JSON.stringify({ error: 'Numeric Telegram Chat ID is required.' }), {
+          status: 400,
+          headers: corsHeaders,
+        });
+      }
+      if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+        return new Response(
+          JSON.stringify({ error: 'Unauthorized: valid X-Telegram-Link-Token is required.' }),
+          { status: 401, headers: corsHeaders }
+        );
+      }
+      const action = String(body?.action || '').toLowerCase();
+      const termCached = await readD1EdgeCache<{ live?: { price?: number } }>(
+        env.DB,
+        'terminal_state_v4'
+      ).catch(() => null);
+      const cachedSpot =
+        typeof termCached?.data?.live?.price === 'number' && termCached.data.live.price > 100
+          ? termCached.data.live.price
+          : 0;
+      const btcPrice =
+        typeof body?.btcPrice === 'number' && Number.isFinite(body.btcPrice) && body.btcPrice > 100
+          ? body.btcPrice
+          : cachedSpot;
+
+      if (action === 'undo') {
+        const removed = await deleteLastSpotTransaction(env, chatId);
+        const portfolio = await getPortfolioSummary(env, chatId, cachedSpot || 1);
+        return new Response(
+          JSON.stringify({ ok: true, action: 'undo', removed: Boolean(removed), spotUsd: cachedSpot, portfolio }),
+          { headers: corsHeaders }
+        );
+      }
+      const usdAmount = Number(body?.usdAmount);
+      if (
+        (action !== 'buy' && action !== 'sell') ||
+        !Number.isFinite(usdAmount) ||
+        usdAmount < 1 ||
+        usdAmount > 10_000_000 ||
+        !Number.isFinite(btcPrice) ||
+        btcPrice <= 100
+      ) {
+        return new Response(
+          JSON.stringify({ error: 'Invalid action, usdAmount (1..10,000,000), or btcPrice.' }),
+          { status: 400, headers: corsHeaders }
+        );
+      }
+      if (action === 'buy') {
+        const tx = await logSpotTransaction(env, chatId, usdAmount, btcPrice);
+        const portfolio = await getPortfolioSummary(env, chatId, cachedSpot || btcPrice);
+        return new Response(
+          JSON.stringify({ ok: true, action: 'buy', tx, spotUsd: cachedSpot || btcPrice, portfolio }),
+          { headers: corsHeaders }
+        );
+      }
+      const sellRes = await logSpotSellTransaction(env, chatId, usdAmount, btcPrice);
+      const portfolio = await getPortfolioSummary(env, chatId, cachedSpot || btcPrice);
+      return new Response(
+        JSON.stringify({ ok: true, action: 'sell', tx: sellRes, spotUsd: cachedSpot || btcPrice, portfolio }),
+        { headers: corsHeaders }
+      );
+    }
+    if (url.pathname === '/api/telegram/watch-wallet' && request.method === 'POST') {
+      const ip = getClientIp(request);
+      const rl = await checkEdgeRateLimit(env.DB, env, `watch_wallet:${ip}`, 15, 10 * 60_000, { failClosed: true });
+      if (!rl.allowed) {
+        return new Response(
+          JSON.stringify({ error: rl.unavailable ? 'Rate limiter unavailable — please retry shortly.' : 'Too many watch-wallet requests. Please wait a moment.' }),
+          { status: rl.unavailable ? 503 : 429, headers: corsHeaders }
+        );
+      }
+      const body = (await request.json().catch(() => null)) as {
+        chatId?: string;
+        action?: string;
+        address?: string;
+        label?: string;
+        target?: string;
+      } | null;
+      const chatId = String(body?.chatId || '').trim();
+      if (!isValidTelegramSubscriberChatId(chatId)) {
+        return new Response(JSON.stringify({ error: 'Numeric Telegram Chat ID is required.' }), {
+          status: 400,
+          headers: corsHeaders,
+        });
+      }
+      if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+        return new Response(
+          JSON.stringify({ error: 'Unauthorized: valid X-Telegram-Link-Token is required.' }),
+          { status: 401, headers: corsHeaders }
+        );
+      }
+      const action = String(body?.action || '').toLowerCase();
+      if (action === 'delete') {
+        const target = String(body?.target || body?.address || '').trim();
+        const deleted = await deleteUserWatchWallet(env, chatId, target);
+        const watchWallets = await listUserWatchWallets(env, chatId);
+        return new Response(
+          JSON.stringify({ ok: true, deleted, watchWallets }),
+          { headers: corsHeaders }
+        );
+      }
+      if (action !== 'add') {
+        return new Response(JSON.stringify({ error: 'Invalid action (expected add or delete).' }), {
+          status: 400,
+          headers: corsHeaders,
+        });
+      }
+      const validation = validateBitcoinWatchAddress(String(body?.address || ''));
+      if (!validation.valid) {
+        return new Response(
+          JSON.stringify({ error: validation.reason || 'Invalid Bitcoin address.', kind: validation.kind }),
+          { status: 400, headers: corsHeaders }
+        );
+      }
+      let confirmedSats = 0;
+      let utxoCount = 0;
+      let syncWarning = false;
+      try {
+        const snap = await fetchWatchOnlyAddressStats(validation.normalized);
+        confirmedSats = snap.confirmedSats;
+        utxoCount = snap.utxoCount;
+      } catch {
+        syncWarning = true;
+      }
+      const saved = await upsertUserWatchWallet(
+        env,
+        chatId,
+        validation.normalized,
+        String(body?.label || 'Cold Vault'),
+        confirmedSats,
+        utxoCount
+      );
+      if (!saved.saved) {
+        return new Response(
+          JSON.stringify({ error: 'Tối đa 5 địa chỉ ví lạnh cho mỗi Chat ID.' }),
+          { status: 400, headers: corsHeaders }
+        );
+      }
+      const watchWallets = await listUserWatchWallets(env, chatId);
+      return new Response(
+        JSON.stringify({ ok: true, watchWallets, syncWarning }),
+        { headers: corsHeaders }
+      );
+    }
+    if (url.pathname === '/api/telegram/spot-tx-batch' && request.method === 'POST') {
+      const ip = getClientIp(request);
+      const rl = await checkEdgeRateLimit(env.DB, env, `spot_tx_batch:${ip}`, 10, 10 * 60_000, { failClosed: true });
+      if (!rl.allowed) {
+        return new Response(
+          JSON.stringify({ error: rl.unavailable ? 'Rate limiter unavailable — please retry shortly.' : 'Too many batch import requests. Please wait a moment.' }),
+          { status: rl.unavailable ? 503 : 429, headers: corsHeaders }
+        );
+      }
+      const body = (await request.json().catch(() => null)) as {
+        chatId?: string;
+        rows?: Array<{ side?: string; usdAmount?: unknown; btcPrice?: unknown; createdAt?: unknown }>;
+      } | null;
+      const chatId = String(body?.chatId || '').trim();
+      if (!isValidTelegramSubscriberChatId(chatId)) {
+        return new Response(JSON.stringify({ error: 'Numeric Telegram Chat ID is required.' }), {
+          status: 400,
+          headers: corsHeaders,
+        });
+      }
+      if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+        return new Response(
+          JSON.stringify({ error: 'Unauthorized: valid X-Telegram-Link-Token is required.' }),
+          { status: 401, headers: corsHeaders }
+        );
+      }
+      if (!Array.isArray(body?.rows) || body.rows.length === 0 || body.rows.length > 100) {
+        return new Response(
+          JSON.stringify({ error: 'rows must be an array of 1..100 Spot transactions.' }),
+          { status: 400, headers: corsHeaders }
+        );
+      }
+      const sanitized: Array<{ side: 'BUY' | 'SELL'; usdAmount: number; btcPrice: number; createdAt?: number }> = [];
+      for (const item of body.rows) {
+        const sideRaw = String(item?.side || '').trim().toUpperCase();
+        if (sideRaw !== 'BUY' && sideRaw !== 'SELL') {
+          return new Response(JSON.stringify({ error: 'Each row side must be BUY or SELL.' }), {
+            status: 400,
+            headers: corsHeaders,
+          });
+        }
+        const usdAmount = Number(item?.usdAmount);
+        const btcPrice = Number(item?.btcPrice);
+        if (
+          !Number.isFinite(usdAmount) ||
+          usdAmount < 1 ||
+          usdAmount > 10_000_000 ||
+          !Number.isFinite(btcPrice) ||
+          btcPrice <= 100 ||
+          btcPrice > 10_000_000
+        ) {
+          return new Response(JSON.stringify({ error: 'Invalid usdAmount or btcPrice in batch rows.' }), {
+            status: 400,
+            headers: corsHeaders,
+          });
+        }
+        const ts = item?.createdAt != null ? Number(item.createdAt) : undefined;
+        sanitized.push({
+          side: sideRaw,
+          usdAmount,
+          btcPrice,
+          ...(ts != null && Number.isFinite(ts) ? { createdAt: ts } : {}),
+        });
+      }
+      const { inserted } = await logSpotTransactionsBatch(env, chatId, sanitized);
+      const termCached = await readD1EdgeCache<{ live?: { price?: number } }>(
+        env.DB,
+        'terminal_state_v4'
+      ).catch(() => null);
+      const cachedSpot =
+        typeof termCached?.data?.live?.price === 'number' && termCached.data.live.price > 100
+          ? termCached.data.live.price
+          : sanitized[sanitized.length - 1].btcPrice;
+      const portfolio = await getPortfolioSummary(env, chatId, cachedSpot);
+      return new Response(
+        JSON.stringify({ ok: true, inserted, spotUsd: cachedSpot, portfolio }),
+        { headers: corsHeaders }
+      );
+    }
+    if (url.pathname === '/api/telegram/preferences' && request.method === 'POST') {
+      const body = (await request.json().catch(() => null)) as {
+        chatId?: string;
+        persona?: 'spot' | 'trader' | 'hybrid';
+        mode?: 'simple' | 'pro';
+        lang?: 'vi' | 'en';
+        monthlyBudget?: number;
+        dcaFrequency?: 'daily' | 'weekly' | 'monthly';
+        quietHoursOn?: boolean;
+        maxMempoolFee?: number;
+        alertLimitTier?: boolean;
+        alertBearTrap?: boolean;
+        alertDailyBriefing?: boolean;
+        alertFeeSniper?: boolean;
+        alertCycleExit?: boolean;
+        alertBreakingNews?: boolean;
+        alertMacroCalendar?: boolean;
+      } | null;
+      const chatId = String(body?.chatId || '').trim();
+      if (!isValidTelegramSubscriberChatId(chatId)) {
+        return new Response(JSON.stringify({ error: 'Numeric Telegram Chat ID is required.' }), {
+          status: 400,
+          headers: corsHeaders,
+        });
+      }
+      if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+        return new Response(
+          JSON.stringify({ error: 'Unauthorized: valid X-Telegram-Link-Token is required.' }),
+          { status: 401, headers: corsHeaders }
+        );
+      }
+      if (body?.persona === 'spot' || body?.persona === 'trader' || body?.persona === 'hybrid') {
+        await setUserPersona(env, chatId, body.persona);
+      }
+      if (body?.mode === 'simple' || body?.mode === 'pro') {
+        await setUserMode(env, chatId, body.mode);
+      }
+      if (body?.lang === 'vi' || body?.lang === 'en') {
+        await setUserLang(env, chatId, body.lang);
+      }
+      if (typeof body?.monthlyBudget === 'number' && Number.isFinite(body.monthlyBudget) && body.monthlyBudget >= 10) {
+        await updateUserBudget(env, chatId, body.monthlyBudget);
+      }
+      if (
+        body?.dcaFrequency === 'daily' ||
+        body?.dcaFrequency === 'weekly' ||
+        body?.dcaFrequency === 'monthly'
+      ) {
+        await setUserDcaFrequency(env, chatId, body.dcaFrequency);
+      }
+      if (typeof body?.quietHoursOn === 'boolean') {
+        await setUserQuietHours(env, chatId, body.quietHoursOn ? 16 : null, body.quietHoursOn ? 0 : null);
+      }
+      const subscription = await upsertAlertSubscription(env, chatId, {
+        ...(typeof body?.maxMempoolFee === 'number' ? { maxMempoolFee: body.maxMempoolFee } : {}),
+        ...(typeof body?.alertLimitTier === 'boolean' ? { alertLimitTier: body.alertLimitTier } : {}),
+        ...(typeof body?.alertBearTrap === 'boolean' ? { alertBearTrap: body.alertBearTrap } : {}),
+        ...(typeof body?.alertDailyBriefing === 'boolean' ? { alertDailyBriefing: body.alertDailyBriefing } : {}),
+        ...(typeof body?.alertFeeSniper === 'boolean' ? { alertFeeSniper: body.alertFeeSniper } : {}),
+        ...(typeof body?.alertCycleExit === 'boolean' ? { alertCycleExit: body.alertCycleExit } : {}),
+        ...(typeof body?.alertBreakingNews === 'boolean' ? { alertBreakingNews: body.alertBreakingNews } : {}),
+        ...(typeof body?.alertMacroCalendar === 'boolean' ? { alertMacroCalendar: body.alertMacroCalendar } : {}),
+      });
+      const profile = await getUserProfile(env, chatId);
+      return new Response(
+        JSON.stringify({ ok: true, chatId, profile, subscription }),
+        { headers: corsHeaders }
+      );
+    }
+    if (url.pathname === '/api/telegram/ai-brief' && request.method === 'POST') {
+      const body = (await request.json().catch(() => null)) as {
+        chatId?: string;
+        question?: string;
+      } | null;
+      const chatId = String(body?.chatId || '').trim();
+      const question = String(body?.question || '').trim().slice(0, 600);
+      if (!isValidTelegramSubscriberChatId(chatId) || !question) {
+        return new Response(JSON.stringify({ error: 'Valid chatId and question are required.' }), {
+          status: 400,
+          headers: corsHeaders,
+        });
+      }
+      if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+        return new Response(
+          JSON.stringify({ error: 'Unauthorized: valid X-Telegram-Link-Token is required.' }),
+          { status: 401, headers: corsHeaders }
+        );
+      }
+      const rl = await checkEdgeRateLimit(env.DB, env, `tg_ai:${chatId}`, 15, 10 * 60_000);
+      if (!rl.allowed) {
+        return new Response(
+          JSON.stringify({ error: `Rate limit reached. Retry in ~${rl.retryAfterSec}s.` }),
+          { status: 429, headers: corsHeaders }
+        );
+      }
+      const profile = await getUserProfile(env, chatId);
+      const lang: Locale = profile.lang === 'en' ? 'en' : 'vi';
+      const mode: ExperienceMode = profile.mode === 'pro' ? 'pro' : 'simple';
+      const state = await loadEdgeTelegramState(env, profile.monthly_budget || 500, profile.dca_frequency || 'monthly');
+      const portfolio = await getPortfolioSummary(env, chatId, state.live.price).catch(() => null);
+      const telemetry = {
+        spotPrice: Math.round(state.live.price),
+        priceChange24h: state.live.priceChange24h,
+        confluenceScore: Number(state.snap.conf.scoreExact.toFixed(1)),
+        zoneVi: state.snap.conf.zoneVi,
+        zoneEn: state.snap.conf.zoneEn,
+        mvrv: state.snap.mvrv,
+        sma200w: Math.round(state.snap.sma200w),
+        effectiveMultiplier: state.effectiveGate?.appliedMultiplier ?? null,
+        userContext: {
+          persona: profile.persona ?? 'spot',
+          monthlyBudgetUsd: Math.round(profile.monthly_budget ?? 500),
+          dcaFrequency: profile.dca_frequency ?? 'monthly',
+          spotBtcHeld: portfolio ? Number(portfolio.totalBtc.toFixed(6)) : 0,
+          avgCostBasisUsd: portfolio && portfolio.totalBtc > 0 ? Math.round(portfolio.avgCostBasis) : null,
+          unrealizedPnlPct: portfolio && portfolio.totalBtc > 0 ? Number(portfolio.pnlPercent.toFixed(2)) : null,
+        },
+      };
+      const aiRes = await runTelegramQuantAiQuestion(env.AI, question, lang, telemetry, mode, env.DB, !!state.effectiveGate?.isHardGateLocked);
+      return new Response(
+        JSON.stringify({ ok: true, reply: aiRes.text, model: aiRes.model }),
+        { headers: corsHeaders }
+      );
     }
     if (url.pathname === '/api/setup-telegram-commands') {
       if (!isAuthorizedAdminRequest(request, url, env)) {
@@ -414,7 +954,7 @@ export default {
     }
 
     // 3. Curated Institutional Bitcoin, ETF, Fed/SEC & ThunderFeed Catalyst Wire
-    if (url.pathname === '/api/news' && request.method === 'GET') {
+    if ((url.pathname === '/api/news' || url.pathname === '/api/v1/news') && request.method === 'GET') {
       return handleNewsFeedRequest(corsHeaders, env.DB, env.AI, url, env.THUNDERFEED);
     }
 
@@ -925,6 +1465,228 @@ export default {
           JSON.stringify({ success: true, delivered, targetUrl, currentValue }),
           { headers: corsHeaders }
         );
+      } catch (err: any) {
+        return new Response(JSON.stringify({ error: err.message }), {
+          status: 500,
+          headers: corsHeaders,
+        });
+      }
+    }
+
+    if (url.pathname === '/api/telegram/paper-journal' && request.method === 'GET') {
+      const chatId = String(url.searchParams.get('chatId') || '').trim();
+      if (!isValidTelegramSubscriberChatId(chatId)) {
+        return Response.json({ error: 'Numeric Telegram Chat ID is required.' }, { status: 400, headers: corsHeaders });
+      }
+      if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+        return Response.json({ error: 'Unauthorized: valid X-Telegram-Link-Token required.' }, { status: 401, headers: corsHeaders });
+      }
+      const { listPaperTrades, getPaperGuardrail, computeRegimeDna } = await import('./services/paperJournalService');
+      const [trades, guardrail] = await Promise.all([listPaperTrades(env.DB, chatId, 60), getPaperGuardrail(env.DB, chatId)]);
+      return Response.json({ ok: true, trades, guardrail, dna: computeRegimeDna(trades, guardrail) }, { headers: corsHeaders });
+    }
+
+    if (url.pathname === '/api/telegram/paper-journal' && request.method === 'POST') {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const chatId = String(body?.chatId || '').trim();
+      if (!isValidTelegramSubscriberChatId(chatId)) {
+        return Response.json({ error: 'Numeric Telegram Chat ID is required.' }, { status: 400, headers: corsHeaders });
+      }
+      if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+        return Response.json({ error: 'Unauthorized: valid X-Telegram-Link-Token required.' }, { status: 401, headers: corsHeaders });
+      }
+      const { validatePaperTradeInput, insertPaperTrade, listPaperTrades, getPaperGuardrail, computeRegimeDna } = await import('./services/paperJournalService');
+      const checked = validatePaperTradeInput({ ...(body || {}), chatId } as any);
+      if (!checked.ok) return Response.json({ error: checked.error }, { status: 400, headers: corsHeaders });
+      await insertPaperTrade(env.DB, checked.row);
+      const [trades, guardrail] = await Promise.all([listPaperTrades(env.DB, chatId, 60), getPaperGuardrail(env.DB, chatId)]);
+      return Response.json({ ok: true, savedId: checked.row.id, trades, guardrail, dna: computeRegimeDna(trades, guardrail) }, { headers: corsHeaders });
+    }
+
+    if (url.pathname === '/api/telegram/paper-journal/guardrail' && request.method === 'PATCH') {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const chatId = String(body?.chatId || '').trim();
+      if (!isValidTelegramSubscriberChatId(chatId)) {
+        return Response.json({ error: 'Numeric Telegram Chat ID is required.' }, { status: 400, headers: corsHeaders });
+      }
+      if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+        return Response.json({ error: 'Unauthorized: valid X-Telegram-Link-Token required.' }, { status: 401, headers: corsHeaders });
+      }
+      const { savePaperGuardrail, listPaperTrades, computeRegimeDna } = await import('./services/paperJournalService');
+      const guardrail = await savePaperGuardrail(env.DB, chatId, body || {});
+      const trades = await listPaperTrades(env.DB, chatId, 60);
+      return Response.json({ ok: true, guardrail, dna: computeRegimeDna(trades, guardrail) }, { headers: corsHeaders });
+    }
+
+    if (url.pathname === '/api/telegram/paper-journal' && request.method === 'DELETE') {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const chatId = String(body?.chatId || url.searchParams.get('chatId') || '').trim();
+      const id = String(body?.id || url.searchParams.get('id') || '').trim();
+      if (!isValidTelegramSubscriberChatId(chatId) || !id) {
+        return Response.json({ error: 'chatId and id are required.' }, { status: 400, headers: corsHeaders });
+      }
+      if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+        return Response.json({ error: 'Unauthorized: valid X-Telegram-Link-Token required.' }, { status: 401, headers: corsHeaders });
+      }
+      const { deletePaperTrade, listPaperTrades, getPaperGuardrail, computeRegimeDna } = await import('./services/paperJournalService');
+      const deleted = await deletePaperTrade(env.DB, chatId, id);
+      const [trades, guardrail] = await Promise.all([listPaperTrades(env.DB, chatId, 60), getPaperGuardrail(env.DB, chatId)]);
+      return Response.json({ ok: deleted, trades, guardrail, dna: computeRegimeDna(trades, guardrail) }, { headers: corsHeaders });
+    }
+
+    if (url.pathname === '/api/alerts/combo' && request.method === 'GET') {
+      const chatId = String(url.searchParams.get('chatId') || '').trim();
+      if (!isValidTelegramSubscriberChatId(chatId)) {
+        return new Response(
+          JSON.stringify({ error: 'Numeric Telegram Chat ID is required.' }),
+          { status: 400, headers: corsHeaders }
+        );
+      }
+      if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+        return new Response(
+          JSON.stringify({ error: 'Unauthorized: valid X-Telegram-Link-Token for this chatId is required.' }),
+          { status: 401, headers: corsHeaders }
+        );
+      }
+      const rules = await listComboAlerts(env.DB, chatId);
+      return new Response(JSON.stringify({ chatId, rules, presets: COMBO_ALERT_PRESETS }), {
+        headers: corsHeaders,
+      });
+    }
+
+    if (url.pathname === '/api/alerts/combo' && request.method === 'POST') {
+      const ip = getClientIp(request);
+      const rl = await checkEdgeRateLimit(env.DB, env, `combo_alert_create:${ip}`, 15, 10 * 60_000, { failClosed: true });
+      if (!rl.allowed) {
+        return new Response(
+          JSON.stringify({ error: rl.unavailable ? 'Rate limiter unavailable — please retry shortly.' : 'Too many combo alert requests. Please wait a moment.' }),
+          { status: rl.unavailable ? 503 : 429, headers: corsHeaders }
+        );
+      }
+      try {
+        const body = (await request.json().catch(() => null)) as {
+          chatId?: string;
+          name?: string;
+          presetId?: string;
+          conditions?: unknown;
+          cooldownHours?: unknown;
+        } | null;
+        const chatId = String(body?.chatId || '').trim();
+        if (!isValidTelegramSubscriberChatId(chatId)) {
+          return new Response(
+            JSON.stringify({ error: 'Numeric Telegram Chat ID is required.' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+        if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+          return new Response(
+            JSON.stringify({ error: 'Unauthorized: valid X-Telegram-Link-Token for this chatId is required.' }),
+            { status: 401, headers: corsHeaders }
+          );
+        }
+        let name = String(body?.name || '').trim();
+        let conditions = body?.conditions ? validateComboConditions(body.conditions) : null;
+        if (!conditions && body?.presetId) {
+          const termCached = await readD1EdgeCache<{ live?: { price?: number } }>(
+            env.DB,
+            'terminal_state_v4'
+          ).catch(() => null);
+          const spotUsd =
+            typeof termCached?.data?.live?.price === 'number' ? termCached.data.live.price : 0;
+          const built = buildComboPresetConditions(String(body.presetId), spotUsd);
+          if (built) {
+            name = name || built.preset.nameVi;
+            conditions = built.conditions;
+          }
+        }
+        if (!conditions) {
+          return new Response(
+            JSON.stringify({ error: 'Provide 2..4 valid conditions or a valid presetId.' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+        const created = await createComboAlert(env.DB, {
+          chatId,
+          name: name || 'Combo AND',
+          conditions,
+          cooldownHours: Number(body?.cooldownHours) || 12,
+        });
+        if (!created.ok) {
+          return new Response(JSON.stringify({ error: created.error }), {
+            status: created.status,
+            headers: corsHeaders,
+          });
+        }
+        return new Response(JSON.stringify({ success: true, rule: created.rule }), {
+          headers: corsHeaders,
+        });
+      } catch (err: any) {
+        return new Response(JSON.stringify({ error: err.message }), {
+          status: 500,
+          headers: corsHeaders,
+        });
+      }
+    }
+
+    if (url.pathname === '/api/alerts/combo' && request.method === 'PATCH') {
+      try {
+        const body = (await request.json().catch(() => null)) as {
+          id?: string;
+          chatId?: string;
+          enabled?: boolean;
+        } | null;
+        const id = String(body?.id || '').trim();
+        const chatId = String(body?.chatId || '').trim();
+        if (!id || !isValidTelegramSubscriberChatId(chatId) || typeof body?.enabled !== 'boolean') {
+          return new Response(
+            JSON.stringify({ error: 'Invalid id, chatId, or enabled flag.' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+        if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+          return new Response(
+            JSON.stringify({ error: 'Unauthorized: valid X-Telegram-Link-Token for this chatId is required.' }),
+            { status: 401, headers: corsHeaders }
+          );
+        }
+        const updated = await toggleComboAlert(env.DB, id, chatId, body.enabled);
+        return new Response(JSON.stringify({ success: updated }), {
+          status: updated ? 200 : 404,
+          headers: corsHeaders,
+        });
+      } catch (err: any) {
+        return new Response(JSON.stringify({ error: err.message }), {
+          status: 500,
+          headers: corsHeaders,
+        });
+      }
+    }
+
+    if (url.pathname === '/api/alerts/combo' && request.method === 'DELETE') {
+      try {
+        const body = (await request.json().catch(() => null)) as {
+          id?: string;
+          chatId?: string;
+        } | null;
+        const id = String(body?.id || url.searchParams.get('id') || '').trim();
+        const chatId = String(body?.chatId || url.searchParams.get('chatId') || '').trim();
+        if (!id || !isValidTelegramSubscriberChatId(chatId)) {
+          return new Response(
+            JSON.stringify({ error: 'Invalid id or chatId.' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+        if (!(isAdminReq || (await verifyTelegramChatOwnerToken(env.DB, request, chatId)))) {
+          return new Response(
+            JSON.stringify({ error: 'Unauthorized: valid X-Telegram-Link-Token for this chatId is required.' }),
+            { status: 401, headers: corsHeaders }
+          );
+        }
+        const deleted = await deleteComboAlert(env.DB, id, chatId);
+        return new Response(JSON.stringify({ success: deleted }), {
+          status: deleted ? 200 : 404,
+          headers: corsHeaders,
+        });
       } catch (err: any) {
         return new Response(JSON.stringify({ error: err.message }), {
           status: 500,
@@ -1477,6 +2239,7 @@ export default {
             Object.values(data?.perFundLatestMillionsUSD || {}).some((v) => Math.abs(Number(v) || 0) > 0.001)),
         isValidCached: (data) =>
           data?.source !== 'unavailable' &&
+          data?.flow30dMillionsUSD === etfMonth(data?.dailyHistory,data?.latestDateIso).total &&
           (Math.abs(data?.dayNetInflowMillionsUSD ?? 0) > 0.001 ||
             Object.values(data?.perFundLatestMillionsUSD || {}).some((v) => Math.abs(Number(v) || 0) > 0.001)),
         producer: async () => {

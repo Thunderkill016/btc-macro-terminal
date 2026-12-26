@@ -30,7 +30,7 @@ function fixture() {
 const inputs = {
   spotPrice: 46000, mvrv: 0.9, realizedPrice: 51000, trueMarketMean: 70000,
   sthCostBasis: 65000, sma200w: 60000, powerLawFairValue: 90000,
-  etfNetFlow7dUsdM: -900, etfNetFlow30dUsdM: null, coinbasePremiumPct: null,
+  etfNetFlow7dUsdM: -900, etfNetFlow30dUsdM: -1200, coinbasePremiumPct: 0,
   bmaProbUpPct: 30, rawKellyMultiplier: 1.32, rawPillarMultiplier: 1.2,
 };
 
@@ -110,6 +110,9 @@ describe('Worker SQL in an isolated in-memory database', () => {
       const again = await syncAndVerifyForecastLedger(db, 47000, 45, 60, 0);
       expect(first.chainVerified).toBe(true);
       expect(again.entries).toEqual(first.entries);
+      const missing = await recordStrategyGateTransition(db, { ...inputs, coinbasePremiumPct: null });
+      expect(missing).toMatchObject({inserted:false,appliedMultiplier:0});
+      expect(sqlite.prepare('SELECT COUNT(*) AS n FROM strategy_gate_events').get()?.n).toBe(0);
       const prior = await recordStrategyGateTransition(db, { ...inputs, bmaProbUpPct: 45 });
       expect(prior.appliedMultiplier).toBe(0.8);
       const next = await recordStrategyGateTransition(db, inputs);
@@ -119,7 +122,7 @@ describe('Worker SQL in an isolated in-memory database', () => {
       expect(rows).toHaveLength(2);
       expect(rows[1].prev_event_hash).toBe(rows[0].event_hash);
       expect(rows[1].anchor_ledger_hash).toBe(first.entries[0].entryHash);
-      expect(rows[1].coinbase_premium_pct).toBeNull();
+      expect(rows[1].coinbase_premium_pct).toBe(0);
     } finally { sqlite.close(); }
   });
 });

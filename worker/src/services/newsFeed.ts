@@ -26,7 +26,7 @@ export const STRICT_TOPIC_RULES = {
 };
 
 const BILATERAL_GSP_NOISE_REGEX = uw(
-  'hệ thống ưu đãi thuế quan phổ cập|ưu đãi thuế quan phổ cập|xuất khẩu phi dầu mỏ'
+  'hệ thống ưu đãi thuế quan phổ cập|ưu đãi thuế quan phổ cập|xuất khẩu phi dầu mỏ|theo sức mua|nền kinh tế lớn thứ'
 );
 
 export function passesStrictCatalystFilter(title: string, description = ''): boolean {
@@ -165,7 +165,7 @@ export function classifyCatalystCategory(rawText: string, sourceName = ''): Cata
   }
   if (
     s.includes('federal reserve') ||
-    /\b(fed\b|federal reserve|fomc|powell|cpi\b|pce\b|inflation|rate cut|rate hike|interest rate|yield|treasury|macro|dollar|dxy|recession|liquidity|boj\b|ecb\b|tariff|tariffs|ieepa|customs|trade war|lãi suất|lạm phát|vĩ mô|ngân hàng trung ương|trái phiếu|thuế quan|hoàn thuế)\b/i.test(
+    /\b(fed\b|federal reserve|fomc|powell|cpi\b|pce\b|inflation|rate cut|rate hike|interest rate|yield|treasury|macro|dollar|dxy|recession|liquidity|boj\b|ecb\b|imf\b|world bank|gdp\b|tariff|tariffs|ieepa|customs|trade war|lãi suất|lạm phát|vĩ mô|ngân hàng trung ương|trái phiếu|thuế quan|hoàn thuế)\b/i.test(
       tMacroClean
     )
   ) {
@@ -627,7 +627,7 @@ export function evaluateBtcCatalystAxes(
               ? 'Cần kiểm tra xem đà tăng dẫn dắt bởi Spot hay đòn bẩy Long quá nóng.'
               : dir === 'BEARISH'
               ? 'Quan sát tín hiệu xả đòn bẩy (OI giảm, Funding nén) để tìm điểm cân bằng.'
-              : 'Theo dõi Open Interest đa sàn (17–19 sàn Live) và cụm thanh lý gần giá Spot.',
+              : 'Theo dõi Open Interest đa sàn Live và cụm thanh lý gần giá Spot.',
         },
         onchainSupply: { bias: 'NEUTRAL', noteVi: 'Đối chiếu với MVRV và giá vốn nhóm nắm giữ ngắn hạn (STH).' },
         transmissionSummaryVi: (() => {

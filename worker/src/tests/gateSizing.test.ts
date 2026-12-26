@@ -15,6 +15,7 @@ const base = {
 };
 const live = {
   spotPrice: 46000, mvrv: 0.9, etfNetFlow7dUsdM: -900, bmaProbUpPct: 30,
+  sma200w:44000, sma200d:47000, realizedPrice:51000, sthCostBasis:49000, oiUsd:1e9, powerLawFairValue:60000, coinbasePremiumPct:0,
   rawKellyMultiplier: 1.32, rawPillarMultiplier: 1.2,
 };
 
@@ -30,7 +31,8 @@ describe('strategy gate sizing within the same state', () => {
     expect(shouldTransitionStrategyGate({ ...raise, nowMs: raise.nowMs - 1 }).allow).toBe(false);
     expect(shouldTransitionStrategyGate({ ...raise, etfStale: true }).allow).toBe(false);
     expect(shouldTransitionStrategyGate({ ...raise, etfNetFlow7dUsdM: null }).allow).toBe(false);
-    expect(shouldTransitionStrategyGate(raise).allow).toBe(true);
+    expect(shouldTransitionStrategyGate(raise).allow).toBe(false);
+    expect(shouldTransitionStrategyGate({...raise,coinbasePremiumPct:0}).allow).toBe(true);
   });
 
   it('never lets the persisted value override a lower live decision', () => {
