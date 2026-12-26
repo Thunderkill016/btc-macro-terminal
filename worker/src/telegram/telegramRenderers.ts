@@ -24,8 +24,19 @@ import type { NormalizedAlertSubscription, PortfolioSummaryResult } from './user
 import { listUserWatchWallets } from './userRepo';
 
 function modeBadge(mode: ExperienceMode, lang: Locale): string {
-  if (mode === 'pro') return lang === 'vi' ? '🔬 Chuyên sâu' : '🔬 Pro Mode';
-  return lang === 'vi' ? '🌱 Dễ hiểu' : '🌱 Simple Mode';
+  if (mode === 'pro') return lang === 'vi' ? '🔬 Pro' : '🔬 Pro';
+  return lang === 'vi' ? '🌱 Simple' : '🌱 Simple';
+}
+
+function renderProgressBar(value: number, max = 100, segments = 10): string {
+  const ratio = Math.max(0, Math.min(1, max > 0 ? value / max : 0));
+  const filled = Math.round(ratio * segments);
+  return '▰'.repeat(filled) + '▱'.repeat(Math.max(0, segments - filled));
+}
+
+function fmtSignedPct(v: number, digits = 2): string {
+  const safe = Number.isFinite(v) ? v : 0;
+  return `${safe >= 0 ? '+' : ''}${safe.toFixed(digits)}%`;
 }
 
 function scoreToneEmoji(score: number): string {
@@ -54,14 +65,28 @@ export function renderHomeDashboard(
 ): string {
   const lang: Locale = profile.lang === 'en' ? 'en' : 'vi';
   const mode: ExperienceMode = profile.mode === 'pro' ? 'pro' : 'simple';
+  const persona = profile.persona === 'trader' || profile.persona === 'hybrid' ? profile.persona : 'spot';
   const freq: DcaFrequency = profile.dca_frequency || 'monthly';
   const isVi = lang === 'vi';
   const isPro = mode === 'pro';
 
-  const { live, snap, v3Decision, periodBaseBudget } = state;
+  const { live, snap, v3Decision, periodBaseBudget, effectiveGate, derivData, skew25dPct, longMagnetUsd } = state;
   const priceVnd = Math.round(live.price * live.p2pUsdtVnd).toLocaleString('vi-VN');
+  const hasGate = effectiveGate != null;
+  const appliedMult = effectiveGate?.appliedMultiplier ?? 0;
   const suggestedUsd = Math.round(v3Decision.totalBudgetUsd);
   const suggestedVnd = Math.round(suggestedUsd * live.p2pUsdtVnd).toLocaleString('vi-VN');
+  const gateSizingVi = hasGate
+    ? `Gốc $${periodBaseBudget} × <b>${appliedMult.toFixed(2)}x</b> = <b>$${suggestedUsd.toLocaleString()}</b> (~${suggestedVnd} ₫)${effectiveGate!.isHardGateLocked ? ' 🔒' : ' 🟢'}`
+    : `⏳ <i>Chờ xác nhận Hard Gate</i>`;
+  const gateSizingEn = hasGate
+    ? `Base $${periodBaseBudget} × <b>${appliedMult.toFixed(2)}x</b> = <b>$${suggestedUsd.toLocaleString()}</b>${effectiveGate!.isHardGateLocked ? ' 🔒' : ' 🟢'}`
+    : `⏳ <i>Awaiting Hard Gate confirmation</i>`;
+  const oiUsd = derivData?.summary?.aggregated_oi_usd;
+  const oiShort = typeof oiUsd === 'number' && oiUsd > 0 ? `$${(oiUsd / 1e9).toFixed(2)}B` : '—';
+  const fundingShort = `${((derivData?.summary?.avg_funding_8h_pct ?? live.fundingRate * 100)).toFixed(4)}%`;
+  const skewShort = skew25dPct != null ? `${skew25dPct.toFixed(1)}%` : '—';
+  const magShort = longMagnetUsd != null ? `$${Math.round(longMagnetUsd).toLocaleString()}` : '—';
   const dist200wPct = snap.sma200w > 0 ? ((live.price - snap.sma200w) / snap.sma200w) * 100 : 0;
   const feeTag =
     live.mempool.halfHourFee <= 10
@@ -76,6 +101,46 @@ export function renderHomeDashboard(
         ? `• <b>Sổ lệnh Spot:</b> <code>${portfolio.totalBtc.toFixed(5)} BTC</code> (~$${Math.round(portfolio.currentValue).toLocaleString()} · ${portfolio.pnlPercent >= 0 ? '+' : ''}${portfolio.pnlPercent.toFixed(1)}%)\n`
         : `• <b>Spot Ledger:</b> <code>${portfolio.totalBtc.toFixed(5)} BTC</code> (~$${Math.round(portfolio.currentValue).toLocaleString()} · ${portfolio.pnlPercent >= 0 ? '+' : ''}${portfolio.pnlPercent.toFixed(1)}%)\n`
       : '';
+
+  if (persona === 'trader') {
+    const gateTxt = hasGate
+      ? `${appliedMult.toFixed(2)}x (${isVi ? effectiveGate!.labelVi : effectiveGate!.labelEn})`
+      : isVi
+        ? 'Chờ xác nhận Hard Gate'
+        : 'Pending Hard Gate';
+    const scoreBar = renderProgressBar(snap.conf.scoreExact);
+    return isVi
+      ? `⚡ <b>@AtorynBot TRADER DESK</b> · Phái sinh & Vĩ mô\n` +
+        `<blockquote>` +
+        `₿ <b>BTC Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code>  (${fmtSignedPct(live.priceChange24h)} · 1H ${fmtSignedPct(live.pctChange1h)})\n` +
+        `${scoreToneEmoji(snap.conf.score)} <b>Cycle:</b> <code>${scoreBar}</code> <b>${snap.conf.scoreExact.toFixed(1)}/100</b>\n` +
+        `📊 <b>OI / Funding 8H:</b> <code>${oiShort}</code> · <code>${fundingShort}</code>\n` +
+        `🎯 <b>25Δ Skew / Long Mag:</b> <code>${skewShort}</code> · <code>${magShort}</code>\n` +
+        `🛡 <b>Hard Gate v6.1:</b> ${escapeTelegramHtml(gateTxt)}` +
+        `</blockquote>\n` +
+        `<blockquote expandable>` +
+        `• <b>200W MA / RP:</b> <code>$${Math.round(snap.sma200w).toLocaleString()}</code> / <code>${snap.realizedPrice != null ? `$${Math.round(snap.realizedPrice).toLocaleString()}` : '—'}</code>\n` +
+        portfolioLine +
+        `📰 <i>Gõ /tin (catalyst 4 trục), /lich (FOMC/CPI) hoặc /alert để đặt cảnh báo ngưỡng.</i>` +
+        `</blockquote>`
+      : `⚡ <b>@AtorynBot TRADER DESK</b> · Perp & Macro\n` +
+        `<blockquote>` +
+        `₿ <b>BTC Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code>  (${fmtSignedPct(live.priceChange24h)} · 1H ${fmtSignedPct(live.pctChange1h)})\n` +
+        `${scoreToneEmoji(snap.conf.score)} <b>Cycle:</b> <code>${scoreBar}</code> <b>${snap.conf.scoreExact.toFixed(1)}/100</b>\n` +
+        `📊 <b>OI / 8H Funding:</b> <code>${oiShort}</code> · <code>${fundingShort}</code>\n` +
+        `🎯 <b>25Δ Skew / Long Mag:</b> <code>${skewShort}</code> · <code>${magShort}</code>\n` +
+        `🛡 <b>Hard Gate v6.1:</b> ${escapeTelegramHtml(gateTxt)}` +
+        `</blockquote>\n` +
+        `<blockquote expandable>` +
+        `• <b>200W MA / RP:</b> <code>$${Math.round(snap.sma200w).toLocaleString()}</code> / <code>${snap.realizedPrice != null ? `$${Math.round(snap.realizedPrice).toLocaleString()}` : '—'}</code>\n` +
+        portfolioLine +
+        `📰 <i>Use /tin (4-axis catalysts), /lich (FOMC/CPI), or /alert for custom triggers.</i>` +
+        `</blockquote>`;
+  }
+
+  const hybridDerivVi = persona === 'hybrid' ? `• <b>Phái sinh:</b> OI <code>${oiShort}</code> · Funding <code>${fundingShort}</code>\n` : '';
+  const hybridDerivEn = persona === 'hybrid' ? `• <b>Deriv Pulse:</b> OI <code>${oiShort}</code> · Funding <code>${fundingShort}</code>\n` : '';
+  const scoreBar = renderProgressBar(snap.conf.scoreExact);
 
   if (!isPro) {
     const verdictVi =
@@ -94,27 +159,37 @@ export function renderHomeDashboard(
     if (isVi) {
       return (
         `₿ <b>TRẠM ĐỊNH LƯỢNG @AtorynBot</b> · ${modeBadge(mode, lang)}\n` +
-        `━━━━━━━━━━━━━━━━━━\n` +
-        `• <b>Giá BTC:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%) ≈ ${priceVnd} ₫\n` +
-        `• <b>Điểm mua chu kỳ:</b> ${scoreToneEmoji(snap.conf.score)} <b>${snap.conf.scoreExact.toFixed(1)}/100</b> (${snap.conf.zoneVi})\n` +
-        `• <b>Gợi ý ${fmtFreqVi(freq)}:</b> Gốc $${periodBaseBudget} × <b>${v3Decision.valuationMultiplier.toFixed(2)}x</b> = <b>$${suggestedUsd.toLocaleString()}</b> (~${suggestedVnd} ₫)\n` +
-        `• <b>Mốc 200W MA:</b> <code>$${Math.round(snap.sma200w).toLocaleString()}</code> (${dist200wPct >= 0 ? '+' : ''}${dist200wPct.toFixed(1)}%) · <b>Phí rút:</b> ${feeTag}\n` +
+        `<blockquote>` +
+        `<b>Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${fmtSignedPct(live.priceChange24h)}) · ≈ <code>${priceVnd} ₫</code>\n` +
+        `${scoreToneEmoji(snap.conf.score)} <b>Điểm chu kỳ:</b> <code>${scoreBar}</code> <b>${snap.conf.scoreExact.toFixed(1)}/100</b>\n` +
+        `• <b>Vùng định giá:</b> ${snap.conf.zoneVi}\n` +
+        `• <b>Gợi ý ${fmtFreqVi(freq)}:</b> ${gateSizingVi}\n` +
+        `• <b>200W MA:</b> <code>$${Math.round(snap.sma200w).toLocaleString()}</code> (${fmtSignedPct(dist200wPct, 1)}) · <b>Phí:</b> ${feeTag}` +
+        `</blockquote>\n` +
+        `<blockquote expandable>` +
+        hybridDerivVi +
         portfolioLine +
-        `\n💡 <i>${verdictVi}</i>\n` +
-        `💬 <i>Nhắn câu hỏi bất kỳ để chat với Atoryn AI hoặc bấm nút bên dưới.</i>`
+        `💡 <i>${verdictVi}</i>\n` +
+        `💬 <i>Nhắn câu hỏi bất kỳ để chat với Atoryn AI hoặc bấm nút bên dưới.</i>` +
+        `</blockquote>`
       );
     }
 
     return (
       `₿ <b>@AtorynBot BITCOIN TERMINAL</b> · ${modeBadge(mode, lang)}\n` +
-      `━━━━━━━━━━━━━━━━━━\n` +
-      `• <b>BTC Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
-      `• <b>Cycle Score:</b> ${scoreToneEmoji(snap.conf.score)} <b>${snap.conf.scoreExact.toFixed(1)}/100</b> (${snap.conf.zoneEn})\n` +
-      `• <b>Suggested (${fmtFreqEn(freq)}):</b> Base $${periodBaseBudget} × <b>${v3Decision.valuationMultiplier.toFixed(2)}x</b> = <b>$${suggestedUsd.toLocaleString()}</b>\n` +
-      `• <b>200W Floor:</b> <code>$${Math.round(snap.sma200w).toLocaleString()}</code> (${dist200wPct >= 0 ? '+' : ''}${dist200wPct.toFixed(1)}%) · <b>Network Fee:</b> ${feeTag}\n` +
+      `<blockquote>` +
+      `<b>Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${fmtSignedPct(live.priceChange24h)})\n` +
+      `${scoreToneEmoji(snap.conf.score)} <b>Cycle Score:</b> <code>${scoreBar}</code> <b>${snap.conf.scoreExact.toFixed(1)}/100</b>\n` +
+      `• <b>Valuation Zone:</b> ${snap.conf.zoneEn}\n` +
+      `• <b>Suggested (${fmtFreqEn(freq)}):</b> ${gateSizingEn}\n` +
+      `• <b>200W Floor:</b> <code>$${Math.round(snap.sma200w).toLocaleString()}</code> (${fmtSignedPct(dist200wPct, 1)}) · <b>Fee:</b> ${feeTag}` +
+      `</blockquote>\n` +
+      `<blockquote expandable>` +
+      hybridDerivEn +
       portfolioLine +
-      `\n💡 <i>${verdictEn}</i>\n` +
-      `💬 <i>Type any question to chat with Atoryn AI or tap a quick button below.</i>`
+      `💡 <i>${verdictEn}</i>\n` +
+      `💬 <i>Type any question to chat with Atoryn AI or tap a quick button below.</i>` +
+      `</blockquote>`
     );
   }
 
@@ -124,25 +199,35 @@ export function renderHomeDashboard(
   if (isVi) {
     return (
       `🏛️ <b>@AtorynBot QUANT TERMINAL</b> · ${modeBadge(mode, lang)}\n` +
-      `━━━━━━━━━━━━━━━━━━\n` +
-      `• <b>BTC Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%) · P2P ${live.p2pUsdtVnd.toLocaleString()}₫\n` +
-      `• <b>6-Pillar SSOT:</b> ${scoreToneEmoji(snap.conf.score)} <b>${snap.conf.scoreExact.toFixed(1)}/100</b> (${snap.conf.zoneVi}) · Mod-AHR999 <code>${snap.modAhr999.toFixed(2)}</code> · MVRV <code>${snap.mvrv != null ? `${snap.mvrv.toFixed(2)}x` : '—'}</code>\n` +
-      `• <b>Kernel v3.0 (${fmtFreqVi(freq)}):</b> <code>$${periodBaseBudget}</code> × <b>${v3Decision.valuationMultiplier.toFixed(2)}x</b> = <b>$${suggestedUsd.toLocaleString()}</b> · Headwind <code>${hwPct}%</code>\n` +
+      `<blockquote>` +
+      `<b>Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${fmtSignedPct(live.priceChange24h)}) · P2P <code>${live.p2pUsdtVnd.toLocaleString()}₫</code>\n` +
+      `${scoreToneEmoji(snap.conf.score)} <b>6-Pillar:</b> <code>${scoreBar}</code> <b>${snap.conf.scoreExact.toFixed(1)}/100</b> (${snap.conf.zoneVi})\n` +
+      `🛡 <b>Hard Gate (${fmtFreqVi(freq)}):</b> ${gateSizingVi} · H(t) <code>${hwPct}%</code>` +
+      `</blockquote>\n` +
+      `<blockquote expandable>` +
+      `• <b>Mod-AHR999 / MVRV:</b> <code>${snap.modAhr999.toFixed(2)}</code> · <code>${snap.mvrv != null ? `${snap.mvrv.toFixed(2)}x` : '—'}</code>\n` +
+      hybridDerivVi +
       `• <b>Markov & OU 90D:</b> ${regime.labelVi} (${regime.probabilityPct.toFixed(1)}%) · P50 <code>$${cone.p50.toLocaleString()}</code>\n` +
       `• <b>Sàn 3 Lớp:</b> 200W <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · TMM <code>$${Math.round(snap.trueMarketMean).toLocaleString()}</code> · RP <code>${snap.realizedPrice != null ? `$${Math.round(snap.realizedPrice).toLocaleString()}` : '—'}</code>\n` +
-      portfolioLine
+      portfolioLine +
+      `</blockquote>`
     );
   }
 
   return (
     `🏛️ <b>@AtorynBot QUANT TERMINAL</b> · ${modeBadge(mode, lang)}\n` +
-    `━━━━━━━━━━━━━━━━━━\n` +
-    `• <b>BTC Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${live.priceChange24h >= 0 ? '+' : ''}${live.priceChange24h.toFixed(2)}%)\n` +
-    `• <b>6-Pillar SSOT:</b> ${scoreToneEmoji(snap.conf.score)} <b>${snap.conf.scoreExact.toFixed(1)}/100</b> (${snap.conf.zoneEn}) · Mod-AHR999 <code>${snap.modAhr999.toFixed(2)}</code> · MVRV <code>${snap.mvrv != null ? `${snap.mvrv.toFixed(2)}x` : '—'}</code>\n` +
-    `• <b>Kernel v3.0 (${fmtFreqEn(freq)}):</b> <code>$${periodBaseBudget}</code> × <b>${v3Decision.valuationMultiplier.toFixed(2)}x</b> = <b>$${suggestedUsd.toLocaleString()}</b> · H(t) <code>${hwPct}%</code>\n` +
+    `<blockquote>` +
+    `<b>Spot:</b> <code>$${Math.round(live.price).toLocaleString()}</code> (${fmtSignedPct(live.priceChange24h)})\n` +
+    `${scoreToneEmoji(snap.conf.score)} <b>6-Pillar:</b> <code>${scoreBar}</code> <b>${snap.conf.scoreExact.toFixed(1)}/100</b> (${snap.conf.zoneEn})\n` +
+    `🛡 <b>Hard Gate (${fmtFreqEn(freq)}):</b> ${gateSizingEn} · H(t) <code>${hwPct}%</code>` +
+    `</blockquote>\n` +
+    `<blockquote expandable>` +
+    `• <b>Mod-AHR999 / MVRV:</b> <code>${snap.modAhr999.toFixed(2)}</code> · <code>${snap.mvrv != null ? `${snap.mvrv.toFixed(2)}x` : '—'}</code>\n` +
+    hybridDerivEn +
     `• <b>Markov & 90D OU:</b> ${regime.labelEn} (${regime.probabilityPct.toFixed(1)}%) · P50 <code>$${cone.p50.toLocaleString()}</code>\n` +
     `• <b>3-Layer Floors:</b> 200W <code>$${Math.round(snap.sma200w).toLocaleString()}</code> · TMM <code>$${Math.round(snap.trueMarketMean).toLocaleString()}</code> · RP <code>${snap.realizedPrice != null ? `$${Math.round(snap.realizedPrice).toLocaleString()}` : '—'}</code>\n` +
-    portfolioLine
+    portfolioLine +
+    `</blockquote>`
   );
 }
 
@@ -189,16 +274,19 @@ export async function renderUnifiedWalletView(
 
     return (
       `💼 <b>VÍ SPOT & SỔ LỆNH TỔNG HỢP</b>\n` +
-      `━━━━━━━━━━━━━━━━━━\n` +
+      `<blockquote>` +
       spotSection +
       coldSection +
       (combinedBtc > 0
-        ? `• <b>Tổng tài sản ròng:</b> <code>${combinedBtc.toFixed(6)} BTC</code> (~<b>$${combinedUsd.toLocaleString()}</b> ≈ ${combinedVnd} ₫)\n`
-        : '') +
-      `\n⚡ <b>Thao tác nhanh:</b>\n` +
+        ? `• <b>Tổng tài sản ròng:</b> <code>${combinedBtc.toFixed(6)} BTC</code> (~<b>$${combinedUsd.toLocaleString()}</b> ≈ ${combinedVnd} ₫)`
+        : `• <b>Tổng tài sản ròng:</b> <code>0 BTC</code>`) +
+      `</blockquote>\n` +
+      `<blockquote expandable>` +
+      `⚡ <b>Thao tác nhanh:</b>\n` +
       `• Ghi mua: <code>/mua 200</code> hoặc <code>/mua 200 58000</code>\n` +
       `• Ghi bán: <code>/ban 200</code> hoặc <code>/ban 200 95000</code>\n` +
-      `• Xóa nhầm lệnh gần nhất: <code>/xoa</code>`
+      `• Xóa nhầm lệnh gần nhất: <code>/xoa</code>` +
+      `</blockquote>`
     );
   }
 
@@ -217,16 +305,19 @@ export async function renderUnifiedWalletView(
 
   return (
     `💼 <b>SPOT LEDGER & COLD VAULT SUMMARY</b>\n` +
-    `━━━━━━━━━━━━━━━━━━\n` +
+    `<blockquote>` +
     spotSectionEn +
     coldSectionEn +
     (combinedBtc > 0
-      ? `• <b>Combined Net Worth:</b> <code>${combinedBtc.toFixed(6)} BTC</code> (~<b>$${combinedUsd.toLocaleString()}</b>)\n`
-      : '') +
-    `\n⚡ <b>Quick Ledger Commands:</b>\n` +
+      ? `• <b>Combined Net Worth:</b> <code>${combinedBtc.toFixed(6)} BTC</code> (~<b>$${combinedUsd.toLocaleString()}</b>)`
+      : `• <b>Combined Net Worth:</b> <code>0 BTC</code>`) +
+    `</blockquote>\n` +
+    `<blockquote expandable>` +
+    `⚡ <b>Quick Ledger Commands:</b>\n` +
     `• Buy: <code>/mua 200</code> or <code>/mua 200 58000</code>\n` +
     `• Sell: <code>/ban 200</code> or <code>/ban 200 95000</code>\n` +
-    `• Undo last fill: <code>/xoa</code>`
+    `• Undo last fill: <code>/xoa</code>` +
+    `</blockquote>`
   );
 }
 
@@ -485,6 +576,26 @@ export function renderSettingsView(
 ): string {
   const isVi = (profile.lang || 'vi') === 'vi';
   const modeLabel = profile.mode === 'pro' ? (isVi ? 'Chuyên sâu' : 'Pro') : isVi ? 'Dễ hiểu' : 'Simple';
+  const personaLabel =
+    profile.persona === 'trader'
+      ? isVi
+        ? '⚡ Trader Phái sinh & Vĩ mô'
+        : '⚡ Perp & Macro Trader'
+      : profile.persona === 'hybrid'
+        ? isVi
+          ? '⚖️ Kết hợp (Spot + Phái sinh)'
+          : '⚖️ Hybrid (Spot + Deriv)'
+        : isVi
+          ? '🌱 Tích sản Spot & DCA'
+          : '🌱 Spot Accumulator';
+  const quietActive = profile.quiet_start_utc != null && profile.quiet_end_utc != null;
+  const quietLabel = quietActive
+    ? isVi
+      ? 'BẬT (23:00–07:00 VN)'
+      : 'ON (23:00–07:00 VN)'
+    : isVi
+      ? 'TẮT'
+      : 'OFF';
   const freq = profile.dca_frequency || 'monthly';
   const onOff = (v: number) => (v ? '✅ BẬT' : '⬜ TẮT');
   const onOffEn = (v: number) => (v ? '✅ ON' : '⬜ OFF');
@@ -492,33 +603,45 @@ export function renderSettingsView(
   if (isVi) {
     return (
       `⚙️ <b>CÀI ĐẶT BOT & CẢNH BÁO ĐẨY</b>\n` +
-      `━━━━━━━━━━━━━━━━━━\n` +
-      `• <b>Chế độ hiển thị:</b> ${modeLabel}\n` +
-      `• <b>Ngân sách DCA:</b> <code>$${Math.round(profile.monthly_budget)}/tháng</code> · Chu kỳ <b>${fmtFreqVi(freq)}</b>\n` +
-      `• <b>Chat ID của bạn:</b> <code>${profile.telegram_chat_id}</code>\n\n` +
-      `<b>5 Kênh Thông Báo Tự Động:</b>\n` +
+      `<blockquote>` +
+      `• <b>Hồ sơ (Persona):</b> ${personaLabel}\n` +
+      `• <b>Chế độ:</b> ${modeLabel} · <b>Giờ im lặng:</b> ${quietLabel}\n` +
+      `• <b>Ngân sách:</b> <code>$${Math.round(profile.monthly_budget)}/tháng</code> (${fmtFreqVi(freq)})\n` +
+      `• <b>Chat ID:</b> <code>${profile.telegram_chat_id}</code>` +
+      `</blockquote>\n` +
+      `<blockquote>` +
+      `<b>7 Kênh Thông Báo Tự Động:</b>\n` +
       `• Chạm Limit T2/T3: ${onOff(sub.alert_limit_tier)}\n` +
       `• Bẫy Giảm Bear-Trap: ${onOff(sub.alert_bear_trap)}\n` +
-      `• Bản Tin Sáng 07:05 VN (Điểm ≥ ${sub.min_confluence_score}): ${onOff(sub.alert_daily_briefing)}\n` +
+      `• Bản Tin Sáng 07:05 VN: ${onOff(sub.alert_daily_briefing)}\n` +
+      `• Tin nóng Catalyst HIGH: ${onOff(sub.alert_breaking_news)}\n` +
+      `• Lịch Vĩ mô FOMC/CPI: ${onOff(sub.alert_macro_calendar)}\n` +
       `• Canh Phí Rút (≤ ${sub.max_mempool_fee} sat/vB): ${onOff(sub.alert_fee_sniper)}\n` +
-      `• Quá Nhiệt / Cổng Capitulation: ${onOff(sub.alert_cycle_exit)}\n\n` +
-      `💡 <i>Đổi ngân sách nhanh: <code>/von 500 weekly</code> hoặc bấm nút bên dưới để bật/tắt ngay.</i>`
+      `• Quá Nhiệt / Cổng Capitulation: ${onOff(sub.alert_cycle_exit)}` +
+      `</blockquote>\n` +
+      `💡 <i>Đổi ngân sách: <code>/von 500 weekly</code> · Ngưỡng riêng: <code>/alert</code></i>`
     );
   }
 
   return (
     `⚙️ <b>BOT PREFERENCES & PUSH ALERTS</b>\n` +
-    `━━━━━━━━━━━━━━━━━━\n` +
-    `• <b>Display Mode:</b> ${modeLabel}\n` +
-    `• <b>Monthly Budget:</b> <code>$${Math.round(profile.monthly_budget)}</code> · Cadence <b>${fmtFreqEn(freq)}</b>\n` +
-    `• <b>Your Numeric Chat ID:</b> <code>${profile.telegram_chat_id}</code>\n\n` +
-    `<b>5 Push Alert Channels:</b>\n` +
+    `<blockquote>` +
+    `• <b>Persona:</b> ${personaLabel}\n` +
+    `• <b>Display Mode:</b> ${modeLabel} · <b>Quiet Hours:</b> ${quietLabel}\n` +
+    `• <b>Budget:</b> <code>$${Math.round(profile.monthly_budget)}/mo</code> (${fmtFreqEn(freq)})\n` +
+    `• <b>Chat ID:</b> <code>${profile.telegram_chat_id}</code>` +
+    `</blockquote>\n` +
+    `<blockquote>` +
+    `<b>7 Push Alert Channels:</b>\n` +
     `• Limit T2/T3 Fill Zone: ${onOffEn(sub.alert_limit_tier)}\n` +
     `• Bear-Trap Flush: ${onOffEn(sub.alert_bear_trap)}\n` +
-    `• Morning Briefing (Score ≥ ${sub.min_confluence_score}): ${onOffEn(sub.alert_daily_briefing)}\n` +
+    `• Morning Briefing (00:05 UTC): ${onOffEn(sub.alert_daily_briefing)}\n` +
+    `• Breaking Catalyst HIGH: ${onOffEn(sub.alert_breaking_news)}\n` +
+    `• Macro Calendar (FOMC/CPI): ${onOffEn(sub.alert_macro_calendar)}\n` +
     `• Low Fee Sniper (≤ ${sub.max_mempool_fee} sat/vB): ${onOffEn(sub.alert_fee_sniper)}\n` +
-    `• Overheat / Capitulation Exit: ${onOffEn(sub.alert_cycle_exit)}\n\n` +
-    `💡 <i>Quick change: <code>/von 500 weekly</code> or tap toggles below.</i>`
+    `• Overheat / Capitulation Exit: ${onOffEn(sub.alert_cycle_exit)}` +
+    `</blockquote>\n` +
+    `💡 <i>Quick change: <code>/von 500 weekly</code> · Custom rules: <code>/alert</code></i>`
   );
 }
 

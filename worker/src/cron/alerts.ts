@@ -9,6 +9,9 @@
 import { runInBatches } from '../core/security';
 import type { Env, Locale } from '../core/types';
 import { isValidTelegramSubscriberChatId, sendTelegramMessage } from '../telegram/botService';
+import { isWithinQuietHours } from '../telegram/userRepo';
+
+export const MAX_DM_FANOUT_PER_INVOCATION = 30;
 
 export type CustomAlertMetricKey =
   | 'confluence_score'
@@ -363,13 +366,27 @@ export async function evaluateCustomAlertsCron(
   }
 
   const nowIso = new Date(nowMs).toISOString();
-  const tasks = dueRules.map(({ rule, currentValue }) => async () => {
+  const cappedDueRules = dueRules.slice(0, MAX_DM_FANOUT_PER_INVOCATION);
+  let sentCount = 0;
+  const tasks = cappedDueRules.map(({ rule, currentValue }) => async () => {
     const profile = await env.DB.prepare(
-      `SELECT lang FROM user_profiles WHERE telegram_chat_id = ? LIMIT 1`
+      `SELECT lang, quiet_start_utc, quiet_end_utc FROM user_profiles WHERE telegram_chat_id = ? LIMIT 1`
     )
       .bind(rule.chat_id)
-      .first<{ lang?: string }>()
-      .catch(() => null);
+      .first<{ lang?: string; quiet_start_utc?: number | null; quiet_end_utc?: number | null }>()
+      .catch(async () =>
+        env.DB.prepare(`SELECT lang FROM user_profiles WHERE telegram_chat_id = ? LIMIT 1`)
+          .bind(rule.chat_id)
+          .first<{ lang?: string }>()
+          .catch(() => null)
+      );
+    if (
+      profile &&
+      'quiet_start_utc' in profile &&
+      isWithinQuietHours(profile.quiet_start_utc, profile.quiet_end_utc, nowMs)
+    ) {
+      return;
+    }
     const lang: Locale = profile?.lang === 'en' ? 'en' : 'vi';
     const { html, targetUrl } = buildCustomAlertTelegramHtml(rule, currentValue, lang, false);
     const sent = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, rule.chat_id, html, {
@@ -383,6 +400,7 @@ export async function evaluateCustomAlertsCron(
       ],
     });
     if (sent) {
+      sentCount += 1;
       await env.DB.prepare(`UPDATE custom_alerts SET last_triggered_at = ? WHERE id = ?`)
         .bind(nowIso, rule.id)
         .run()
@@ -396,5 +414,5 @@ export async function evaluateCustomAlertsCron(
     await runInBatches(tasks, 3);
   }
 
-  return { evaluated: rules.length, triggered: dueRules.length };
+  return { evaluated: rules.length, triggered: ctx ? cappedDueRules.length : sentCount };
 }

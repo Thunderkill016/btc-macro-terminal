@@ -57,9 +57,10 @@ export async function computeEdgeV3AllocationPlan(
   snap: EdgeQuantSnapshot,
   baseBudgetUsd: number
 ): Promise<EdgeV3ExecutionContext> {
-  const [cachedDeriv, cachedEtf, cachedMacro, cachedFlows] = await Promise.all([
+  const [cachedDeriv, cachedEtf, cachedMacro] = await Promise.all([
     readD1EdgeCache<{
       summary?: { avg_funding_8h_pct?: number; oi_change_3d_pct?: number | null };
+      coinbase_premium?: {coinbasePremiumPct?:number|null;coinbaseSource?:string};
       liquidation_heatmap?: { top_long_magnet?: { priceUsd?: number | null } | null };
       options_surface?: {
         put_call_25d_skew_pct?: number | null;
@@ -74,10 +75,7 @@ export async function computeEdgeV3AllocationPlan(
       fred?: { vixIndex?: number | null; fedNetLiquidity4wRocPct?: number | null };
       deribitOptions?: { ivTermSlope7d30dPct?: number | null };
     }>(env.DB, 'macro_live_v9').catch(() => null),
-    readD1EdgeCache<{ coinbasePremium?: { currentPct?: number | null } }>(
-      env.DB,
-      'onchain_flows_v3'
-    ).catch(() => null),
+
   ]);
 
   const longMagnetUsd =
@@ -89,13 +87,14 @@ export async function computeEdgeV3AllocationPlan(
     null;
   const oiChange3dPct = cachedDeriv?.data?.summary?.oi_change_3d_pct ?? null;
   const funding8hPct = cachedDeriv?.data?.summary?.avg_funding_8h_pct ?? null;
-  const usSpotPremiumPct = cachedFlows?.data?.coinbasePremium?.currentPct ?? null;
+  const premium = cachedDeriv?.data?.coinbase_premium;
+  const usSpotPremiumPct = premium?.coinbaseSource === 'd1_lkg' ? null : premium?.coinbasePremiumPct ?? null;
   const etf7dUsdM =
     cachedEtf?.data?.flow7dMillionsUSD ??
     cachedEtf?.data?.rolling7dNetFlowMillionsUSD ??
     null;
   const etfAbsorb7dRatio =
-    etf7dUsdM !== null && live.price > 1000
+    etf7dUsdM !== null && Number.isFinite(etf7dUsdM) && Number.isFinite(live.price) && live.price > 1000
       ? Number(((etf7dUsdM * 1_000_000) / live.price / (7 * 450)).toFixed(2))
       : null;
 
@@ -115,8 +114,8 @@ export async function computeEdgeV3AllocationPlan(
       sma200w: snap.sma200w,
       mvrvRatio: snap.mvrv ?? 1.0,
       rsi14w: snap.rsi14,
-      pillarMultiplier: Number(snap.conf.multiplier.toFixed(2)),
-      kellyMultiplier: Number(snap.institutional.kellyMultiplier.toFixed(2)),
+      pillarMultiplier: Number.isFinite(snap.conf.multiplier) ? Number(snap.conf.multiplier.toFixed(2)) : 0,
+      kellyMultiplier: Number.isFinite(snap.institutional.kellyMultiplier) ? Number(snap.institutional.kellyMultiplier.toFixed(2)) : 0,
       hmmBearishProb,
       etfAbsorb7dRatio,
       longMagnetPrice: longMagnetUsd,
@@ -135,14 +134,15 @@ export async function computeEdgeV3AllocationPlan(
 }
 
 export function buildDailyLimitAnchor(
-  live: LiveMarketSnapshot,
+  live: LiveMarketSnapshot & {dailyClose:NonNullable<LiveMarketSnapshot['dailyClose']>},
   ctx: EdgeV3ExecutionContext
 ): V3DailyLimitAnchor {
   const [, tier2, tier3] = ctx.decision.tranches;
   const nowIso = new Date().toISOString();
   return {
     dateUtc: nowIso.slice(0, 10),
-    openSpotUsd: Math.round(live.price),
+    basis:live.dailyClose,
+    openSpotUsd: Math.round(live.dailyClose.close),
     tier2LimitUsd: tier2.limitPriceUsd,
     tier3LimitUsd: tier3.limitPriceUsd,
     tier2Weight: tier2.weight,
@@ -163,10 +163,10 @@ export function evaluateLimitTierTrigger(
   anchor: V3DailyLimitAnchor | null | undefined
 ): LimitTierHitKind {
   if (!anchor || !Number.isFinite(spotUsd) || spotUsd <= 100) return null;
-  if (anchor.tier3LimitUsd > 100 && spotUsd <= anchor.tier3LimitUsd * 1.005) {
+  if (Number.isFinite(anchor.tier3LimitUsd) && anchor.tier3LimitUsd > 100 && spotUsd <= anchor.tier3LimitUsd * 1.005) {
     return 'TIER3_FLOOR';
   }
-  if (anchor.tier2LimitUsd > 100 && spotUsd <= anchor.tier2LimitUsd * 1.005) {
+  if (Number.isFinite(anchor.tier2LimitUsd) && anchor.tier2LimitUsd > 100 && spotUsd <= anchor.tier2LimitUsd * 1.005) {
     return 'TIER2_LIQUIDATION';
   }
   return null;
@@ -324,6 +324,18 @@ export function renderLimitTierTouchAlert(params: {
 
   const markup = {
     inline_keyboard: [
+      ...(amountUsd >= 10
+        ? [
+            [
+              {
+                text: isVi
+                  ? `✅ Đã khớp $${amountUsd.toLocaleString()}`
+                  : `✅ Log Fill $${amountUsd.toLocaleString()}`,
+                callback_data: `fill:buy:${amountUsd}`,
+              },
+            ],
+          ]
+        : []),
       [
         { text: isVi ? '🎯 Xem kế hoạch mua' : '🎯 Buy Plan', callback_data: 'nav:plan' },
         { text: isVi ? '💼 Sổ lệnh & Ví' : '💼 Wallet', callback_data: 'nav:wallet' },

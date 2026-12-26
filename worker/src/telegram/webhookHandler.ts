@@ -5,26 +5,59 @@
  */
 
 import { runTelegramQuantAiQuestion } from '../aiQuantAgent';
+import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
 import { checkEdgeRateLimit, constantTimeEqual, escapeTelegramHtml } from '../core/security';
-import type { DcaFrequency, Env, ExperienceMode, Locale } from '../core/types';
+import type { DcaFrequency, Env, ExperienceMode, Locale, UserPersona, UserProfileRow } from '../core/types';
+import { createCustomAlert, deleteCustomAlert, listCustomAlerts } from '../cron/alerts';
+import {
+  buildComboPresetConditions,
+  COMBO_ALERT_PRESETS,
+  createComboAlert,
+  deleteComboAlert,
+  formatComboConditionShort,
+  listComboAlerts,
+} from '../cron/comboAlerts';
+import {
+  NEWS_CACHE_KEY,
+  normalizeInstitutionalNewsList,
+  type InstitutionalNewsItem,
+} from '../services/newsFeed';
 import { loadEdgeTelegramState, type EdgeTelegramState } from './edgeStateReader';
 import { issueTelegramLinkToken } from './chatAuthToken';
 import {
   answerCallbackQuery,
+  answerInlineQuery,
   editTelegramMessage,
   ensureTelegramCommandsV9Synced,
+  ensureTelegramWebhookAllowedUpdatesSynced,
+  getAlertsManagerKeyboard,
   getAnalysisDetailKeyboard,
   getAnalysisHubKeyboard,
   getFeesKeyboard,
   getHomeKeyboard,
+  getNewsCalendarKeyboard,
+  getOnboardingPersonaKeyboard,
   getPlanKeyboard,
+  getReferralKeyboard,
   getSettingsKeyboard,
+  getTrackRecordKeyboard,
   getWalletKeyboard,
   isValidTelegramSubscriberChatId,
   markdownToTelegramHtml,
+  MINI_APP_URL,
   sendChatAction,
   sendTelegramMessage,
 } from './telegramClient';
+import {
+  buildInlineQueryResults,
+  parseTelegramAlertCommand,
+  renderCustomAlertsView,
+  renderMacroCalendarView,
+  renderNewsCatalystView,
+  renderOnboardingPersonaView,
+  renderReferralView,
+  renderTrackRecordView,
+} from './telegramIntelligence';
 import {
   handleColdWalletCommand,
   renderColdWalletDashboard,
@@ -45,20 +78,38 @@ import {
   renderUnifiedWalletView,
 } from './telegramRenderers';
 import {
+  computeSignalRiskMath,
+  extractForwardMeta,
+  fetchTelegramEmbedPost,
+  formatSignalAuditMessage,
+  getSignalAuditKeyboard,
+  isForwardedTelegramMessage,
+  loadLiveRadarIntegrity,
+  lookupChannelReputation,
+  parseForwardedSignal,
+  parseTelegramPostLink,
+} from './signalAuditor';
+import {
   deleteLastSpotTransaction,
   ensureSubscriberDefaults,
   getAlertSubscription,
   getPortfolioSummary,
   getUserProfile,
+  hasExistingUserProfile,
   logSpotSellTransaction,
   logSpotTransaction,
+  recordReferralIfNew,
   scrubLegacyBinanceKeys,
   setUserDcaFrequency,
   setUserLang,
   setUserMode,
+  setUserPersona,
+  setUserQuietHours,
   toggleAlertChannel,
   updateUserBudget,
+  upsertAlertSubscription,
   type AlertChannelKey,
+  type PortfolioSummaryResult,
 } from './userRepo';
 
 async function runTelegramAiWithRateLimit(
@@ -67,7 +118,9 @@ async function runTelegramAiWithRateLimit(
   question: string,
   lang: Locale,
   state: EdgeTelegramState,
-  mode: ExperienceMode
+  mode: ExperienceMode,
+  profile?: UserProfileRow,
+  portfolio?: PortfolioSummaryResult | null
 ): Promise<{ limited: boolean; text: string; model?: string }> {
   const rl = await checkEdgeRateLimit(env.DB, env, `tg_ai:${chatId}`, 15, 10 * 60_000);
   if (!rl.allowed) {
@@ -81,15 +134,32 @@ async function runTelegramAiWithRateLimit(
     env.AI,
     question,
     lang,
-    buildTelegramAiTelemetry(state),
-    mode
+    buildTelegramAiTelemetry(state, profile, portfolio),
+    mode, env.DB, !!state.effectiveGate?.isHardGateLocked
   );
   return { limited: false, text: aiRes.text, model: aiRes.model };
 }
 
-function buildTelegramAiTelemetry(state: EdgeTelegramState) {
+function buildTelegramAiTelemetry(
+  state: EdgeTelegramState,
+  profile?: UserProfileRow,
+  portfolio?: PortfolioSummaryResult | null
+) {
   const { live, snap, v3Decision, effectiveGate, etfData } = state;
   const appliedMult = effectiveGate?.appliedMultiplier ?? null;
+  const userContext =
+    profile || portfolio
+      ? {
+          persona: profile?.persona ?? 'spot',
+          monthlyBudgetUsd: Math.round(profile?.monthly_budget ?? 500),
+          dcaFrequency: profile?.dca_frequency ?? 'monthly',
+          spotBtcHeld: portfolio ? Number(portfolio.totalBtc.toFixed(6)) : 0,
+          avgCostBasisUsd: portfolio && portfolio.totalBtc > 0 ? Math.round(portfolio.avgCostBasis) : null,
+          unrealizedPnlPct:
+            portfolio && portfolio.totalBtc > 0 ? Number(portfolio.pnlPercent.toFixed(2)) : null,
+          txCount: portfolio?.txCount ?? 0,
+        }
+      : undefined;
   return {
     spotPrice: Math.round(live.price),
     priceChange24h: live.priceChange24h,
@@ -97,6 +167,7 @@ function buildTelegramAiTelemetry(state: EdgeTelegramState) {
     zoneVi: snap.conf.zoneVi,
     zoneEn: snap.conf.zoneEn,
     modAhr999: snap.modAhr999,
+    ...(userContext ? { userContext } : {}),
     ahr999: snap.ahr999,
     mvrv: snap.mvrv,
     avivRatio: snap.avivRatio,
@@ -156,6 +227,10 @@ function parseCadenceToken(raw: string | undefined): DcaFrequency | null {
   return null;
 }
 
+function getSuggestedT1Usd(state: EdgeTelegramState): number | undefined {
+  return state.effectiveGate ? state.v3Decision.tranches[0]?.amountUsd : undefined;
+}
+
 async function renderCallbackTarget(
   env: Env,
   chatId: string,
@@ -166,8 +241,70 @@ async function renderCallbackTarget(
   const mode: ExperienceMode = profile.mode === 'pro' ? 'pro' : 'simple';
   const freq: DcaFrequency = profile.dca_frequency || 'monthly';
   const monthlyBudget = profile.monthly_budget || 500;
+  const persona: UserPersona = profile.persona || 'spot';
+
+  if (action === 'onb:spot' || action === 'onb:trader' || action === 'onb:hybrid') {
+    const picked: UserPersona =
+      action === 'onb:trader' ? 'trader' : action === 'onb:hybrid' ? 'hybrid' : 'spot';
+    await setUserPersona(env, chatId, picked);
+    profile.persona = picked;
+    await upsertAlertSubscription(env, chatId, {
+      alertLimitTier: true,
+      alertBearTrap: true,
+      alertDailyBriefing: true,
+      alertFeeSniper: picked === 'hybrid',
+      alertCycleExit: true,
+      alertBreakingNews: picked !== 'spot',
+      alertMacroCalendar: true,
+    });
+    const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+    const portfolio = await getPortfolioSummary(env, chatId, state.live.price);
+    const welcomeVi: Record<UserPersona, string> = {
+      spot: '✅ Đã chọn hồ sơ <b>Tích sản Spot</b> (ít nhiễu: bật Gate, Limit Tier, Bản tin sáng & Lịch vĩ mô).\n\n',
+      trader: '✅ Đã chọn hồ sơ <b>Trader Phái sinh</b> (bật Tin nóng HIGH, Bear-Trap, Lịch vĩ mô & Bản tin sáng).\n\n',
+      hybrid: '✅ Đã chọn hồ sơ <b>Kết hợp</b> (bật đầy đủ 7 kênh cảnh báo; có thể tùy chỉnh trong Cài đặt).\n\n',
+    };
+    const welcomeEn: Record<UserPersona, string> = {
+      spot: '✅ Persona set to <b>Spot Accumulator</b> (low-noise defaults).\n\n',
+      trader: '✅ Persona set to <b>Perp & Macro Trader</b> (breaking catalysts & derivatives defaults).\n\n',
+      hybrid: '✅ Persona set to <b>Hybrid</b> (all 7 alert channels enabled).\n\n',
+    };
+    return {
+      text: (lang === 'vi' ? welcomeVi[picked] : welcomeEn[picked]) + renderHomeDashboard(state, profile, portfolio),
+      markup: getHomeKeyboard(lang, mode, picked),
+      editInPlace: true,
+    };
+  }
 
   if (action === 'nav:settings' || action === 'cmd_settings') {
+    const sub = await getAlertSubscription(env, chatId);
+    return {
+      text: renderSettingsView(profile, sub),
+      markup: getSettingsKeyboard(lang, profile, sub),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'set:persona') {
+    const order: UserPersona[] = ['spot', 'trader', 'hybrid'];
+    const nextPersona = order[(order.indexOf(persona) + 1) % order.length];
+    await setUserPersona(env, chatId, nextPersona);
+    profile.persona = nextPersona;
+    const sub = await getAlertSubscription(env, chatId);
+    return {
+      text: renderSettingsView(profile, sub),
+      markup: getSettingsKeyboard(lang, profile, sub),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'set:quiet') {
+    const isCurrentlySet = profile.quiet_start_utc != null && profile.quiet_end_utc != null;
+    const nextStart = isCurrentlySet ? null : 16;
+    const nextEnd = isCurrentlySet ? null : 0;
+    await setUserQuietHours(env, chatId, nextStart, nextEnd);
+    profile.quiet_start_utc = nextStart;
+    profile.quiet_end_utc = nextEnd;
     const sub = await getAlertSubscription(env, chatId);
     return {
       text: renderSettingsView(profile, sub),
@@ -191,7 +328,7 @@ async function renderCallbackTarget(
     const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
     return {
       text: renderV3ExecutionPlanFromState(state, lang, nextMode, monthlyBudget, freq),
-      markup: getPlanKeyboard(lang, nextMode),
+      markup: getPlanKeyboard(lang, nextMode, getSuggestedT1Usd(state)),
       editInPlace: true,
     };
   }
@@ -230,7 +367,15 @@ async function renderCallbackTarget(
 
   if (action.startsWith('tog:')) {
     const key = action.slice(4) as AlertChannelKey;
-    if (key === 'limit' || key === 'bear' || key === 'daily' || key === 'fee' || key === 'exit') {
+    if (
+      key === 'limit' ||
+      key === 'bear' ||
+      key === 'daily' ||
+      key === 'fee' ||
+      key === 'exit' ||
+      key === 'news' ||
+      key === 'cal'
+    ) {
       const sub = await toggleAlertChannel(env, chatId, key);
       return {
         text: renderSettingsView(profile, sub),
@@ -246,15 +391,197 @@ async function renderCallbackTarget(
     const portfolio = await getPortfolioSummary(env, chatId, state.live.price);
     return {
       text: renderHomeDashboard(state, profile, portfolio),
-      markup: getHomeKeyboard(lang, mode),
+      markup: getHomeKeyboard(lang, mode, persona),
       editInPlace: true,
+    };
+  }
+
+  if (action === 'nav:news') {
+    const view = await renderNewsCatalystView(env, state, lang);
+    return {
+      text: view.text,
+      markup: getNewsCalendarKeyboard(lang, 'news'),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'nav:cal') {
+    const text = await renderMacroCalendarView(env, state, lang);
+    return {
+      text,
+      markup: getNewsCalendarKeyboard(lang, 'cal'),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'nav:proof') {
+    const text = await renderTrackRecordView(env, state, lang);
+    return {
+      text,
+      markup: getTrackRecordKeyboard(lang),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'nav:ref') {
+    const refView = await renderReferralView(env, chatId, lang);
+    return {
+      text: refView.text,
+      markup: getReferralKeyboard(lang, refView.shareUrl),
+      editInPlace: true,
+    };
+  }
+
+  if (action === 'nav:alerts') {
+    const view = await renderCustomAlertsView(env, chatId, state, lang);
+    return {
+      text: view.text,
+      markup: getAlertsManagerKeyboard(lang, view.rules),
+      editInPlace: true,
+    };
+  }
+
+  if (action.startsWith('al:preset:')) {
+    const preset = action.slice('al:preset:'.length);
+    const created =
+      preset === 'btc_dip'
+        ? await createCustomAlert(env.DB, {
+            chatId,
+            metricKey: 'btc_price_usd',
+            operator: 'lte',
+            threshold: Math.round((state.live.price * 0.95) / 100) * 100,
+            cooldownHours: 12,
+          })
+        : preset === 'funding_neg'
+          ? await createCustomAlert(env.DB, {
+              chatId,
+              metricKey: 'funding_8h_pct',
+              operator: 'lt',
+              threshold: 0,
+              cooldownHours: 12,
+            })
+          : preset === 'etf_inflow'
+            ? await createCustomAlert(env.DB, {
+                chatId,
+                metricKey: 'etf_net_flow_m',
+                operator: 'gte',
+                threshold: 200,
+                cooldownHours: 24,
+              })
+            : preset === 'fee_low'
+              ? await createCustomAlert(env.DB, {
+                  chatId,
+                  metricKey: 'mempool_fee_sat',
+                  operator: 'lte',
+                  threshold: 5,
+                  cooldownHours: 12,
+                })
+              : { ok: false as const, error: lang === 'vi' ? 'Preset không hợp lệ.' : 'Invalid preset.' };
+    const banner = created.ok
+      ? lang === 'vi'
+        ? '✅ Đã tạo cảnh báo nhanh thành công.'
+        : '✅ Quick alert rule added.'
+      : `⚠️ ${escapeTelegramHtml(created.error)}`;
+    const view = await renderCustomAlertsView(env, chatId, state, lang, banner);
+    return {
+      text: view.text,
+      markup: getAlertsManagerKeyboard(lang, view.rules),
+      editInPlace: true,
+    };
+  }
+
+  if (action.startsWith('al:del:')) {
+    const ruleId = action.slice('al:del:'.length);
+    const deleted = await deleteCustomAlert(env.DB, ruleId, chatId);
+    const banner = deleted
+      ? lang === 'vi'
+        ? '🗑️ Đã xóa cảnh báo.'
+        : '🗑️ Alert rule deleted.'
+      : lang === 'vi'
+        ? '⚠️ Không tìm thấy cảnh báo cần xóa.'
+        : '⚠️ Alert rule not found.';
+    const view = await renderCustomAlertsView(env, chatId, state, lang, banner);
+    return {
+      text: view.text,
+      markup: getAlertsManagerKeyboard(lang, view.rules),
+      editInPlace: true,
+    };
+  }
+
+  if (action.startsWith('fill:buy:')) {
+    const usdRaw = Number(action.slice('fill:buy:'.length));
+    if (!Number.isFinite(usdRaw) || usdRaw < 10 || usdRaw > 1_000_000) {
+      return {
+        text: lang === 'vi' ? '⚠️ Số tiền ghi lệnh nhanh không hợp lệ.' : '⚠️ Invalid 1-tap buy amount.',
+        markup: getWalletKeyboard(lang),
+        editInPlace: false,
+      };
+    }
+    const { btcAmount, sats } = await logSpotTransaction(env, chatId, usdRaw, state.live.price);
+    const portfolio = await getPortfolioSummary(env, chatId, state.live.price);
+    const header =
+      lang === 'vi'
+        ? `✅ <b>Đã ghi khớp lệnh 1 chạm:</b> <code>$${usdRaw.toLocaleString()}</code> @ <code>$${Math.round(state.live.price).toLocaleString()}</code> (+<code>${btcAmount.toFixed(6)} BTC</code> ≈ ${sats.toLocaleString()} sats)\n\n`
+        : `✅ <b>1-Tap Buy Logged:</b> <code>$${usdRaw.toLocaleString()}</code> @ <code>$${Math.round(state.live.price).toLocaleString()}</code> (+<code>${btcAmount.toFixed(6)} BTC</code>)\n\n`;
+    return {
+      text: header + (await renderUnifiedWalletView(env, state, profile, portfolio)),
+      markup: getWalletKeyboard(lang),
+      editInPlace: false,
+    };
+  }
+
+  if (action === 'ai:news') {
+    const newsView = await renderNewsCatalystView(env, state, lang);
+    const topItem = newsView.topItem;
+    if (!topItem) {
+      return {
+        text: lang === 'vi' ? 'ℹ️ Chưa có tin tức trong bộ nhớ đệm để phân tích.' : 'ℹ️ No cached news item available yet.',
+        markup: getNewsCalendarKeyboard(lang, 'news'),
+        editInPlace: false,
+      };
+    }
+    const cacheKey = `tg_ai_news_cache:${topItem.id}:${lang}`;
+    const cached = await readD1EdgeCache<{ text: string; model?: string }>(env.DB, cacheKey).catch(
+      () => null
+    );
+    if (cached?.data?.text && Date.now() - cached.updatedAt < 15 * 60_000) {
+      const footer =
+        lang === 'vi'
+          ? `\n\n<i>⚡ Phản hồi AI dùng chung (cache 15p · 0 neuron phụ)</i>`
+          : `\n\n<i>⚡ Shared AI brief (15m cache · 0 extra neurons)</i>`;
+      return {
+        text: markdownToTelegramHtml(cached.data.text) + footer,
+        markup: getNewsCalendarKeyboard(lang, 'news'),
+        editInPlace: false,
+      };
+    }
+    const headline = lang === 'vi' ? topItem.titleVi || topItem.title : topItem.title;
+    const q =
+      lang === 'vi'
+        ? `Phân tích ngắn gọn tác động thực tế của tin tức này lên BTC (thanh khoản, lợi suất, phái sinh, rủi ro phản ứng ngược): "${headline}"`
+        : `Briefly analyze the BTC market impact (liquidity, yields, derivatives, fade risk) of: "${headline}"`;
+    const aiRes = await runTelegramAiWithRateLimit(env, chatId, q, lang, state, mode);
+    if (aiRes.limited) {
+      return {
+        text: escapeTelegramHtml(aiRes.text),
+        markup: getNewsCalendarKeyboard(lang, 'news'),
+        editInPlace: false,
+      };
+    }
+    await writeD1EdgeCache(env.DB, cacheKey, { text: aiRes.text, model: aiRes.model }).catch(() => {});
+    return {
+      text:
+        markdownToTelegramHtml(aiRes.text) +
+        `\n\n<i>🤖 ${escapeTelegramHtml(aiRes.model || 'Atoryn AI')} · ${lang === 'vi' ? 'Đã lưu cache 15p dùng chung' : 'Cached 15m'}</i>`,
+      markup: getNewsCalendarKeyboard(lang, 'news'),
+      editInPlace: false,
     };
   }
 
   if (action === 'nav:plan' || action === 'cmd_kehoach') {
     return {
       text: renderV3ExecutionPlanFromState(state, lang, mode, monthlyBudget, freq),
-      markup: getPlanKeyboard(lang, mode),
+      markup: getPlanKeyboard(lang, mode, getSuggestedT1Usd(state)),
       editInPlace: true,
     };
   }
@@ -340,11 +667,12 @@ async function renderCallbackTarget(
       lang === 'vi'
         ? 'Tóm tắt nhanh tình hình Bitcoin hôm nay, vùng giá an toàn và bước hành động chia vốn nên làm?'
         : 'Summarize today’s BTC market state, key safety floors, and practical next split-buy action.';
-    const aiRes = await runTelegramAiWithRateLimit(env, chatId, q, lang, state, mode);
+    const portfolio = await getPortfolioSummary(env, chatId, state.live.price).catch(() => null);
+    const aiRes = await runTelegramAiWithRateLimit(env, chatId, q, lang, state, mode, profile, portfolio);
     if (aiRes.limited) {
       return {
         text: escapeTelegramHtml(aiRes.text),
-        markup: getHomeKeyboard(lang, mode),
+        markup: getHomeKeyboard(lang, mode, persona),
         editInPlace: false,
       };
     }
@@ -357,7 +685,7 @@ async function renderCallbackTarget(
       }</i>`;
     return {
       text: html,
-      markup: getHomeKeyboard(lang, mode),
+      markup: getHomeKeyboard(lang, mode, persona),
       editInPlace: false,
     };
   }
@@ -365,7 +693,7 @@ async function renderCallbackTarget(
   const portfolio = await getPortfolioSummary(env, chatId, state.live.price);
   return {
     text: renderHomeDashboard(state, profile, portfolio),
-    markup: getHomeKeyboard(lang, mode),
+    markup: getHomeKeyboard(lang, mode, persona),
     editInPlace: true,
   };
 }
@@ -390,8 +718,24 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
 
   try {
     await ensureTelegramCommandsV9Synced(env);
+    await ensureTelegramWebhookAllowedUpdatesSynced(env);
     const update = (await request.json()) as any;
     const token = env.TELEGRAM_BOT_TOKEN?.trim();
+
+    if (update.inline_query?.id) {
+      const iq = update.inline_query;
+      const iqLang: Locale = String(iq.from?.language_code || '').toLowerCase().startsWith('en')
+        ? 'en'
+        : 'vi';
+      const [state, newsCache] = await Promise.all([
+        loadEdgeTelegramState(env, 500, 'monthly'),
+        readD1EdgeCache<InstitutionalNewsItem[]>(env.DB, NEWS_CACHE_KEY).catch(() => null),
+      ]);
+      const newsItems = normalizeInstitutionalNewsList(newsCache?.data || []);
+      const articles = buildInlineQueryResults(String(iq.query || ''), state, newsItems, iqLang);
+      const sent = await answerInlineQuery(token, String(iq.id), articles, 30);
+      return okRes(sent);
+    }
 
     if (update.callback_query) {
       const cb = update.callback_query;
@@ -404,7 +748,7 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
       }
 
       await answerCallbackQuery(token, cb.id);
-      if (data === 'ai:prompt') {
+      if (data === 'ai:prompt' || data === 'ai:news') {
         await sendChatAction(token, chatId, 'typing');
       }
 
@@ -416,7 +760,7 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
       return okRes(sent);
     }
 
-    if (!update.message || !update.message.text) {
+    if (!update.message || (!update.message.text && !update.message.caption)) {
       return new Response('ok', { status: 200 });
     }
 
@@ -426,13 +770,36 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
       return new Response('ok', { status: 200 });
     }
 
-    const rawText = String(msg.text).trim();
+    const rawText = String(msg.text || msg.caption || '').trim();
+    const isStartCmd = /^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText);
+    const existedBeforeStart = isStartCmd ? await hasExistingUserProfile(env, chatId) : true;
     const profile = await getUserProfile(env, chatId);
     const lang: Locale = profile.lang === 'en' ? 'en' : 'vi';
     const isVi = lang === 'vi';
     const mode: ExperienceMode = profile.mode === 'pro' ? 'pro' : 'simple';
     const freq: DcaFrequency = profile.dca_frequency || 'monthly';
     const monthlyBudget = profile.monthly_budget || 500;
+    const persona: UserPersona = profile.persona || 'spot';
+
+    // Forward-to-Audit: automatically inspect any forwarded channel/user signal post (text or caption)
+    if (isForwardedTelegramMessage(msg)) {
+      const meta = extractForwardMeta(msg);
+      const [liveChannels, state] = await Promise.all([
+        loadLiveRadarIntegrity(env),
+        loadEdgeTelegramState(env, monthlyBudget, freq).catch(() => null),
+      ]);
+      const parsed = parseForwardedSignal(rawText, state?.live?.price ?? null);
+      const refCap = Math.max(1000, monthlyBudget * 10);
+      const risk = computeSignalRiskMath(parsed, refCap, 1, 0.05);
+      const rep = lookupChannelReputation(meta, liveChannels);
+      const sent = await sendTelegramMessage(
+        token,
+        chatId,
+        formatSignalAuditMessage(meta, parsed, risk, rep, lang),
+        getSignalAuditKeyboard(lang)
+      );
+      return okRes(sent);
+    }
 
     if (rawText.startsWith('/')) {
       const spaceIdx = rawText.indexOf(' ');
@@ -443,22 +810,228 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
       if (cmd === '/start' || cmd === '/help') {
         await ensureSubscriberDefaults(env, chatId);
         await scrubLegacyBinanceKeys(env, chatId);
+        if (argsRaw.toLowerCase().startsWith('ref_')) {
+          await recordReferralIfNew(env, chatId, argsRaw.slice(4));
+        }
         if (argsRaw.toLowerCase() === 'connect' || argsRaw.toLowerCase() === 'web') {
           await sendTelegramMessage(
             token,
             chatId,
             renderChatIdConnectView(chatId, lang),
-            getHomeKeyboard(lang, mode)
+            getHomeKeyboard(lang, mode, persona)
           );
           return new Response('ok', { status: 200 });
         }
         const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        if (cmd === '/start' && !existedBeforeStart && argsRaw.toLowerCase() !== 'skip') {
+          const sent = await sendTelegramMessage(
+            token,
+            chatId,
+            renderOnboardingPersonaView(lang, state.live.price, state.live.p2pUsdtVnd),
+            getOnboardingPersonaKeyboard(lang)
+          );
+          return okRes(sent);
+        }
         const portfolio = await getPortfolioSummary(env, chatId, state.live.price);
         const sent = await sendTelegramMessage(
           token,
           chatId,
           renderHomeDashboard(state, profile, portfolio),
-          getHomeKeyboard(lang, mode)
+          getHomeKeyboard(lang, mode, persona)
+        );
+        return okRes(sent);
+      }
+
+      if (cmd === '/hoso' || cmd === '/persona') {
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        const sent = await sendTelegramMessage(
+          token,
+          chatId,
+          renderOnboardingPersonaView(lang, state.live.price, state.live.p2pUsdtVnd),
+          getOnboardingPersonaKeyboard(lang)
+        );
+        return okRes(sent);
+      }
+
+      if (cmd === '/tin' || cmd === '/news') {
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        const view = await renderNewsCatalystView(env, state, lang);
+        const sent = await sendTelegramMessage(
+          token,
+          chatId,
+          view.text,
+          getNewsCalendarKeyboard(lang, 'news')
+        );
+        return okRes(sent);
+      }
+
+      if (cmd === '/lich' || cmd === '/cal' || cmd === '/calendar') {
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        const text = await renderMacroCalendarView(env, state, lang);
+        const sent = await sendTelegramMessage(
+          token,
+          chatId,
+          text,
+          getNewsCalendarKeyboard(lang, 'cal')
+        );
+        return okRes(sent);
+      }
+
+      if (cmd === '/trackrecord' || cmd === '/proof' || cmd === '/kiemchung') {
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        const text = await renderTrackRecordView(env, state, lang);
+        const sent = await sendTelegramMessage(token, chatId, text, getTrackRecordKeyboard(lang));
+        return okRes(sent);
+      }
+
+      if (cmd === '/ref' || cmd === '/moi' || cmd === '/invite') {
+        const refView = await renderReferralView(env, chatId, lang);
+        const sent = await sendTelegramMessage(
+          token,
+          chatId,
+          refView.text,
+          getReferralKeyboard(lang, refView.shareUrl)
+        );
+        return okRes(sent);
+      }
+
+      if (cmd === '/alert' || cmd === '/canhbao') {
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        const parsed = parseTelegramAlertCommand(argsRaw);
+        let banner: string | undefined;
+        if (parsed.kind === 'create') {
+          const res = await createCustomAlert(env.DB, {
+            chatId,
+            metricKey: parsed.metricKey,
+            operator: parsed.operator,
+            threshold: parsed.threshold,
+            cooldownHours: parsed.cooldownHours,
+          });
+          banner = res.ok
+            ? isVi
+              ? '✅ Đã tạo cảnh báo tùy biến.'
+              : '✅ Custom alert created.'
+            : `⚠️ ${escapeTelegramHtml(res.error)}`;
+        } else if (parsed.kind === 'delete') {
+          const rules = await listCustomAlerts(env.DB, chatId);
+          const idxNum = /^\d+$/.test(parsed.target) ? Number(parsed.target) : NaN;
+          const targetId =
+            Number.isFinite(idxNum) && idxNum >= 1 && idxNum <= rules.length
+              ? rules[idxNum - 1].id
+              : parsed.target;
+          const deleted = await deleteCustomAlert(env.DB, targetId, chatId);
+          banner = deleted
+            ? isVi
+              ? '🗑️ Đã xóa cảnh báo.'
+              : '🗑️ Alert deleted.'
+            : isVi
+              ? '⚠️ Không tìm thấy cảnh báo phù hợp.'
+              : '⚠️ Alert not found.';
+        } else if (parsed.kind === 'invalid') {
+          banner = `⚠️ ${escapeTelegramHtml(isVi ? parsed.hintVi : parsed.hintEn)}`;
+        }
+        const view = await renderCustomAlertsView(env, chatId, state, lang, banner);
+        const sent = await sendTelegramMessage(
+          token,
+          chatId,
+          view.text,
+          getAlertsManagerKeyboard(lang, view.rules)
+        );
+        return okRes(sent);
+      }
+
+      if (cmd === '/combo') {
+        const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
+        const argTrim = argsRaw.trim();
+        let banner = '';
+        if (/^[123]$/.test(argTrim)) {
+          const built = buildComboPresetConditions(argTrim, state.live.price);
+          if (built) {
+            const res = await createComboAlert(env.DB, {
+              chatId,
+              name: isVi ? built.preset.nameVi : built.preset.nameEn,
+              conditions: built.conditions,
+              cooldownHours: 12,
+            });
+            banner = res.ok
+              ? isVi
+                ? `✅ Đã tạo Combo Alert: <b>${escapeTelegramHtml(res.rule.name)}</b>\n\n`
+                : `✅ Combo Alert created: <b>${escapeTelegramHtml(res.rule.name)}</b>\n\n`
+              : `⚠️ ${escapeTelegramHtml(res.error)}\n\n`;
+          }
+        } else if (argTrim.toLowerCase().startsWith('del ')) {
+          const target = argTrim.slice(4).trim();
+          const existing = await listComboAlerts(env.DB, chatId);
+          const idxNum = /^\d+$/.test(target) ? Number(target) : NaN;
+          const targetId =
+            Number.isFinite(idxNum) && idxNum >= 1 && idxNum <= existing.length
+              ? existing[idxNum - 1].id
+              : target;
+          const okDel = await deleteComboAlert(env.DB, targetId, chatId);
+          banner = okDel
+            ? isVi
+              ? '🗑️ Đã xóa Combo Alert.\n\n'
+              : '🗑️ Combo Alert deleted.\n\n'
+            : isVi
+              ? '⚠️ Không tìm thấy Combo Alert.\n\n'
+              : '⚠️ Combo Alert not found.\n\n';
+        }
+        const rules = await listComboAlerts(env.DB, chatId);
+        const activeBlock = rules.length
+          ? rules
+              .map(
+                (r, idx) =>
+                  `${idx + 1}. <b>${escapeTelegramHtml(r.name)}</b>\n` +
+                  `   <i>${r.conditions.map((c) => escapeTelegramHtml(formatComboConditionShort(c, lang))).join(' VÀ ')}</i>`
+              )
+              .join('\n')
+          : isVi
+            ? '<i>Chưa có Combo Alert nào.</i>'
+            : '<i>No combo alerts yet.</i>';
+        const presetBlock = COMBO_ALERT_PRESETS.map(
+          (p) => `• <code>/combo ${p.index}</code> — ${escapeTelegramHtml(isVi ? p.nameVi : p.nameEn)}`
+        ).join('\n');
+        const msg =
+          banner +
+          (isVi
+            ? `🎯 <b>COMBO ALERTS (ĐA ĐIỀU KIỆN AND · ${rules.length}/3)</b>\n<blockquote>${activeBlock}</blockquote>\n<b>Tạo nhanh preset:</b>\n${presetBlock}\nXóa: <code>/combo del 1</code>`
+            : `🎯 <b>COMBO ALERTS (AND LOGIC · ${rules.length}/3)</b>\n<blockquote>${activeBlock}</blockquote>\n<b>Quick presets:</b>\n${presetBlock}\nDelete: <code>/combo del 1</code>`);
+        const sent = await sendTelegramMessage(token, chatId, msg, {
+          inline_keyboard: [
+            [
+              {
+                text: isVi ? '🚀 Mở Alert Studio (Mini App)' : '🚀 Open Alert Studio',
+                web_app: { url: MINI_APP_URL },
+              },
+            ],
+          ],
+        });
+        return okRes(sent);
+      }
+
+      if (cmd === '/imlang' || cmd === '/quiet') {
+        const argLower = argsRaw.toLowerCase();
+        const turnOff = argLower === 'off' || argLower === 'tat';
+        const isCurrentlySet = profile.quiet_start_utc != null && profile.quiet_end_utc != null;
+        const nextStart = turnOff ? null : isCurrentlySet && argLower === '' ? null : 16;
+        const nextEnd = turnOff ? null : isCurrentlySet && argLower === '' ? null : 0;
+        await setUserQuietHours(env, chatId, nextStart, nextEnd);
+        profile.quiet_start_utc = nextStart;
+        profile.quiet_end_utc = nextEnd;
+        const sub = await getAlertSubscription(env, chatId);
+        const notice =
+          nextStart != null
+            ? isVi
+              ? '🌙 Đã bật <b>Giờ yên lặng (23:00–07:00 VN)</b>. Cảnh báo khẩn/exit vẫn được gửi.\n\n'
+              : '🌙 <b>Quiet Hours ON (23:00–07:00 VN / 16:00–00:00 UTC)</b>.\n\n'
+            : isVi
+              ? '🔔 Đã tắt <b>Giờ yên lặng</b>.\n\n'
+              : '🔔 <b>Quiet Hours OFF</b>.\n\n';
+        const sent = await sendTelegramMessage(
+          token,
+          chatId,
+          notice + renderSettingsView(profile, sub),
+          getSettingsKeyboard(lang, profile, sub)
         );
         return okRes(sent);
       }
@@ -469,7 +1042,7 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
           token,
           chatId,
           renderSystemStatusView(state, profile),
-          getHomeKeyboard(lang, mode)
+          getHomeKeyboard(lang, mode, persona)
         );
         return okRes(sent);
       }
@@ -486,7 +1059,7 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
           token,
           chatId,
           renderChatIdConnectView(chatId, lang) + tokenBlock,
-          getHomeKeyboard(lang, mode)
+          getHomeKeyboard(lang, mode, persona)
         );
         return new Response('ok', { status: 200 });
       }
@@ -497,7 +1070,7 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
           token,
           chatId,
           renderV3ExecutionPlanFromState(state, lang, mode, monthlyBudget, freq),
-          getPlanKeyboard(lang, mode)
+          getPlanKeyboard(lang, mode, getSuggestedT1Usd(state))
         );
         return new Response('ok', { status: 200 });
       }
@@ -619,7 +1192,7 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
             isVi
               ? `⚠️ Cú pháp: <code>/von 500</code> hoặc <code>/von 1000 weekly</code> (daily / weekly / monthly)`
               : `⚠️ Syntax: <code>/von 500</code> or <code>/von 1000 weekly</code> (daily / weekly / monthly)`,
-            getHomeKeyboard(lang, mode)
+            getHomeKeyboard(lang, mode, persona)
           );
           return new Response('ok', { status: 200 });
         }
@@ -633,7 +1206,7 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
           token,
           chatId,
           renderV3ExecutionPlanFromState(state, lang, mode, finalBudget, finalFreq),
-          getPlanKeyboard(lang, mode)
+          getPlanKeyboard(lang, mode, getSuggestedT1Usd(state))
         );
         return new Response('ok', { status: 200 });
       }
@@ -647,6 +1220,56 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
           getSettingsKeyboard(lang, profile, sub)
         );
         return new Response('ok', { status: 200 });
+      }
+
+      if (cmd === '/soi' || cmd === '/checksignal') {
+        if (!argsRaw) {
+          await sendTelegramMessage(
+            token,
+            chatId,
+            isVi
+              ? `🔎 <b>SOI KÈO TỰ ĐỘNG</b>\nHãy <b>Forward trực tiếp</b> bài kèo bất kỳ vào bot này, hoặc dán nội dung / link:\n<code>/soi https://t.me/CRYPTOPRIME70/123</code>\n<code>/soi BTC LONG Entry 50000 SL 48800 TP 53000 10x</code>`
+              : `🔎 <b>SIGNAL AUDITOR</b>\n<b>Forward</b> any signal post to this bot, or pass text / link:\n<code>/soi https://t.me/CRYPTOPRIME70/123</code>\n<code>/soi BTC LONG Entry 50000 SL 48800 TP 53000 10x</code>`,
+            getSignalAuditKeyboard(lang)
+          );
+          return new Response('ok', { status: 200 });
+        }
+        const link = parseTelegramPostLink(argsRaw);
+        let inspectText = argsRaw;
+        const meta = extractForwardMeta(null);
+        if (link) {
+          meta.handle = link.handle;
+          meta.postId = link.postId;
+          meta.originType = 'link';
+          const fetched = await fetchTelegramEmbedPost(link.handle, link.postId);
+          if (!fetched) {
+            await sendTelegramMessage(
+              token,
+              chatId,
+              isVi
+                ? `⚠️ Không đọc được bài công khai <code>t.me/${escapeTelegramHtml(link.handle)}/${link.postId}</code>. Kênh có thể riêng tư — hãy <b>forward trực tiếp</b> bài vào bot.`
+                : `⚠️ Could not read public post <code>t.me/${escapeTelegramHtml(link.handle)}/${link.postId}</code>. Try <b>forwarding</b> it directly.`,
+              getSignalAuditKeyboard(lang)
+            );
+            return new Response('ok', { status: 200 });
+          }
+          inspectText = fetched;
+        }
+        const [liveChannels, state] = await Promise.all([
+          loadLiveRadarIntegrity(env),
+          loadEdgeTelegramState(env, monthlyBudget, freq).catch(() => null),
+        ]);
+        const parsed = parseForwardedSignal(inspectText, state?.live?.price ?? null);
+        const refCap = Math.max(1000, monthlyBudget * 10);
+        const risk = computeSignalRiskMath(parsed, refCap, 1, 0.05);
+        const rep = lookupChannelReputation(meta, liveChannels);
+        const sent = await sendTelegramMessage(
+          token,
+          chatId,
+          formatSignalAuditMessage(meta, parsed, risk, rep, lang),
+          getSignalAuditKeyboard(lang)
+        );
+        return okRes(sent);
       }
 
       if (cmd === '/radar') {
@@ -745,13 +1368,14 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
             isVi
               ? `🤖 Hãy gõ câu hỏi sau <code>/ai</code> hoặc nhắn trực tiếp câu hỏi bất kỳ!\nVí dụ: <code>/ai Hôm nay nên mua hay chờ?</code>`
               : `🤖 Add your question after <code>/ai</code> or simply type naturally!\nExample: <code>/ai Should I accumulate today?</code>`,
-            getHomeKeyboard(lang, mode)
+            getHomeKeyboard(lang, mode, persona)
           );
           return new Response('ok', { status: 200 });
         }
         await sendChatAction(token, chatId, 'typing');
         const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
-        const aiRes = await runTelegramAiWithRateLimit(env, chatId, argsRaw, lang, state, mode);
+        const portfolio = await getPortfolioSummary(env, chatId, state.live.price).catch(() => null);
+        const aiRes = await runTelegramAiWithRateLimit(env, chatId, argsRaw, lang, state, mode, profile, portfolio);
         await sendTelegramMessage(
           token,
           chatId,
@@ -759,7 +1383,7 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
             ? escapeTelegramHtml(aiRes.text)
             : markdownToTelegramHtml(aiRes.text) +
                 `\n\n<i>🤖 ${escapeTelegramHtml(aiRes.model)} · /start</i>`,
-          getHomeKeyboard(lang, mode)
+          getHomeKeyboard(lang, mode, persona)
         );
         return new Response('ok', { status: 200 });
       }
@@ -768,7 +1392,8 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
     // Natural-language AI Q&A
     await sendChatAction(token, chatId, 'typing');
     const state = await loadEdgeTelegramState(env, monthlyBudget, freq);
-    const aiRes = await runTelegramAiWithRateLimit(env, chatId, rawText, lang, state, mode);
+    const portfolio = await getPortfolioSummary(env, chatId, state.live.price).catch(() => null);
+    const aiRes = await runTelegramAiWithRateLimit(env, chatId, rawText, lang, state, mode, profile, portfolio);
     const sent = await sendTelegramMessage(
       token,
       chatId,
@@ -776,7 +1401,7 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
         ? escapeTelegramHtml(aiRes.text)
         : markdownToTelegramHtml(aiRes.text) +
             `\n\n<i>🤖 ${escapeTelegramHtml(aiRes.model)} · ${isVi ? 'Gõ /start để về bảng điều khiển' : 'Type /start for Home'}</i>`,
-      getHomeKeyboard(lang, mode)
+      getHomeKeyboard(lang, mode, persona)
     );
     return okRes(sent);
   } catch (err) {

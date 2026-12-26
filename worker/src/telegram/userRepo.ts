@@ -17,11 +17,12 @@ import type {
   ExperienceMode,
   Locale,
   SpotTransactionRow,
+  UserPersona,
   UserProfileRow,
   UserWatchWalletRow,
 } from '../core/types';
 
-export type AlertChannelKey = 'limit' | 'bear' | 'daily' | 'fee' | 'exit';
+export type AlertChannelKey = 'limit' | 'bear' | 'daily' | 'fee' | 'exit' | 'news' | 'cal';
 
 export interface NormalizedAlertSubscription {
   telegram_chat_id: string;
@@ -33,6 +34,8 @@ export interface NormalizedAlertSubscription {
   alert_daily_briefing: 0 | 1;
   alert_fee_sniper: 0 | 1;
   alert_cycle_exit: 0 | 1;
+  alert_breaking_news: 0 | 1;
+  alert_macro_calendar: 0 | 1;
   last_fee_above_threshold: 0 | 1;
   created_at: number;
 }
@@ -56,6 +59,33 @@ function normalizeMode(raw: unknown): ExperienceMode {
   return raw === 'pro' ? 'pro' : 'simple';
 }
 
+function normalizePersona(raw: unknown): UserPersona {
+  if (raw === 'trader' || raw === 'hybrid' || raw === 'spot') return raw;
+  return 'spot';
+}
+
+function normalizeHourUtc(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  const h = Math.floor(n);
+  return h >= 0 && h <= 23 ? h : null;
+}
+
+export function isWithinQuietHours(
+  startUtc: number | null | undefined,
+  endUtc: number | null | undefined,
+  nowMs = Date.now()
+): boolean {
+  const s = normalizeHourUtc(startUtc);
+  const e = normalizeHourUtc(endUtc);
+  if (s === null || e === null || s === e) return false;
+  const hour = new Date(nowMs).getUTCHours();
+  if (s < e) return hour >= s && hour < e;
+  // Wrap-around across UTC midnight (e.g., 16 -> 0 UTC = 23:00 -> 07:00 VN)
+  return hour >= s || hour < e;
+}
+
 function normalizeFrequency(raw: unknown): DcaFrequency {
   if (raw === 'daily' || raw === 'weekly' || raw === 'monthly') return raw;
   return 'monthly';
@@ -66,7 +96,11 @@ function normalizeProfile(row: UserProfileRow | null | undefined, chatId: string
     telegram_chat_id: row?.telegram_chat_id || chatId,
     lang: row?.lang === 'en' ? 'en' : 'vi',
     mode: normalizeMode(row?.mode),
+    persona: normalizePersona(row?.persona),
     dca_frequency: normalizeFrequency(row?.dca_frequency),
+    quiet_start_utc: normalizeHourUtc(row?.quiet_start_utc),
+    quiet_end_utc: normalizeHourUtc(row?.quiet_end_utc),
+    referred_by: typeof row?.referred_by === 'string' && row.referred_by.trim() ? row.referred_by.trim() : null,
     monthly_budget:
       typeof row?.monthly_budget === 'number' && Number.isFinite(row.monthly_budget) && row.monthly_budget > 0
         ? row.monthly_budget
@@ -105,9 +139,24 @@ function normalizeAlertSubscription(
     alert_daily_briefing: row?.alert_daily_briefing === 1 ? 1 : 0,
     alert_fee_sniper: row?.alert_fee_sniper === 1 ? 1 : 0,
     alert_cycle_exit: row?.alert_cycle_exit === 1 ? 1 : 0,
+    alert_breaking_news: row?.alert_breaking_news === 1 ? 1 : 0,
+    alert_macro_calendar: row?.alert_macro_calendar === 1 ? 1 : 0,
     last_fee_above_threshold: row?.last_fee_above_threshold === 0 ? 0 : 1,
     created_at: row?.created_at ?? Date.now(),
   };
+}
+
+export async function hasExistingUserProfile(env: Env, chatId: string): Promise<boolean> {
+  try {
+    const row = await env.DB.prepare(
+      'SELECT telegram_chat_id FROM user_profiles WHERE telegram_chat_id = ? LIMIT 1'
+    )
+      .bind(chatId)
+      .first<{ telegram_chat_id?: string }>();
+    return Boolean(row?.telegram_chat_id);
+  } catch {
+    return true;
+  }
 }
 
 export async function ensureSubscriberDefaults(env: Env, chatId: string): Promise<void> {
@@ -227,6 +276,8 @@ export interface UpsertAlertSubscriptionPatch {
   alertDailyBriefing?: boolean;
   alertFeeSniper?: boolean;
   alertCycleExit?: boolean;
+  alertBreakingNews?: boolean;
+  alertMacroCalendar?: boolean;
 }
 
 export async function upsertAlertSubscription(
@@ -260,12 +311,24 @@ export async function upsertAlertSubscription(
     patch.alertFeeSniper !== undefined ? (patch.alertFeeSniper ? 1 : 0) : existing.alert_fee_sniper;
   const alertExit =
     patch.alertCycleExit !== undefined ? (patch.alertCycleExit ? 1 : 0) : existing.alert_cycle_exit;
+  const alertNews =
+    patch.alertBreakingNews !== undefined
+      ? patch.alertBreakingNews
+        ? 1
+        : 0
+      : existing.alert_breaking_news;
+  const alertCal =
+    patch.alertMacroCalendar !== undefined
+      ? patch.alertMacroCalendar
+        ? 1
+        : 0
+      : existing.alert_macro_calendar;
 
   try {
     await env.DB.prepare(
       `INSERT INTO alert_subscribers
-         (telegram_chat_id, min_confluence_score, max_mempool_fee, exchange_uid, alert_limit_tier, alert_bear_trap, alert_daily_briefing, alert_fee_sniper, alert_cycle_exit, last_fee_above_threshold, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+         (telegram_chat_id, min_confluence_score, max_mempool_fee, exchange_uid, alert_limit_tier, alert_bear_trap, alert_daily_briefing, alert_fee_sniper, alert_cycle_exit, alert_breaking_news, alert_macro_calendar, last_fee_above_threshold, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
        ON CONFLICT(telegram_chat_id) DO UPDATE SET
          min_confluence_score = excluded.min_confluence_score,
          max_mempool_fee = excluded.max_mempool_fee,
@@ -274,22 +337,43 @@ export async function upsertAlertSubscription(
          alert_bear_trap = excluded.alert_bear_trap,
          alert_daily_briefing = excluded.alert_daily_briefing,
          alert_fee_sniper = excluded.alert_fee_sniper,
-         alert_cycle_exit = excluded.alert_cycle_exit`
+         alert_cycle_exit = excluded.alert_cycle_exit,
+         alert_breaking_news = excluded.alert_breaking_news,
+         alert_macro_calendar = excluded.alert_macro_calendar`
     )
-      .bind(chatId, minScore, maxFee, exchangeUid, alertLimit, alertBear, alertDaily, alertFee, alertExit, now)
+      .bind(chatId, minScore, maxFee, exchangeUid, alertLimit, alertBear, alertDaily, alertFee, alertExit, alertNews, alertCal, now)
       .run();
   } catch {
-    await env.DB.prepare(
-      `INSERT INTO alert_subscribers (telegram_chat_id, min_confluence_score, max_mempool_fee, exchange_uid, created_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(telegram_chat_id) DO UPDATE SET
-         min_confluence_score = excluded.min_confluence_score,
-         max_mempool_fee = excluded.max_mempool_fee,
-         exchange_uid = excluded.exchange_uid`
-    )
-      .bind(chatId, minScore, maxFee, exchangeUid, now)
-      .run()
-      .catch(() => {});
+    try {
+      await env.DB.prepare(
+        `INSERT INTO alert_subscribers
+           (telegram_chat_id, min_confluence_score, max_mempool_fee, exchange_uid, alert_limit_tier, alert_bear_trap, alert_daily_briefing, alert_fee_sniper, alert_cycle_exit, last_fee_above_threshold, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+         ON CONFLICT(telegram_chat_id) DO UPDATE SET
+           min_confluence_score = excluded.min_confluence_score,
+           max_mempool_fee = excluded.max_mempool_fee,
+           exchange_uid = excluded.exchange_uid,
+           alert_limit_tier = excluded.alert_limit_tier,
+           alert_bear_trap = excluded.alert_bear_trap,
+           alert_daily_briefing = excluded.alert_daily_briefing,
+           alert_fee_sniper = excluded.alert_fee_sniper,
+           alert_cycle_exit = excluded.alert_cycle_exit`
+      )
+        .bind(chatId, minScore, maxFee, exchangeUid, alertLimit, alertBear, alertDaily, alertFee, alertExit, now)
+        .run();
+    } catch {
+      await env.DB.prepare(
+        `INSERT INTO alert_subscribers (telegram_chat_id, min_confluence_score, max_mempool_fee, exchange_uid, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(telegram_chat_id) DO UPDATE SET
+           min_confluence_score = excluded.min_confluence_score,
+           max_mempool_fee = excluded.max_mempool_fee,
+           exchange_uid = excluded.exchange_uid`
+      )
+        .bind(chatId, minScore, maxFee, exchangeUid, now)
+        .run()
+        .catch(() => {});
+    }
   }
 
   await env.DB.prepare(
@@ -311,6 +395,8 @@ export async function upsertAlertSubscription(
     alert_daily_briefing: alertDaily as 0 | 1,
     alert_fee_sniper: alertFee as 0 | 1,
     alert_cycle_exit: alertExit as 0 | 1,
+    alert_breaking_news: alertNews as 0 | 1,
+    alert_macro_calendar: alertCal as 0 | 1,
     last_fee_above_threshold: existing.last_fee_above_threshold,
     created_at: existing.created_at,
   };
@@ -328,6 +414,8 @@ export async function toggleAlertChannel(
   if (channel === 'daily') patch.alertDailyBriefing = cur.alert_daily_briefing === 0;
   if (channel === 'fee') patch.alertFeeSniper = cur.alert_fee_sniper === 0;
   if (channel === 'exit') patch.alertCycleExit = cur.alert_cycle_exit === 0;
+  if (channel === 'news') patch.alertBreakingNews = cur.alert_breaking_news === 0;
+  if (channel === 'cal') patch.alertMacroCalendar = cur.alert_macro_calendar === 0;
   return upsertAlertSubscription(env, chatId, patch);
 }
 
@@ -353,6 +441,70 @@ export async function setUserMode(env: Env, chatId: string, mode: ExperienceMode
     .bind(mode, Date.now(), chatId)
     .run()
     .catch(() => {});
+}
+
+export async function setUserPersona(env: Env, chatId: string, persona: UserPersona): Promise<void> {
+  await getUserProfile(env, chatId);
+  await env.DB.prepare(
+    'UPDATE user_profiles SET persona = ?, updated_at = ? WHERE telegram_chat_id = ?'
+  )
+    .bind(persona, Date.now(), chatId)
+    .run()
+    .catch(() => {});
+}
+
+export async function setUserQuietHours(
+  env: Env,
+  chatId: string,
+  startUtc: number | null,
+  endUtc: number | null
+): Promise<void> {
+  await getUserProfile(env, chatId);
+  const s = normalizeHourUtc(startUtc);
+  const e = normalizeHourUtc(endUtc);
+  await env.DB.prepare(
+    'UPDATE user_profiles SET quiet_start_utc = ?, quiet_end_utc = ?, updated_at = ? WHERE telegram_chat_id = ?'
+  )
+    .bind(s, e, Date.now(), chatId)
+    .run()
+    .catch(() => {});
+}
+
+export async function recordReferralIfNew(
+  env: Env,
+  chatId: string,
+  referrerId: string
+): Promise<boolean> {
+  const cleanRef = (referrerId || '').trim();
+  if (!/^-?\d{5,20}$/.test(cleanRef) || cleanRef === chatId) return false;
+  await getUserProfile(env, chatId);
+  try {
+    const res = await env.DB.prepare(
+      `UPDATE user_profiles
+       SET referred_by = ?, updated_at = ?
+       WHERE telegram_chat_id = ?
+         AND COALESCE(referred_by, '') = ''`
+    )
+      .bind(cleanRef, Date.now(), chatId)
+      .run();
+    return (res.meta?.changes ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
+export async function getReferralCount(env: Env, chatId: string): Promise<number> {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM user_profiles WHERE referred_by = ?`
+    )
+      .bind(chatId)
+      .first<{ cnt?: number }>();
+    const n = Number(row?.cnt ?? 0);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+  } catch {
+    return 0;
+  }
 }
 
 export async function setUserDcaFrequency(
@@ -447,6 +599,54 @@ export async function logSpotSellTransaction(
     .run();
 
   return { btcSold: actualBtc, satsSold, capped };
+}
+
+export async function logSpotTransactionsBatch(
+  env: Env,
+  chatId: string,
+  rows: Array<{ side: 'BUY' | 'SELL'; usdAmount: number; btcPrice: number; createdAt?: number }>
+): Promise<{ inserted: number }> {
+  if (!Array.isArray(rows) || rows.length === 0) return { inserted: 0 };
+  const baseMs = Date.now();
+  const sanitized = rows.slice(0, 100).flatMap((r, idx) => {
+    const side: 'BUY' | 'SELL' = r.side === 'SELL' ? 'SELL' : 'BUY';
+    const usdAmount = Number(r.usdAmount);
+    const btcPrice = Number(r.btcPrice);
+    if (
+      !Number.isFinite(usdAmount) ||
+      usdAmount < 1 ||
+      usdAmount > 10_000_000 ||
+      !Number.isFinite(btcPrice) ||
+      btcPrice <= 100 ||
+      btcPrice > 10_000_000
+    ) {
+      return [];
+    }
+    const createdAt =
+      typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) && r.createdAt > 1_200_000_000_000
+        ? Math.floor(r.createdAt)
+        : baseMs + idx;
+    return [{ side, usdAmount, btcPrice, btcAmount: usdAmount / btcPrice, createdAt }];
+  });
+
+  if (sanitized.length === 0) return { inserted: 0 };
+
+  const stmts = sanitized.map((s) =>
+    env.DB.prepare(
+      `INSERT INTO spot_portfolio_transactions (telegram_chat_id, side, usd_amount, btc_price, btc_amount, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).bind(chatId, s.side, s.usdAmount, s.btcPrice, s.btcAmount, s.createdAt)
+  );
+
+  if (typeof env.DB.batch === 'function') {
+    await env.DB.batch(stmts);
+  } else {
+    for (const stmt of stmts) {
+      await stmt.run();
+    }
+  }
+
+  return { inserted: sanitized.length };
 }
 
 export async function deleteLastSpotTransaction(
