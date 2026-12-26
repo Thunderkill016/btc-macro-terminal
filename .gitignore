@@ -21,3 +21,4 @@ BTC_Quant_*.zip
 *.exe
 __pycache__/
 *.pyc
+worker/staging/
