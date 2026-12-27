@@ -12,6 +12,7 @@ export interface Env {
   DB: D1Database;
   AI?: Ai;
   THUNDERFEED?: Fetcher;
+  ATORYN?: Fetcher;
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_ADMIN_CHAT_ID?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;

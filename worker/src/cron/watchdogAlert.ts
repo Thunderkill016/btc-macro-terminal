@@ -153,7 +153,8 @@ export function evaluateWatchdogStep(
 export async function probeAtorynWatchdog(
   edgeSpotTimestampMs: number | null,
   nowMs = Date.now(),
-  fetcher: typeof fetch = fetch
+  fetcher: typeof fetch = fetch,
+  atorynService?: Fetcher
 ): Promise<WatchdogProbeResult> {
   const edgeSpotAgeSec =
     typeof edgeSpotTimestampMs === 'number' && Number.isFinite(edgeSpotTimestampMs) && edgeSpotTimestampMs > 0
@@ -163,10 +164,15 @@ export async function probeAtorynWatchdog(
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 5000);
   try {
-    const res = await fetcher(`${ATORYN_STATUS_URL}?_=${nowMs}`, {
-      signal: ctrl.signal,
-      headers: { Accept: 'application/json' },
-    });
+    const res = atorynService
+      ? await atorynService.fetch(`https://atoryn-audit.internal/api/status?_=${nowMs}`, {
+          signal: ctrl.signal,
+          headers: { Accept: 'application/json' },
+        })
+      : await fetcher(`${ATORYN_STATUS_URL}?_=${nowMs}`, {
+          signal: ctrl.signal,
+          headers: { Accept: 'application/json' },
+        });
     if (!res.ok) {
       return {
         reachable: false,
@@ -222,7 +228,7 @@ export async function evaluateWatchdogAlertCron(
   fetcher: typeof fetch = fetch
 ): Promise<WatchdogStepOutcome> {
   const prevRow = await readD1EdgeCache<WatchdogAlertState>(env.DB, WATCHDOG_STATE_CACHE_KEY).catch(() => null);
-  const probe = await probeAtorynWatchdog(edgeSpotTimestampMs, nowMs, fetcher);
+  const probe = await probeAtorynWatchdog(edgeSpotTimestampMs, nowMs, fetcher, env.ATORYN);
   const outcome = evaluateWatchdogStep(prevRow?.data ?? null, probe, nowMs);
 
   const ownerChatId = env.TELEGRAM_ADMIN_CHAT_ID?.trim() || DEFAULT_OWNER_CHAT_ID;

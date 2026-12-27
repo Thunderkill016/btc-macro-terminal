@@ -24,3 +24,7 @@ binding = "AI"
 [[services]]
 binding = "THUNDERFEED"
 service = "thunderfeed"
+
+[[services]]
+binding = "ATORYN"
+service = "atoryn-audit"

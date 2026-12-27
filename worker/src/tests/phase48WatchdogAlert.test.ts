@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   classifyWatchdogHealth,
   evaluateWatchdogStep,
+  probeAtorynWatchdog,
   type WatchdogProbeResult,
 } from '../cron/watchdogAlert';
 
@@ -79,5 +80,31 @@ describe('phase48 cross-worker watchdog alert hysteresis', () => {
     // Subsequent OK stays silent
     const s4 = evaluateWatchdogStep(s3.nextState, okProbe, t0 + 40 * 60_000);
     expect(s4.action).toBe('NONE');
+  });
+
+  it('uses ATORYN Service Binding fetcher instead of global fetch when provided', async () => {
+    const globalSpy = vi.fn(() => Promise.reject(new Error('global fetch should not be called')));
+    const serviceFetch = vi.fn(async () =>
+      Response.json({
+        ok: true,
+        status: 'OK',
+        checks: {
+          primary: { status: 'OK', btcAgeSec: 95, missing: [] },
+          radar: { okCount: 9, restrictedCount: 3, errorCount: 0, totalCount: 12 },
+        },
+      })
+    );
+    const service = { fetch: serviceFetch } as unknown as Fetcher;
+    const nowMs = 1_798_300_000_000;
+    const probe = await probeAtorynWatchdog(nowMs - 60_000, nowMs, globalSpy as any, service);
+    expect(globalSpy).not.toHaveBeenCalled();
+    expect(serviceFetch).toHaveBeenCalledTimes(1);
+    expect(probe.reachable).toBe(true);
+    expect(probe.atorynStatus).toBe('OK');
+    expect(probe.primaryBtcAgeSec).toBe(95);
+    expect(probe.radarOkCount).toBe(9);
+    expect(probe.radarRestrictedCount).toBe(3);
+    expect(probe.radarErrorCount).toBe(0);
+    expect(probe.edgeSpotAgeSec).toBe(60);
   });
 });
