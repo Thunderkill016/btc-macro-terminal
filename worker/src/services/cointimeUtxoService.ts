@@ -86,7 +86,7 @@ const COINTIME_CACHE_KEY = 'cointime_utxo_v3';
 const BGEOMETRICS_LKG_KEY = 'bgeometrics_lkg_fields_v1';
 export const COINTIME_BQ_T0_KEY = 'cointime_t0_bigquery_v1';
 const COINTIME_TTL_MS = 6 * 3600_000; // 6 hours in D1
-const BQ_T0_MAX_AGE_MS = 48 * 3600_000; // Fail-closed if BigQuery sync is older than 48h
+const BQ_T0_MAX_AGE_MS = 72 * 3600_000; // Fail-closed if BigQuery sync is older than 72h (48h cadence + 24h buffer)
 
 export interface BigQueryT0OnchainRecord {
   source: string;

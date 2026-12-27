@@ -93,7 +93,7 @@ describe('phase49BigQueryT0', () => {
     expect(validateBigQueryT0Payload({ asOfDate: '2026-12-27', computedAtUtc: '2026-12-27T00:00:00Z', sthRealizedPriceUtxoUsd: 50000, sthSupplyInProfitPct: 20, sthSopr: 9.9 })).toBeNull();
   });
 
-  it('applies fresh BigQuery T-0 overlay and fails closed when >48h stale', () => {
+  it('applies fresh BigQuery T-0 overlay and fails closed when >72h stale', () => {
     const nowMs = Date.parse('2026-12-27T12:00:00Z');
     const fresh = applyBigQueryT0Overlay(
       baseCointime,

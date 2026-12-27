@@ -11,7 +11,7 @@ directly from public blockchain data (`bigquery-public-data.crypto_bitcoin`):
 Cost & Safety Guardrails ($0/month BigQuery Sandbox, 1 TiB/month free cap):
   - Every query enforces partition pruning on `block_timestamp_month >= ...`
   - Only scalar columns are selected (NEVER SELECT *)
-  - Hard cap `MAX_BYTES_BILLED = 25 GiB` per query
+  - Hard cap `MAX_BYTES_BILLED = 40 GiB` per query (every-2-day cadence keeps ~375 GiB/mo < 37% of 1 TiB)
   - Supports `--dry-run` to inspect exact scanned bytes before executing
   - Supports `--mock-test` for zero-credential local verification
 """
@@ -28,7 +28,7 @@ import urllib.error
 import urllib.request
 from typing import Dict, Optional, Tuple
 
-MAX_BYTES_BILLED = 25 * 1024 * 1024 * 1024  # Hard cap: 25 GiB per query
+MAX_BYTES_BILLED = 40 * 1024 * 1024 * 1024  # Hard cap: 40 GiB per query
 STH_DAYS = 155
 DEFAULT_PUSH_URL = "https://btc-macro-edge-worker.thunderkill016.workers.dev/api/admin/ingest-onchain-t0"
 
@@ -248,10 +248,10 @@ def run_bigquery(project_id: str, dry_run: bool = False) -> Tuple[dict, int]:
             "dryRun": True,
             "estimatedBytes": est_bytes,
             "estimatedTotalGiB": est_gib,
-            "projectedDaily30dGiB": round(est_gib * 30.0, 1),
+            "projectedBiDaily15xGiB": round(est_gib * 15.0, 1),
             "freeMonthlyCapGiB": 1024,
             "maxBytesBilledPerQueryGiB": round(MAX_BYTES_BILLED / (1024 ** 3), 1),
-            "withinDailyFreeBudget": est_gib <= 25.0,
+            "withinFreeMonthlyBudget": (est_gib * 15.0) <= 800.0,
         }, est_bytes
 
     unspent_by_day: Dict[str, float] = {}

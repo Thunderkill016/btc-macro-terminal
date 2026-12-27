@@ -2,8 +2,8 @@ name: BigQuery On-chain T-0 Sync
 
 on:
   schedule:
-    # Daily at 01:00 UTC (08:00 VN)
-    - cron: '0 1 * * *'
+    # Every 2 days at 01:00 UTC (08:00 VN) -> ~375 GiB/mo (<37% of 1,024 GiB free Sandbox cap)
+    - cron: '0 1 */2 * *'
   workflow_dispatch:
     inputs:
       dry_run:

@@ -6,7 +6,7 @@ from scripts import bigquery_onchain_t0 as bq
 class TestBigQueryOnchainT0(unittest.TestCase):
     def test_sql_invariants(self) -> None:
         bq.validate_sql_invariants(bq.SQL_STH_COMBINED)
-        self.assertLessEqual(bq.MAX_BYTES_BILLED, 25 * 1024 * 1024 * 1024)
+        self.assertLessEqual(bq.MAX_BYTES_BILLED, 40 * 1024 * 1024 * 1024)
         self.assertNotIn("SELECT *", bq.SQL_STH_COMBINED.upper())
         self.assertIn("CRYPTO_BITCOIN.TRANSACTIONS", bq.SQL_STH_COMBINED.upper())
         with self.assertRaises(ValueError):
