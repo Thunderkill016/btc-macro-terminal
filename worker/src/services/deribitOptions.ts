@@ -24,6 +24,12 @@ export interface OptionsStrikeSummary extends OptionsStrikeView {
   updatedAtUtc: string;
   spotUsd: number;
   source?: 'deribit_public_v2' | 'okx_options_v5';
+  mode?: 'SHADOW_ONLY';
+  oiDelayHours?: number;
+  callWallUsd?: number | null;
+  putWallUsd?: number | null;
+  maxPainUsd?: number | null;
+  skew25d?: number | null;
   gammaFlipUsd?: number | null;
   netGexUsd?: number | null;
   gammaRegime?: 'POSITIVE_DAMPENING' | 'NEGATIVE_AMPLIFYING' | 'NEUTRAL';
@@ -279,6 +285,12 @@ export function buildDeribitStrikeSummary(
     updatedAtUtc: new Date().toISOString(),
     spotUsd: Math.round(spotUsd),
     source,
+    mode: 'SHADOW_ONLY',
+    oiDelayHours: 8,
+    callWallUsd: mainView.callWall?.strike ?? null,
+    putWallUsd: mainView.putWall?.strike ?? null,
+    maxPainUsd: mainView.maxPainStrike,
+    skew25d: skew25dPct,
     gammaFlipUsd: gex.gammaFlipUsd,
     netGexUsd: gex.netGexUsd,
     gammaRegime: gex.gammaRegime,

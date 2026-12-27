@@ -31,6 +31,13 @@ class TestBigQueryOnchainT0(unittest.TestCase):
         self.assertAlmostEqual(res["sthSopr"], 2000000 / 2100000, places=4)
         self.assertEqual(res["unspentCohortBtc"], 400.0)
         self.assertEqual(res["spent24hBtc"], 40.0)
+        self.assertEqual(res["aSthSopr"], res["sthSopr"])
+        self.assertIsNotNone(res["sthSoprRaw"])
+        urpd = res["sthUrpd65"]
+        self.assertEqual(urpd["scope"], "STH_155D")
+        self.assertEqual(len(urpd["buckets"]), 65)
+        self.assertAlmostEqual(sum(urpd["buckets"]), 400.0, places=3)
+        self.assertIn("SPENT_24H_RAW_BTC", bq.SQL_STH_COMBINED.upper())
 
     def test_rejects_bad_spot(self) -> None:
         with self.assertRaises(ValueError):
