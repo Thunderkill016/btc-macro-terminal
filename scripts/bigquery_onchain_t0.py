@@ -40,6 +40,7 @@ WITH recent_outputs AS (
     t.`hash` AS transaction_hash,
     o.`index` AS output_index,
     DATE(t.block_timestamp) AS created_date,
+    t.block_timestamp AS created_ts,
     o.value AS satoshis
   FROM `bigquery-public-data.crypto_bitcoin.transactions` t,
   UNNEST(t.outputs) AS o
@@ -62,7 +63,7 @@ recent_inputs AS (
 SELECT
   CAST(o.created_date AS STRING) AS day,
   CAST(SUM(IF(i.spent_transaction_hash IS NULL, o.satoshis, 0)) / 1e8 AS FLOAT64) AS unspent_btc,
-  CAST(SUM(IF(i.spent_transaction_hash IS NOT NULL AND i.spent_ts >= @ts_24h, o.satoshis, 0)) / 1e8 AS FLOAT64) AS spent_24h_btc
+  CAST(SUM(IF(i.spent_transaction_hash IS NOT NULL AND i.spent_ts >= @ts_24h AND TIMESTAMP_DIFF(i.spent_ts, o.created_ts, SECOND) >= 3600, o.satoshis, 0)) / 1e8 AS FLOAT64) AS spent_24h_btc
 FROM recent_outputs o
 LEFT JOIN recent_inputs i
   ON o.transaction_hash = i.spent_transaction_hash
@@ -202,12 +203,16 @@ def fetch_daily_btc_prices(days: int = 200) -> Tuple[Dict[str, float], float]:
 
 
 def build_query_params(now_utc: Optional[dt.datetime] = None) -> dict:
-    now = now_utc or dt.datetime.now(dt.timezone.utc)
+    # Truncate to 00:00:00 UTC so retries on the same day hit BigQuery's free query cache.
+    now = (now_utc or dt.datetime.now(dt.timezone.utc)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
     ts_155d = now - dt.timedelta(days=STH_DAYS)
     ts_24h = now - dt.timedelta(hours=24)
     month_155d = dt.date(ts_155d.year, ts_155d.month, 1)
     month_24h = dt.date(ts_24h.year, ts_24h.month, 1)
     return {
+        "ts_anchor": now,
         "month_155d": month_155d,
         "ts_155d": ts_155d,
         "month_24h": month_24h,
@@ -265,10 +270,14 @@ def run_bigquery(project_id: str, dry_run: bool = False) -> Tuple[dict, int]:
             spent_by_day[row["day"]] = s
 
     total_bytes = int(job.total_bytes_processed or 0)
+    cache_hit = bool(getattr(job, "cache_hit", False))
 
     prices, spot_usd = fetch_daily_btc_prices(200)
     as_of_date = now.date().isoformat()
     payload = compute_sth_metrics(unspent_by_day, spent_by_day, prices, spot_usd, as_of_date, total_bytes)
+    payload["cacheHit"] = cache_hit
+    payload["soprType"] = "aSTH-SOPR"
+    payload["queryAnchorUtc"] = p["ts_anchor"].isoformat().replace("+00:00", "Z")
     return payload, total_bytes
 
 

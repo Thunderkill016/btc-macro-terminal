@@ -2281,7 +2281,7 @@ export default {
         producer: async () => {
           const live = await getLiveMarketSnapshot();
           const fresh = await fetchLiveUsSpotEtfFlows(live.price);
-          return accumulateEtfHistoryInD1(env.DB, fresh);
+          return accumulateEtfHistoryInD1(env.DB, fresh, live.price);
         },
       });
     }
@@ -2759,6 +2759,14 @@ export default {
           return fetchDeribitStrikeWalls(safeExpiry, fallbackSpot);
         },
       });
+    }
+    if (url.pathname === '/api/v1/alerts/personal-state' && request.method === 'GET') {
+      const { PERSONAL_ALERTS_STATE_KEY } = await import('./cron/personalAlerts');
+      const row = await readD1EdgeCache<Record<string, unknown>>(env.DB, PERSONAL_ALERTS_STATE_KEY).catch(() => null);
+      return new Response(
+        JSON.stringify({ ok: true, state: row?.data ?? null, updatedAt: row?.updatedAt ?? null }),
+        { status: 200, headers: { ...corsHeaders, 'Cache-Control': 'no-store' } }
+      );
     }
     if (url.pathname === '/api/v1/ledger/v2' && request.method === 'GET') {
       const { handleLedgerV2Endpoint } = await import('./services/ledgerV2Service');

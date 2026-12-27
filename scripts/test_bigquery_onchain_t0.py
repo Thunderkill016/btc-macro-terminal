@@ -1,3 +1,4 @@
+import datetime as dt
 import unittest
 
 from scripts import bigquery_onchain_t0 as bq
@@ -34,6 +35,15 @@ class TestBigQueryOnchainT0(unittest.TestCase):
     def test_rejects_bad_spot(self) -> None:
         with self.assertRaises(ValueError):
             bq.compute_sth_metrics({"2026-12-01": 10.0}, {}, {"2026-12-01": 50000.0}, spot_usd=0, as_of_date="2026-12-27")
+
+    def test_query_anchor_truncated_and_asth_sopr_filter(self) -> None:
+        sample = dt.datetime(2026, 12, 27, 15, 42, 19, 123456, tzinfo=dt.timezone.utc)
+        p = bq.build_query_params(sample)
+        self.assertEqual((p["ts_anchor"].hour, p["ts_anchor"].minute, p["ts_anchor"].second, p["ts_anchor"].microsecond), (0, 0, 0, 0))
+        self.assertEqual((p["ts_155d"].hour, p["ts_155d"].minute, p["ts_155d"].second, p["ts_155d"].microsecond), (0, 0, 0, 0))
+        self.assertEqual((p["ts_24h"].hour, p["ts_24h"].minute, p["ts_24h"].second, p["ts_24h"].microsecond), (0, 0, 0, 0))
+        self.assertIn("TIMESTAMP_DIFF", bq.SQL_STH_COMBINED.upper())
+        self.assertIn(">= 3600", bq.SQL_STH_COMBINED)
 
 
 if __name__ == "__main__":

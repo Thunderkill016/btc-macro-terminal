@@ -29,7 +29,9 @@ import type {
   Locale,
   V3DailyLimitAnchor, LiveMarketSnapshot, EdgeQuantSnapshot,
 } from '../core/types';
-import { fetchLiveUsSpotEtfFlows } from '../services/etfFlowsService';
+import { accumulateEtfHistoryInD1, fetchLiveUsSpotEtfFlows } from '../services/etfFlowsService';
+import { fetchDeribitStrikeWalls } from '../services/deribitOptions';
+import { evaluatePersonalAlertsCron } from './personalAlerts';
 import { stageDerivatives } from '../services/instDerivativesService';
 import {
   anchorAndPersistOtsMerkleRoot,
@@ -733,6 +735,27 @@ export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<
         await updateNewsEventStudyCron(env, cachedNewsStudy.data, live.price).catch(() => {});
       }
       await evaluateWatchdogAlertCron(env, live.timestamp).catch(() => {});
+      const [cachedStrikeWalls, cachedFlows] = await Promise.all([
+        readD1EdgeCache<{ gammaFlipUsd?: number | null; gammaRegime?: 'POSITIVE_DAMPENING' | 'NEGATIVE_AMPLIFYING' | 'NEUTRAL' }>(
+          env.DB,
+          'deribit_strike_walls_v1_ALL'
+        ).catch(() => null),
+        readD1EdgeCache<{
+          coinbasePremium?: { avg24hPct?: number | null; hourly168?: Array<{ premiumPct?: number | null }> };
+        }>(env.DB, 'onchain_flows_v3').catch(() => null),
+      ]);
+      await evaluatePersonalAlertsCron(env, {
+        spotUsd: live.price,
+        priceChange24hPct: Number.isFinite(live.priceChange24h) ? live.priceChange24h : null,
+        gammaFlipUsd: cachedStrikeWalls?.data?.gammaFlipUsd ?? null,
+        gammaRegime: cachedStrikeWalls?.data?.gammaRegime ?? null,
+        sthRealizedPriceUsd: cointime?.sthRealizedPriceUtxoUsd ?? null,
+        sthStale: Boolean((cointime as { sthStale?: boolean } | undefined)?.sthStale ?? true),
+        cbPremiumAvg24hPct: cachedFlows?.data?.coinbasePremium?.avg24hPct ?? null,
+        cbPremiumHourly: cachedFlows?.data?.coinbasePremium?.hourly168 ?? null,
+        oiChange24hUsdPct: typeof oiChg24h === 'number' && Number.isFinite(oiChg24h) ? oiChg24h : null,
+        funding8hPct: typeof funding8h === 'number' && Number.isFinite(funding8h) ? funding8h : null,
+      }).catch(() => {});
     } catch (e) {
       console.error('Custom alerts cron evaluation failed:', e);
     }
@@ -857,7 +880,8 @@ export async function handleMaintenance(env: Env, scheduledTime: number) {
               (etfFlows.recent20Sessions?.length ?? 0) >= 5)
           ) {
             const nowUtc = new Date().toISOString();
-            await writeD1EdgeCache(env.DB, 'etf_flows_live_v4', etfFlows);
+            const mergedEtf = await accumulateEtfHistoryInD1(env.DB, etfFlows, live.price);
+            await writeD1EdgeCache(env.DB, 'etf_flows_live_v4', mergedEtf);
             if (
               env.TELEGRAM_BOT_TOKEN &&
               env.TELEGRAM_PUBLIC_CHANNEL_ID?.trim() &&
@@ -972,6 +996,11 @@ export async function handleMaintenance(env: Env, scheduledTime: number) {
         }
   } else if (task === 'venues' || task === 'options') {
     await stageDerivatives(env, task, scheduledTime, live.price);
+    if (task === 'options') {
+      await fetchDeribitStrikeWalls('ALL', live.price)
+        .then((w) => writeD1EdgeCache(env.DB, 'deribit_strike_walls_v1_ALL', w))
+        .catch(() => {});
+    }
   } else if (task === 'derivatives') {
         try {
           const prevDeriv = await readD1EdgeCache<any>(env.DB, 'derivatives_inst_live_v9').catch(() => null);
@@ -1320,7 +1349,8 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
       (Math.abs(etfFlows.dayNetInflowMillionsUSD ?? 0) > 0.001 ||
         (etfFlows.recent20Sessions?.length ?? 0) >= 5)
     ) {
-      await writeD1EdgeCache(env.DB, 'etf_flows_live_v4', etfFlows);
+      const mergedEtf = await accumulateEtfHistoryInD1(env.DB, etfFlows, live.price);
+      await writeD1EdgeCache(env.DB, 'etf_flows_live_v4', mergedEtf);
     }
 
 

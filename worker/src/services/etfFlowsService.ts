@@ -19,19 +19,92 @@ export function mergeEtfDailyHistory(
     .slice(-Math.max(1, maxRows));
 }
 
+export async function fetchHistoricalBgeometricsEtfUsdRows(
+  spotFallbackUsd = 50000
+): Promise<LiveEtfDailyRow[]> {
+  const refSpot = Number.isFinite(spotFallbackUsd) && spotFallbackUsd > 1000 ? spotFallbackUsd : 50000;
+  const startDay = new Date(Date.now() - 380 * 86_400_000).toISOString().slice(0, 10);
+  const MINER_DAILY_BTC = 450;
+
+  const [bgRaw, krakenRaw] = await Promise.all([
+    fetchTextTimed(`https://bitcoin-data.com/v1/etf-flow-btc?startday=${startDay}`, 6000),
+    fetchTextTimed('https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=1440', 5000),
+  ]);
+  if (!bgRaw || bgRaw.trim().startsWith('<')) return [];
+
+  const pxByDay = new Map<string, number>();
+  if (krakenRaw && !krakenRaw.trim().startsWith('<')) {
+    try {
+      const kJson = JSON.parse(krakenRaw) as { result?: { XXBTZUSD?: unknown[]; XBTUSD?: unknown[] } };
+      const series = kJson?.result?.XXBTZUSD || kJson?.result?.XBTUSD || [];
+      for (const row of series) {
+        if (!Array.isArray(row) || row.length < 5) continue;
+        const tsSec = Number(row[0]);
+        const close = Number(row[4]);
+        if (Number.isFinite(tsSec) && tsSec > 1_500_000_000 && Number.isFinite(close) && close > 1000) {
+          pxByDay.set(new Date(tsSec * 1000).toISOString().slice(0, 10), close);
+        }
+      }
+    } catch {
+      /* ignore optional kraken error */
+    }
+  }
+
+  try {
+    const arr = JSON.parse(bgRaw) as Array<{ d?: string; etfFlow?: string | number }>;
+    return (Array.isArray(arr) ? arr : [])
+      .map((x) => ({
+        dateIso: String(x.d || '').slice(0, 10),
+        btcFlow:
+          typeof x.etfFlow === 'number' || (typeof x.etfFlow === 'string' && x.etfFlow.trim())
+            ? Number(x.etfFlow)
+            : NaN,
+      }))
+      .filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x.dateIso) && Number.isFinite(x.btcFlow))
+      .sort((a, b) => a.dateIso.localeCompare(b.dateIso))
+      .map((x) => {
+        const [, mm, dd] = x.dateIso.split('-');
+        const px = pxByDay.get(x.dateIso) ?? refSpot;
+        const usdM = Number(((x.btcFlow * px) / 1_000_000).toFixed(1));
+        return {
+          dateIso: x.dateIso,
+          dateLabel: `${dd}/${mm}`,
+          netFlowMillionsUSD: usdM,
+          btcAbsorbed: Math.round(x.btcFlow),
+          minerDailySupply: MINER_DAILY_BTC,
+          perFundMillionsUSD: {},
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
 export async function accumulateEtfHistoryInD1(
   db: D1Database | undefined,
-  payload: LiveEtfFlowsPayload
+  payload: LiveEtfFlowsPayload,
+  spotPriceUsd = 50000,
+  backfillFn: (spot: number) => Promise<LiveEtfDailyRow[]> = fetchHistoricalBgeometricsEtfUsdRows
 ): Promise<LiveEtfFlowsPayload> {
   if (!db || !payload || payload.source === 'unavailable' || !payload.dailyHistory.length) {
     return payload;
   }
   try {
     const prev = await readD1EdgeCache<LiveEtfDailyRow[]>(db, ETF_HISTORY_ACCUM_KEY);
-    const merged = mergeEtfDailyHistory(prev?.data, payload.dailyHistory, 260);
+    let merged = mergeEtfDailyHistory(prev?.data, payload.dailyHistory, 260);
+    if (merged.length < 60) {
+      const histRows = await backfillFn(spotPriceUsd).catch(() => [] as LiveEtfDailyRow[]);
+      if (histRows.length > 0) {
+        // Historical proxy goes FIRST so Farside's exact USD rows ALWAYS win on overlapping dates.
+        merged = mergeEtfDailyHistory(histRows, merged, 260);
+      }
+    }
     await writeD1EdgeCache(db, ETF_HISTORY_ACCUM_KEY, merged);
+    const anchorIso = payload.latestDateIso || merged[merged.length - 1]?.dateIso || null;
+    const flow30d = anchorIso ? etfMonth(merged, anchorIso).total : payload.flow30dMillionsUSD;
     return {
       ...payload,
+      flow30dMillionsUSD: flow30d,
       dailyHistory: merged,
       recent20Sessions: merged.slice(-20),
     };
