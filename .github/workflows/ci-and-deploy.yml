@@ -46,6 +46,11 @@ jobs:
       - name: Run full Vitest suite (Quant Math, Parity, OTS VM, Security)
         run: npx vitest run
 
+      - name: Run standalone Node research tests (MCPT & Carver v2)
+        run: |
+          node research/mcpt/mcpt.test.mjs
+          node research/carver-v2/carver-engine.test.mjs
+
       - name: Geo-Block Guard (Disallow direct browser REST to api.binance.com / fapi.binance.com / api.bybit.com)
         run: |
           if grep -rnE "fetch\([^)]*(api\.binance\.com|fapi\.binance\.com|api\.bybit\.com)" src/ --exclude-dir=tests; then

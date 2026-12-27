@@ -32,70 +32,43 @@ MAX_BYTES_BILLED = 25 * 1024 * 1024 * 1024  # Hard cap: 25 GiB per query
 STH_DAYS = 155
 DEFAULT_PUSH_URL = "https://btc-macro-edge-worker.thunderkill016.workers.dev/api/admin/ingest-onchain-t0"
 
-# Partition-pruned SQL Query A: 155-day unspent UTXO cohort grouped by creation date
-SQL_STH_UNSPENT_COHORT = """
+# Single-pass partition-pruned SQL against the base `transactions` table
+# (the flattened `outputs`/`inputs` views do not expose `block_timestamp_month`).
+SQL_STH_COMBINED = """
 WITH recent_outputs AS (
   SELECT
-    transaction_hash,
-    `index` AS output_index,
-    DATE(block_timestamp) AS created_date,
-    value
-  FROM `bigquery-public-data.crypto_bitcoin.outputs`
-  WHERE block_timestamp_month >= @month_155d
-    AND block_timestamp >= @ts_155d
-    AND value > 0
+    t.`hash` AS transaction_hash,
+    o.`index` AS output_index,
+    DATE(t.block_timestamp) AS created_date,
+    o.value AS satoshis
+  FROM `bigquery-public-data.crypto_bitcoin.transactions` t,
+  UNNEST(t.outputs) AS o
+  WHERE t.block_timestamp_month >= @month_155d
+    AND t.block_timestamp >= @ts_155d
+    AND o.value > 0
 ),
 recent_inputs AS (
   SELECT
-    spent_transaction_hash,
-    spent_output_index
-  FROM `bigquery-public-data.crypto_bitcoin.inputs`
-  WHERE block_timestamp_month >= @month_155d
-    AND block_timestamp >= @ts_155d
-    AND spent_transaction_hash IS NOT NULL
+    i.spent_transaction_hash,
+    i.spent_output_index,
+    MAX(t.block_timestamp) AS spent_ts
+  FROM `bigquery-public-data.crypto_bitcoin.transactions` t,
+  UNNEST(t.inputs) AS i
+  WHERE t.block_timestamp_month >= @month_155d
+    AND t.block_timestamp >= @ts_155d
+    AND i.spent_transaction_hash IS NOT NULL
+  GROUP BY i.spent_transaction_hash, i.spent_output_index
 )
 SELECT
   CAST(o.created_date AS STRING) AS day,
-  SUM(o.value) / 1e8 AS unspent_btc
+  CAST(SUM(IF(i.spent_transaction_hash IS NULL, o.satoshis, 0)) / 1e8 AS FLOAT64) AS unspent_btc,
+  CAST(SUM(IF(i.spent_transaction_hash IS NOT NULL AND i.spent_ts >= @ts_24h, o.satoshis, 0)) / 1e8 AS FLOAT64) AS spent_24h_btc
 FROM recent_outputs o
 LEFT JOIN recent_inputs i
   ON o.transaction_hash = i.spent_transaction_hash
  AND o.output_index = i.spent_output_index
-WHERE i.spent_transaction_hash IS NULL
 GROUP BY day
-ORDER BY day ASC
-"""
-
-# Partition-pruned SQL Query B: 24h spent STH outputs grouped by origin creation date
-SQL_STH_SPENT_24H = """
-WITH spent_24h AS (
-  SELECT
-    spent_transaction_hash,
-    spent_output_index
-  FROM `bigquery-public-data.crypto_bitcoin.inputs`
-  WHERE block_timestamp_month >= @month_24h
-    AND block_timestamp >= @ts_24h
-    AND spent_transaction_hash IS NOT NULL
-),
-origin_outputs AS (
-  SELECT
-    transaction_hash,
-    `index` AS output_index,
-    DATE(block_timestamp) AS origin_date,
-    value
-  FROM `bigquery-public-data.crypto_bitcoin.outputs`
-  WHERE block_timestamp_month >= @month_155d
-    AND block_timestamp >= @ts_155d
-    AND value > 0
-)
-SELECT
-  CAST(o.origin_date AS STRING) AS day,
-  SUM(o.value) / 1e8 AS spent_btc
-FROM spent_24h s
-INNER JOIN origin_outputs o
-  ON s.spent_transaction_hash = o.transaction_hash
- AND s.spent_output_index = o.output_index
-GROUP BY day
+HAVING unspent_btc > 0 OR spent_24h_btc > 0
 ORDER BY day ASC
 """
 
@@ -106,6 +79,8 @@ def validate_sql_invariants(sql: str) -> None:
         raise ValueError("Forbidden SELECT * in BigQuery SQL (would exceed free quota).")
     if "BLOCK_TIMESTAMP_MONTH >=" not in norm:
         raise ValueError("Missing required partition filter `block_timestamp_month >=`.")
+    if "CRYPTO_BITCOIN.TRANSACTIONS" not in norm:
+        raise ValueError("Query must target partitioned base table `crypto_bitcoin.transactions`.")
 
 
 def _lookup_price(day_str: str, price_by_day: Dict[str, float], fallback: float) -> float:
@@ -241,8 +216,7 @@ def build_query_params(now_utc: Optional[dt.datetime] = None) -> dict:
 
 
 def run_bigquery(project_id: str, dry_run: bool = False) -> Tuple[dict, int]:
-    validate_sql_invariants(SQL_STH_UNSPENT_COHORT)
-    validate_sql_invariants(SQL_STH_SPENT_24H)
+    validate_sql_invariants(SQL_STH_COMBINED)
 
     from google.cloud import bigquery  # Imported lazily so --mock-test needs zero deps
 
@@ -250,46 +224,45 @@ def run_bigquery(project_id: str, dry_run: bool = False) -> Tuple[dict, int]:
     now = dt.datetime.now(dt.timezone.utc)
     p = build_query_params(now)
 
-    q_params_a = [
+    q_params = [
         bigquery.ScalarQueryParameter("month_155d", "DATE", p["month_155d"]),
         bigquery.ScalarQueryParameter("ts_155d", "TIMESTAMP", p["ts_155d"]),
-    ]
-    q_params_b = q_params_a + [
-        bigquery.ScalarQueryParameter("month_24h", "DATE", p["month_24h"]),
         bigquery.ScalarQueryParameter("ts_24h", "TIMESTAMP", p["ts_24h"]),
     ]
 
-    cfg_a = bigquery.QueryJobConfig(
-        query_parameters=q_params_a,
-        maximum_bytes_billed=MAX_BYTES_BILLED,
-        dry_run=dry_run,
-        use_query_cache=True,
-    )
-    cfg_b = bigquery.QueryJobConfig(
-        query_parameters=q_params_b,
-        maximum_bytes_billed=MAX_BYTES_BILLED,
+    cfg = bigquery.QueryJobConfig(
+        query_parameters=q_params,
+        maximum_bytes_billed=None if dry_run else MAX_BYTES_BILLED,
         dry_run=dry_run,
         use_query_cache=True,
     )
 
-    job_a = client.query(SQL_STH_UNSPENT_COHORT, job_config=cfg_a)
-    job_b = client.query(SQL_STH_SPENT_24H, job_config=cfg_b)
+    job = client.query(SQL_STH_COMBINED, job_config=cfg)
 
     if dry_run:
-        est_a = int(job_a.total_bytes_processed or 0)
-        est_b = int(job_b.total_bytes_processed or 0)
-        total_est = est_a + est_b
+        est_bytes = int(job.total_bytes_processed or 0)
+        est_gib = round(est_bytes / (1024 ** 3), 3)
         return {
             "dryRun": True,
-            "estimatedBytesCohort": est_a,
-            "estimatedBytesSopr24h": est_b,
-            "estimatedTotalGiB": round(total_est / (1024 ** 3), 3),
+            "estimatedBytes": est_bytes,
+            "estimatedTotalGiB": est_gib,
+            "projectedDaily30dGiB": round(est_gib * 30.0, 1),
+            "freeMonthlyCapGiB": 1024,
             "maxBytesBilledPerQueryGiB": round(MAX_BYTES_BILLED / (1024 ** 3), 1),
-        }, total_est
+            "withinDailyFreeBudget": est_gib <= 25.0,
+        }, est_bytes
 
-    unspent_by_day = {row["day"]: float(row["unspent_btc"]) for row in job_a.result()}
-    spent_by_day = {row["day"]: float(row["spent_btc"]) for row in job_b.result()}
-    total_bytes = int(job_a.total_bytes_processed or 0) + int(job_b.total_bytes_processed or 0)
+    unspent_by_day: Dict[str, float] = {}
+    spent_by_day: Dict[str, float] = {}
+    for row in job.result():
+        u = float(row["unspent_btc"] or 0.0)
+        s = float(row["spent_24h_btc"] or 0.0)
+        if u > 0:
+            unspent_by_day[row["day"]] = u
+        if s > 0:
+            spent_by_day[row["day"]] = s
+
+    total_bytes = int(job.total_bytes_processed or 0)
 
     prices, spot_usd = fetch_daily_btc_prices(200)
     as_of_date = now.date().isoformat()
@@ -314,8 +287,7 @@ def push_to_worker(url: str, admin_secret: str, payload: dict) -> dict:
 
 
 def run_mock_test() -> dict:
-    validate_sql_invariants(SQL_STH_UNSPENT_COHORT)
-    validate_sql_invariants(SQL_STH_SPENT_24H)
+    validate_sql_invariants(SQL_STH_COMBINED)
     unspent = {"2026-10-01": 100.0, "2026-11-01": 200.0, "2026-12-01": 100.0}
     spent = {"2026-10-01": 10.0, "2026-11-01": 30.0}
     prices = {"2026-10-01": 60000.0, "2026-11-01": 50000.0, "2026-12-01": 40000.0}

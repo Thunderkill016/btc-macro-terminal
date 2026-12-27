@@ -5,15 +5,20 @@ from scripts import bigquery_onchain_t0 as bq
 
 class TestBigQueryOnchainT0(unittest.TestCase):
     def test_sql_invariants(self) -> None:
-        bq.validate_sql_invariants(bq.SQL_STH_UNSPENT_COHORT)
-        bq.validate_sql_invariants(bq.SQL_STH_SPENT_24H)
+        bq.validate_sql_invariants(bq.SQL_STH_COMBINED)
         self.assertLessEqual(bq.MAX_BYTES_BILLED, 25 * 1024 * 1024 * 1024)
-        self.assertNotIn("SELECT *", bq.SQL_STH_UNSPENT_COHORT.upper())
-        self.assertNotIn("SELECT *", bq.SQL_STH_SPENT_24H.upper())
+        self.assertNotIn("SELECT *", bq.SQL_STH_COMBINED.upper())
+        self.assertIn("CRYPTO_BITCOIN.TRANSACTIONS", bq.SQL_STH_COMBINED.upper())
         with self.assertRaises(ValueError):
-            bq.validate_sql_invariants("SELECT * FROM t WHERE block_timestamp_month >= '2026-01-01'")
+            bq.validate_sql_invariants(
+                "SELECT * FROM `bigquery-public-data.crypto_bitcoin.transactions` WHERE block_timestamp_month >= '2026-01-01'"
+            )
         with self.assertRaises(ValueError):
-            bq.validate_sql_invariants("SELECT value FROM t")
+            bq.validate_sql_invariants("SELECT value FROM `bigquery-public-data.crypto_bitcoin.transactions`")
+        with self.assertRaises(ValueError):
+            bq.validate_sql_invariants(
+                "SELECT value FROM `bigquery-public-data.crypto_bitcoin.outputs` WHERE block_timestamp_month >= '2026-01-01'"
+            )
 
     def test_compute_sth_metrics_exact(self) -> None:
         # 100 @ 60k + 200 @ 50k + 100 @ 40k = 20,000,000 / 400 = 50,000.0
