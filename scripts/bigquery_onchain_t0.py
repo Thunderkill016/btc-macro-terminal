@@ -230,12 +230,14 @@ def run_bigquery(project_id: str, dry_run: bool = False) -> Tuple[dict, int]:
         bigquery.ScalarQueryParameter("ts_24h", "TIMESTAMP", p["ts_24h"]),
     ]
 
-    cfg = bigquery.QueryJobConfig(
-        query_parameters=q_params,
-        maximum_bytes_billed=None if dry_run else MAX_BYTES_BILLED,
-        dry_run=dry_run,
-        use_query_cache=True,
-    )
+    cfg_kwargs = {
+        "query_parameters": q_params,
+        "dry_run": dry_run,
+        "use_query_cache": True,
+    }
+    if not dry_run:
+        cfg_kwargs["maximum_bytes_billed"] = MAX_BYTES_BILLED
+    cfg = bigquery.QueryJobConfig(**cfg_kwargs)
 
     job = client.query(SQL_STH_COMBINED, job_config=cfg)
 
