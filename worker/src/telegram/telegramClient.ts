@@ -19,6 +19,7 @@ export const MINI_APP_URL = 'https://atoryn-audit.thunderkill016.workers.dev/';
 export interface SendTelegramOptions {
   messageThreadId?: number;
   disableNotification?: boolean;
+  replyToMessageId?: number;
 }
 
 export interface TelegramInlineArticle {
@@ -162,6 +163,12 @@ export async function sendTelegramMessage(
     options.messageThreadId > 0
       ? options.messageThreadId
       : undefined;
+  const replyToId =
+    typeof options?.replyToMessageId === 'number' &&
+    Number.isInteger(options.replyToMessageId) &&
+    options.replyToMessageId > 0
+      ? options.replyToMessageId
+      : undefined;
 
   let allOk = true;
   for (let i = 0; i < chunks.length; i++) {
@@ -173,6 +180,9 @@ export async function sendTelegramMessage(
       disable_web_page_preview: true,
     };
     if (threadId !== undefined) payload.message_thread_id = threadId;
+    if (replyToId !== undefined) {
+      payload.reply_parameters = { message_id: replyToId, allow_sending_without_reply: true };
+    }
     if (options?.disableNotification) payload.disable_notification = true;
     if (isLast && replyMarkup) payload.reply_markup = replyMarkup;
 
@@ -202,6 +212,9 @@ export async function sendTelegramMessage(
           text: plainText,
           disable_web_page_preview: true,
           ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+          ...(replyToId !== undefined
+            ? { reply_parameters: { message_id: replyToId, allow_sending_without_reply: true } }
+            : {}),
           ...(options?.disableNotification ? { disable_notification: true } : {}),
           ...(isLast && replyMarkup ? { reply_markup: replyMarkup } : {}),
         }),

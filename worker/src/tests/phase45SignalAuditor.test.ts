@@ -1,14 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildInlineSignalAuditArticle,
+  buildInlineSoiHintArticle,
+  buildRiskManagerDeepLink,
   computeSignalRiskMath,
   extractForwardMeta,
   formatSignalAuditMessage,
+  getSignalAuditKeyboard,
   isForwardedTelegramMessage,
   lookupChannelReputation,
+  looksLikeSignalQuery,
   parseForwardedSignal,
   parseTelegramPostLink,
   type LiveChannelIntegrity,
 } from '../telegram/signalAuditor';
+import { handleTelegramWebhook } from '../telegram/webhookHandler';
 
 describe('Phase 45 — @AtorynBot Forward-to-Audit & /soi Signal Inspector', () => {
   it('parses English structured futures signal (CRYPTOPRIME70 style)', () => {
@@ -166,5 +172,195 @@ describe('Phase 45 — @AtorynBot Forward-to-Audit & /soi Signal Inspector', () 
     expect(html).toContain('0.5%');
     expect(html).toContain('2%');
     expect(html).not.toContain('<VIP>');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('builds pre-filled Risk Manager deep links and enforces url-only buttons in groups/inline', () => {
+    const meta = extractForwardMeta({
+      forward_origin: {
+        type: 'channel',
+        chat: { id: -1004322424895, title: 'CRYPTO PRIME', username: 'CRYPTOPRIME70' },
+        message_id: 101,
+        date: 0,
+      },
+    });
+    const parsed = parseForwardedSignal('BTC/USDT LONG Entry 50000 SL 48800 TP 53000 10x', 50000);
+    const url = buildRiskManagerDeepLink(parsed, meta);
+    const u = new URL(url);
+    expect(u.searchParams.get('view')).toBe('risk');
+    expect(u.searchParams.get('sym')).toBe('BTCUSDT');
+    expect(u.searchParams.get('side')).toBe('Long');
+    expect(u.searchParams.get('entry')).toBe('50000');
+    expect(u.searchParams.get('sl')).toBe('48800');
+    expect(u.searchParams.get('tp')).toBe('53000');
+    expect(u.searchParams.get('src')).toBe('@CRYPTOPRIME70');
+
+    const dmKb = getSignalAuditKeyboard('vi', { parsed, meta, isGroupOrInline: false });
+    expect(JSON.stringify(dmKb)).toContain('"web_app"');
+
+    const grpKb = getSignalAuditKeyboard('vi', { parsed, meta, isGroupOrInline: true });
+    expect(JSON.stringify(grpKb)).not.toContain('"web_app"');
+    expect(JSON.stringify(grpKb)).toContain(url);
+  });
+
+  it('detects signal inline queries cleanly and builds inline audit & hint cards', () => {
+    expect(looksLikeSignalQuery('BTC LONG Entry 50000 SL 48800 TP 53000 10x')).toBe(true);
+    expect(looksLikeSignalQuery('https://t.me/CRYPTOPRIME70/123')).toBe(true);
+    expect(looksLikeSignalQuery('hello')).toBe(false);
+    expect(looksLikeSignalQuery('btc price')).toBe(false);
+
+    const parsed = parseForwardedSignal('BTC LONG Entry 50000 SL 48800 TP 53000 10x', 50000);
+    const risk = computeSignalRiskMath(parsed, 10000, 1, 0.05);
+    const meta = extractForwardMeta(null);
+    const card = buildInlineSignalAuditArticle(meta, parsed, risk, lookupChannelReputation(meta), 'vi');
+    expect(card.id).toBe('atoryn_soi_card');
+    expect(card.title).toContain('BTC/USDT');
+    expect(card.htmlText).toContain('reply');
+    expect(JSON.stringify(card.replyMarkup)).not.toContain('"web_app"');
+
+    const hint = buildInlineSoiHintArticle('vi');
+    expect(hint.id).toBe('atoryn_soi_hint');
+    expect(JSON.stringify(hint.replyMarkup)).not.toContain('"web_app"');
+  });
+
+  it('handles inline /soi, zero group spam, and group reply /soi end-to-end in webhookHandler', async () => {
+    const nowMs = Date.now();
+    const cache = new Map<string, { payload_json: string; updated_at: number }>([
+      ['tg_commands_ver_v9', { payload_json: JSON.stringify({ version: 'v12.0' }), updated_at: nowMs }],
+      ['tg_webhook_allowed_v1', { payload_json: JSON.stringify({ ok: true }), updated_at: nowMs }],
+      ['atoryn_radar_integrity_v1', { payload_json: JSON.stringify({ channels: [] }), updated_at: nowMs }],
+      [
+        'terminal_state_v4',
+        {
+          payload_json: JSON.stringify({
+            updatedAt: nowMs,
+            live: {
+              price: 50000,
+              priceChange24h: 1.2,
+              pctChange1h: 0.2,
+              p2pUsdtVnd: 25500,
+              officialUsdVnd: 25300,
+              fundingRate: 0.0001,
+              fearGreed: { value: 45, labelVi: 'Trung tính', labelEn: 'Neutral', classification: 'Neutral' },
+              mempool: { fastestFee: 4, halfHourFee: 3, hourFee: 2, economyFee: 1 },
+              dailyCloses: Array(210).fill(50000),
+              weeklyCloses: Array(210).fill(45000),
+              realizedVol30d: 0.45,
+              timestamp: nowMs,
+            },
+            quant: {
+              ahr999: 0.8,
+              modAhr999: 0.9,
+              mvrv: 1.1,
+              avivRatio: 1.0,
+              sma200d: 52000,
+              sma200w: 45000,
+              geom200d: 51000,
+              fairValue: 80000,
+              trueMarketMean: 55000,
+              realizedPrice: 49000,
+              sth155dVwap: 53000,
+              rsi14: 48,
+              mayerMultiple: 0.96,
+              daysSince: 600,
+              conf: { score: 65, scoreExact: 65, zoneVi: 'Hấp dẫn', zoneEn: 'Attractive', multiplier: 1.0, capitulationUnlocked: false },
+              institutional: {
+                kellyMultiplier: 1.0,
+                payoffRatio: 2.0,
+                regimeResult: { regime: 'ACCUMULATION', probabilityPct: 60, probabilities: { DISTRIBUTION_BEAR: 20 }, labelVi: 'Tích lũy', labelEn: 'Accumulation' },
+                cone90d: { equilibriumPrice: 60000, p10: 40000, p25: 45000, p50: 52000, p75: 60000, p90: 70000 },
+              },
+            },
+          }),
+          updated_at: nowMs,
+        },
+      ],
+    ]);
+
+    const mockDb = {
+      prepare(sql: string) {
+        let bound: any[] = [];
+        const stmt = {
+          bind(...args: any[]) {
+            bound = args;
+            return stmt;
+          },
+          async first() {
+            if (sql.includes('edge_json_cache')) return cache.get(String(bound[0] || '')) || null;
+            return null;
+          },
+          async all() {
+            return { results: [] };
+          },
+          async run() {
+            return { success: true };
+          },
+        };
+        return stmt;
+      },
+    } as unknown as D1Database;
+
+    const calls: Array<{ method: string; body: any }> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const m = String(url).match(/\/bot[^/]+\/([a-zA-Z]+)/);
+      calls.push({ method: m ? m[1] : String(url), body: init?.body ? JSON.parse(String(init.body)) : null });
+      return Response.json({ ok: true, result: true });
+    });
+
+    const env: any = { DB: mockDb, TELEGRAM_BOT_TOKEN: 'TEST:TOKEN', TELEGRAM_WEBHOOK_SECRET: 'sec' };
+    const send = (payload: any) =>
+      handleTelegramWebhook(
+        new Request('https://edge.test/api/telegram/webhook', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': 'sec' },
+          body: JSON.stringify(payload),
+        }),
+        env
+      );
+
+    // 1. Inline signal query
+    await send({ inline_query: { id: 'iq1', from: { id: 1, language_code: 'vi' }, query: 'BTC LONG Entry 50000 SL 48800 TP 53000 10x' } });
+    const inlineCall = calls.find((c) => c.method === 'answerInlineQuery');
+    expect(inlineCall).toBeTruthy();
+    expect(inlineCall!.body.results[0].id).toBe('atoryn_soi_card');
+    expect(JSON.stringify(inlineCall!.body.results[0].reply_markup)).not.toContain('"web_app"');
+
+    // 2. Group normal chatter + random forward -> ZERO outbound sendMessage calls
+    calls.length = 0;
+    await send({ message: { message_id: 10, chat: { id: -100999888777, type: 'supergroup', title: 'VN Traders' }, text: 'Anh em nghĩ BTC lên hay xuống?' } });
+    await send({
+      message: {
+        message_id: 11,
+        chat: { id: -100999888777, type: 'supergroup', title: 'VN Traders' },
+        forward_origin: { type: 'channel', chat: { id: -1002172370135, username: 'SepantaSignals', title: 'Sepanta' }, message_id: 5, date: 0 },
+        text: 'BTC LONG Entry 50000 SL 49000 TP 52000',
+      },
+    });
+    expect(calls.filter((c) => c.method === 'sendMessage')).toHaveLength(0);
+
+    // 3. Group reply /soi@AtorynBot -> 1 threaded reply with url-only Risk Manager deep-link
+    await send({
+      message: {
+        message_id: 12,
+        chat: { id: -100999888777, type: 'supergroup', title: 'VN Traders' },
+        text: '/soi@AtorynBot',
+        reply_to_message: {
+          message_id: 11,
+          forward_origin: { type: 'channel', chat: { id: -1002172370135, username: 'SepantaSignals', title: 'Sepanta' }, message_id: 5, date: 0 },
+          text: 'BTC LONG Entry 50000 SL 49000 TP 52000 10x',
+        },
+      },
+    });
+    const sendCalls = calls.filter((c) => c.method === 'sendMessage');
+    expect(sendCalls).toHaveLength(1);
+    expect(sendCalls[0].body.reply_parameters).toEqual({ message_id: 11, allow_sending_without_reply: true });
+    expect(sendCalls[0].body.text).toContain('Radar #2/12');
+    expect(sendCalls[0].body.text).toContain('@AtorynBot');
+    expect(JSON.stringify(sendCalls[0].body.reply_markup)).not.toContain('"web_app"');
+    expect(JSON.stringify(sendCalls[0].body.reply_markup)).toContain('view=risk');
+    expect(JSON.stringify(sendCalls[0].body.reply_markup)).toContain('entry=50000');
   });
 });

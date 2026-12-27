@@ -10,7 +10,7 @@
 import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
 import { escapeTelegramHtml } from '../core/security';
 import type { Env, Locale } from '../core/types';
-import { MINI_APP_URL } from './telegramClient';
+import { MINI_APP_URL, type TelegramInlineArticle } from './telegramClient';
 
 export const RADAR_INTEGRITY_URL = 'https://atoryn-audit.thunderkill016.workers.dev/api/radar/integrity';
 const RADAR_INTEGRITY_CACHE_KEY = 'atoryn_radar_integrity_v1';
@@ -494,7 +494,9 @@ export async function loadLiveRadarIntegrity(env: Env): Promise<LiveChannelInteg
     }
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 3200);
-    const res = await fetch(RADAR_INTEGRITY_URL, { signal: ctrl.signal });
+    const res = env.ATORYN
+      ? await env.ATORYN.fetch('https://atoryn-audit.internal/api/radar/integrity', { signal: ctrl.signal })
+      : await fetch(RADAR_INTEGRITY_URL, { signal: ctrl.signal });
     clearTimeout(t);
     if (!res.ok) return cached?.data?.channels || [];
     const json = (await res.json()) as { channels?: LiveChannelIntegrity[] };
@@ -548,12 +550,60 @@ const fmtPx = (v: number | null): string => {
   return v >= 100 ? v.toLocaleString('en-US', { maximumFractionDigits: 2 }) : v.toLocaleString('en-US', { maximumFractionDigits: 6 });
 };
 
+export function buildRiskManagerDeepLink(
+  parsed?: ParsedSignal | null,
+  meta?: ForwardMeta | null
+): string {
+  const base = `${MINI_APP_URL}?view=risk`;
+  if (!parsed) return base;
+  const qp = new URLSearchParams();
+  qp.set('view', 'risk');
+  const rawSym = parsed.pair
+    ? parsed.pair.replace(/[^A-Z0-9]/gi, '').toUpperCase()
+    : parsed.coin
+      ? `${parsed.coin.replace(/[^A-Z0-9]/gi, '').toUpperCase()}USDT`
+      : '';
+  if (/^[A-Z0-9]{2,20}$/.test(rawSym)) qp.set('sym', rawSym);
+  if (parsed.side === 'long' || parsed.side === 'short') {
+    qp.set('side', parsed.side === 'long' ? 'Long' : 'Short');
+  }
+  if (parsed.entry != null && Number.isFinite(parsed.entry) && parsed.entry > 0) {
+    qp.set('entry', String(parsed.entry));
+  }
+  if (parsed.sl != null && Number.isFinite(parsed.sl) && parsed.sl > 0) {
+    qp.set('sl', String(parsed.sl));
+  }
+  if (parsed.tps.length > 0 && Number.isFinite(parsed.tps[0]) && parsed.tps[0] > 0) {
+    qp.set('tp', String(parsed.tps[0]));
+  }
+  if (meta?.handle && /^[a-zA-Z0-9_]{3,32}$/.test(meta.handle)) {
+    qp.set('src', `@${meta.handle}`.slice(0, 32));
+  }
+  return `${MINI_APP_URL}?${qp.toString()}`;
+}
+
+export function looksLikeSignalQuery(rawQuery: string): boolean {
+  const q = String(rawQuery || '').trim();
+  if (!q) return false;
+  if (parseTelegramPostLink(q)) return true;
+  if (q.length < 8) return false;
+  const parsed = parseForwardedSignal(q);
+  if (parsed.postType === 'NON_SIGNAL') return false;
+  const hasEntryCombo = parsed.entry != null && (parsed.side != null || parsed.sl != null || parsed.pair != null);
+  const hasPairCombo =
+    parsed.pair != null &&
+    parsed.side != null &&
+    (parsed.entry != null || parsed.sl != null || parsed.tps.length > 0);
+  return hasEntryCombo || hasPairCombo;
+}
+
 export function formatSignalAuditMessage(
   meta: ForwardMeta,
   parsed: ParsedSignal,
   risk: SignalRiskMath | null,
   rep: ChannelReputation,
-  lang: Locale
+  lang: Locale,
+  options?: { isGroupOrInline?: boolean }
 ): string {
   const isVi = lang === 'vi';
   const lines: string[] = [];
@@ -655,20 +705,88 @@ export function formatSignalAuditMessage(
       ? `<i>Chỉ để kiểm toán rủi ro, không phải khuyến nghị vào lệnh.</i>`
       : `<i>Risk audit only, not financial advice.</i>`
   );
+  if (options?.isGroupOrInline) {
+    lines.push(
+      isVi
+        ? `⚡ <i>Soi kèo miễn phí: gõ</i> <code>@AtorynBot &lt;kèo&gt;</code> <i>hoặc reply</i> <code>/soi</code> <i>trong group.</i>`
+        : `⚡ <i>Free risk audit: type</i> <code>@AtorynBot &lt;signal&gt;</code> <i>or reply</i> <code>/soi</code> <i>in any group.</i>`
+    );
+  }
   return lines.join('\n');
 }
 
-export function getSignalAuditKeyboard(lang: Locale) {
+export function getSignalAuditKeyboard(
+  lang: Locale,
+  opts?: { parsed?: ParsedSignal | null; meta?: ForwardMeta | null; isGroupOrInline?: boolean }
+) {
   const isVi = lang === 'vi';
+  const riskUrl = buildRiskManagerDeepLink(opts?.parsed, opts?.meta);
+  if (opts?.isGroupOrInline) {
+    return {
+      inline_keyboard: [
+        [
+          { text: isVi ? '🛡️ Mở Risk Manager ↗' : '🛡️ Open Risk Manager ↗', url: riskUrl },
+          { text: isVi ? '🔎 Soi kèo @AtorynBot' : '🔎 Audit via @AtorynBot', url: 'https://t.me/AtorynBot?start=soi' },
+        ],
+      ],
+    };
+  }
   return {
     inline_keyboard: [
       [
+        { text: isVi ? '🛡️ Mở Risk Manager' : '🛡️ Open Risk Manager', web_app: { url: riskUrl } },
         { text: isVi ? '📡 Mở Radar 12' : '📡 Open Radar 12', web_app: { url: `${MINI_APP_URL}?view=radar` } },
-        { text: isVi ? '🛡️ Lab Rủi ro' : '🛡️ Risk Lab', web_app: { url: `${MINI_APP_URL}?view=stress` } },
       ],
       [
         { text: isVi ? '🏠 Về Trang Chủ' : '🏠 Back Home', callback_data: 'nav:home' },
       ],
     ],
+  };
+}
+
+export function buildInlineSignalAuditArticle(
+  meta: ForwardMeta,
+  parsed: ParsedSignal,
+  risk: SignalRiskMath | null,
+  rep: ChannelReputation,
+  lang: Locale
+): TelegramInlineArticle {
+  const isVi = lang === 'vi';
+  const pairLabel = parsed.pair || parsed.coin || (isVi ? 'Kèo' : 'Signal');
+  const sideLabel = parsed.side ? ` ${parsed.side.toUpperCase()}` : '';
+  const summaryTag = risk
+    ? `SL ${risk.riskDistancePct.toFixed(1)}% · R:R ${risk.rrTp1 != null ? `1:${risk.rrTp1.toFixed(1)}R` : '—'}`
+    : parsed.sl == null
+      ? isVi
+        ? '⚠️ Thiếu SL'
+        : '⚠️ Missing SL'
+      : isVi
+        ? 'Kiểm toán rủi ro'
+        : 'Risk audit';
+  const slip1 = risk?.slippage?.[2];
+  const desc = isVi
+    ? `Entry ${fmtPx(parsed.entry)} · SL ${fmtPx(parsed.sl)}${slip1 ? ` · Trượt 1%: -$${slip1.lossUsd.toFixed(0)}` : ''} — Bấm gửi thẻ kiểm toán`
+    : `Entry ${fmtPx(parsed.entry)} · SL ${fmtPx(parsed.sl)}${slip1 ? ` · 1% slip: -$${slip1.lossUsd.toFixed(0)}` : ''} — Tap to share audit card`;
+  return {
+    id: 'atoryn_soi_card',
+    title: `🛡️ ${isVi ? 'Soi' : 'Audit'} ${pairLabel}${sideLabel} · ${summaryTag}`,
+    description: desc,
+    htmlText: formatSignalAuditMessage(meta, parsed, risk, rep, lang, { isGroupOrInline: true }),
+    replyMarkup: getSignalAuditKeyboard(lang, { parsed, meta, isGroupOrInline: true }),
+  };
+}
+
+export function buildInlineSoiHintArticle(lang: Locale): TelegramInlineArticle {
+  const isVi = lang === 'vi';
+  return {
+    id: 'atoryn_soi_hint',
+    title: isVi ? '🔎 Soi kèo nhanh ngay trong group' : '🔎 Quick Signal Risk Audit',
+    description: isVi
+      ? 'Gõ: @AtorynBot BTC LONG 50000 SL 49000 TP 52000 10x'
+      : 'Type: @AtorynBot BTC LONG 50000 SL 49000 TP 52000 10x',
+    htmlText: isVi
+      ? `🔎 <b>ATORYN · SOI KÈO INLINE</b>\nGõ ngay trong bất kỳ group nào:\n<code>@AtorynBot BTC LONG Entry 50000 SL 49000 TP 52000 10x</code>\n\nHoặc reply <code>/soi</code> vào tin nhắn kèo khi bot đã được thêm vào group.`
+      : `🔎 <b>ATORYN · INLINE SIGNAL AUDITOR</b>\nType in any chat or group:\n<code>@AtorynBot BTC LONG Entry 50000 SL 49000 TP 52000 10x</code>\n\nOr reply <code>/soi</code> to any signal message when the bot is in the group.`,
+    replyMarkup: getSignalAuditKeyboard(lang, { isGroupOrInline: true }),
   };
 }

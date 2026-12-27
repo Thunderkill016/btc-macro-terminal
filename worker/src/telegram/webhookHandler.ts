@@ -78,6 +78,8 @@ import {
   renderUnifiedWalletView,
 } from './telegramRenderers';
 import {
+  buildInlineSignalAuditArticle,
+  buildInlineSoiHintArticle,
   computeSignalRiskMath,
   extractForwardMeta,
   fetchTelegramEmbedPost,
@@ -86,6 +88,7 @@ import {
   isForwardedTelegramMessage,
   loadLiveRadarIntegrity,
   lookupChannelReputation,
+  looksLikeSignalQuery,
   parseForwardedSignal,
   parseTelegramPostLink,
 } from './signalAuditor';
@@ -724,6 +727,7 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
 
     if (update.inline_query?.id) {
       const iq = update.inline_query;
+      const iqQuery = String(iq.query || '').trim();
       const iqLang: Locale = String(iq.from?.language_code || '').toLowerCase().startsWith('en')
         ? 'en'
         : 'vi';
@@ -732,7 +736,26 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
         readD1EdgeCache<InstitutionalNewsItem[]>(env.DB, NEWS_CACHE_KEY).catch(() => null),
       ]);
       const newsItems = normalizeInstitutionalNewsList(newsCache?.data || []);
-      const articles = buildInlineQueryResults(String(iq.query || ''), state, newsItems, iqLang);
+      let articles = buildInlineQueryResults(iqQuery, state, newsItems, iqLang);
+      if (looksLikeSignalQuery(iqQuery)) {
+        const meta = extractForwardMeta(null);
+        const link = parseTelegramPostLink(iqQuery);
+        let inspectText = iqQuery;
+        if (link) {
+          meta.handle = link.handle;
+          meta.postId = link.postId;
+          meta.originType = 'link';
+          const fetched = await fetchTelegramEmbedPost(link.handle, link.postId);
+          if (fetched) inspectText = fetched;
+        }
+        const liveChannels = await loadLiveRadarIntegrity(env);
+        const parsed = parseForwardedSignal(inspectText, state?.live?.price ?? null);
+        const risk = computeSignalRiskMath(parsed, 10000, 1, 0.05);
+        const rep = lookupChannelReputation(meta, liveChannels);
+        articles = [buildInlineSignalAuditArticle(meta, parsed, risk, rep, iqLang), ...articles];
+      } else if (!iqQuery) {
+        articles = [...articles, buildInlineSoiHintArticle(iqLang)];
+      }
       const sent = await answerInlineQuery(token, String(iq.id), articles, 30);
       return okRes(sent);
     }
@@ -769,10 +792,12 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
     if (!chatId || !isValidTelegramSubscriberChatId(chatId)) {
       return new Response('ok', { status: 200 });
     }
+    const chatType = String(msg.chat?.type || 'private');
+    const isGroupChat = chatType === 'group' || chatType === 'supergroup';
 
     const rawText = String(msg.text || msg.caption || '').trim();
     const isStartCmd = /^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(rawText);
-    const existedBeforeStart = isStartCmd ? await hasExistingUserProfile(env, chatId) : true;
+    const existedBeforeStart = !isGroupChat && isStartCmd ? await hasExistingUserProfile(env, chatId) : true;
     const profile = await getUserProfile(env, chatId);
     const lang: Locale = profile.lang === 'en' ? 'en' : 'vi';
     const isVi = lang === 'vi';
@@ -781,8 +806,8 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
     const monthlyBudget = profile.monthly_budget || 500;
     const persona: UserPersona = profile.persona || 'spot';
 
-    // Forward-to-Audit: automatically inspect any forwarded channel/user signal post (text or caption)
-    if (isForwardedTelegramMessage(msg)) {
+    // Forward-to-Audit (DM only — never spam groups on forwarded chatter)
+    if (!isGroupChat && isForwardedTelegramMessage(msg)) {
       const meta = extractForwardMeta(msg);
       const [liveChannels, state] = await Promise.all([
         loadLiveRadarIntegrity(env),
@@ -796,7 +821,7 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
         token,
         chatId,
         formatSignalAuditMessage(meta, parsed, risk, rep, lang),
-        getSignalAuditKeyboard(lang)
+        getSignalAuditKeyboard(lang, { parsed, meta, isGroupOrInline: false })
       );
       return okRes(sent);
     }
@@ -808,10 +833,33 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
       const argsRaw = spaceIdx === -1 ? '' : rawText.slice(spaceIdx + 1).trim();
 
       if (cmd === '/start' || cmd === '/help') {
+        if (isGroupChat) {
+          const sent = await sendTelegramMessage(
+            token,
+            chatId,
+            isVi
+              ? `🛡️ <b>ATORYN · SOI KÈO TRONG GROUP</b>\n• Reply <code>/soi</code> vào bất kỳ tin nhắn kèo nào để kiểm toán rủi ro, cảnh báo thanh lý trước SL và trượt giá.\n• Hoặc gõ inline: <code>@AtorynBot BTC LONG 50000 SL 49000 TP 52000 10x</code>\n\n<i>Bot không spam hội thoại thường trong group.</i>`
+              : `🛡️ <b>ATORYN · GROUP SIGNAL AUDITOR</b>\n• Reply <code>/soi</code> to any signal message for instant risk audit, liquidation check &amp; slippage stress.\n• Or type inline: <code>@AtorynBot BTC LONG 50000 SL 49000 TP 52000 10x</code>\n\n<i>Bot stays silent on normal group chat.</i>`,
+            getSignalAuditKeyboard(lang, { isGroupOrInline: true }),
+            { replyToMessageId: msg.message_id }
+          );
+          return okRes(sent);
+        }
         await ensureSubscriberDefaults(env, chatId);
         await scrubLegacyBinanceKeys(env, chatId);
         if (argsRaw.toLowerCase().startsWith('ref_')) {
           await recordReferralIfNew(env, chatId, argsRaw.slice(4));
+        }
+        if (argsRaw.toLowerCase() === 'soi') {
+          const sent = await sendTelegramMessage(
+            token,
+            chatId,
+            isVi
+              ? `🔎 <b>SOI KÈO TỰ ĐỘNG (@AtorynBot)</b>\nHãy <b>Forward trực tiếp</b> bài kèo bất kỳ vào đây, dán link <code>t.me/...</code> hoặc nhập:\n<code>/soi BTC LONG Entry 50000 SL 48800 TP 53000 10x</code>\n\n💡 <i>Trong group chat:</i> gõ <code>@AtorynBot &lt;kèo&gt;</code> hoặc reply <code>/soi</code> vào tin nhắn kèo.`
+              : `🔎 <b>SIGNAL AUDITOR (@AtorynBot)</b>\n<b>Forward</b> any signal post here, paste a <code>t.me/...</code> link, or type:\n<code>/soi BTC LONG Entry 50000 SL 48800 TP 53000 10x</code>\n\n💡 <i>In group chats:</i> type <code>@AtorynBot &lt;signal&gt;</code> or reply <code>/soi</code> to any signal.`,
+            getSignalAuditKeyboard(lang, { isGroupOrInline: false })
+          );
+          return okRes(sent);
         }
         if (argsRaw.toLowerCase() === 'connect' || argsRaw.toLowerCase() === 'web') {
           await sendTelegramMessage(
@@ -1223,20 +1271,39 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
       }
 
       if (cmd === '/soi' || cmd === '/checksignal') {
-        if (!argsRaw) {
+        const replyMsg = msg.reply_to_message;
+        const replyText = String(replyMsg?.text || replyMsg?.caption || '').trim();
+        let inspectText = argsRaw;
+        let meta = extractForwardMeta(null);
+
+        if (!inspectText && replyMsg && replyText) {
+          inspectText = replyText;
+          meta = extractForwardMeta(replyMsg);
+          if (!meta.isForwarded) {
+            meta.originType = 'chat';
+            meta.handle = replyMsg.from?.username || null;
+            meta.title =
+              [replyMsg.from?.first_name, replyMsg.from?.last_name].filter(Boolean).join(' ') ||
+              replyMsg.from?.username ||
+              msg.chat?.title ||
+              null;
+          }
+        }
+
+        if (!inspectText) {
           await sendTelegramMessage(
             token,
             chatId,
             isVi
-              ? `🔎 <b>SOI KÈO TỰ ĐỘNG</b>\nHãy <b>Forward trực tiếp</b> bài kèo bất kỳ vào bot này, hoặc dán nội dung / link:\n<code>/soi https://t.me/CRYPTOPRIME70/123</code>\n<code>/soi BTC LONG Entry 50000 SL 48800 TP 53000 10x</code>`
-              : `🔎 <b>SIGNAL AUDITOR</b>\n<b>Forward</b> any signal post to this bot, or pass text / link:\n<code>/soi https://t.me/CRYPTOPRIME70/123</code>\n<code>/soi BTC LONG Entry 50000 SL 48800 TP 53000 10x</code>`,
-            getSignalAuditKeyboard(lang)
+              ? `🔎 <b>SOI KÈO TỰ ĐỘNG</b>\nHãy <b>Reply</b> <code>/soi</code> vào tin nhắn kèo, <b>Forward</b> bài kèo vào bot, hoặc dán nội dung / link:\n<code>/soi https://t.me/CRYPTOPRIME70/123</code>\n<code>/soi BTC LONG Entry 50000 SL 48800 TP 53000 10x</code>`
+              : `🔎 <b>SIGNAL AUDITOR</b>\n<b>Reply</b> <code>/soi</code> to a signal message, <b>forward</b> it to this bot, or pass text / link:\n<code>/soi https://t.me/CRYPTOPRIME70/123</code>\n<code>/soi BTC LONG Entry 50000 SL 48800 TP 53000 10x</code>`,
+            getSignalAuditKeyboard(lang, { isGroupOrInline: isGroupChat }),
+            isGroupChat ? { replyToMessageId: msg.message_id } : undefined
           );
           return new Response('ok', { status: 200 });
         }
-        const link = parseTelegramPostLink(argsRaw);
-        let inspectText = argsRaw;
-        const meta = extractForwardMeta(null);
+
+        const link = parseTelegramPostLink(inspectText);
         if (link) {
           meta.handle = link.handle;
           meta.postId = link.postId;
@@ -1249,7 +1316,8 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
               isVi
                 ? `⚠️ Không đọc được bài công khai <code>t.me/${escapeTelegramHtml(link.handle)}/${link.postId}</code>. Kênh có thể riêng tư — hãy <b>forward trực tiếp</b> bài vào bot.`
                 : `⚠️ Could not read public post <code>t.me/${escapeTelegramHtml(link.handle)}/${link.postId}</code>. Try <b>forwarding</b> it directly.`,
-              getSignalAuditKeyboard(lang)
+              getSignalAuditKeyboard(lang, { isGroupOrInline: isGroupChat }),
+              isGroupChat ? { replyToMessageId: msg.message_id } : undefined
             );
             return new Response('ok', { status: 200 });
           }
@@ -1260,14 +1328,15 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
           loadEdgeTelegramState(env, monthlyBudget, freq).catch(() => null),
         ]);
         const parsed = parseForwardedSignal(inspectText, state?.live?.price ?? null);
-        const refCap = Math.max(1000, monthlyBudget * 10);
+        const refCap = isGroupChat ? 10000 : Math.max(1000, monthlyBudget * 10);
         const risk = computeSignalRiskMath(parsed, refCap, 1, 0.05);
         const rep = lookupChannelReputation(meta, liveChannels);
         const sent = await sendTelegramMessage(
           token,
           chatId,
-          formatSignalAuditMessage(meta, parsed, risk, rep, lang),
-          getSignalAuditKeyboard(lang)
+          formatSignalAuditMessage(meta, parsed, risk, rep, lang, { isGroupOrInline: isGroupChat }),
+          getSignalAuditKeyboard(lang, { parsed, meta, isGroupOrInline: isGroupChat }),
+          isGroupChat ? { replyToMessageId: replyMsg?.message_id ?? msg.message_id } : undefined
         );
         return okRes(sent);
       }
@@ -1387,6 +1456,11 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
         );
         return new Response('ok', { status: 200 });
       }
+    }
+
+    // Never run natural-language AI chatter inside group chats
+    if (isGroupChat) {
+      return new Response('ok', { status: 200 });
     }
 
     // Natural-language AI Q&A
