@@ -1,0 +1,361 @@
+#!/usr/bin/env python3
+"""
+Atoryn On-chain T-0 Pipeline (Google BigQuery Sandbox -> Cloudflare D1)
+======================================================================
+Computes real, license-clean Bitcoin Short-Term Holder metrics at T-0/T-1
+directly from public blockchain data (`bigquery-public-data.crypto_bitcoin`):
+  - STH Realized Price (155-day unspent UTXO cohort)
+  - STH Supply in Profit (%)
+  - STH-SOPR (24h spent outputs aged <= 155 days)
+
+Cost & Safety Guardrails ($0/month BigQuery Sandbox, 1 TiB/month free cap):
+  - Every query enforces partition pruning on `block_timestamp_month >= ...`
+  - Only scalar columns are selected (NEVER SELECT *)
+  - Hard cap `MAX_BYTES_BILLED = 25 GiB` per query
+  - Supports `--dry-run` to inspect exact scanned bytes before executing
+  - Supports `--mock-test` for zero-credential local verification
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import math
+import os
+import sys
+import urllib.error
+import urllib.request
+from typing import Dict, Optional, Tuple
+
+MAX_BYTES_BILLED = 25 * 1024 * 1024 * 1024  # Hard cap: 25 GiB per query
+STH_DAYS = 155
+DEFAULT_PUSH_URL = "https://btc-macro-edge-worker.thunderkill016.workers.dev/api/admin/ingest-onchain-t0"
+
+# Partition-pruned SQL Query A: 155-day unspent UTXO cohort grouped by creation date
+SQL_STH_UNSPENT_COHORT = """
+WITH recent_outputs AS (
+  SELECT
+    transaction_hash,
+    `index` AS output_index,
+    DATE(block_timestamp) AS created_date,
+    value
+  FROM `bigquery-public-data.crypto_bitcoin.outputs`
+  WHERE block_timestamp_month >= @month_155d
+    AND block_timestamp >= @ts_155d
+    AND value > 0
+),
+recent_inputs AS (
+  SELECT
+    spent_transaction_hash,
+    spent_output_index
+  FROM `bigquery-public-data.crypto_bitcoin.inputs`
+  WHERE block_timestamp_month >= @month_155d
+    AND block_timestamp >= @ts_155d
+    AND spent_transaction_hash IS NOT NULL
+)
+SELECT
+  CAST(o.created_date AS STRING) AS day,
+  SUM(o.value) / 1e8 AS unspent_btc
+FROM recent_outputs o
+LEFT JOIN recent_inputs i
+  ON o.transaction_hash = i.spent_transaction_hash
+ AND o.output_index = i.spent_output_index
+WHERE i.spent_transaction_hash IS NULL
+GROUP BY day
+ORDER BY day ASC
+"""
+
+# Partition-pruned SQL Query B: 24h spent STH outputs grouped by origin creation date
+SQL_STH_SPENT_24H = """
+WITH spent_24h AS (
+  SELECT
+    spent_transaction_hash,
+    spent_output_index
+  FROM `bigquery-public-data.crypto_bitcoin.inputs`
+  WHERE block_timestamp_month >= @month_24h
+    AND block_timestamp >= @ts_24h
+    AND spent_transaction_hash IS NOT NULL
+),
+origin_outputs AS (
+  SELECT
+    transaction_hash,
+    `index` AS output_index,
+    DATE(block_timestamp) AS origin_date,
+    value
+  FROM `bigquery-public-data.crypto_bitcoin.outputs`
+  WHERE block_timestamp_month >= @month_155d
+    AND block_timestamp >= @ts_155d
+    AND value > 0
+)
+SELECT
+  CAST(o.origin_date AS STRING) AS day,
+  SUM(o.value) / 1e8 AS spent_btc
+FROM spent_24h s
+INNER JOIN origin_outputs o
+  ON s.spent_transaction_hash = o.transaction_hash
+ AND s.spent_output_index = o.output_index
+GROUP BY day
+ORDER BY day ASC
+"""
+
+
+def validate_sql_invariants(sql: str) -> None:
+    norm = " ".join(sql.upper().split())
+    if "SELECT *" in norm:
+        raise ValueError("Forbidden SELECT * in BigQuery SQL (would exceed free quota).")
+    if "BLOCK_TIMESTAMP_MONTH >=" not in norm:
+        raise ValueError("Missing required partition filter `block_timestamp_month >=`.")
+
+
+def _lookup_price(day_str: str, price_by_day: Dict[str, float], fallback: float) -> float:
+    if day_str in price_by_day and price_by_day[day_str] > 0:
+        return float(price_by_day[day_str])
+    # Walk backwards up to 3 days for exact date alignment gaps
+    try:
+        cur = dt.date.fromisoformat(day_str)
+        for delta in (1, 2, 3):
+            k = (cur - dt.timedelta(days=delta)).isoformat()
+            if k in price_by_day and price_by_day[k] > 0:
+                return float(price_by_day[k])
+    except ValueError:
+        pass
+    return fallback
+
+
+def compute_sth_metrics(
+    unspent_by_day: Dict[str, float],
+    spent_by_day: Dict[str, float],
+    price_by_day: Dict[str, float],
+    spot_usd: float,
+    as_of_date: str,
+    bytes_processed: int = 0,
+) -> dict:
+    if not math.isfinite(spot_usd) or spot_usd <= 1000:
+        raise ValueError(f"Invalid spot_usd: {spot_usd}")
+
+    total_btc = 0.0
+    cost_usd = 0.0
+    profit_btc = 0.0
+
+    for day_str, btc in unspent_by_day.items():
+        if btc <= 0 or not math.isfinite(btc):
+            continue
+        px = _lookup_price(day_str, price_by_day, spot_usd)
+        total_btc += btc
+        cost_usd += btc * px
+        if px < spot_usd:
+            profit_btc += btc
+
+    if total_btc <= 0:
+        raise ValueError("Zero unspent STH BTC in cohort.")
+
+    sth_rp = cost_usd / total_btc
+    sth_profit_pct = (profit_btc / total_btc) * 100.0
+
+    spent_btc_total = 0.0
+    spent_cost_usd = 0.0
+    for day_str, btc in spent_by_day.items():
+        if btc <= 0 or not math.isfinite(btc):
+            continue
+        px = _lookup_price(day_str, price_by_day, spot_usd)
+        spent_btc_total += btc
+        spent_cost_usd += btc * px
+
+    sth_sopr = (spent_btc_total * spot_usd) / spent_cost_usd if spent_cost_usd > 0 else None
+
+    if not (1000.0 <= sth_rp <= 1_000_000.0):
+        raise ValueError(f"STH Realized Price out of bounds: {sth_rp}")
+    if not (0.0 <= sth_profit_pct <= 100.0):
+        raise ValueError(f"STH Supply in Profit out of bounds: {sth_profit_pct}")
+    if sth_sopr is not None and not (0.2 <= sth_sopr <= 5.0):
+        raise ValueError(f"STH-SOPR out of bounds: {sth_sopr}")
+
+    now_iso = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    return {
+        "source": "bigquery_public_bitcoin_t0",
+        "asOfDate": as_of_date,
+        "computedAtUtc": now_iso,
+        "spotUsd": round(float(spot_usd), 2),
+        "sthRealizedPriceUtxoUsd": round(sth_rp),
+        "sthSupplyInProfitPct": round(sth_profit_pct, 2),
+        "sthSopr": round(sth_sopr, 4) if sth_sopr is not None else None,
+        "unspentCohortBtc": round(total_btc, 2),
+        "spent24hBtc": round(spent_btc_total, 2),
+        "bytesProcessed": int(bytes_processed),
+    }
+
+
+def _http_get_json(url: str, timeout: int = 12) -> dict:
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Atoryn-BQ-T0/1.0", "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def fetch_daily_btc_prices(days: int = 200) -> Tuple[Dict[str, float], float]:
+    """Fetches license-clean daily BTC closes from Kraken Public OHLC (fallback OKX)."""
+    prices: Dict[str, float] = {}
+    try:
+        data = _http_get_json("https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=1440")
+        series = data.get("result", {}).get("XXBTZUSD") or data.get("result", {}).get("XBTUSD") or []
+        for row in series[-days:]:
+            ts_sec = int(row[0])
+            close = float(row[4])
+            if close > 1000:
+                d_str = dt.datetime.fromtimestamp(ts_sec, tz=dt.timezone.utc).date().isoformat()
+                prices[d_str] = close
+        if len(prices) >= 100:
+            latest_day = max(prices.keys())
+            return prices, prices[latest_day]
+    except Exception:
+        prices.clear()
+
+    data = _http_get_json(f"https://www.okx.com/api/v5/market/history-candles?instId=BTC-USDT&bar=1Dutc&limit={min(300, days)}")
+    for row in data.get("data", []):
+        ts_ms = int(row[0])
+        close = float(row[4])
+        if close > 1000:
+            d_str = dt.datetime.fromtimestamp(ts_ms / 1000.0, tz=dt.timezone.utc).date().isoformat()
+            prices[d_str] = close
+    if not prices:
+        raise RuntimeError("Failed to fetch daily BTC prices from Kraken and OKX.")
+    latest_day = max(prices.keys())
+    return prices, prices[latest_day]
+
+
+def build_query_params(now_utc: Optional[dt.datetime] = None) -> dict:
+    now = now_utc or dt.datetime.now(dt.timezone.utc)
+    ts_155d = now - dt.timedelta(days=STH_DAYS)
+    ts_24h = now - dt.timedelta(hours=24)
+    month_155d = dt.date(ts_155d.year, ts_155d.month, 1)
+    month_24h = dt.date(ts_24h.year, ts_24h.month, 1)
+    return {
+        "month_155d": month_155d,
+        "ts_155d": ts_155d,
+        "month_24h": month_24h,
+        "ts_24h": ts_24h,
+    }
+
+
+def run_bigquery(project_id: str, dry_run: bool = False) -> Tuple[dict, int]:
+    validate_sql_invariants(SQL_STH_UNSPENT_COHORT)
+    validate_sql_invariants(SQL_STH_SPENT_24H)
+
+    from google.cloud import bigquery  # Imported lazily so --mock-test needs zero deps
+
+    client = bigquery.Client(project=project_id)
+    now = dt.datetime.now(dt.timezone.utc)
+    p = build_query_params(now)
+
+    q_params_a = [
+        bigquery.ScalarQueryParameter("month_155d", "DATE", p["month_155d"]),
+        bigquery.ScalarQueryParameter("ts_155d", "TIMESTAMP", p["ts_155d"]),
+    ]
+    q_params_b = q_params_a + [
+        bigquery.ScalarQueryParameter("month_24h", "DATE", p["month_24h"]),
+        bigquery.ScalarQueryParameter("ts_24h", "TIMESTAMP", p["ts_24h"]),
+    ]
+
+    cfg_a = bigquery.QueryJobConfig(
+        query_parameters=q_params_a,
+        maximum_bytes_billed=MAX_BYTES_BILLED,
+        dry_run=dry_run,
+        use_query_cache=True,
+    )
+    cfg_b = bigquery.QueryJobConfig(
+        query_parameters=q_params_b,
+        maximum_bytes_billed=MAX_BYTES_BILLED,
+        dry_run=dry_run,
+        use_query_cache=True,
+    )
+
+    job_a = client.query(SQL_STH_UNSPENT_COHORT, job_config=cfg_a)
+    job_b = client.query(SQL_STH_SPENT_24H, job_config=cfg_b)
+
+    if dry_run:
+        est_a = int(job_a.total_bytes_processed or 0)
+        est_b = int(job_b.total_bytes_processed or 0)
+        total_est = est_a + est_b
+        return {
+            "dryRun": True,
+            "estimatedBytesCohort": est_a,
+            "estimatedBytesSopr24h": est_b,
+            "estimatedTotalGiB": round(total_est / (1024 ** 3), 3),
+            "maxBytesBilledPerQueryGiB": round(MAX_BYTES_BILLED / (1024 ** 3), 1),
+        }, total_est
+
+    unspent_by_day = {row["day"]: float(row["unspent_btc"]) for row in job_a.result()}
+    spent_by_day = {row["day"]: float(row["spent_btc"]) for row in job_b.result()}
+    total_bytes = int(job_a.total_bytes_processed or 0) + int(job_b.total_bytes_processed or 0)
+
+    prices, spot_usd = fetch_daily_btc_prices(200)
+    as_of_date = now.date().isoformat()
+    payload = compute_sth_metrics(unspent_by_day, spent_by_day, prices, spot_usd, as_of_date, total_bytes)
+    return payload, total_bytes
+
+
+def push_to_worker(url: str, admin_secret: str, payload: dict) -> dict:
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "X-Admin-Secret": admin_secret,
+            "User-Agent": "Atoryn-BQ-T0/1.0",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def run_mock_test() -> dict:
+    validate_sql_invariants(SQL_STH_UNSPENT_COHORT)
+    validate_sql_invariants(SQL_STH_SPENT_24H)
+    unspent = {"2026-10-01": 100.0, "2026-11-01": 200.0, "2026-12-01": 100.0}
+    spent = {"2026-10-01": 10.0, "2026-11-01": 30.0}
+    prices = {"2026-10-01": 60000.0, "2026-11-01": 50000.0, "2026-12-01": 40000.0}
+    return compute_sth_metrics(unspent, spent, prices, spot_usd=50000.0, as_of_date="2026-12-27", bytes_processed=0)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Compute BTC STH T-0 on-chain metrics from BigQuery Sandbox.")
+    parser.add_argument("--project", default=os.environ.get("GCP_PROJECT_ID", ""), help="GCP project ID")
+    parser.add_argument("--dry-run", action="store_true", help="Estimate scanned bytes without executing queries")
+    parser.add_argument("--mock-test", action="store_true", help="Run offline deterministic math check")
+    parser.add_argument("--push-url", default=os.environ.get("ATORYN_INGEST_URL", DEFAULT_PUSH_URL))
+    parser.add_argument("--out", default="", help="Optional path to write JSON output")
+    args = parser.parse_args()
+
+    if args.mock_test:
+        result = run_mock_test()
+        print(json.dumps(result, indent=2))
+        return 0
+
+    if not args.project:
+        print("ERROR: Missing GCP_PROJECT_ID (--project or env).", file=sys.stderr)
+        return 2
+
+    result, _ = run_bigquery(args.project, dry_run=args.dry_run)
+    print(json.dumps(result, indent=2))
+
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as fh:
+            json.dump(result, fh, indent=2)
+
+    if not args.dry_run:
+        admin_secret = os.environ.get("ATORYN_ADMIN_SECRET", "").strip()
+        if admin_secret:
+            resp = push_to_worker(args.push_url, admin_secret, result)
+            print("PUSH_OK:", json.dumps(resp))
+        else:
+            print("NOTE: ATORYN_ADMIN_SECRET not set; skipped HTTP push to Worker.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

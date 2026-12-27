@@ -1,0 +1,67 @@
+name: BigQuery On-chain T-0 Sync
+
+on:
+  schedule:
+    # Daily at 01:00 UTC (08:00 VN)
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run only (estimate bytes scanned, do not execute or push)'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  sync-onchain-t0:
+    name: Compute STH T-0 & push to Cloudflare D1
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check GCP Sandbox secrets
+        id: check_secrets
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+        run: |
+          if [ -z "$GCP_PROJECT_ID" ] || [ -z "$GCP_SA_KEY" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping BigQuery sync: set GCP_PROJECT_ID and GCP_SA_KEY secrets to enable."
+            echo "See docs/BIGQUERY_SANDBOX_SETUP.md (3-minute, no-card setup)."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Python 3.12
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install google-cloud-bigquery
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: pip install --quiet google-cloud-bigquery
+
+      - name: Verify SQL invariants & math unit tests
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: python -m unittest -v scripts/test_bigquery_onchain_t0.py
+
+      - name: Authenticate & run BigQuery T-0 job
+        if: steps.check_secrets.outputs.ready == 'true'
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          ATORYN_ADMIN_SECRET: ${{ secrets.ATORYN_ADMIN_SECRET }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          KEY_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s' "$GCP_SA_KEY" > "$KEY_FILE"
+          export GOOGLE_APPLICATION_CREDENTIALS="$KEY_FILE"
+          if [ "$DRY_RUN" = "true" ]; then
+            python scripts/bigquery_onchain_t0.py --project "$GCP_PROJECT_ID" --dry-run
+          else
+            python scripts/bigquery_onchain_t0.py --project "$GCP_PROJECT_ID" --out /tmp/onchain_t0.json
+          fi

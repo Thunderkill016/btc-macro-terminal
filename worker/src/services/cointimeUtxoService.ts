@@ -50,8 +50,16 @@ export interface CointimeUtxoPayload {
   freshnessBreakdown: {
     tmmStatus: 'T-1_LIVE' | 'DELAYED' | 'UNAVAILABLE';
     lthStatus: 'T-2_LIVE' | 'DELAYED' | 'UNAVAILABLE';
-    sthStatus: 'T-7_FREE_TIER' | 'UNAVAILABLE';
+    sthStatus: 'T-0_BIGQUERY_LIVE' | 'T-7_FREE_TIER' | 'UNAVAILABLE';
   };
+  bigqueryT0?: {
+    source: string;
+    asOfDate: string;
+    computedAtUtc: string;
+    bytesProcessed: number;
+    unspentCohortBtc?: number;
+    spent24hBtc?: number;
+  } | null;
   isT7DelayedAnchor: boolean;
   methodologyVi: string;
   methodologyEn: string;
@@ -76,7 +84,94 @@ interface BgeometricsLkgFields {
 
 const COINTIME_CACHE_KEY = 'cointime_utxo_v3';
 const BGEOMETRICS_LKG_KEY = 'bgeometrics_lkg_fields_v1';
+export const COINTIME_BQ_T0_KEY = 'cointime_t0_bigquery_v1';
 const COINTIME_TTL_MS = 6 * 3600_000; // 6 hours in D1
+const BQ_T0_MAX_AGE_MS = 48 * 3600_000; // Fail-closed if BigQuery sync is older than 48h
+
+export interface BigQueryT0OnchainRecord {
+  source: string;
+  asOfDate: string;
+  computedAtUtc: string;
+  spotUsd?: number | null;
+  sthRealizedPriceUtxoUsd: number;
+  sthSupplyInProfitPct: number;
+  sthSopr: number | null;
+  unspentCohortBtc?: number;
+  spent24hBtc?: number;
+  bytesProcessed?: number;
+}
+
+export function validateBigQueryT0Payload(raw: unknown): BigQueryT0OnchainRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const asOfDate = typeof o.asOfDate === 'string' ? o.asOfDate.slice(0, 10) : '';
+  const computedAtUtc = typeof o.computedAtUtc === 'string' ? o.computedAtUtc : '';
+  const sthRp = Number(o.sthRealizedPriceUtxoUsd);
+  const sthProfit = Number(o.sthSupplyInProfitPct);
+  const hasSopr = o.sthSopr !== null && o.sthSopr !== undefined && o.sthSopr !== '';
+  const sthSopr = hasSopr ? Number(o.sthSopr) : null;
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(asOfDate)) return null;
+  if (!Number.isFinite(Date.parse(computedAtUtc))) return null;
+  if (!Number.isFinite(sthRp) || sthRp < 1000 || sthRp > 1_000_000) return null;
+  if (!Number.isFinite(sthProfit) || sthProfit < 0 || sthProfit > 100) return null;
+  if (sthSopr !== null && (!Number.isFinite(sthSopr) || sthSopr < 0.2 || sthSopr > 5.0)) return null;
+
+  return {
+    source: typeof o.source === 'string' && o.source.trim() ? o.source.trim().slice(0, 64) : 'bigquery_public_bitcoin_t0',
+    asOfDate,
+    computedAtUtc,
+    spotUsd: Number.isFinite(Number(o.spotUsd)) ? Number(o.spotUsd) : null,
+    sthRealizedPriceUtxoUsd: Math.round(sthRp),
+    sthSupplyInProfitPct: Number(sthProfit.toFixed(2)),
+    sthSopr: sthSopr !== null ? Number(sthSopr.toFixed(4)) : null,
+    unspentCohortBtc: Number.isFinite(Number(o.unspentCohortBtc)) ? Number(o.unspentCohortBtc) : undefined,
+    spent24hBtc: Number.isFinite(Number(o.spent24hBtc)) ? Number(o.spent24hBtc) : undefined,
+    bytesProcessed: Number.isFinite(Number(o.bytesProcessed)) ? Math.max(0, Math.round(Number(o.bytesProcessed))) : 0,
+  };
+}
+
+export function applyBigQueryT0Overlay(
+  payload: CointimeUtxoPayload,
+  rawBqRecord: unknown,
+  nowMs = Date.now()
+): CointimeUtxoPayload {
+  const bq = validateBigQueryT0Payload(rawBqRecord);
+  if (!bq) return payload;
+  const computedMs = Date.parse(bq.computedAtUtc);
+  if (!Number.isFinite(computedMs) || nowMs - computedMs > BQ_T0_MAX_AGE_MS || computedMs > nowMs + 300_000) {
+    return payload;
+  }
+  const sthAgeDays = Math.max(0, Math.round((nowMs - Date.parse(`${bq.asOfDate}T00:00:00Z`)) / 86400_000));
+  const nextExcluded = (payload.excludedFromGate || []).filter(
+    (k) => k !== 'sth_realized_price' && !(k === 'sth_sopr' && bq.sthSopr !== null)
+  );
+  return {
+    ...payload,
+    sthRealizedPriceUtxoUsd: bq.sthRealizedPriceUtxoUsd,
+    sthRealizedPriceDate: bq.asOfDate,
+    sthAgeDays,
+    sthStale: false,
+    sthIsLkg: false,
+    sthSopr: bq.sthSopr !== null ? bq.sthSopr : payload.sthSopr,
+    sthSoprDate: bq.sthSopr !== null ? bq.asOfDate : payload.sthSoprDate,
+    sthSoprDelayed: bq.sthSopr !== null ? false : payload.sthSoprDelayed,
+    sthSoprIsLkg: bq.sthSopr !== null ? false : payload.sthSoprIsLkg,
+    excludedFromGate: nextExcluded,
+    freshnessBreakdown: {
+      ...payload.freshnessBreakdown,
+      sthStatus: 'T-0_BIGQUERY_LIVE',
+    },
+    bigqueryT0: {
+      source: bq.source,
+      asOfDate: bq.asOfDate,
+      computedAtUtc: bq.computedAtUtc,
+      bytesProcessed: bq.bytesProcessed ?? 0,
+      unspentCohortBtc: bq.unspentCohortBtc,
+      spent24hBtc: bq.spent24hBtc,
+    },
+  };
+}
 
 type BgSeriesPoint = [number, number | string | null];
 
@@ -267,12 +362,13 @@ export async function getOrRefreshCointimeUtxo(params: {
   } = params;
   const nowIso = new Date().toISOString();
 
-  // Read D1 cache + independent non-volatile Last-Known-Good field store in parallel
-  const [cached, lkgRow] = await Promise.all([
+  // Read D1 cache + independent non-volatile Last-Known-Good field store + BigQuery T-0 overlay in parallel
+  const [cached, lkgRow, bqRow] = await Promise.all([
     !bypassCache
       ? readD1EdgeCache<CointimeUtxoPayload>(db, COINTIME_CACHE_KEY).catch(() => null)
       : Promise.resolve(null),
     readD1EdgeCache<BgeometricsLkgFields>(db, BGEOMETRICS_LKG_KEY).catch(() => null),
+    readD1EdgeCache<BigQueryT0OnchainRecord>(db, COINTIME_BQ_T0_KEY).catch(() => null),
   ]);
   const lkg = lkgRow?.data ?? null;
 
@@ -285,11 +381,14 @@ export async function getOrRefreshCointimeUtxo(params: {
     const tmmRef = cached.data.trueMarketMeanUtxoUsd;
     const liveAviv =
       spotPriceUsd > 1000 && tmmRef > 1000 ? Number((spotPriceUsd / tmmRef).toFixed(2)) : cached.data.avivRatio;
-    return {
-      ...cached.data,
-      trueMarketMeanNowcastUsd: tmmRef,
-      avivRatio: liveAviv,
-    };
+    return applyBigQueryT0Overlay(
+      {
+        ...cached.data,
+        trueMarketMeanNowcastUsd: tmmRef,
+        avivRatio: liveAviv,
+      },
+      bqRow?.data
+    );
   }
 
   // Fetch 6 lightweight CDN static JSON files in smaller batches with extended timeout to avoid CDN drops
@@ -533,5 +632,5 @@ export async function getOrRefreshCointimeUtxo(params: {
   if (!bypassCache) {
     await writeD1EdgeCache(db, COINTIME_CACHE_KEY, payload);
   }
-  return payload;
+  return applyBigQueryT0Overlay(payload, bqRow?.data);
 }

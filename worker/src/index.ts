@@ -67,8 +67,15 @@ import {
   getCorsHeaders,
   isAuthorizedAdminRequest,
 } from './core/security';
-import { getOrRefreshCointimeUtxo } from './services/cointimeUtxoService';
-import { fetchLiveUsSpotEtfFlows } from './services/etfFlowsService';
+import {
+  COINTIME_BQ_T0_KEY,
+  getOrRefreshCointimeUtxo,
+  validateBigQueryT0Payload,
+} from './services/cointimeUtxoService';
+import {
+  accumulateEtfHistoryInD1,
+  fetchLiveUsSpotEtfFlows,
+} from './services/etfFlowsService';
 import {
   fetchWatchOnlyAddressStats,
   validateBitcoinWatchAddress,
@@ -551,6 +558,35 @@ export default {
         JSON.stringify({ ok: true, chatId, spotUsd, portfolio, watchWallets, referralCount }),
         { headers: corsHeaders }
       );
+    }
+    if (url.pathname === '/api/admin/ingest-onchain-t0' && request.method === 'POST') {
+      if (!isAdminReq) {
+        return new Response(JSON.stringify({ error: 'Unauthorized: X-Admin-Secret required' }), {
+          status: 401,
+          headers: corsHeaders,
+        });
+      }
+      let rawBody: unknown = null;
+      try {
+        rawBody = await request.json();
+      } catch {
+        return new Response(JSON.stringify({ error: 'Invalid JSON body' }), {
+          status: 400,
+          headers: corsHeaders,
+        });
+      }
+      const validated = validateBigQueryT0Payload(rawBody);
+      if (!validated) {
+        return new Response(JSON.stringify({ error: 'Payload failed BigQuery T-0 schema validation' }), {
+          status: 400,
+          headers: corsHeaders,
+        });
+      }
+      await writeD1EdgeCache(env.DB, COINTIME_BQ_T0_KEY, validated);
+      return new Response(JSON.stringify({ ok: true, key: COINTIME_BQ_T0_KEY, record: validated }), {
+        status: 200,
+        headers: corsHeaders,
+      });
     }
     if (url.pathname === '/api/admin/sync-telegram-webhook' && request.method === 'POST') {
       if (!isAdminReq) {
@@ -2244,7 +2280,8 @@ export default {
             Object.values(data?.perFundLatestMillionsUSD || {}).some((v) => Math.abs(Number(v) || 0) > 0.001)),
         producer: async () => {
           const live = await getLiveMarketSnapshot();
-          return fetchLiveUsSpotEtfFlows(live.price);
+          const fresh = await fetchLiveUsSpotEtfFlows(live.price);
+          return accumulateEtfHistoryInD1(env.DB, fresh);
         },
       });
     }

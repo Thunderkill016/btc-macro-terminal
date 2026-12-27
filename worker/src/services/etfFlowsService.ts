@@ -1,4 +1,44 @@
 import { etfMonth } from '../../../src/domain/quant/dataContractGuards';
+import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
+export const ETF_HISTORY_ACCUM_KEY = 'etf_history_accum_v1';
+
+export function mergeEtfDailyHistory(
+  existingRows: LiveEtfDailyRow[] | null | undefined,
+  incomingRows: LiveEtfDailyRow[] | null | undefined,
+  maxRows = 260
+): LiveEtfDailyRow[] {
+  const byDate = new Map<string, LiveEtfDailyRow>();
+  for (const r of existingRows || []) {
+    if (r && /^\d{4}-\d{2}-\d{2}$/.test(r.dateIso)) byDate.set(r.dateIso, r);
+  }
+  for (const r of incomingRows || []) {
+    if (r && /^\d{4}-\d{2}-\d{2}$/.test(r.dateIso)) byDate.set(r.dateIso, r);
+  }
+  return [...byDate.values()]
+    .sort((a, b) => a.dateIso.localeCompare(b.dateIso))
+    .slice(-Math.max(1, maxRows));
+}
+
+export async function accumulateEtfHistoryInD1(
+  db: D1Database | undefined,
+  payload: LiveEtfFlowsPayload
+): Promise<LiveEtfFlowsPayload> {
+  if (!db || !payload || payload.source === 'unavailable' || !payload.dailyHistory.length) {
+    return payload;
+  }
+  try {
+    const prev = await readD1EdgeCache<LiveEtfDailyRow[]>(db, ETF_HISTORY_ACCUM_KEY);
+    const merged = mergeEtfDailyHistory(prev?.data, payload.dailyHistory, 260);
+    await writeD1EdgeCache(db, ETF_HISTORY_ACCUM_KEY, merged);
+    return {
+      ...payload,
+      dailyHistory: merged,
+      recent20Sessions: merged.slice(-20),
+    };
+  } catch {
+    return payload;
+  }
+}
 /**
  * ==============================================================================
  * Automated Live US Spot Bitcoin ETF Daily Flows Service
