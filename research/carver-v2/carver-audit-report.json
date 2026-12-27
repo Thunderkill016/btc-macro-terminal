@@ -1,0 +1,366 @@
+{
+  "generatedAtUtc": "2026-12-27T16:06:11.926Z",
+  "runtimeSec": 34.43,
+  "dataset": {
+    "start": "2020-04-01",
+    "evalStart": "2021-01-01",
+    "end": "2026-11-30",
+    "totalBars": 2435,
+    "evalBars": 2160,
+    "maxGapDays": 1,
+    "permutations": 1000,
+    "trialCountDsr": 8
+  },
+  "bufferEffect": {
+    "noBufFeePct": 2.39,
+    "buf10FeePct": 1.413,
+    "feeReductionPct": 40.9,
+    "noBufTrades": 1250,
+    "buf10Trades": 699
+  },
+  "strategies": [
+    {
+      "name": "B0_BH_RAW",
+      "full": {
+        "totalReturnPct": 102.99,
+        "cagrPct": 12.71,
+        "sharpe": 0.494,
+        "sortino": 0.728,
+        "maxDdPct": -76.63,
+        "profitFactor": 1.079,
+        "totalFeePct": 0.12,
+        "totalTurnover": 1,
+        "tradeCount": 1
+      },
+      "is_2021_2024": {
+        "totalReturnPct": 218.64,
+        "sharpe": 0.776,
+        "maxDdPct": -76.63
+      },
+      "oos_2025_2026": {
+        "totalReturnPct": -36.29,
+        "sharpe": -0.33,
+        "maxDdPct": -52.97
+      },
+      "wfe": -0.425,
+      "dsr": 0.3983,
+      "mcptP": null,
+      "bss": null,
+      "gate": {
+        "status": "REJECT",
+        "passCount": 0,
+        "required": 4,
+        "checks": {
+          "wfe": false,
+          "bss": null,
+          "mcpt": false,
+          "dsr": false,
+          "pfAndN": false
+        }
+      }
+    },
+    {
+      "name": "B1_BH_VOL20",
+      "full": {
+        "totalReturnPct": 54.63,
+        "cagrPct": 7.64,
+        "sharpe": 0.47,
+        "sortino": 0.688,
+        "maxDdPct": -33.98,
+        "profitFactor": 1.073,
+        "totalFeePct": 0.36,
+        "totalTurnover": 4.44,
+        "tradeCount": 550
+      },
+      "is_2021_2024": {
+        "totalReturnPct": 94.46,
+        "sharpe": 0.929,
+        "maxDdPct": -33.98
+      },
+      "oos_2025_2026": {
+        "totalReturnPct": -20.48,
+        "sharpe": -0.521,
+        "maxDdPct": -31.9
+      },
+      "wfe": -0.561,
+      "dsr": 0.3761,
+      "mcptP": null,
+      "bss": null,
+      "gate": {
+        "status": "REJECT",
+        "passCount": 0,
+        "required": 4,
+        "checks": {
+          "wfe": false,
+          "bss": null,
+          "mcpt": false,
+          "dsr": false,
+          "pfAndN": false
+        }
+      }
+    },
+    {
+      "name": "S1_EWMAC_NOBUF",
+      "full": {
+        "totalReturnPct": 58.06,
+        "cagrPct": 8.04,
+        "sharpe": 0.524,
+        "sortino": 0.802,
+        "maxDdPct": -26.21,
+        "profitFactor": 1.124,
+        "totalFeePct": 2.39,
+        "totalTurnover": 29.87,
+        "tradeCount": 1250
+      },
+      "is_2021_2024": {
+        "totalReturnPct": 65.65,
+        "sharpe": 0.736,
+        "maxDdPct": -26.21
+      },
+      "oos_2025_2026": {
+        "totalReturnPct": -4.58,
+        "sharpe": -0.134,
+        "maxDdPct": -13.3
+      },
+      "wfe": -0.182,
+      "dsr": 0.4264,
+      "mcptP": 0.1568,
+      "bss": null,
+      "gate": {
+        "status": "REJECT",
+        "passCount": 0,
+        "required": 4,
+        "checks": {
+          "wfe": false,
+          "bss": null,
+          "mcpt": false,
+          "dsr": false,
+          "pfAndN": false
+        }
+      }
+    },
+    {
+      "name": "S2_EWMAC_BUF10_LF",
+      "full": {
+        "totalReturnPct": 55.68,
+        "cagrPct": 7.77,
+        "sharpe": 0.512,
+        "sortino": 0.784,
+        "maxDdPct": -26.08,
+        "profitFactor": 1.114,
+        "totalFeePct": 1.41,
+        "totalTurnover": 17.66,
+        "tradeCount": 699
+      },
+      "is_2021_2024": {
+        "totalReturnPct": 65.56,
+        "sharpe": 0.741,
+        "maxDdPct": -26.08
+      },
+      "oos_2025_2026": {
+        "totalReturnPct": -5.97,
+        "sharpe": -0.194,
+        "maxDdPct": -14.94
+      },
+      "wfe": -0.262,
+      "dsr": 0.4147,
+      "mcptP": 0.1828,
+      "bss": null,
+      "gate": {
+        "status": "REJECT",
+        "passCount": 0,
+        "required": 4,
+        "checks": {
+          "wfe": false,
+          "bss": null,
+          "mcpt": false,
+          "dsr": false,
+          "pfAndN": false
+        }
+      }
+    },
+    {
+      "name": "S2_EWMAC_BUF10_LS",
+      "full": {
+        "totalReturnPct": -0.37,
+        "cagrPct": -0.06,
+        "sharpe": 0.107,
+        "sortino": 0.155,
+        "maxDdPct": -36.43,
+        "profitFactor": 1.019,
+        "totalFeePct": 2.32,
+        "totalTurnover": 28.96,
+        "tradeCount": 1222
+      },
+      "is_2021_2024": {
+        "totalReturnPct": 19.15,
+        "sharpe": 0.303,
+        "maxDdPct": -36.43
+      },
+      "oos_2025_2026": {
+        "totalReturnPct": -16.38,
+        "sharpe": -0.396,
+        "maxDdPct": -23.68
+      },
+      "wfe": -1.306,
+      "dsr": 0.1153,
+      "mcptP": 0.2867,
+      "bss": null,
+      "gate": {
+        "status": "REJECT",
+        "passCount": 0,
+        "required": 4,
+        "checks": {
+          "wfe": false,
+          "bss": null,
+          "mcpt": false,
+          "dsr": false,
+          "pfAndN": false
+        }
+      }
+    },
+    {
+      "name": "S3_EWMAC_CYCLE_FDM",
+      "full": {
+        "totalReturnPct": 32.14,
+        "cagrPct": 4.82,
+        "sharpe": 0.37,
+        "sortino": 0.555,
+        "maxDdPct": -23.59,
+        "profitFactor": 1.079,
+        "totalFeePct": 1.61,
+        "totalTurnover": 20.17,
+        "tradeCount": 685
+      },
+      "is_2021_2024": {
+        "totalReturnPct": 39.37,
+        "sharpe": 0.567,
+        "maxDdPct": -23.59
+      },
+      "oos_2025_2026": {
+        "totalReturnPct": -5.19,
+        "sharpe": -0.125,
+        "maxDdPct": -16.57
+      },
+      "wfe": -0.221,
+      "dsr": 0.2868,
+      "mcptP": 0.3127,
+      "bss": null,
+      "gate": {
+        "status": "REJECT",
+        "passCount": 0,
+        "required": 4,
+        "checks": {
+          "wfe": false,
+          "bss": null,
+          "mcpt": false,
+          "dsr": false,
+          "pfAndN": false
+        }
+      }
+    },
+    {
+      "name": "S4_CARRY_TBILL",
+      "full": {
+        "totalReturnPct": 23.55,
+        "cagrPct": 3.64,
+        "sharpe": 5.38,
+        "sortino": 10.673,
+        "maxDdPct": -0.85,
+        "profitFactor": 4.08,
+        "totalFeePct": 5.75,
+        "totalTurnover": 25,
+        "tradeCount": 50
+      },
+      "is_2021_2024": {
+        "totalReturnPct": 22.8,
+        "sharpe": 6.773,
+        "maxDdPct": -0.85
+      },
+      "oos_2025_2026": {
+        "totalReturnPct": 0.61,
+        "sharpe": 0.91,
+        "maxDdPct": -0.82
+      },
+      "wfe": 0.134,
+      "dsr": 1,
+      "mcptP": 0.001,
+      "bss": null,
+      "gate": {
+        "status": "SHADOW_ONLY",
+        "passCount": 3,
+        "required": 4,
+        "checks": {
+          "wfe": false,
+          "bss": null,
+          "mcpt": true,
+          "dsr": true,
+          "pfAndN": true
+        }
+      }
+    },
+    {
+      "name": "S5_COMBO_60_40",
+      "full": {
+        "totalReturnPct": 45.07,
+        "cagrPct": 6.49,
+        "sharpe": 0.647,
+        "sortino": 1.002,
+        "maxDdPct": -14.45,
+        "profitFactor": 1.146,
+        "totalFeePct": 3.15,
+        "totalTurnover": 20.6,
+        "tradeCount": 749
+      },
+      "is_2021_2024": {
+        "totalReturnPct": 49.62,
+        "sharpe": 0.915,
+        "maxDdPct": -14.45
+      },
+      "oos_2025_2026": {
+        "totalReturnPct": -3.04,
+        "sharpe": -0.177,
+        "maxDdPct": -9.1
+      },
+      "wfe": -0.193,
+      "dsr": 0.5464,
+      "mcptP": 0.0889,
+      "bss": null,
+      "gate": {
+        "status": "REJECT",
+        "passCount": 0,
+        "required": 4,
+        "checks": {
+          "wfe": false,
+          "bss": null,
+          "mcpt": false,
+          "dsr": false,
+          "pfAndN": false
+        }
+      }
+    }
+  ],
+  "metaLabelingShadow": {
+    "ready": true,
+    "eventCount": 690,
+    "oosCount": 610,
+    "activeTrades": 327,
+    "baseRate": 0.4787,
+    "brier": 0.268,
+    "brierRef": 0.2495,
+    "bss": -0.0738,
+    "rawAvgPct": -0.171,
+    "metaAvgPct": -0.134,
+    "metaProfitFactor": 0.731
+  },
+  "liveDealerGex": {
+    "ready": false
+  },
+  "liveResidualEtf": {
+    "ready": false,
+    "reason": "insufficient_history",
+    "sessions": 13,
+    "minRequired": 40,
+    "residuals": []
+  }
+}
