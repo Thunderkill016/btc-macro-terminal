@@ -29,6 +29,7 @@ import {
 } from './newsFeed';
 import { readStrategyGateEvents } from './strategyGateLedgerService';
 import { CALIBRATION_MODEL_CARD, buildCalibratedRwAciCone90d } from './calibrationService';
+import { applyBigQueryT0Overlay, COINTIME_BQ_T0_KEY } from './cointimeUtxoService';
 
 export const COMPANION_THUNDERFEED_URL = 'https://thunderfeed.thunderkill016.workers.dev';
 export const BTC_FRONTEND_URL = 'https://btc.thunderkill016.workers.dev';
@@ -519,12 +520,13 @@ export function deduplicateEconomicCalendar<T extends Record<string, any>>(items
 }
 
 export async function buildPublicSnapshotData(env: Env): Promise<Record<string, unknown>> {
-  const [term, deriv, macro, etf, cointime, gateEvents, newsCached, bridgeCached, wfCached, ledgerRowsRes, otsRow, mempoolCached, onchainCached, snapshotRow, usageRow] = await Promise.all([
+  const [term, deriv, macro, etf, cointimeRaw, bqT0Cached, gateEvents, newsCached, bridgeCached, wfCached, ledgerRowsRes, otsRow, mempoolCached, onchainCached, snapshotRow, usageRow] = await Promise.all([
     readD1EdgeCache<any>(env.DB, 'terminal_state_v4').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'derivatives_inst_live_v9').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'macro_live_v9').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'etf_flows_live_v4').catch(() => null),
     readD1EdgeCache<any>(env.DB, 'cointime_utxo_v3').catch(() => null),
+    readD1EdgeCache<any>(env.DB, COINTIME_BQ_T0_KEY).catch(() => null),
     readStrategyGateEvents(env.DB, 10).catch(() => []),
     readD1EdgeCache<InstitutionalNewsItem[]>(env.DB, NEWS_CACHE_KEY).catch(() => null),
     readD1EdgeCache<any>(env.DB, THUNDERFEED_BRIDGE_CACHE_KEY).catch(() => null),
@@ -544,6 +546,9 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     readD1EdgeCache(env.DB, CANONICAL_KEY),
     readD1EdgeCache(env.DB, 'cron_usage_v1'),
   ]);
+  const cointime = cointimeRaw?.data
+    ? { ...cointimeRaw, data: applyBigQueryT0Overlay(cointimeRaw.data, bqT0Cached?.data) }
+    : cointimeRaw;
   const ledgerRows = ledgerRowsRes?.results || [];
   const realized30d = scoreMaturedForecastLedger30d(
     ledgerRows,
@@ -666,6 +671,15 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
     effectiveGate: unifiedGate,
   });
   if (canonical) valuation.mvrv = displayMvrv;
+  if (
+    valuation.mvrv == null &&
+    valuation.spotPriceUsd != null &&
+    valuation.spotPriceUsd > 1000 &&
+    typeof cointime?.data?.realizedPriceUtxoUsd === 'number' &&
+    cointime.data.realizedPriceUtxoUsd > 1000
+  ) {
+    valuation.mvrv = Number((valuation.spotPriceUsd / cointime.data.realizedPriceUtxoUsd).toFixed(3));
+  }
   const macroFred = macro?.data?.fred ?? null;
   const stable = macro?.data?.stablecoinLiquidity ?? null;
   const liveZqMeetingsCount = Array.isArray(macroFred?.fomcOdds?.meetings)
