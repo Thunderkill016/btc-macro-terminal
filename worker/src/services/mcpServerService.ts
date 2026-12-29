@@ -1120,7 +1120,19 @@ export async function buildPublicSnapshotData(env: Env): Promise<Record<string, 
         source: venues.length ? 'snapshot: ' + venues.join(', ') : 'unknown',
         license: 'public_api_cached',
       }),
-      { ...referenceHealth('sth',canonical?.sth,Date.now()), excluded_from_gate:sthStale },
+      !sthStale && cointime?.data?.sthRealizedPriceDate
+        ? evaluateFreshnessRecord({
+            metric: 'sth_realized_price',
+            asOf: cointime.data.sthRealizedPriceDate,
+            maxAgeMs: (DEFAULT_MAX_AGE_MS as Record<string, number>).sth_realized_price ?? 3 * 86_400_000,
+            source:
+              cointime.data.freshnessBreakdown?.sthStatus === 'T-0_BIGQUERY_LIVE'
+                ? 'bigquery_public_bitcoin_t0'
+                : 'bgeometrics_cointime_cdn',
+            license: 'public_blockchain_data',
+            excludedWhenStale: true,
+          })
+        : { ...referenceHealth('sth', canonical?.sth, Date.now()), excluded_from_gate: sthStale },
       referenceHealth('tmm',canonical?.levels.tmm,Date.now()),
       etfFreshness,
       hoseForeignFreshness,

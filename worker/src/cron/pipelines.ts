@@ -31,6 +31,7 @@ import type {
 } from '../core/types';
 import { accumulateEtfHistoryInD1, fetchLiveUsSpotEtfFlows } from '../services/etfFlowsService';
 import { fetchDeribitStrikeWalls } from '../services/deribitOptions';
+import { applyBigQueryT0Overlay, COINTIME_BQ_T0_KEY } from '../services/cointimeUtxoService';
 import { evaluatePersonalAlertsCron } from './personalAlerts';
 import { stageDerivatives } from '../services/instDerivativesService';
 import {
@@ -119,10 +120,17 @@ export function reusableBasis(s?: LiveMarketSnapshot, now = Date.now()) {
 
 export async function handle15MinCron(env: Env, ctx: ExecutionContext): Promise<void> {
   const read = await readCacheSet(env.DB,[SLOW_KEY, CANONICAL_KEY, V3_LIMIT_ANCHOR_CACHE_KEY,
-    'cointime_utxo_v3','macro_live_v9','etf_flows_live_v4','derivatives_inst_live_v9','onchain_hybrid_live_v8'],'flash');
+    'cointime_utxo_v3',COINTIME_BQ_T0_KEY,'macro_live_v9','etf_flows_live_v4','derivatives_inst_live_v9','onchain_hybrid_live_v8'],'flash');
   const slow = reusableBasis(read<LiveMarketSnapshot>(SLOW_KEY)?.data);
   const live = await getLiveMarketSnapshot(slow, true);
-  const cachedCointimeForGate = read<BasisData>('cointime_utxo_v3');
+  const rawCointimeForGate = read<BasisData>('cointime_utxo_v3');
+  const bqT0ForGate = read<unknown>(COINTIME_BQ_T0_KEY);
+  const cachedCointimeForGate = rawCointimeForGate?.data
+    ? {
+        ...rawCointimeForGate,
+        data: applyBigQueryT0Overlay(rawCointimeForGate.data as any, bqT0ForGate?.data) as unknown as BasisData,
+      }
+    : rawCointimeForGate;
   const cointime = cachedCointimeForGate?.data;
   const cachedMacro = read<{
     fred?: Awaited<ReturnType<typeof fetchLiveFredMacroSeries>>;

@@ -28,3 +28,9 @@ service = "thunderfeed"
 [[services]]
 binding = "ATORYN"
 service = "atoryn-audit"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
