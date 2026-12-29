@@ -51,6 +51,7 @@ import { evaluateWatchdogAlertCron } from './watchdogAlert';
 import { recordStrategyGateTransition, readStrategyGateEvents } from '../services/strategyGateLedgerService';
 import { countCacheCall } from '../core/cronUsage';
 import { recordVintages } from '../services/macroVintages';
+import { buildAndPersistAtorynV4Market, type AtorynV4MarketPayload } from '../services/atorynV4MarketService';
 import { buildCanonical, CANDLE_REUSE_MS, CANONICAL_KEY, parseCanonical, currentStrategy, type CanonicalStrategy, type BasisData } from '../../../src/domain/quant/canonicalSnapshot';
 import { buildEffectiveGate } from '../../../src/domain/quant/effectiveGateBuilder';
 import { DEFAULT_MAX_AGE_MS, etfGateObservation, staleSthBasis, type EtfGatePayload } from '../../../src/domain/quant/dataContractGuards';
@@ -781,7 +782,12 @@ export function scheduledTask(cron: string, scheduledTime: number) {
   // Reuse idle slots of the maintenance trigger. Separate invocations from sealing and alerts.
   if (date.getUTCMinutes() === 3 && date.getUTCHours() === 2) return 'shadow';
   if (date.getUTCMinutes() === 3 && date.getUTCHours() === 3 && date.getUTCDay() === 1) return 'drift';
+  if (date.getUTCMinutes() === 14) return 'v4_hourly';
   return maintenanceTask(scheduledTime);
+}
+
+export async function handleV4HourlyCron(env: Env): Promise<AtorynV4MarketPayload> {
+  return buildAndPersistAtorynV4Market(env);
 }
 
 export function maintenanceTask(scheduledTime: number) {

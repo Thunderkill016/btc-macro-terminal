@@ -177,7 +177,10 @@ import {
   handle15MinCron, handleMaintenance, scheduledTask,
   handleDaily0000IntegrityAuditCron,
   handleDaily0005Cron,
+  handleV4HourlyCron,
 } from './cron/pipelines';
+import { readLatestAtorynV4Market, upsertMarkovParamsV4 } from './services/atorynV4MarketService';
+import { validateMarkovParamsV4 } from './quant/markovV4';
 import {
   LAYER1_AUDIT_CACHE_KEY,
   runAndPersistDataIntegrityAudit,
@@ -2847,6 +2850,74 @@ export default {
         );
       }
     }
+    if (url.pathname === '/api/v4/market/latest' && request.method === 'GET') {
+      try {
+        let payload = await readLatestAtorynV4Market(env);
+        if (!payload) {
+          payload = await handleV4HourlyCron(env);
+        }
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: {
+            ...corsHeaders,
+            'Cache-Control': 'public, max-age=60, stale-while-revalidate=300',
+          },
+        });
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ ok: false, error: err?.message || 'Failed to compute v4 market snapshot' }),
+          { status: 500, headers: corsHeaders }
+        );
+      }
+    }
+    if (url.pathname === '/api/v4/market/refresh' && request.method === 'POST') {
+      if (!isAdminReq) {
+        return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+          status: 401,
+          headers: corsHeaders,
+        });
+      }
+      try {
+        const payload = await handleV4HourlyCron(env);
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { ...corsHeaders, 'Cache-Control': 'no-store' },
+        });
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ ok: false, error: err?.message || 'Failed to refresh v4 market snapshot' }),
+          { status: 500, headers: corsHeaders }
+        );
+      }
+    }
+    if (url.pathname === '/api/v4/markov-params' && request.method === 'POST') {
+      if (!isAdminReq) {
+        return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+          status: 401,
+          headers: corsHeaders,
+        });
+      }
+      try {
+        const body = await request.json().catch(() => null);
+        const validation = validateMarkovParamsV4(body);
+        if (!validation.ok) {
+          return new Response(JSON.stringify({ ok: false, error: validation.error }), {
+            status: 400,
+            headers: corsHeaders,
+          });
+        }
+        const updatedAtUtc = await upsertMarkovParamsV4(env.DB, validation.params);
+        return new Response(
+          JSON.stringify({ ok: true, updatedAtUtc, params: validation.params }),
+          { status: 200, headers: { ...corsHeaders, 'Cache-Control': 'no-store' } }
+        );
+      } catch (err: any) {
+        return new Response(
+          JSON.stringify({ ok: false, error: err?.message || 'Failed to save Markov params' }),
+          { status: 500, headers: corsHeaders }
+        );
+      }
+    }
     if (url.pathname === '/api/health') {
       return new Response(JSON.stringify({ status: 'ok', time: Date.now() }), {
         headers: corsHeaders,
@@ -2867,6 +2938,7 @@ export default {
       if (job === 'integrity') await handleDaily0000IntegrityAuditCron(bindings);
       else if (job === 'daily') await handleDaily0005Cron(bindings);
       else if (job === 'flash') await handle15MinCron(bindings, context);
+      else if (job === 'v4_hourly') await handleV4HourlyCron(bindings);
       else if (job === 'shadow' || job === 'drift') {
         const { logShadow, logDrift } = await import('./services/shadowResearch');
         if (job === 'shadow') await logShadow(bindings.DB);

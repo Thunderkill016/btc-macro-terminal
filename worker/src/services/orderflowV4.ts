@@ -1,0 +1,412 @@
+/**
+ * Atoryn v4 Orderflow & Hourly Candle Service (Cloudflare Free 10ms CPU safe).
+ * Primary: OKX V5 public endpoints (no Binance HTTP 451 / no depth?limit=1000).
+ * Fallback: Bybit V5 linear orderbook & klines.
+ */
+
+import { fetchJsonSafe } from './edgeHttpHelpers';
+
+export interface Candle1hV4 {
+  ts: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volBtc: number;
+}
+
+export interface OrderflowSnapshotV4 {
+  priceUsd: number | null;
+  oiBtc: number | null;
+  oiBtcChg24hPct: number | null;
+  spotDelta1hBtc: number | null;
+  perpDelta1hBtc: number | null;
+  spotCvd24hBtc: number | null;
+  perpCvd24hBtc: number | null;
+  obImbalance2Pct: number | null;
+  absorptionWarning: boolean;
+  source: string;
+  candles1h: Candle1hV4[];
+  return1hPct: number;
+  return4hPct: number;
+}
+
+interface OkxResponse<T> {
+  code?: string;
+  data?: T;
+}
+
+interface OkxOiRow {
+  instId?: string;
+  oiCcy?: string;
+  oiUsd?: string;
+  ts?: string;
+}
+
+interface OkxBookRow {
+  bids?: string[][];
+  asks?: string[][];
+  ts?: string;
+}
+
+interface BybitOrderbookResponse {
+  retCode?: number;
+  result?: {
+    b?: string[][];
+    a?: string[][];
+    ts?: number;
+  };
+}
+
+interface BybitKlineResponse {
+  retCode?: number;
+  result?: {
+    list?: string[][];
+  };
+}
+
+function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? sorted[mid]
+    : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/**
+ * Computes orderbook imbalance within ±2% of mid price from [price, size] string tuples.
+ * Note: contract size scaling cancels out in (sumBid - sumAsk) / (sumBid + sumAsk).
+ */
+export function computeOrderbookImbalance2Pct(
+  bids: string[][] | undefined,
+  asks: string[][] | undefined
+): number | null {
+  if (!Array.isArray(bids) || !Array.isArray(asks) || bids.length === 0 || asks.length === 0) {
+    return null;
+  }
+  const bestBid = Number(bids[0]?.[0]);
+  const bestAsk = Number(asks[0]?.[0]);
+  if (!Number.isFinite(bestBid) || !Number.isFinite(bestAsk) || bestBid <= 0 || bestAsk <= 0) {
+    return null;
+  }
+  const mid = (bestBid + bestAsk) / 2;
+  const lowBound = mid * 0.98;
+  const highBound = mid * 1.02;
+
+  let sumBid = 0;
+  for (const row of bids) {
+    const px = Number(row?.[0]);
+    const sz = Number(row?.[1]);
+    if (!Number.isFinite(px) || !Number.isFinite(sz) || sz <= 0) continue;
+    if (px < lowBound) break;
+    if (px <= mid) sumBid += sz;
+  }
+
+  let sumAsk = 0;
+  for (const row of asks) {
+    const px = Number(row?.[0]);
+    const sz = Number(row?.[1]);
+    if (!Number.isFinite(px) || !Number.isFinite(sz) || sz <= 0) continue;
+    if (px > highBound) break;
+    if (px >= mid) sumAsk += sz;
+  }
+
+  const denom = sumBid + sumAsk;
+  if (denom <= 0) return null;
+  return (sumBid - sumAsk) / denom;
+}
+
+/**
+ * Parses OKX rubik taker-volume rows `[ts, sellVol, buyVol]` (newest-first).
+ * SPOT returns BTC units directly; CONTRACTS returns USD notional, so pass `usdToBtcPrice`
+ * to normalize CONTRACTS deltas into BTC.
+ */
+export function parseOkxTakerDeltas(
+  rows: string[][] | undefined,
+  usdToBtcPrice: number | null = null
+): {
+  delta1hBtc: number | null;
+  cvd24hBtc: number | null;
+  absDeltas24h: number[];
+} {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { delta1hBtc: null, cvd24hBtc: null, absDeltas24h: [] };
+  }
+  const divisor = usdToBtcPrice != null && Number.isFinite(usdToBtcPrice) && usdToBtcPrice > 0
+    ? usdToBtcPrice
+    : 1;
+
+  const deltas: number[] = [];
+  for (let i = 0; i < Math.min(24, rows.length); i++) {
+    const sellVol = Number(rows[i]?.[1]);
+    const buyVol = Number(rows[i]?.[2]);
+    if (!Number.isFinite(sellVol) || !Number.isFinite(buyVol)) continue;
+    deltas.push((buyVol - sellVol) / divisor);
+  }
+  if (deltas.length === 0) {
+    return { delta1hBtc: null, cvd24hBtc: null, absDeltas24h: [] };
+  }
+  const delta1hBtc = deltas[0];
+  const cvd24hBtc = deltas.reduce((acc, v) => acc + v, 0);
+  return {
+    delta1hBtc,
+    cvd24hBtc,
+    absDeltas24h: deltas.map((v) => Math.abs(v)),
+  };
+}
+
+/**
+ * Detects perp taker absorption: large perp aggressive delta (>1.5x 24h median abs delta)
+ * while 1H price return is muted (|r_1h| < 0.25%) or opposes perp delta, AND spot delta opposes perp delta.
+ */
+export function detectAbsorptionWarning(input: {
+  perpDelta1hBtc: number | null;
+  spotDelta1hBtc: number | null;
+  perpAbsDeltas24h: number[];
+  return1hPct: number;
+}): boolean {
+  const { perpDelta1hBtc, spotDelta1hBtc, perpAbsDeltas24h, return1hPct } = input;
+  if (
+    perpDelta1hBtc == null ||
+    spotDelta1hBtc == null ||
+    !Number.isFinite(perpDelta1hBtc) ||
+    !Number.isFinite(spotDelta1hBtc) ||
+    perpDelta1hBtc === 0 ||
+    spotDelta1hBtc === 0 ||
+    perpAbsDeltas24h.length === 0
+  ) {
+    return false;
+  }
+
+  const medAbs = median(perpAbsDeltas24h);
+  if (medAbs <= 0) return false;
+  const largePerpDelta = Math.abs(perpDelta1hBtc) > 1.5 * medAbs;
+  const mutedOrOppositePrice =
+    Math.abs(return1hPct) < 0.25 ||
+    (perpDelta1hBtc > 0 && return1hPct < 0) ||
+    (perpDelta1hBtc < 0 && return1hPct > 0);
+  const spotOpposesPerp =
+    (perpDelta1hBtc > 0 && spotDelta1hBtc < 0) ||
+    (perpDelta1hBtc < 0 && spotDelta1hBtc > 0);
+
+  return largePerpDelta && mutedOrOppositePrice && spotOpposesPerp;
+}
+
+/**
+ * Parses OKX 1H candles `[ts, open, high, low, close, vol, volCcy, volCcyQuote, confirm]`.
+ * Keeps closed candles (`confirm === '1'`) in chronological order (oldest -> newest).
+ */
+export function parseOkxClosedCandles(rows: string[][] | undefined): Candle1hV4[] {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const out: Candle1hV4[] = [];
+  for (const r of rows) {
+    const confirm = r?.[8];
+    if (confirm !== undefined && confirm !== '1') continue;
+    const ts = Number(r?.[0]);
+    const open = Number(r?.[1]);
+    const high = Number(r?.[2]);
+    const low = Number(r?.[3]);
+    const close = Number(r?.[4]);
+    const volBtc = Number(r?.[6]);
+    if (!Number.isFinite(ts) || !Number.isFinite(close) || close <= 0) continue;
+    out.push({
+      ts,
+      open: Number.isFinite(open) ? open : close,
+      high: Number.isFinite(high) ? high : close,
+      low: Number.isFinite(low) ? low : close,
+      close,
+      volBtc: Number.isFinite(volBtc) ? volBtc : 0,
+    });
+  }
+  out.sort((a, b) => a.ts - b.ts);
+  return out;
+}
+
+/**
+ * Parses Bybit V5 linear klines `[startTime, open, high, low, close, volume, turnover]` (newest-first).
+ * Drops the first row (usually the still-open bar) if more than 2 rows are returned.
+ */
+function parseBybitClosedCandles(rows: string[][] | undefined): Candle1hV4[] {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const slice = rows.length > 2 ? rows.slice(1) : rows;
+  const out: Candle1hV4[] = [];
+  for (const r of slice) {
+    const ts = Number(r?.[0]);
+    const open = Number(r?.[1]);
+    const high = Number(r?.[2]);
+    const low = Number(r?.[3]);
+    const close = Number(r?.[4]);
+    const volBtc = Number(r?.[5]);
+    if (!Number.isFinite(ts) || !Number.isFinite(close) || close <= 0) continue;
+    out.push({
+      ts,
+      open: Number.isFinite(open) ? open : close,
+      high: Number.isFinite(high) ? high : close,
+      low: Number.isFinite(low) ? low : close,
+      close,
+      volBtc: Number.isFinite(volBtc) ? volBtc : 0,
+    });
+  }
+  out.sort((a, b) => a.ts - b.ts);
+  return out;
+}
+
+/**
+ * Computes 24h OI percentage change from D1 prior snapshot (`oiBtc24hAgo`) when available,
+ * falling back to OKX rubik OI history `[ts, oiUsd, volUsd]` (newest-first).
+ */
+export function computeOiChange24hPct(
+  oiBtcCurrent: number | null,
+  oiBtc24hAgo: number | null,
+  okxOiHistRows?: string[][]
+): number | null {
+  if (
+    oiBtcCurrent != null &&
+    oiBtc24hAgo != null &&
+    Number.isFinite(oiBtcCurrent) &&
+    Number.isFinite(oiBtc24hAgo) &&
+    oiBtc24hAgo > 0
+  ) {
+    return ((oiBtcCurrent - oiBtc24hAgo) / oiBtc24hAgo) * 100;
+  }
+  if (Array.isArray(okxOiHistRows) && okxOiHistRows.length >= 25) {
+    const curUsd = Number(okxOiHistRows[0]?.[1]);
+    const prevUsd = Number(okxOiHistRows[24]?.[1]);
+    if (Number.isFinite(curUsd) && Number.isFinite(prevUsd) && prevUsd > 0) {
+      return ((curUsd - prevUsd) / prevUsd) * 100;
+    }
+  }
+  return null;
+}
+
+/**
+ * Fetches Atoryn v4 orderflow + 1H closed candles in bounded parallel batches (<= 4 sockets).
+ */
+export async function fetchOrderflowV4(options?: {
+  oiBtc24hAgo?: number | null;
+  priceFallbackUsd?: number | null;
+}): Promise<OrderflowSnapshotV4> {
+  // Batch 1 (4 concurrent sockets, honoring Cloudflare 6-socket cap)
+  const [oiRes, candlesRes, booksRes, takerSpotRes] = await Promise.all([
+    fetchJsonSafe<OkxResponse<OkxOiRow[]>>(
+      'https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=BTC-USDT-SWAP',
+      4500
+    ),
+    fetchJsonSafe<OkxResponse<string[][]>>(
+      'https://www.okx.com/api/v5/market/candles?instId=BTC-USDT-SWAP&bar=1H&limit=200',
+      5000
+    ),
+    fetchJsonSafe<OkxResponse<OkxBookRow[]>>(
+      'https://www.okx.com/api/v5/market/books?instId=BTC-USDT-SWAP&sz=100',
+      4500
+    ),
+    fetchJsonSafe<OkxResponse<string[][]>>(
+      'https://www.okx.com/api/v5/rubik/stat/taker-volume?ccy=BTC&instType=SPOT&period=1H',
+      4500
+    ),
+  ]);
+
+  const needOiHist = options?.oiBtc24hAgo == null || !Number.isFinite(options.oiBtc24hAgo);
+  const okxObImb = computeOrderbookImbalance2Pct(booksRes?.data?.[0]?.bids, booksRes?.data?.[0]?.asks);
+  let candles1h = parseOkxClosedCandles(candlesRes?.data);
+  const needBybitOb = okxObImb == null;
+  const needBybitKlines = candles1h.length < 20;
+
+  // Batch 2 (at most 4 concurrent sockets)
+  const [takerPerpRes, oiHistRes, bybitObRes, bybitKlineRes] = await Promise.all([
+    fetchJsonSafe<OkxResponse<string[][]>>(
+      'https://www.okx.com/api/v5/rubik/stat/taker-volume?ccy=BTC&instType=CONTRACTS&period=1H',
+      4500
+    ),
+    needOiHist
+      ? fetchJsonSafe<OkxResponse<string[][]>>(
+          'https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-volume?ccy=BTC&period=1H',
+          4500
+        )
+      : Promise.resolve(null),
+    needBybitOb
+      ? fetchJsonSafe<BybitOrderbookResponse>(
+          'https://api.bybit.com/v5/market/orderbook?category=linear&symbol=BTCUSDT&limit=100',
+          4500
+        )
+      : Promise.resolve(null),
+    needBybitKlines
+      ? fetchJsonSafe<BybitKlineResponse>(
+          'https://api.bybit.com/v5/market/kline?category=linear&symbol=BTCUSDT&interval=60&limit=200',
+          5000
+        )
+      : Promise.resolve(null),
+  ]);
+
+  const sources: string[] = [];
+  if (candles1h.length >= 20) {
+    sources.push('okx_v5');
+  } else {
+    const bybitCandles = parseBybitClosedCandles(bybitKlineRes?.result?.list);
+    if (bybitCandles.length > 0) {
+      candles1h = bybitCandles;
+      sources.push('bybit_v5_candles');
+    }
+  }
+
+  const lastCandleClose = candles1h.length > 0 ? candles1h[candles1h.length - 1].close : null;
+  const priceUsd =
+    lastCandleClose != null && lastCandleClose > 0
+      ? lastCandleClose
+      : options?.priceFallbackUsd != null && options.priceFallbackUsd > 0
+      ? options.priceFallbackUsd
+      : null;
+
+  const oiRow = oiRes?.data?.[0];
+  const rawOiCcy = Number(oiRow?.oiCcy);
+  const oiBtc = Number.isFinite(rawOiCcy) && rawOiCcy > 0 ? rawOiCcy : null;
+  if (oiBtc != null && !sources.includes('okx_v5')) sources.push('okx_v5');
+  const oiBtcChg24hPct = computeOiChange24hPct(
+    oiBtc,
+    options?.oiBtc24hAgo ?? null,
+    oiHistRes?.data
+  );
+
+  // OKX rubik SPOT taker-volume is in BTC; CONTRACTS taker-volume is in USD notional.
+  const spotTaker = parseOkxTakerDeltas(takerSpotRes?.data, null);
+  const perpTaker = parseOkxTakerDeltas(takerPerpRes?.data, priceUsd);
+
+  let obImbalance2Pct = okxObImb;
+  if (obImbalance2Pct == null && bybitObRes?.result) {
+    obImbalance2Pct = computeOrderbookImbalance2Pct(bybitObRes.result.b, bybitObRes.result.a);
+    if (obImbalance2Pct != null) sources.push('bybit_v5_ob');
+  }
+
+  const return1hPct =
+    candles1h.length >= 2
+      ? ((candles1h[candles1h.length - 1].close / candles1h[candles1h.length - 2].close) - 1) * 100
+      : 0;
+  const return4hPct =
+    candles1h.length >= 5
+      ? ((candles1h[candles1h.length - 1].close / candles1h[candles1h.length - 5].close) - 1) * 100
+      : 0;
+
+  const absorptionWarning = detectAbsorptionWarning({
+    perpDelta1hBtc: perpTaker.delta1hBtc,
+    spotDelta1hBtc: spotTaker.delta1hBtc,
+    perpAbsDeltas24h: perpTaker.absDeltas24h,
+    return1hPct,
+  });
+
+  return {
+    priceUsd,
+    oiBtc,
+    oiBtcChg24hPct,
+    spotDelta1hBtc: spotTaker.delta1hBtc,
+    perpDelta1hBtc: perpTaker.delta1hBtc,
+    spotCvd24hBtc: spotTaker.cvd24hBtc,
+    perpCvd24hBtc: perpTaker.cvd24hBtc,
+    obImbalance2Pct,
+    absorptionWarning,
+    source: sources.length > 0 ? sources.join('+') : 'unavailable',
+    candles1h,
+    return1hPct,
+    return4hPct,
+  };
+}
