@@ -1,5 +1,10 @@
 # CHANGELOG: BITCOIN ALPHA v5.1
 
+## [Atoryn v4.4] — 2026-12-29 — Daily Volume Filter & Health Endpoint
+- **Daily volume ratio filter (`worker/src/services/orderflowV4.ts`, `worker/src/services/atorynV4MarketService.ts`):** Added OKX 21-day `1Dutc` candle fetch (Batch 3, `<= 2` sockets) and pure `computeDailyVolRatio` (`latest24h / SMA_20`, skipping partial `confirm === '0'` bars when `>= 5` closed bars exist). Exposed `dailyVolRatio` inside `orderflow` and gated `detectAbsorptionWarning` on `dailyVolRatio >= 1.2` when observed.
+- **Public health route (`worker/src/index.ts`):** Added unauthenticated lightweight `GET /api/v4/health` (`Cache-Control: public, max-age=30`, zero personal data) returning `{ status: 'ok', worker_name: 'btc-macro-edge-worker', schema_version: 'v4.1', last_snapshot_ts_utc }`.
+- **Tests (`worker/src/__tests__/phase52AtorynV4.test.ts`):** Added coverage for `computeDailyVolRatio`, absorption rejection at `0.8` vs pass at `1.35`, and `/api/v4/health` contract.
+
 ## [Atoryn v4.1] — 2026-12-29 — Signal Quality, Depth & Owner Alerts
 - **Markov HMM extreme-shock fix (`worker/src/quant/markovV4.ts`):** Evaluated both directional states (`DOWN`, `UP`) on a symmetric shock scale (`max(sigma_down, sigma_up)`) when `|r| > 2*sigma` in the shock direction, preventing wider `DOWN` variance from inverting extreme `+5%/1h` rallies into `DOWN` (and `-5%/1h` dumps into `UP`) while keeping exact simplex normalization.
 - **Dual Spot + Perp orderbook imbalance & `spotLeading` (`worker/src/services/orderflowV4.ts`):** Added OKX Spot `BTC-USDT` ±2% orderbook (`obImbSpot2Pct`) alongside Perp (`obImbPerp2Pct`, preserving `obImbalance2Pct`), `return24hPct`, `high24hUsd`, and `spotLeading` (`spotCvd24hBtc > 0 && return24hPct > 0`). Kept outbound concurrency strictly `<= 4` sockets.

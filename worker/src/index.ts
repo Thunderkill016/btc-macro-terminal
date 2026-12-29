@@ -2850,6 +2850,43 @@ export default {
         );
       }
     }
+    if (url.pathname === '/api/v4/health' && request.method === 'GET') {
+      let lastSnapshotTsUtc: string | null = null;
+      try {
+        const row = await env.DB.prepare(
+          'SELECT updated_at_utc FROM market_snapshots_1h ORDER BY ts_hour DESC LIMIT 1'
+        ).first<{ updated_at_utc?: string | null }>();
+        if (typeof row?.updated_at_utc === 'string' && row.updated_at_utc) {
+          lastSnapshotTsUtc = row.updated_at_utc;
+        }
+      } catch {
+        // Fallback to cache key below
+      }
+      if (!lastSnapshotTsUtc) {
+        const cached = await readD1EdgeCache<{ updatedAtUtc?: string }>(
+          env.DB,
+          'atoryn_v4_market_latest'
+        ).catch(() => null);
+        if (typeof cached?.data?.updatedAtUtc === 'string' && cached.data.updatedAtUtc) {
+          lastSnapshotTsUtc = cached.data.updatedAtUtc;
+        }
+      }
+      return new Response(
+        JSON.stringify({
+          status: 'ok',
+          worker_name: 'btc-macro-edge-worker',
+          schema_version: 'v4.1',
+          last_snapshot_ts_utc: lastSnapshotTsUtc,
+        }),
+        {
+          status: 200,
+          headers: {
+            ...corsHeaders,
+            'Cache-Control': 'public, max-age=30',
+          },
+        }
+      );
+    }
     if (url.pathname === '/api/v4/market/latest' && request.method === 'GET') {
       try {
         let payload = await readLatestAtorynV4Market(env);

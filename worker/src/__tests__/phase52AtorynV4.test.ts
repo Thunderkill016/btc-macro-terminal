@@ -10,6 +10,7 @@ import {
   validateMarkovParamsV4,
 } from '../quant/markovV4';
 import {
+  computeDailyVolRatio,
   computeOiChange24hPct,
   computeOrderbookImbalance2Pct,
   detectAbsorptionWarning,
@@ -240,6 +241,29 @@ describe('Phase 52 Atoryn v4 market engine', () => {
       })
     ).toBe(false);
 
+    // v4.4 dailyVolRatio >= 1.2 gate
+    const dailyRowsHigh = Array.from({ length: 21 }, (_, i) => [
+      String(100 - i), '1', '2', '1', '1.5', i === 0 ? '1350' : '1000', i === 0 ? '135' : '100', '0', '1',
+    ]);
+    expect(computeDailyVolRatio(dailyRowsHigh)).toBeCloseTo(1.35, 6);
+    expect(computeDailyVolRatio(dailyRowsHigh.slice(0, 4))).toBeNull();
+    // Skips in-progress bar (confirm === '0') when >= 5 closed bars exist
+    const dailyWithOpen = [
+      ['101', '1', '2', '1', '1.5', '10', '1', '0', '0'],
+      ...dailyRowsHigh.slice(0, 20),
+    ];
+    expect(computeDailyVolRatio(dailyWithOpen)).toBeCloseTo(1.35, 6);
+
+    const absorbBase = {
+      perpDelta1hBtc: 500,
+      spotDelta1hBtc: -40,
+      perpAbsDeltas24h: [500, 100, 120, 90, 110, 80, 100],
+      return1hPct: 0.1,
+    };
+    expect(detectAbsorptionWarning({ ...absorbBase, dailyVolRatio: 0.8 })).toBe(false);
+    expect(detectAbsorptionWarning({ ...absorbBase, dailyVolRatio: 1.35 })).toBe(true);
+    expect(detectAbsorptionWarning({ ...absorbBase, dailyVolRatio: null })).toBe(true);
+
     const candles = parseOkxClosedCandles([
       ['2', '100', '102', '99', '101', '10', '1', '1000', '0'], // unclosed ignored
       ['1', '99', '101', '98', '100', '10', '1', '1000', '1'],
@@ -463,6 +487,18 @@ describe('Phase 52 Atoryn v4 market engine', () => {
       expect(body.dvol.dvol30d).toBeCloseTo(59.5, 1);
       expect(body.dvol.ivRank365d).toBeCloseTo(48.75, 1);
       expect(body.gates.total).toBe(3);
+
+      // Public /api/v4/health check
+      const healthRes = await worker.fetch(new Request('https://example.com/api/v4/health'), env, ctx);
+      expect(healthRes.status).toBe(200);
+      expect(healthRes.headers.get('Cache-Control')).toBe('public, max-age=30');
+      const healthBody = (await healthRes.json()) as any;
+      expect(healthBody).toEqual({
+        status: 'ok',
+        worker_name: 'btc-macro-edge-worker',
+        schema_version: 'v4.1',
+        last_snapshot_ts_utc: body.updatedAtUtc,
+      });
 
       // Persisted row readable via helper
       const stored = await readLatestAtorynV4Market(env);

@@ -27,6 +27,7 @@ export interface OrderflowSnapshotV4 {
   obImbPerp2Pct: number | null;
   obImbalance2Pct: number | null;
   spotLeading: boolean;
+  dailyVolRatio: number | null;
   absorptionWarning: boolean;
   source: string;
   candles1h: Candle1hV4[];
@@ -162,11 +163,39 @@ export function parseOkxTakerDeltas(
 }
 
 /**
+ * Computes latest 24h volume / SMA_20 of prior 20 daily bars from OKX 1Dutc candles (newest-first).
+ * Skips an in-progress UTC bar (`confirm === '0'`) when >= 5 closed bars are available so ratios
+ * don't collapse right after 00:00 UTC. Prefers `volCcy` (index 6) with fallback to `vol` (index 5).
+ */
+export function computeDailyVolRatio(dailyRows: string[][] | undefined): number | null {
+  if (!Array.isArray(dailyRows) || dailyRows.length < 5) return null;
+  const closed = dailyRows.filter((r) => r?.[8] !== '0');
+  const source = closed.length >= 5 ? closed : dailyRows;
+
+  const vols: number[] = [];
+  for (const r of source) {
+    const volCcy = Number(r?.[6]);
+    const volRaw = Number(r?.[5]);
+    const v = Number.isFinite(volCcy) && volCcy > 0 ? volCcy : Number.isFinite(volRaw) && volRaw > 0 ? volRaw : NaN;
+    if (Number.isFinite(v) && v > 0) vols.push(v);
+  }
+  if (vols.length < 5) return null;
+
+  const latest = vols[0];
+  const prior = vols.slice(1, 21);
+  if (prior.length === 0) return null;
+  const sma = prior.reduce((acc, v) => acc + v, 0) / prior.length;
+  if (!(sma > 0)) return null;
+  return latest / sma;
+}
+
+/**
  * Detects perp taker absorption using two complementary rules:
  * 1) 1H rule: large perp aggressive delta (>1.5x 24h median abs delta) while 1H return is
  *    muted (|r_1h| < 0.25%) or opposes perp delta, AND spot delta opposes perp delta.
  * 2) 24H rule: positive 24h CVD (perp or spot) while price sits >0.8% below 24h high
  *    AND perp orderbook imbalance is heavily offer-skewed (< -0.10).
+ * When `dailyVolRatio` is observed, requires `dailyVolRatio >= 1.2` before firing.
  */
 export function detectAbsorptionWarning(input: {
   perpDelta1hBtc: number | null;
@@ -178,6 +207,7 @@ export function detectAbsorptionWarning(input: {
   priceUsd?: number | null;
   high24hUsd?: number | null;
   obImbPerp2Pct?: number | null;
+  dailyVolRatio?: number | null;
 }): boolean {
   const {
     perpDelta1hBtc,
@@ -189,7 +219,16 @@ export function detectAbsorptionWarning(input: {
     priceUsd,
     high24hUsd,
     obImbPerp2Pct,
+    dailyVolRatio,
   } = input;
+
+  if (
+    dailyVolRatio != null &&
+    Number.isFinite(dailyVolRatio) &&
+    dailyVolRatio < 1.2
+  ) {
+    return false;
+  }
 
   let pattern1h = false;
   if (
@@ -376,13 +415,20 @@ export async function fetchOrderflowV4(options?: {
       : Promise.resolve(null),
   ]);
 
-  // Batch 3 (only if OKX candles failed/empty)
-  const bybitKlineRes = needBybitKlines
-    ? await fetchJsonSafe<BybitKlineResponse>(
-        'https://api.bybit.com/v5/market/kline?category=linear&symbol=BTCUSDT&interval=60&limit=200',
-        5000
-      )
-    : null;
+  // Batch 3 (at most 2 concurrent sockets: daily candles for vol ratio + optional Bybit klines)
+  const [dailyCandlesRes, bybitKlineRes] = await Promise.all([
+    fetchJsonSafe<OkxResponse<string[][]>>(
+      'https://www.okx.com/api/v5/market/candles?instId=BTC-USDT-SWAP&bar=1Dutc&limit=21',
+      4500
+    ),
+    needBybitKlines
+      ? fetchJsonSafe<BybitKlineResponse>(
+          'https://api.bybit.com/v5/market/kline?category=linear&symbol=BTCUSDT&interval=60&limit=200',
+          5000
+        )
+      : Promise.resolve(null),
+  ]);
+  const dailyVolRatio = computeDailyVolRatio(dailyCandlesRes?.data);
 
   const sources: string[] = [];
   if (candles1h.length >= 20) {
@@ -455,6 +501,7 @@ export async function fetchOrderflowV4(options?: {
     priceUsd,
     high24hUsd,
     obImbPerp2Pct,
+    dailyVolRatio,
   });
 
   return {
@@ -469,6 +516,7 @@ export async function fetchOrderflowV4(options?: {
     obImbPerp2Pct,
     obImbalance2Pct: obImbPerp2Pct,
     spotLeading,
+    dailyVolRatio,
     absorptionWarning,
     source: sources.length > 0 ? sources.join('+') : 'unavailable',
     candles1h,

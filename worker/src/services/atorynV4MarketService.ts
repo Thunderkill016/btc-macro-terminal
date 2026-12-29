@@ -41,6 +41,7 @@ export interface AtorynV4MarketPayload {
     obImbPerp2Pct: number | null;
     obImbalance2Pct: number | null;
     spotLeading: boolean;
+    dailyVolRatio: number | null;
     return24hPct: number;
     absorptionWarning: boolean;
     source: string;
@@ -337,6 +338,7 @@ export async function buildAndPersistAtorynV4Market(
       obImbPerp2Pct: roundNum(orderflow.obImbPerp2Pct, 6),
       obImbalance2Pct: roundNum(orderflow.obImbPerp2Pct, 6),
       spotLeading: orderflow.spotLeading,
+      dailyVolRatio: roundNum(orderflow.dailyVolRatio, 4),
       return24hPct: Number(orderflow.return24hPct.toFixed(4)),
       absorptionWarning: orderflow.absorptionWarning,
       source: orderflow.source,
