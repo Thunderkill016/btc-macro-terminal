@@ -186,6 +186,18 @@ describe('phase50PersonalAlerts', () => {
     expect(summary.gammaFlipUsd).not.toBeNull();
     expect(summary.avgAtmIvPct).toBe(50);
     expect(summary.skew25dPct).toBe(12);
+
+    // Regression: far-dated quarterly forward price must NOT overwrite live fallbackSpotUsd
+    const forwardPolluted = buildDeribitStrikeSummary(
+      [
+        { instrument_name: 'BTC-29JAN27-48000-P', open_interest: 1000, underlying_price: 48800, mark_iv: 52 },
+        { instrument_name: 'BTC-25JUN27-70000-C', open_interest: 1000, underlying_price: 50900, mark_iv: 54 },
+      ],
+      'ALL',
+      48710,
+      'okx_options_v5'
+    );
+    expect(forwardPolluted.spotUsd).toBe(48710);
   });
 
   it('backfills ETF history when < 60 sessions while letting Farside overwrite overlaps', async () => {

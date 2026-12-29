@@ -190,6 +190,37 @@ export function computeDailyVolRatio(dailyRows: string[][] | undefined): number 
 }
 
 /**
+ * Fallback daily volume ratio from Bybit V5 linear klines (`interval=D`, newest-first):
+ * `[startTimeMs, open, high, low, close, volumeBtc, turnoverUsd]`.
+ * Skips an in-progress UTC daily bar when >= 5 closed bars are available.
+ */
+export function computeBybitDailyVolRatio(
+  dailyRows: string[][] | undefined,
+  nowMs = Date.now()
+): number | null {
+  if (!Array.isArray(dailyRows) || dailyRows.length < 5) return null;
+  const closed = dailyRows.filter((r) => {
+    const startMs = Number(r?.[0]);
+    return Number.isFinite(startMs) && startMs + 86_400_000 <= nowMs;
+  });
+  const source = closed.length >= 5 ? closed : dailyRows;
+
+  const vols: number[] = [];
+  for (const r of source) {
+    const vol = Number(r?.[5]);
+    if (Number.isFinite(vol) && vol > 0) vols.push(vol);
+  }
+  if (vols.length < 5) return null;
+
+  const latest = vols[0];
+  const prior = vols.slice(1, 21);
+  if (prior.length === 0) return null;
+  const sma = prior.reduce((acc, v) => acc + v, 0) / prior.length;
+  if (!(sma > 0)) return null;
+  return latest / sma;
+}
+
+/**
  * Detects perp taker absorption using two complementary rules:
  * 1) 1H rule: large perp aggressive delta (>1.5x 24h median abs delta) while 1H return is
  *    muted (|r_1h| < 0.25%) or opposes perp delta, AND spot delta opposes perp delta.
@@ -428,7 +459,14 @@ export async function fetchOrderflowV4(options?: {
         )
       : Promise.resolve(null),
   ]);
-  const dailyVolRatio = computeDailyVolRatio(dailyCandlesRes?.data);
+  let dailyVolRatio = computeDailyVolRatio(dailyCandlesRes?.data);
+  if (dailyVolRatio == null) {
+    const bybitDailyRes = await fetchJsonSafe<BybitKlineResponse>(
+      'https://api.bybit.com/v5/market/kline?category=linear&symbol=BTCUSDT&interval=D&limit=22',
+      4500
+    );
+    dailyVolRatio = computeBybitDailyVolRatio(bybitDailyRes?.result?.list);
+  }
 
   const sources: string[] = [];
   if (candles1h.length >= 20) {

@@ -210,7 +210,9 @@ export function buildDeribitStrikeSummary(
   const atmIvs: number[] = [];
   const otmPutIvs: number[] = [];
   const otmCallIvs: number[] = [];
-  let spotUsd = Number.isFinite(fallbackSpotUsd) && fallbackSpotUsd > 1000 ? fallbackSpotUsd : 0;
+  const hasValidFallbackSpot = Number.isFinite(fallbackSpotUsd) && fallbackSpotUsd > 1000;
+  let spotUsd = hasValidFallbackSpot ? fallbackSpotUsd : 0;
+  let minUnderlyingPx = Infinity;
 
   for (const row of rows ?? []) {
     const oi = Number(row.open_interest ?? 0);
@@ -219,8 +221,9 @@ export function buildDeribitStrikeSummary(
     if (!m) continue;
     const [, expiry, strikeStr, cp] = m;
     const strike = Number(strikeStr);
-    if (row.underlying_price && row.underlying_price > 1000) {
-      spotUsd = row.underlying_price;
+    // Avoid letting far-dated quarterly forward prices (fwdPx / underlying_price) overwrite live spot
+    if (row.underlying_price && row.underlying_price > 1000 && row.underlying_price < minUnderlyingPx) {
+      minUnderlyingPx = row.underlying_price;
     }
 
     expiryTotals.set(expiry, (expiryTotals.get(expiry) ?? 0) + oi);
@@ -249,6 +252,10 @@ export function buildDeribitStrikeSummary(
       if (cp === 'P' && mny >= 0.80 && mny <= 0.93) otmPutIvs.push(markIv);
       if (cp === 'C' && mny >= 1.07 && mny <= 1.20) otmCallIvs.push(markIv);
     }
+  }
+
+  if (!hasValidFallbackSpot && Number.isFinite(minUnderlyingPx)) {
+    spotUsd = minUnderlyingPx;
   }
 
   const avg = (arr: number[]) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);

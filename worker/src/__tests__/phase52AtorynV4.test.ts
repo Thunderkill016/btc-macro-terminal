@@ -10,6 +10,7 @@ import {
   validateMarkovParamsV4,
 } from '../quant/markovV4';
 import {
+  computeBybitDailyVolRatio,
   computeDailyVolRatio,
   computeOiChange24hPct,
   computeOrderbookImbalance2Pct,
@@ -253,6 +254,17 @@ describe('Phase 52 Atoryn v4 market engine', () => {
       ...dailyRowsHigh.slice(0, 20),
     ];
     expect(computeDailyVolRatio(dailyWithOpen)).toBeCloseTo(1.35, 6);
+
+    // Bybit V5 daily fallback (newest-first, skips unclosed UTC bar)
+    const nowMs = Date.UTC(2026, 11, 29, 9, 0, 0);
+    const bybitDaily = [
+      [String(Date.UTC(2026, 11, 29, 0, 0, 0)), '1', '2', '1', '1.5', '10', '100'], // in-progress UTC day
+      ...Array.from({ length: 21 }, (_, i) => [
+        String(Date.UTC(2026, 11, 28 - i, 0, 0, 0)), '1', '2', '1', '1.5', i === 0 ? '1400' : '1000', '100000',
+      ]),
+    ];
+    expect(computeBybitDailyVolRatio(bybitDaily, nowMs)).toBeCloseTo(1.4, 6);
+    expect(computeBybitDailyVolRatio(bybitDaily.slice(0, 4), nowMs)).toBeNull();
 
     const absorbBase = {
       perpDelta1hBtc: 500,
