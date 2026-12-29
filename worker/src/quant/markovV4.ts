@@ -177,6 +177,12 @@ export function updateBayesianMarkov(
   pPrev[1] /= prevSum;
   pPrev[2] /= prevSum;
 
+  const sigmaDown = Math.max(MIN_SIGMA, Number.isFinite(params.sigma[0]) ? params.sigma[0] : 0.005);
+  const sigmaUp = Math.max(MIN_SIGMA, Number.isFinite(params.sigma[2]) ? params.sigma[2] : 0.005);
+  const isLargePositiveShock = safeR > 2 * sigmaUp;
+  const isLargeNegativeShock = safeR < -2 * sigmaDown;
+  const symShockSigma = Math.max(sigmaDown, sigmaUp);
+
   const logUnnorm: [number, number, number] = [0, 0, 0];
   for (let j = 0; j < 3; j++) {
     let pred = 0;
@@ -185,7 +191,14 @@ export function updateBayesianMarkov(
       pred += pPrev[i] * Math.max(0, trans);
     }
     const mu = Number.isFinite(params.mu[j]) ? params.mu[j] : 0;
-    const sigma = Math.max(MIN_SIGMA, Number.isFinite(params.sigma[j]) ? params.sigma[j] : 0.005);
+    const rawSigma = Math.max(MIN_SIGMA, Number.isFinite(params.sigma[j]) ? params.sigma[j] : 0.005);
+    // On extreme directional moves (|r| > 2*sigma of matching direction), evaluate BOTH
+    // directional states on a symmetric shock scale so wider DOWN variance cannot invert
+    // an extreme +5%/1h rally into DOWN (and symmetrically -5%/1h into UP).
+    const sigma =
+      (j === 0 || j === 2) && (isLargePositiveShock || isLargeNegativeShock)
+        ? symShockSigma
+        : rawSigma;
     const z = (safeR - mu) / sigma;
     const logLik = -Math.log(sigma) - 0.5 * z * z;
     logUnnorm[j] = Math.log(Math.max(MIN_PROB, pred)) + logLik;

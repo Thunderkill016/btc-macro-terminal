@@ -20,10 +20,12 @@ import {
   computeDvolPreShock,
   computeExpectedDailyMovePct,
   computeIvRank365d,
+  computeVrp,
 } from '../services/dvolV4';
 import {
   buildAndPersistAtorynV4Market,
   readLatestAtorynV4Market,
+  shouldTriggerV4HourlyAlert,
   upsertMarkovParamsV4,
 } from '../services/atorynV4MarketService';
 import { scheduledTask } from '../cron/pipelines';
@@ -96,6 +98,18 @@ describe('Phase 52 Atoryn v4 market engine', () => {
     expect(up.probs.down + up.probs.range + up.probs.up).toBeCloseTo(1, 9);
     expect(up.probs.down).toBeGreaterThan(0);
     expect(up.state).toBe('UP');
+
+    // v4.1: extreme +5%/1h rally must NEVER invert to DOWN despite wider DOWN sigma
+    const bigUp = updateBayesianMarkov(prior, 0.05, DEFAULT_MARKOV_PARAMS_V4);
+    expect(bigUp.probs.down + bigUp.probs.range + bigUp.probs.up).toBeCloseTo(1, 9);
+    expect(bigUp.probs.up).toBeGreaterThan(bigUp.probs.down);
+    expect(bigUp.state).toBe('UP');
+
+    // Symmetrically, extreme -5%/1h drop must classify DOWN
+    const bigDown = updateBayesianMarkov(prior, -0.05, DEFAULT_MARKOV_PARAMS_V4);
+    expect(bigDown.probs.down + bigDown.probs.range + bigDown.probs.up).toBeCloseTo(1, 9);
+    expect(bigDown.probs.down).toBeGreaterThan(bigDown.probs.up);
+    expect(bigDown.state).toBe('DOWN');
 
     const extreme = updateBayesianMarkov(prior, -1.5, DEFAULT_MARKOV_PARAMS_V4);
     expect(Number.isFinite(extreme.probs.down)).toBe(true);
@@ -199,6 +213,33 @@ describe('Phase 52 Atoryn v4 market engine', () => {
       })
     ).toBe(false);
 
+    // v4.1 24h absorption pattern: positive CVD + price < high24h*0.992 + perp OB imb < -0.10
+    expect(
+      detectAbsorptionWarning({
+        perpDelta1hBtc: 10,
+        spotDelta1hBtc: 10,
+        perpAbsDeltas24h: [10, 10, 10],
+        return1hPct: 0.5,
+        perpCvd24hBtc: 250,
+        spotCvd24hBtc: 50,
+        priceUsd: 49500,
+        high24hUsd: 50100, // 49500 < 50100 * 0.992 (49699.2)
+        obImbPerp2Pct: -0.15,
+      })
+    ).toBe(true);
+    expect(
+      detectAbsorptionWarning({
+        perpDelta1hBtc: 10,
+        spotDelta1hBtc: 10,
+        perpAbsDeltas24h: [10, 10, 10],
+        return1hPct: 0.5,
+        perpCvd24hBtc: 250,
+        priceUsd: 49500,
+        high24hUsd: 50100,
+        obImbPerp2Pct: -0.05, // not heavily offer-skewed
+      })
+    ).toBe(false);
+
     const candles = parseOkxClosedCandles([
       ['2', '100', '102', '99', '101', '10', '1', '1000', '0'], // unclosed ignored
       ['1', '99', '101', '98', '100', '10', '1', '1000', '1'],
@@ -211,12 +252,126 @@ describe('Phase 52 Atoryn v4 market engine', () => {
     expect(computeOiChange24hPct(null, null, hist)).toBeCloseTo(5, 6);
   });
 
-  it('computes DVOL expected daily move, IV rank 365d, and pre-shock flag', () => {
+  it('computes DVOL expected daily move, IV rank 365d, VRP, and pre-shock flag', () => {
     expect(computeExpectedDailyMovePct(57.31491)).toBeCloseTo(3.0, 4);
     expect(computeIvRank365d(50, [40, 45, 55, 60])).toBeCloseTo(50, 6);
+    expect(computeVrp(56.41, 0.3173)).toBeCloseTo(24.68, 2);
+    expect(computeVrp(null, 0.3173)).toBeNull();
     expect(computeDvolPreShock(4.5, 1.0)).toBe(true);
     expect(computeDvolPreShock(4.5, 2.0)).toBe(false);
     expect(computeDvolPreShock(3.2, 0.5)).toBe(false);
+  });
+
+  it('triggers owner alert on dvolPreShock or 3/3 non-RANGE regime flip only', () => {
+    const basePayload: any = {
+      dvol: { dvolPreShock: false },
+      gates: { passCount: 3, total: 3, trend: true, noShock: true, costEdge: true },
+      markov: { state: 'UP' },
+    };
+    expect(shouldTriggerV4HourlyAlert({ markovState: 'RANGE' }, basePayload)).toEqual({
+      trigger: true,
+      reasons: ['regime_flip_3_of_3'],
+    });
+    expect(shouldTriggerV4HourlyAlert({ markovState: 'UP' }, basePayload).trigger).toBe(false);
+    expect(shouldTriggerV4HourlyAlert(null, basePayload).trigger).toBe(false);
+    expect(
+      shouldTriggerV4HourlyAlert(
+        { markovState: 'RANGE' },
+        { ...basePayload, gates: { passCount: 2 }, dvol: { dvolPreShock: true } }
+      )
+    ).toEqual({ trigger: true, reasons: ['dvol_pre_shock'] });
+    expect(
+      shouldTriggerV4HourlyAlert(
+        { markovState: 'UP' },
+        { ...basePayload, markov: { state: 'RANGE' } }
+      ).trigger
+    ).toBe(false);
+  });
+
+  it('backfills dvolChange4h and ivRank365d from D1 history when upstream Deribit is unavailable', async () => {
+    const { DB, sql } = setupDb();
+    const okxCandles = makeSyntheticCandlesOkx(60, 48000, 0.0005);
+    const nowMs = Date.parse('2026-12-29T05:14:00Z');
+    const tsHour = Math.floor(nowMs / 3600_000) * 3600;
+    // Seed D1 4h ago (dvol=50) and 8h ago (dvol=40)
+    sql.prepare(
+      `INSERT INTO market_snapshots_1h (ts_hour, updated_at_utc, dvol_30d, markov_state, gates_pass_count, payload_json)
+       VALUES (?, ?, ?, 'RANGE', 1, '{}')`
+    ).run(tsHour - 4 * 3600, new Date(nowMs - 4 * 3600_000).toISOString(), 50.0);
+    sql.prepare(
+      `INSERT INTO market_snapshots_1h (ts_hour, updated_at_utc, dvol_30d, markov_state, gates_pass_count, payload_json)
+       VALUES (?, ?, ?, 'RANGE', 1, '{}')`
+    ).run(tsHour - 8 * 3600, new Date(nowMs - 8 * 3600_000).toISOString(), 40.0);
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u.includes('deribit.com')) {
+        return new Response('blocked', { status: 403 });
+      }
+      if (u.includes('open-interest?instType=SWAP')) {
+        return Response.json({ code: '0', data: [{ oiCcy: '33000', oiUsd: '1600000000' }] });
+      }
+      if (u.includes('/market/candles')) {
+        return Response.json({ code: '0', data: okxCandles });
+      }
+      if (u.includes('instId=BTC-USDT-SWAP&sz=100')) {
+        return Response.json({
+          code: '0',
+          data: [{ bids: [['49000', '80']], asks: [['49002', '120']] }],
+        });
+      }
+      if (u.includes('instId=BTC-USDT&sz=100')) {
+        return Response.json({
+          code: '0',
+          data: [{ bids: [['49000', '150']], asks: [['49002', '50']] }],
+        });
+      }
+      if (u.includes('taker-volume') && u.includes('SPOT')) {
+        return Response.json({ code: '0', data: [['1', '10', '30']] });
+      }
+      if (u.includes('taker-volume') && u.includes('CONTRACTS')) {
+        return Response.json({ code: '0', data: [['1', '1000000', '2000000']] });
+      }
+      if (u.includes('open-interest-volume')) {
+        return Response.json({ code: '0', data: [] });
+      }
+      if (u.includes('opt-summary')) {
+        return Response.json({
+          code: '0',
+          data: [
+            { instId: 'BTC-USD-270129-49000-C', markVol: '0.55', fwdPx: '49000' },
+            { instId: 'BTC-USD-270129-49000-P', markVol: '0.55', fwdPx: '49000' },
+          ],
+        });
+      }
+      if (u.includes('instType=OPTION')) {
+        return Response.json({
+          code: '0',
+          data: [
+            { instId: 'BTC-USD-270129-49000-C', oiCcy: '100' },
+            { instId: 'BTC-USD-270129-49000-P', oiCcy: '100' },
+          ],
+        });
+      }
+      return Response.json({});
+    });
+
+    try {
+      const env = { DB, ENVIRONMENT: 'test' } as any;
+      const snap = await buildAndPersistAtorynV4Market(env, nowMs);
+      expect(snap.orderflow.obImbSpot2Pct).toBeCloseTo(0.5, 4);
+      expect(snap.orderflow.obImbPerp2Pct).toBeCloseTo(-0.2, 4);
+      expect(snap.orderflow.obImbalance2Pct).toBeCloseTo(-0.2, 4);
+      expect(snap.orderflow.spotLeading).toBe(true);
+      expect(snap.dvol.dvol30d).toBeCloseTo(55, 1);
+      expect(snap.dvol.dvolChange4h).toBeCloseTo(5, 1);
+      expect(snap.dvol.dvolPreShock).toBe(true);
+      expect(snap.dvol.ivRank365d).toBeCloseTo(100, 1);
+      expect(snap.dvol.vrp).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      sql.close();
+    }
   });
 
   it('schedules v4_hourly at minute 14 without breaking phase15 invariants', () => {
@@ -243,10 +398,16 @@ describe('Phase 52 Atoryn v4 market engine', () => {
       if (u.includes('/market/candles')) {
         return Response.json({ code: '0', data: okxCandles });
       }
-      if (u.includes('/market/books')) {
+      if (u.includes('instId=BTC-USDT-SWAP&sz=100')) {
         return Response.json({
           code: '0',
           data: [{ bids: [['49000', '100'], ['48900', '50']], asks: [['49002', '80'], ['49100', '20']] }],
+        });
+      }
+      if (u.includes('instId=BTC-USDT&sz=100')) {
+        return Response.json({
+          code: '0',
+          data: [{ bids: [['49000', '120']], asks: [['49002', '80']] }],
         });
       }
       if (u.includes('taker-volume') && u.includes('SPOT')) {

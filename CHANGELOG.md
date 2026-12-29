@@ -1,5 +1,21 @@
 # CHANGELOG: BITCOIN ALPHA v5.1
 
+## [Atoryn v4.1] — 2026-12-29 — Signal Quality, Depth & Owner Alerts
+- **Markov HMM extreme-shock fix (`worker/src/quant/markovV4.ts`):** Evaluated both directional states (`DOWN`, `UP`) on a symmetric shock scale (`max(sigma_down, sigma_up)`) when `|r| > 2*sigma` in the shock direction, preventing wider `DOWN` variance from inverting extreme `+5%/1h` rallies into `DOWN` (and `-5%/1h` dumps into `UP`) while keeping exact simplex normalization.
+- **Dual Spot + Perp orderbook imbalance & `spotLeading` (`worker/src/services/orderflowV4.ts`):** Added OKX Spot `BTC-USDT` ±2% orderbook (`obImbSpot2Pct`) alongside Perp (`obImbPerp2Pct`, preserving `obImbalance2Pct`), `return24hPct`, `high24hUsd`, and `spotLeading` (`spotCvd24hBtc > 0 && return24hPct > 0`). Kept outbound concurrency strictly `<= 4` sockets.
+- **Enhanced 24H absorption warning (`worker/src/services/orderflowV4.ts`):** Triggers when positive 24h CVD coincides with price `>0.8%` below 24h high and Perp orderbook imbalance `< -0.10`, in addition to the 1H taker-divergence rule.
+- **VRP & D1-backed DVOL history (`worker/src/services/dvolV4.ts`, `worker/src/services/atorynV4MarketService.ts`):** Added `vrp = dvol30d - sigmaAnn * 100`. Backfilled `dvolChange4h`, `dvolPreShock`, and `ivRank365d` from `market_snapshots_1h` whenever upstream Deribit history is unavailable.
+- **Owner Telegram alert (`worker/src/services/atorynV4MarketService.ts`, `worker/src/cron/pipelines.ts`):** On `v4_hourly` cron, sends a cooldown-gated (`4h`, `V4_HOURLY_SIGNAL`) plain-Vietnamese owner DM on `dvolPreShock === true` or a `3/3` directional regime flip (`markov.state !== prevState && markov.state !== 'RANGE'`).
+- **Tests (`worker/src/__tests__/phase52AtorynV4.test.ts`):** Added coverage for `+5%/1h -> UP`, `-5%/1h -> DOWN`, Spot/Perp imbalance, `spotLeading`, `vrp`, D1 4h-change/IV-rank backfill, 24h absorption pattern, and alert gating.
+
+## [Atoryn v4.0] — 2026-12-29 — Atoryn v4 Market Engine
+- **D1 migration (`worker/migrations/0075_atoryn_v4_market.sql`):** Added `market_snapshots_1h` and `markov_params_v4`.
+- **Calibrated Markov HMM + EWMA + 3 Gates (`worker/src/quant/markovV4.ts`):** Seeded with 960 live OKX V5 BTC-USDT-SWAP 1H bars (`probThreshold: 0.58`).
+- **Orderflow & DVOL services (`worker/src/services/orderflowV4.ts`, `worker/src/services/dvolV4.ts`):** OKX V5 primary + Bybit V5 fallback for OI/taker/book/candles (fixing USD notional normalization on OKX `CONTRACTS` taker volume) and Deribit DVOL primary + `okx_options_v5` ATM IV fallback.
+- **Cron & API routes (`worker/wrangler.toml`, `worker/src/cron/pipelines.ts`, `worker/src/index.ts`):** Scheduled `v4_hourly` at minute `14`; added public `GET /api/v4/market/latest` (with lazy cold-start persistence) and admin-authenticated `POST /api/v4/market/refresh` and `POST /api/v4/markov-params`.
+
+---
+
 ## [v5.1.0-p0] — 2026-11-10
 
 ### 1. Dữ Liệu & Nguồn Gốc (Data Provenance & Transparency)

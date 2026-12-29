@@ -23,12 +23,17 @@ export interface OrderflowSnapshotV4 {
   perpDelta1hBtc: number | null;
   spotCvd24hBtc: number | null;
   perpCvd24hBtc: number | null;
+  obImbSpot2Pct: number | null;
+  obImbPerp2Pct: number | null;
   obImbalance2Pct: number | null;
+  spotLeading: boolean;
   absorptionWarning: boolean;
   source: string;
   candles1h: Candle1hV4[];
   return1hPct: number;
   return4hPct: number;
+  return24hPct: number;
+  high24hUsd: number | null;
 }
 
 interface OkxResponse<T> {
@@ -157,40 +162,74 @@ export function parseOkxTakerDeltas(
 }
 
 /**
- * Detects perp taker absorption: large perp aggressive delta (>1.5x 24h median abs delta)
- * while 1H price return is muted (|r_1h| < 0.25%) or opposes perp delta, AND spot delta opposes perp delta.
+ * Detects perp taker absorption using two complementary rules:
+ * 1) 1H rule: large perp aggressive delta (>1.5x 24h median abs delta) while 1H return is
+ *    muted (|r_1h| < 0.25%) or opposes perp delta, AND spot delta opposes perp delta.
+ * 2) 24H rule: positive 24h CVD (perp or spot) while price sits >0.8% below 24h high
+ *    AND perp orderbook imbalance is heavily offer-skewed (< -0.10).
  */
 export function detectAbsorptionWarning(input: {
   perpDelta1hBtc: number | null;
   spotDelta1hBtc: number | null;
   perpAbsDeltas24h: number[];
   return1hPct: number;
+  perpCvd24hBtc?: number | null;
+  spotCvd24hBtc?: number | null;
+  priceUsd?: number | null;
+  high24hUsd?: number | null;
+  obImbPerp2Pct?: number | null;
 }): boolean {
-  const { perpDelta1hBtc, spotDelta1hBtc, perpAbsDeltas24h, return1hPct } = input;
+  const {
+    perpDelta1hBtc,
+    spotDelta1hBtc,
+    perpAbsDeltas24h,
+    return1hPct,
+    perpCvd24hBtc,
+    spotCvd24hBtc,
+    priceUsd,
+    high24hUsd,
+    obImbPerp2Pct,
+  } = input;
+
+  let pattern1h = false;
   if (
-    perpDelta1hBtc == null ||
-    spotDelta1hBtc == null ||
-    !Number.isFinite(perpDelta1hBtc) ||
-    !Number.isFinite(spotDelta1hBtc) ||
-    perpDelta1hBtc === 0 ||
-    spotDelta1hBtc === 0 ||
-    perpAbsDeltas24h.length === 0
+    perpDelta1hBtc != null &&
+    spotDelta1hBtc != null &&
+    Number.isFinite(perpDelta1hBtc) &&
+    Number.isFinite(spotDelta1hBtc) &&
+    perpDelta1hBtc !== 0 &&
+    spotDelta1hBtc !== 0 &&
+    perpAbsDeltas24h.length > 0
   ) {
-    return false;
+    const medAbs = median(perpAbsDeltas24h);
+    if (medAbs > 0) {
+      const largePerpDelta = Math.abs(perpDelta1hBtc) > 1.5 * medAbs;
+      const mutedOrOppositePrice =
+        Math.abs(return1hPct) < 0.25 ||
+        (perpDelta1hBtc > 0 && return1hPct < 0) ||
+        (perpDelta1hBtc < 0 && return1hPct > 0);
+      const spotOpposesPerp =
+        (perpDelta1hBtc > 0 && spotDelta1hBtc < 0) ||
+        (perpDelta1hBtc < 0 && spotDelta1hBtc > 0);
+      pattern1h = largePerpDelta && mutedOrOppositePrice && spotOpposesPerp;
+    }
   }
 
-  const medAbs = median(perpAbsDeltas24h);
-  if (medAbs <= 0) return false;
-  const largePerpDelta = Math.abs(perpDelta1hBtc) > 1.5 * medAbs;
-  const mutedOrOppositePrice =
-    Math.abs(return1hPct) < 0.25 ||
-    (perpDelta1hBtc > 0 && return1hPct < 0) ||
-    (perpDelta1hBtc < 0 && return1hPct > 0);
-  const spotOpposesPerp =
-    (perpDelta1hBtc > 0 && spotDelta1hBtc < 0) ||
-    (perpDelta1hBtc < 0 && spotDelta1hBtc > 0);
+  const hasPositiveCvd24h =
+    (perpCvd24hBtc != null && Number.isFinite(perpCvd24hBtc) && perpCvd24hBtc > 0) ||
+    (spotCvd24hBtc != null && Number.isFinite(spotCvd24hBtc) && spotCvd24hBtc > 0);
+  const pulledBelowHigh =
+    priceUsd != null &&
+    high24hUsd != null &&
+    Number.isFinite(priceUsd) &&
+    Number.isFinite(high24hUsd) &&
+    high24hUsd > 0 &&
+    priceUsd < high24hUsd * 0.992;
+  const offerHeavyBook =
+    obImbPerp2Pct != null && Number.isFinite(obImbPerp2Pct) && obImbPerp2Pct < -0.10;
+  const pattern24h = hasPositiveCvd24h && pulledBelowHigh && offerHeavyBook;
 
-  return largePerpDelta && mutedOrOppositePrice && spotOpposesPerp;
+  return pattern1h || pattern24h;
 }
 
 /**
@@ -314,9 +353,13 @@ export async function fetchOrderflowV4(options?: {
   const needBybitKlines = candles1h.length < 20;
 
   // Batch 2 (at most 4 concurrent sockets)
-  const [takerPerpRes, oiHistRes, bybitObRes, bybitKlineRes] = await Promise.all([
+  const [takerPerpRes, spotBookRes, oiHistRes, bybitObRes] = await Promise.all([
     fetchJsonSafe<OkxResponse<string[][]>>(
       'https://www.okx.com/api/v5/rubik/stat/taker-volume?ccy=BTC&instType=CONTRACTS&period=1H',
+      4500
+    ),
+    fetchJsonSafe<OkxResponse<OkxBookRow[]>>(
+      'https://www.okx.com/api/v5/market/books?instId=BTC-USDT&sz=100',
       4500
     ),
     needOiHist
@@ -331,13 +374,15 @@ export async function fetchOrderflowV4(options?: {
           4500
         )
       : Promise.resolve(null),
-    needBybitKlines
-      ? fetchJsonSafe<BybitKlineResponse>(
-          'https://api.bybit.com/v5/market/kline?category=linear&symbol=BTCUSDT&interval=60&limit=200',
-          5000
-        )
-      : Promise.resolve(null),
   ]);
+
+  // Batch 3 (only if OKX candles failed/empty)
+  const bybitKlineRes = needBybitKlines
+    ? await fetchJsonSafe<BybitKlineResponse>(
+        'https://api.bybit.com/v5/market/kline?category=linear&symbol=BTCUSDT&interval=60&limit=200',
+        5000
+      )
+    : null;
 
   const sources: string[] = [];
   if (candles1h.length >= 20) {
@@ -372,10 +417,14 @@ export async function fetchOrderflowV4(options?: {
   const spotTaker = parseOkxTakerDeltas(takerSpotRes?.data, null);
   const perpTaker = parseOkxTakerDeltas(takerPerpRes?.data, priceUsd);
 
-  let obImbalance2Pct = okxObImb;
-  if (obImbalance2Pct == null && bybitObRes?.result) {
-    obImbalance2Pct = computeOrderbookImbalance2Pct(bybitObRes.result.b, bybitObRes.result.a);
-    if (obImbalance2Pct != null) sources.push('bybit_v5_ob');
+  const obImbSpot2Pct = computeOrderbookImbalance2Pct(
+    spotBookRes?.data?.[0]?.bids,
+    spotBookRes?.data?.[0]?.asks
+  );
+  let obImbPerp2Pct = okxObImb;
+  if (obImbPerp2Pct == null && bybitObRes?.result) {
+    obImbPerp2Pct = computeOrderbookImbalance2Pct(bybitObRes.result.b, bybitObRes.result.a);
+    if (obImbPerp2Pct != null) sources.push('bybit_v5_ob');
   }
 
   const return1hPct =
@@ -386,12 +435,26 @@ export async function fetchOrderflowV4(options?: {
     candles1h.length >= 5
       ? ((candles1h[candles1h.length - 1].close / candles1h[candles1h.length - 5].close) - 1) * 100
       : 0;
+  const return24hPct =
+    candles1h.length >= 25
+      ? ((candles1h[candles1h.length - 1].close / candles1h[candles1h.length - 25].close) - 1) * 100
+      : 0;
+  const highSlice = candles1h.slice(Math.max(0, candles1h.length - 24));
+  const high24hUsd =
+    highSlice.length > 0 ? Math.max(...highSlice.map((c) => c.high)) : null;
+
+  const spotLeading = (spotTaker.cvd24hBtc ?? 0) > 0 && return24hPct > 0;
 
   const absorptionWarning = detectAbsorptionWarning({
     perpDelta1hBtc: perpTaker.delta1hBtc,
     spotDelta1hBtc: spotTaker.delta1hBtc,
     perpAbsDeltas24h: perpTaker.absDeltas24h,
     return1hPct,
+    perpCvd24hBtc: perpTaker.cvd24hBtc,
+    spotCvd24hBtc: spotTaker.cvd24hBtc,
+    priceUsd,
+    high24hUsd,
+    obImbPerp2Pct,
   });
 
   return {
@@ -402,11 +465,16 @@ export async function fetchOrderflowV4(options?: {
     perpDelta1hBtc: perpTaker.delta1hBtc,
     spotCvd24hBtc: spotTaker.cvd24hBtc,
     perpCvd24hBtc: perpTaker.cvd24hBtc,
-    obImbalance2Pct,
+    obImbSpot2Pct,
+    obImbPerp2Pct,
+    obImbalance2Pct: obImbPerp2Pct,
+    spotLeading,
     absorptionWarning,
     source: sources.length > 0 ? sources.join('+') : 'unavailable',
     candles1h,
     return1hPct,
     return4hPct,
+    return24hPct,
+    high24hUsd,
   };
 }

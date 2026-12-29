@@ -787,7 +787,7 @@ export function scheduledTask(cron: string, scheduledTime: number) {
 }
 
 export async function handleV4HourlyCron(env: Env): Promise<AtorynV4MarketPayload> {
-  return buildAndPersistAtorynV4Market(env);
+  return buildAndPersistAtorynV4Market(env, Date.now(), { sendAlert: true });
 }
 
 export function maintenanceTask(scheduledTime: number) {

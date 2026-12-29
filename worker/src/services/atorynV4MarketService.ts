@@ -6,7 +6,7 @@
  * - Persists snapshot into `market_snapshots_1h` and `edge_json_cache` (`atoryn_v4_market_latest`)
  */
 
-import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
+import { claimD1AlertCooldown, readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
 import type { Env } from '../core/types';
 import {
   computeEwmaVol1h,
@@ -17,10 +17,13 @@ import {
   type MarkovParamsV4,
   type MarkovStateV4,
 } from '../quant/markovV4';
-import { fetchDvolV4 } from './dvolV4';
+import { sendTelegramMessage } from '../telegram/telegramClient';
+import { computeDvolPreShock, computeIvRank365d, computeVrp, fetchDvolV4 } from './dvolV4';
 import { fetchOrderflowV4 } from './orderflowV4';
 
 export const ATORYN_V4_LATEST_CACHE_KEY = 'atoryn_v4_market_latest';
+const DEFAULT_OWNER_CHAT_ID = '1962417775';
+const V4_SIGNAL_COOLDOWN_MS = 4 * 3600_000;
 
 export interface AtorynV4MarketPayload {
   ok: true;
@@ -34,7 +37,11 @@ export interface AtorynV4MarketPayload {
     perpDelta1hBtc: number | null;
     spotCvd24hBtc: number | null;
     perpCvd24hBtc: number | null;
+    obImbSpot2Pct: number | null;
+    obImbPerp2Pct: number | null;
     obImbalance2Pct: number | null;
+    spotLeading: boolean;
+    return24hPct: number;
     absorptionWarning: boolean;
     source: string;
   };
@@ -44,6 +51,7 @@ export interface AtorynV4MarketPayload {
     ivRank365d: number | null;
     dvolChange4h: number | null;
     dvolPreShock: boolean;
+    vrp: number | null;
     source: string;
   };
   vol: {
@@ -132,16 +140,134 @@ export async function readOiBtc24hAgo(
   }
 }
 
+export async function readDvolHistoryFromD1(
+  db: D1Database,
+  tsHour: number
+): Promise<{
+  dvol4hAgo: number | null;
+  recentDvols: number[];
+  prevState: { markovState: string | null; gatesPassCount: number | null } | null;
+}> {
+  let dvol4hAgo: number | null = null;
+  let recentDvols: number[] = [];
+  let prevState: { markovState: string | null; gatesPassCount: number | null } | null = null;
+
+  try {
+    const target4h = tsHour - 4 * 3600;
+    const [row4h, recentRows, prevRow] = await Promise.all([
+      db
+        .prepare(
+          `SELECT dvol_30d FROM market_snapshots_1h
+           WHERE ts_hour BETWEEN ? AND ? AND dvol_30d IS NOT NULL
+           ORDER BY ABS(ts_hour - ?) ASC
+           LIMIT 1`
+        )
+        .bind(tsHour - 5 * 3600, tsHour - 3 * 3600, target4h)
+        .first<{ dvol_30d?: number | null }>(),
+      db
+        .prepare(
+          `SELECT dvol_30d FROM market_snapshots_1h
+           WHERE dvol_30d IS NOT NULL
+           ORDER BY ts_hour DESC
+           LIMIT 365`
+        )
+        .all<{ dvol_30d?: number | null }>(),
+      db
+        .prepare(
+          `SELECT markov_state, gates_pass_count FROM market_snapshots_1h
+           WHERE ts_hour < ?
+           ORDER BY ts_hour DESC
+           LIMIT 1`
+        )
+        .bind(tsHour)
+        .first<{ markov_state?: string | null; gates_pass_count?: number | null }>(),
+    ]);
+
+    const v4h = Number(row4h?.dvol_30d);
+    if (Number.isFinite(v4h) && v4h > 0) dvol4hAgo = v4h;
+    recentDvols = (recentRows.results ?? [])
+      .map((r) => Number(r.dvol_30d))
+      .filter((v) => Number.isFinite(v) && v > 0);
+    if (prevRow) {
+      prevState = {
+        markovState: prevRow.markov_state ?? null,
+        gatesPassCount:
+          prevRow.gates_pass_count != null && Number.isFinite(Number(prevRow.gates_pass_count))
+            ? Number(prevRow.gates_pass_count)
+            : null,
+      };
+    }
+  } catch {
+    // Non-fatal on cold or partial D1 schemas
+  }
+
+  return { dvol4hAgo, recentDvols, prevState };
+}
+
+export function shouldTriggerV4HourlyAlert(
+  prevState: { markovState: string | null } | null,
+  payload: AtorynV4MarketPayload
+): { trigger: boolean; reasons: Array<'dvol_pre_shock' | 'regime_flip_3_of_3'> } {
+  const reasons: Array<'dvol_pre_shock' | 'regime_flip_3_of_3'> = [];
+  if (payload.dvol.dvolPreShock === true) {
+    reasons.push('dvol_pre_shock');
+  }
+  if (
+    payload.gates.passCount === 3 &&
+    payload.markov.state !== 'RANGE' &&
+    prevState?.markovState != null &&
+    payload.markov.state !== prevState.markovState
+  ) {
+    reasons.push('regime_flip_3_of_3');
+  }
+  return { trigger: reasons.length > 0, reasons };
+}
+
+function formatV4OwnerAlertHtml(
+  payload: AtorynV4MarketPayload,
+  reasons: Array<'dvol_pre_shock' | 'regime_flip_3_of_3'>
+): string {
+  const spotStr =
+    payload.priceUsd != null ? `$${Math.round(payload.priceUsd).toLocaleString('en-US')}` : '—';
+  const dirVi =
+    payload.markov.state === 'UP'
+      ? 'TĂNG'
+      : payload.markov.state === 'DOWN'
+      ? 'GIẢM'
+      : 'ĐI NGANG';
+  const dvolStr = payload.dvol.dvol30d != null ? payload.dvol.dvol30d.toFixed(1) : '—';
+  const dvolChgStr =
+    payload.dvol.dvolChange4h != null
+      ? `${payload.dvol.dvolChange4h >= 0 ? '+' : ''}${payload.dvol.dvolChange4h.toFixed(2)}`
+      : '—';
+  const moveStr =
+    payload.dvol.expectedDailyMovePct != null
+      ? `±${payload.dvol.expectedDailyMovePct.toFixed(2)}%`
+      : '—';
+
+  const header = reasons.includes('dvol_pre_shock')
+    ? '⚡ <b>CẢNH BÁO BIẾN ĐỘNG · KỲ VỌNG TĂNG ĐỘT NGỘT</b>'
+    : `🎯 <b>TÍN HIỆU ĐỔI PHA 3/3 · XU HƯỚNG ${dirVi}</b>`;
+  return (
+    `${header}\n` +
+    `Giá BTC: <b>${spotStr}</b> · 3/3 điều kiện: <b>${payload.gates.passCount}/3</b>\n` +
+    `Pha thị trường: <b>${dirVi}</b> · Biến động kỳ vọng: <b>${dvolStr}</b> (${dvolChgStr} / 4h · ${moveStr}/ngày)\n` +
+    `Hành động: <b>Giảm đòn bẩy hoặc kiểm tra kế hoạch lệnh trước khi giá bùng nổ.</b>`
+  );
+}
+
 export async function buildAndPersistAtorynV4Market(
   env: Env,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  options?: { sendAlert?: boolean }
 ): Promise<AtorynV4MarketPayload> {
   const tsHour = Math.floor(nowMs / 3600_000) * 3600;
   const updatedAtUtc = new Date(nowMs).toISOString();
 
-  const [markovParams, oiBtc24hAgo, termCache] = await Promise.all([
+  const [markovParams, oiBtc24hAgo, dvolHist, termCache] = await Promise.all([
     loadActiveMarkovParamsV4(env.DB),
     readOiBtc24hAgo(env.DB, tsHour),
+    readDvolHistoryFromD1(env.DB, tsHour),
     readD1EdgeCache<{ live?: { price?: number } }>(env.DB, 'terminal_state_v4').catch(() => null),
   ]);
 
@@ -159,12 +285,26 @@ export async function buildAndPersistAtorynV4Market(
   const ewma = computeEwmaVol1h(closes, 0.94);
   const markovOut = runMarkovFilterSeries(closes, markovParams);
 
+  const ret4hPct = ewma.return4hPct || orderflow.return4hPct;
   const dvol = await fetchDvolV4({
-    priceReturn4hPct: ewma.return4hPct || orderflow.return4hPct,
+    priceReturn4hPct: ret4hPct,
     spotPriceUsd: orderflow.priceUsd ?? fallbackSpot,
     db: env.DB,
     nowMs,
   });
+
+  // Backfill dvolChange4h, dvolPreShock, and ivRank365d from D1 snapshot history when unavailable upstream.
+  let dvolChange4h = dvol.dvolChange4h;
+  let dvolPreShock = dvol.dvolPreShock;
+  if (dvolChange4h == null && dvol.dvol30d != null && dvolHist.dvol4hAgo != null) {
+    dvolChange4h = dvol.dvol30d - dvolHist.dvol4hAgo;
+    dvolPreShock = computeDvolPreShock(dvolChange4h, ret4hPct);
+  }
+  let ivRank365d = dvol.ivRank365d;
+  if (ivRank365d == null && dvol.dvol30d != null && dvolHist.recentDvols.length >= 2) {
+    ivRank365d = computeIvRank365d(dvol.dvol30d, dvolHist.recentDvols);
+  }
+  const vrp = computeVrp(dvol.dvol30d, ewma.sigmaAnn);
 
   const expectedMoveBps =
     dvol.expectedDailyMovePct != null && Number.isFinite(dvol.expectedDailyMovePct)
@@ -193,16 +333,21 @@ export async function buildAndPersistAtorynV4Market(
       perpDelta1hBtc: roundNum(orderflow.perpDelta1hBtc, 4),
       spotCvd24hBtc: roundNum(orderflow.spotCvd24hBtc, 4),
       perpCvd24hBtc: roundNum(orderflow.perpCvd24hBtc, 4),
-      obImbalance2Pct: roundNum(orderflow.obImbalance2Pct, 6),
+      obImbSpot2Pct: roundNum(orderflow.obImbSpot2Pct, 6),
+      obImbPerp2Pct: roundNum(orderflow.obImbPerp2Pct, 6),
+      obImbalance2Pct: roundNum(orderflow.obImbPerp2Pct, 6),
+      spotLeading: orderflow.spotLeading,
+      return24hPct: Number(orderflow.return24hPct.toFixed(4)),
       absorptionWarning: orderflow.absorptionWarning,
       source: orderflow.source,
     },
     dvol: {
       dvol30d: roundNum(dvol.dvol30d, 2),
       expectedDailyMovePct: roundNum(dvol.expectedDailyMovePct, 4),
-      ivRank365d: roundNum(dvol.ivRank365d, 2),
-      dvolChange4h: roundNum(dvol.dvolChange4h, 2),
-      dvolPreShock: dvol.dvolPreShock,
+      ivRank365d: roundNum(ivRank365d, 2),
+      dvolChange4h: roundNum(dvolChange4h, 2),
+      dvolPreShock,
+      vrp,
       source: dvol.source,
     },
     vol: {
@@ -298,6 +443,31 @@ export async function buildAndPersistAtorynV4Market(
     .run();
 
   await writeD1EdgeCache(env.DB, ATORYN_V4_LATEST_CACHE_KEY, payload);
+
+  if (options?.sendAlert && env.TELEGRAM_BOT_TOKEN) {
+    try {
+      const check = shouldTriggerV4HourlyAlert(dvolHist.prevState, payload);
+      if (check.trigger) {
+        const canSend = await claimD1AlertCooldown(
+          env.DB,
+          'V4_HOURLY_SIGNAL',
+          V4_SIGNAL_COOLDOWN_MS,
+          payload.priceUsd ?? 0
+        );
+        if (canSend) {
+          const chatId = env.TELEGRAM_ADMIN_CHAT_ID?.trim() || DEFAULT_OWNER_CHAT_ID;
+          await sendTelegramMessage(
+            env.TELEGRAM_BOT_TOKEN,
+            chatId,
+            formatV4OwnerAlertHtml(payload, check.reasons)
+          );
+        }
+      }
+    } catch {
+      // Alert failure must never abort the hourly cron
+    }
+  }
+
   return payload;
 }
 

@@ -50,6 +50,18 @@ export function computeIvRank365d(currentDvol: number, dailyCloses: number[]): n
   return Math.min(100, Math.max(0, rank));
 }
 
+export function computeVrp(dvol30d: number | null, sigmaAnn: number): number | null {
+  if (
+    dvol30d == null ||
+    !Number.isFinite(dvol30d) ||
+    !Number.isFinite(sigmaAnn) ||
+    sigmaAnn <= 0
+  ) {
+    return null;
+  }
+  return Number((dvol30d - sigmaAnn * 100).toFixed(2));
+}
+
 export async function fetchDvolV4(options: {
   priceReturn4hPct: number;
   spotPriceUsd?: number | null;
