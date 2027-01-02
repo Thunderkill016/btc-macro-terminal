@@ -56,6 +56,7 @@ describe('Phase 57: News Desk enrichment & domestic gold noise filter', () => {
     const bridgePayload = {
       economicCalendar: [
         { id: 'sched-us-cpi-2027-01', title: 'US CPI YoY', region: 'US', releaseAt: '2027-01-13T13:30:00.000Z', impact: 3, expected: 3.5, prior: 3.73, unit: '%' },
+        { id: 'cal-bamlh0a0hym2', title: 'Căng thẳng Tín dụng Lợi suất Cao Mỹ (HY OAS / OFR Credit)', region: 'US', releaseAt: '2026-12-30', actual: 3.56, prior: 3.51, unit: '%', impact: 2, source: 'FRED API' },
       ],
       macro: [
         { seriesCode: 'VIXCLS', value: 16.82, units: 'index', deltaLabel: '+8.2%' },
@@ -110,6 +111,8 @@ describe('Phase 57: News Desk enrichment & domestic gold noise filter', () => {
     expect(res.status).toBe(200);
     const data = (await res.json()) as any;
 
+    expect(data.calendar.some((e: any) => /bamlh0a0hym2|hy[_\s-]?oas/i.test(`${e?.id ?? ''} ${e?.title ?? ''}`))).toBe(false);
+    expect(data.calendar.some((e: any) => e.id === 'sched-us-cpi-2027-01')).toBe(true);
     expect(data.fomcOdds?.next_meeting).toBe('2027-01-27');
     expect(data.creditStress).toEqual({ breakeven_10y: 2.31, nfci: -0.42, real_yield_10y: 2.12 });
     expect('hy_oas_pct' in (data.creditStress || {})).toBe(false);
