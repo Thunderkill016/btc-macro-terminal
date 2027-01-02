@@ -26,6 +26,7 @@ import {
   type WalkForwardBrierAudit,
 } from './forecastQuantEdge';
 import { handleAiChatRequest, WORKERS_AI_MODEL_TIERS } from './aiQuantAgent';
+import { withTimeout } from './ai/resilientChat';
 import {
   buildCustomAlertTelegramHtml,
   createCustomAlert,
@@ -1987,6 +1988,90 @@ export default {
           JSON.stringify({ error: err?.message || 'Failed to read forecast ledger' }),
           { status: 500, headers: corsHeaders }
         );
+      }
+    }
+
+    // 6b. Internal Service-Binding Workers AI route for atoryn-audit (0 D1 reads/writes)
+    if (url.pathname === '/api/internal/atoryn-ai' && request.method === 'POST') {
+      const internalHeaders = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
+      const isInternalAudit =
+        url.hostname === 'edge.internal' &&
+        !request.headers.get('cf-connecting-ip') &&
+        request.headers.get('X-Atoryn-Internal') === 'atoryn-audit';
+      if (!isInternalAudit) {
+        return new Response(JSON.stringify({ ok: false, error: 'Forbidden' }), {
+          status: 403,
+          headers: internalHeaders,
+        });
+      }
+      if (!env.AI) {
+        return new Response(JSON.stringify({ ok: false, error: 'AI_UNAVAILABLE' }), {
+          status: 503,
+          headers: internalHeaders,
+        });
+      }
+      const rawText = await request.text();
+      if (rawText.length > 32768) {
+        return new Response(JSON.stringify({ ok: false, error: 'PAYLOAD_TOO_LARGE' }), {
+          status: 413,
+          headers: internalHeaders,
+        });
+      }
+      let parsed: { system?: unknown; user?: unknown; maxTokens?: unknown };
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return new Response(JSON.stringify({ ok: false, error: 'INVALID_JSON' }), {
+          status: 400,
+          headers: internalHeaders,
+        });
+      }
+      const system = typeof parsed?.system === 'string' ? parsed.system.trim() : '';
+      const user = typeof parsed?.user === 'string' ? parsed.user.trim() : '';
+      if (!system || !user || system.length > 3000 || user.length > 16000) {
+        return new Response(JSON.stringify({ ok: false, error: 'INVALID_MESSAGES' }), {
+          status: 400,
+          headers: internalHeaders,
+        });
+      }
+      const requestedMax = Number(parsed?.maxTokens);
+      const maxTokens = Number.isFinite(requestedMax)
+        ? Math.min(900, Math.max(200, Math.round(requestedMax)))
+        : 700;
+      const model = '@cf/meta/llama-3.1-8b-instruct-fast';
+      try {
+        const aiRes = await withTimeout(
+          env.AI.run(model, {
+            messages: [
+              { role: 'system', content: system },
+              { role: 'user', content: user },
+            ],
+            max_tokens: maxTokens,
+            temperature: 0.2,
+          }),
+          12_000,
+          'ATORYN_INTERNAL_AI'
+        );
+        const reply = String(
+          (aiRes as { response?: unknown; choices?: Array<{ message?: { content?: unknown } }> })?.response ??
+            (aiRes as { choices?: Array<{ message?: { content?: unknown } }> })?.choices?.[0]?.message?.content ??
+            ''
+        ).trim();
+        if (!reply) {
+          return new Response(JSON.stringify({ ok: false, error: 'EMPTY_REPLY' }), {
+            status: 502,
+            headers: internalHeaders,
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, reply, model }), {
+          status: 200,
+          headers: internalHeaders,
+        });
+      } catch {
+        return new Response(JSON.stringify({ ok: false, error: 'AI_ERROR' }), {
+          status: 502,
+          headers: internalHeaders,
+        });
       }
     }
 
