@@ -1095,6 +1095,39 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
         return okRes(sent);
       }
 
+      if (cmd === '/desktop' || cmd === '/web') {
+        const configuredAdmin = String(env.TELEGRAM_ADMIN_CHAT_ID || '1962417775').trim();
+        const isOwnerChat =
+          String(chatId).trim() === '1962417775' || String(chatId).trim() === configuredAdmin;
+        if (!isOwnerChat) {
+          await sendTelegramMessage(
+            token,
+            chatId,
+            '🔒 Lệnh <code>/desktop</code> chỉ dành cho tài khoản chủ Atoryn.',
+            getHomeKeyboard(lang, mode, persona)
+          );
+          return new Response('ok', { status: 200 });
+        }
+        const magicToken = await issueTelegramLinkToken(
+          env.DB,
+          'desktop_magic:1962417775',
+          5 * 60_000
+        );
+        const desktopUrl = `${MINI_APP_URL.replace(/\/$/, '')}/api/auth/desktop-redeem?token=${encodeURIComponent(magicToken)}`;
+        const textHtml =
+          `🖥️ <b>Đăng nhập Atoryn Desktop (1 chạm)</b>\n\n` +
+          `• Link có hiệu lực <b>5 phút</b> và <b>chỉ dùng 1 lần</b>.\n` +
+          `• Sau khi mở, trình duyệt sẽ giữ đăng nhập <b>7 ngày</b> bằng cookie bảo mật (HttpOnly, SameSite=Strict).\n` +
+          `• Tự đồng bộ <b>Sổ Lãi/Lỗ</b>, <b>Binance</b>, <b>Radar 95 kênh</b> và <b>Cảnh báo Bot</b>.\n\n` +
+          `<i>Không chuyển tiếp link này cho người khác.</i>`;
+        await sendTelegramMessage(token, chatId, textHtml, {
+          inline_keyboard: [
+            [{ text: '🖥️ Mở Atoryn Desktop (Đăng nhập 1 chạm)', url: desktopUrl }],
+          ],
+        });
+        return new Response('ok', { status: 200 });
+      }
+
       if (cmd === '/chatid' || cmd === '/connect' || cmd === '/xacthuc' || cmd === '/token') {
         await ensureSubscriberDefaults(env, chatId);
         const linkToken = await issueTelegramLinkToken(env.DB, chatId);
