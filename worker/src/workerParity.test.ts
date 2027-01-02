@@ -1600,7 +1600,7 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     const nowMs = Date.UTC(2026, 10, 22, 0, 5, 0);
     await pruneStaleD1MaintenanceRows(mockDb, nowMs);
 
-    expect(executedSql.length).toBe(4);
+    expect(executedSql.length).toBe(8);
     expect(executedSql[0].sql).toContain('DELETE FROM edge_rate_limits');
     expect(executedSql[0].args[0]).toBe(nowMs - 24 * 3600_000);
     expect(executedSql[1].sql).toContain('DELETE FROM alert_cooldowns');
@@ -1609,6 +1609,14 @@ describe('Phase 6: Edge Worker BFF Math Parity, D1 Schema & Routes', () => {
     expect(executedSql[2].args[0]).toBe(nowMs - 30 * 86400_000);
     expect(executedSql[3].sql).toContain('DELETE FROM edge_json_cache');
     expect(executedSql[3].args[0]).toBe(nowMs - 7 * 86400_000);
+    expect(executedSql[4].sql).toContain('DELETE FROM news_delivery_v1');
+    expect(executedSql[4].args[0]).toBe(nowMs - 7 * 86400_000);
+    expect(executedSql[5].sql).toContain('DELETE FROM news_archive_v1');
+    expect(executedSql[5].args[0]).toBe(nowMs - 2 * 86400_000);
+    expect(executedSql[6].sql).toContain("cron_usage_v1:error:%:%");
+    expect(executedSql[6].args[0]).toBe(nowMs - 24 * 3600_000);
+    expect(executedSql[7].sql).toContain('DELETE FROM telegram_link_tokens');
+    expect(executedSql[7].args[0]).toBe(nowMs);
   });
 
   it('enforces v5.1.2 security guards: UID-locked alerts IDOR block, proxy query sanitization, prod secret fail-closed & safe RSS URLs', async () => {
