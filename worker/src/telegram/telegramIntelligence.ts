@@ -651,12 +651,13 @@ export function buildInlineQueryResults(
  */
 export function buildBreakingCatalystChannelPost(
   item: InstitutionalNewsItem,
-  state: EdgeTelegramState,
+  state: EdgeTelegramState | null,
   lang: Locale = 'vi'
 ): { text: string; markup: any } {
   const isVi = lang === 'vi';
   const title = escapeTelegramHtml((isVi ? item.titleVi || item.title : item.title).slice(0, 180));
-  const strip = buildMarketReactionStrip(state, lang);
+  const strip = state ? buildMarketReactionStrip(state, lang)
+    : isVi ? 'Tạm thời chưa có dữ liệu thị trường.' : 'Market data temporarily unavailable.';
   const axisBlock =
     isVi && item.quantAxes?.transmissionSummaryVi
       ? `\n<blockquote expandable>📌 <b>Hàm ý 4 trục:</b> ${escapeTelegramHtml(item.quantAxes.transmissionSummaryVi)}</blockquote>`
@@ -667,10 +668,11 @@ export function buildBreakingCatalystChannelPost(
       : escapeTelegramHtml(item.source || 'Source');
 
   const text =
-    `⚡ <b>ATORYN CATALYST WIRE · ${escapeTelegramHtml(item.impactLevel)}</b>\n\n` +
+    `⚡ <b>ATORYN CATALYST WIRE · ${escapeTelegramHtml(item.risk?.shock ? item.risk.level : item.impactLevel)}</b>\n\n` +
     `${sentimentIcon(item.sentiment)} <b>${title}</b>\n` +
     `<code>#${item.category}</code> · ${srcLink}\n` +
     `<blockquote>${strip}</blockquote>` +
+    (item.risk?.shock ? (isVi ? '\nRủi ro ' + item.risk.score + '/100 · Theo dõi BTC, vàng, dầu, DXY và VIX. Chưa xác định chiều giá.' : '\nRisk ' + item.risk.score + '/100 · Watch BTC, gold, oil, DXY and VIX. Direction uncertain.') : '') +
     axisBlock +
     `\n<i>${
       isVi

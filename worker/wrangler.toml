@@ -34,3 +34,12 @@ enabled = true
 
 [observability.traces]
 enabled = true
+
+[[queues.consumers]]
+queue = "atoryn-events"
+max_batch_size = 1
+max_batch_timeout = 2
+max_retries = 3
+retry_delay = 90
+dead_letter_queue = "atoryn-events-dlq"
+max_concurrency = 1

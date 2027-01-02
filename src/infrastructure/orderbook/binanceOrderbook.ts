@@ -364,8 +364,12 @@ export async function fetchLiveBinanceOrderbook(
       ? hourlyKlinesData
       : fallbackCandles.slice(-30);
 
-  if (depthData && Array.isArray(depthData.bids) && Array.isArray(depthData.asks)) {
-    return parseOrderbookLiquidity(depthData, spotPrice, 'binance_live', klinesForVpvr, atr14D);
+  const levels = (v: unknown): v is [string, string][] =>
+    Array.isArray(v) && v.every(row => Array.isArray(row) && row.length >= 2 &&
+      row.slice(0, 2).every(x => typeof x === 'string' && x.trim() && Number.isFinite(Number(x))));
+  if (depthData && typeof depthData === 'object' && 'bids' in depthData && 'asks' in depthData &&
+      levels(depthData.bids) && levels(depthData.asks)) {
+    return parseOrderbookLiquidity({ bids: depthData.bids, asks: depthData.asks }, spotPrice, 'binance_live', klinesForVpvr, atr14D);
   }
 
   return getDefaultOrderbookMetrics(spotPrice, atr14D, fallbackCandles);

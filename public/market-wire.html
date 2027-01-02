@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Atoryn · Tin toàn cầu</title>
+<style>
+*{box-sizing:border-box}body{background:#0d1219;color:#edf2f8;font:15px/1.55 system-ui;margin:auto;padding:24px 5vw 80px;max-width:1130px}
+a{color:inherit;text-decoration:none}a:hover{text-decoration:underline}nav,header,section{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+nav{justify-content:space-between;color:#f3cb85;letter-spacing:1px}h1{font-size:clamp(30px,5vw,48px);letter-spacing:-1.5px;margin:36px 0 0}
+h2{font-size:19px;margin:24px 0 12px}h3{font-size:17px;margin:6px 0}p,small{color:#a9b9cc;margin:4px 0 14px}
+section>div,button{background:#151e29;padding:12px 16px;border:1px solid #293749;border-radius:10px;color:inherit}
+section>div{flex:1;min-width:145px}b{display:block;font-size:20px;font-variant-numeric:tabular-nums}
+button{cursor:pointer;font:inherit}button[aria-pressed=true]{background:#ffcf80;color:#1c1b1a}
+article{padding:20px 0;border-bottom:1px solid #283545}strong{color:#ffd387;margin-right:10px}strong[data-level=CRITICAL]{color:#ff968d}
+#health{color:#a3d7cc}#health.warn{color:#ffb185}article div{color:#b5d5ff}header{gap:6px}
+</style>
+<nav><a href="/">← ATORYN / BTC</a><a href="https://thunderfeed.thunderkill016.workers.dev/">ThunderFeed ↗</a></nav>
+<h1>Tin toàn cầu</h1><p id="health" role="status">Đang kết nối…</p>
+<section id="prices"></section><p>Giá theo phiên và % trong ngày. Giờ Việt Nam. Dữ liệu có thể trễ khi thị trường đóng cửa.</p>
+<h2>Diễn biến thị trường</h2>
+<header><button aria-pressed="true">Tất cả</button><button>Rủi ro hệ thống</button><button>Đã đủ nguồn</button><button>Lịch kinh tế</button><button>Điểm tin 24 giờ</button></header>
+<div id="list"></div><script src="/market-wire.js"></script></html>

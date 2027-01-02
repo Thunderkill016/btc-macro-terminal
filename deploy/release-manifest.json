@@ -1,0 +1,137 @@
+{
+  "status": "READY_FOR_PRODUCTION_RELEASE_2027_01_02",
+  "checkedAt": "2027-01-02T04:45:25.495Z",
+  "branch": "chore/p0-stability-2027-01-02",
+  "baseHeads": {
+    "btc-macro-terminal": "9955537f00bfa1969cb72e6a6bd9ea60aa6cf8ef",
+    "thunderfeed": "37570c9f9f1f1235346f67167595481eab9a7c83",
+    "atoryn-audit": "d74d81e182640de7b16c8bb96f120557051d01f6"
+  },
+  "uncommitted": false,
+  "productionChanges": true,
+  "verifiedRemoteSchema": [
+    "idx_cluster_retention on thunderfeed-db (applied)",
+    "btc-macro-db 0072/news_archive_v1/news_delivery_v1 (verified live)"
+  ],
+  "migrationsForReview": {
+    "btc-macro-terminal": [
+      "worker/migrations/atoryn_news_archive_v1.sql",
+      "worker/migrations/atoryn_news_delivery_v1.sql"
+    ],
+    "thunderfeed": [
+      "d1/migrate_economic_calendar.sql",
+      "d1/migrate_vectorize_core.sql",
+      "d1/migrate_early_warning.sql"
+    ],
+    "atoryn-audit": []
+  },
+  "migrationsApplied": true,
+  "localChecks": {
+    "btc": {
+      "vitest": {
+        "passed": 643,
+        "total": 643
+      },
+      "build": "pass",
+      "rootTypes": "pass",
+      "entryTypes": "pass",
+      "workerProjectErrors": {
+        "before": 171,
+        "after": 163
+      }
+    },
+    "thunderfeed": {
+      "fullSuite": {
+        "passed": 906,
+        "total": 906
+      },
+      "types": "pass",
+      "scriptTypes": "pass",
+      "openNextBuild": "pass",
+      "sqlite": "pass",
+      "goldenEval": {
+        "passed": 34,
+        "total": 34
+      }
+    },
+    "audit": {
+      "testCi": "pass",
+      "testAll": "pass",
+      "uiTypesAndBuild": "pass",
+      "radarDataset": "pass",
+      "readerSyntax": "pass",
+      "h1Isolated": "pass"
+    },
+    "wrangler": "4.173.1 versions upload --dry-run",
+    "dryRuns": {
+      "btc": "pass",
+      "btc-macro-edge-worker": "pass",
+      "thunderfeed": "pass",
+      "atoryn-audit": "pass",
+      "atoryn-radar-reader": "pass"
+    },
+    "step3": {
+      "mode": "offline, SQLite memory, simulated bindings and Telegram HTTP",
+      "node": "v24.20.0",
+      "btcTargeted": 22,
+      "thunderfeedTargeted": 43,
+      "auditTestCi": "pass",
+      "readerSyntax": "pass",
+      "integrationExitCode": 2,
+      "blockingChecks": [
+        "hormuz-rss",
+        "denial-not-sent",
+        "corrected-in-archive",
+        "repeat-url",
+        "news-without-price",
+        "all-five",
+        "token-error-visible",
+        "subscriber-coverage"
+      ],
+      "inputsBeforeManifestUpdate": {
+        "btc-macro-terminal": "e050d776745eda4573f0f932d772ffde50099799",
+        "atoryn-audit": "e7bc4d064d609d3d348140c83a5cb0aff4f56c33",
+        "thunderfeed": "5b1da1d2cd608ecbfcdb8d73c1de554e342ca15a"
+      }
+    },
+    "step33": {
+      "mode": "offline, SQLite memory, simulated bindings and Telegram HTTP",
+      "integrationExitCode": 0,
+      "resolvedChecks": [
+        "hormuz-rss",
+        "denial-not-sent",
+        "corrected-in-archive",
+        "repeat-url",
+        "news-without-price",
+        "all-five",
+        "token-error-visible",
+        "subscriber-coverage"
+      ],
+      "blockingChecks": [],
+      "priorRun": "step3",
+      "producerBatchSizes": [
+        5,
+        1
+      ],
+      "uniqueDestinations": 254,
+      "partialRetryCalls": 1,
+      "workerTypeDiagnosticsUnchanged": 163,
+      "inputsBeforeManifestUpdate": {
+        "btc-macro-terminal": "a6598a15445bf147ba203d12fcfdeaefc44c0da3",
+        "thunderfeed": "953d37460c4ad661ba170d430ca4d70013d74011",
+        "atoryn-audit": "e7bc4d064d609d3d348140c83a5cb0aff4f56c33"
+      }
+    }
+  },
+  "notVerified": [
+    "remote CI",
+    "live quota attribution",
+    "production CPU, memory, D1 savings and error rate",
+    "actual Telegram delivery and latency",
+    "remote binding configuration, secrets, migration state and DLQ",
+    "historical cause of missed alert"
+  ],
+  "prerequisitesForReview": [
+    "worker/migrations/0072_atoryn_v10_telegram.sql (check existing columns first, not idempotent)"
+  ]
+}

@@ -47,3 +47,30 @@ describe('scheduled workload measurement',()=>{
     expect(JSON.parse(reports[0])).toMatchObject({failed:true,without_meta:1,d1_calls:1});
   });
 });
+
+it('retains a sanitized failure across a successful tick without a retry', async()=>{
+  const saved = new Map<string,string>();
+  const env = {DB:{prepare:()=>({bind:(key:string,value:string)=>({run:async()=>{
+    saved.set(key,value); return result;
+  }})})}} as any;
+  const job=vi.fn(async()=>{throw Error('D1_ERROR: quota exceeded SELECT secret FROM users?token=abc');});
+  await expect(measureCron('maintenance',env,context,job,'news')).rejects.toThrow();
+  await measureCron('maintenance',env,context,async()=>{},'news');
+  expect(job).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(saved.get('cron_usage_v1')!).failed).toBe(false);
+  const history=[...saved.entries()].find(([key])=>key.startsWith('cron_usage_v1:error:news:'))!;
+  expect(history[1]).toContain('job/D1_ERROR/LIMIT');
+  expect(history[1]).not.toMatch(/secret|SELECT|token|abc/);
+});
+
+it('keeps the news configuration failure visible without recording private text', async()=>{
+  const saved = new Map<string,string>();
+  const env = {DB:{prepare:()=>({bind:(key:string,value:string)=>({run:async()=>{
+    saved.set(key,value); return result;
+  }})})}} as any;
+  const job = async()=>{throw Error('NEWS_TELEGRAM_TOKEN_MISSING private context');};
+  await expect(measureCron('maintenance',env,context,job,'news')).rejects.toThrow();
+  const report = saved.get('cron_usage_v1')!;
+  expect(JSON.parse(report)).toMatchObject({failed:true, errors:['job/NEWS_TELEGRAM_TOKEN_MISSING']});
+  expect(report).not.toContain('private context');
+});

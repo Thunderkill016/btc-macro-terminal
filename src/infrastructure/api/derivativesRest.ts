@@ -151,7 +151,8 @@ export async function fetchLiveDeribitDvol(fallbackDvol: number = 39.4): Promise
     clearTimeout(timer);
     if (!res.ok) return fallbackDvol;
     const json = await res.json();
-    const rows = json?.result?.data;
+    const result = json && typeof json === 'object' && 'result' in json ? json.result : null;
+    const rows = result && typeof result === 'object' && 'data' in result ? result.data : null;
     if (Array.isArray(rows) && rows.length > 0) {
       const lastRow = rows[rows.length - 1];
       // Format: [timestamp, open, high, low, close]

@@ -1,3 +1,5 @@
+import { isExplicitCorrection } from './services/marketRisk';
+import { activeNews, dailyRisks } from './services/newsDelivery';
 import { etfMonth, etfGateObservation, type EtfGatePayload } from '../../src/domain/quant/dataContractGuards';
 /**
  * ==============================================================================
@@ -131,7 +133,7 @@ import {
 } from './services/marketSnapshot';
 import { CANONICAL_KEY, parseCanonical, currentStrategy, gateFields } from '../../src/domain/quant/canonicalSnapshot';
 import {
-  handleNewsFeedRequest,
+  convertThunderFeedBriefToCatalysts, evaluateBtcCatalystAxes, clusterCatalystNewsItems, handleNewsFeedRequest,
   NEWS_CACHE_KEY,
   THUNDERFEED_BRIDGE_CACHE_KEY,
   type InstitutionalNewsItem,
@@ -174,7 +176,7 @@ import {
   upsertUserWatchWallet,
 } from './telegram/userRepo';
 import {
-  handle15MinCron, handleMaintenance, scheduledTask,
+  dispatchNews, handle15MinCron, handleMaintenance, scheduledTask,
   handleDaily0000IntegrityAuditCron,
   handleDaily0005Cron,
   handleV4HourlyCron,
@@ -990,6 +992,24 @@ export default {
         JSON.stringify({ success: ok, message: 'Telegram native command menu registered' }),
         { headers: corsHeaders }
       );
+    }
+
+    if (url.pathname === '/api/v1/news-status' && request.method === 'GET') {
+      const [feed, study, bridge, archive, audit] = await Promise.all([
+        readD1EdgeCache<InstitutionalNewsItem[]>(env.DB, NEWS_CACHE_KEY),
+        readD1EdgeCache<{events:any[]}>(env.DB, 'news_event_study_24h_v1'),
+        readD1EdgeCache<any>(env.DB, THUNDERFEED_BRIDGE_CACHE_KEY),
+        dailyRisks(env.DB).catch(()=>[]),
+        env.ATORYN?.fetch('https://audit.internal/api/wire-health',{signal:AbortSignal.timeout(1800)})
+          .then(r=>r.ok?r.json<{reader:boolean}>():null).catch(()=>null)
+      ]);
+      return Response.json({
+        version:1, archive, audit:!!audit, reader:audit?.reader===true, refreshed:feed?.updatedAt, thunderfeed:bridge?.updatedAt,
+        count:feed?.data?.length ?? 0, observations:(study?.data?.events || []).slice(0,40),
+        calendar: Array.isArray(bridge?.data?.economicCalendar) ? bridge.data.economicCalendar.slice(0,25) : [],
+        macro: (bridge?.data?.macro || []).filter((m:any)=>/VIX|DGS10|US10Y|DXY/i.test(m.seriesCode)).slice(0,8),
+        markets: (bridge?.data?.instruments || []).filter((i:any)=> /XAU|GOLD|OIL|BRENT|WTI|DXY|VIX|US10Y|BTC/i.test(String(i.ticker))).slice(0,15)
+      },{headers:{...corsHeaders,'Cache-Control':'public, max-age=60'}});
     }
 
     // 3. Curated Institutional Bitcoin, ETF, Fed/SEC & ThunderFeed Catalyst Wire
@@ -2965,6 +2985,28 @@ export default {
       status: 404,
       headers: corsHeaders,
     });
+  },
+
+  async queue(batch: MessageBatch<{version:number; events: unknown[]}>, env: Env) {
+    for (const msg of batch.messages) {
+      if (msg.body.version !== 1 || !Array.isArray(msg.body.events)) throw Error('Unsupported news schema');
+      const incoming = convertThunderFeedBriefToCatalysts(msg.body).filter(i => i.risk?.verified && (i.risk.shock || isExplicitCorrection(i.title)));
+      if (!incoming.length) continue;
+      for (const item of incoming) item.quantAxes = evaluateBtcCatalystAxes(item);
+      const prior = await readD1EdgeCache<InstitutionalNewsItem[]>(env.DB, NEWS_CACHE_KEY);
+      const previous = prior?.data || [];
+      const active = await activeNews(env.DB,[...incoming,...previous]);
+      const updates = incoming.filter(i=>active.includes(i));
+      const retained = previous.filter(i=>active.includes(i));
+      const merged = clusterCatalystNewsItems([...updates,...retained.filter(p=>!updates.some(i=>i.id===p.id))]).slice(0,40);
+      if (retained.length !== previous.length || updates.some(i=>!retained.some(p=>p.id===i.id && p.title===i.title && p.risk?.verified))) {
+        const result = await env.DB.prepare(`INSERT INTO edge_json_cache(cache_key,payload_json,updated_at) VALUES(?,?,?)
+          ON CONFLICT(cache_key) DO UPDATE SET payload_json=excluded.payload_json,updated_at=excluded.updated_at
+          WHERE edge_json_cache.updated_at=?`).bind(NEWS_CACHE_KEY,JSON.stringify(merged),Date.now(),prior?.updatedAt || 0).run();
+        if (!result.meta.changes) throw new Error('Concurrent news refresh');
+      }
+      await dispatchNews(env,updates);
+    }
   },
 
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {

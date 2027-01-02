@@ -1,3 +1,6 @@
+import { noteCronError } from '../core/cronUsage';
+import { archiveNews, dailyRisks, eligibleNews, deliver, newsDeliveryKey } from '../services/newsDelivery';
+import type { InstitutionalNewsItem } from '../services/newsFeed';
 import {currentLimits} from '../../../src/domain/quant/v3/dailyLimits';
 
 import {
@@ -82,7 +85,7 @@ import {
 const BEAR_TRAP_COOLDOWN_MS = 12 * 3600 * 1000;
 const FEE_SNIPER_D1_COOLDOWN_MS = 24 * 3600 * 1000;
 const LIMIT_TIER_COOLDOWN_MS = 12 * 3600 * 1000;
-const BREAKING_CATALYST_MAX_AGE_MS = 45 * 60 * 1000;
+
 
 function parseOptionalThreadId(raw?: string): number | undefined {
   const n = Number(raw?.trim());
@@ -820,6 +823,17 @@ export async function handleMaintenance(env: Env, scheduledTime: number) {
     if (reusableBasis(slow)) await publishCacheSet(env.DB,{[SLOW_KEY]:slow});
     return;
   }
+  if (task === 'news') {
+    const items = await refreshInstitutionalNewsFeed(env.DB, env.AI, env.THUNDERFEED);
+    await env.DB.prepare('DELETE FROM news_delivery_v1 WHERE updated_ms < ?').bind(Date.now()-7*86400000).run().catch(()=>{});
+    await env.DB.prepare('DELETE FROM news_archive_v1 WHERE event_ms < ?').bind(Date.now()-2*86400000).run().catch(()=>{});
+    try {
+      await dispatchNews(env,items);
+    } finally {
+      await dispatchMacroPreEventAlerts(env, Date.now()).catch(e=>noteCronError('macro_alert',e));
+    }
+    return;
+  }
   const live = (await readD1EdgeCache<Flash>(env.DB,FLASH_KEY))?.data.live;
   if (!live || !live.timestamp || live.timestamp > Date.now() || Date.now()-live.timestamp > DEFAULT_MAX_AGE_MS.spot) {
     throw new Error('Maintenance requires a recent flash snapshot');
@@ -1131,91 +1145,60 @@ export async function handleMaintenance(env: Env, scheduledTime: number) {
           console.error('Pre-warm derivatives_inst_live_v9 failed:', e);
           throw e;
         }
-  } else if (task === 'news') {
-    const items = await refreshInstitutionalNewsFeed(env.DB, env.AI, env.THUNDERFEED);
-    if (env.TELEGRAM_BOT_TOKEN && Array.isArray(items) && items.length > 0) {
-      try {
-        const nowMs = Date.now();
-        const topHigh = items
-          .filter(
-            (i) =>
-              i.impactLevel === 'HIGH' &&
-              Number.isFinite(i.timeMs) &&
-              i.timeMs <= nowMs + 5 * 60_000 &&
-              nowMs - i.timeMs <= BREAKING_CATALYST_MAX_AGE_MS
-          )
-          .sort((a, b) => b.timeMs - a.timeMs)[0];
-
-        if (topHigh) {
-          const canFire = await claimD1AlertCooldown(
-            env.DB,
-            `CATALYST:${topHigh.id}`,
-            24 * 3600_000,
-            nowMs
-          );
-          if (canFire) {
-            const state = await loadEdgeTelegramState(env, 500, 'monthly');
-            const channelId = env.TELEGRAM_PUBLIC_CHANNEL_ID?.trim();
-            const catalystTopic = parseOptionalThreadId(env.TELEGRAM_TOPIC_CATALYST);
-            if (channelId) {
-              const post = buildBreakingCatalystChannelPost(topHigh, state, 'vi');
-              await sendTelegramMessage(
-                env.TELEGRAM_BOT_TOKEN,
-                channelId,
-                post.text,
-                post.markup,
-                catalystTopic ? { messageThreadId: catalystTopic } : undefined
-              );
-            }
-
-            const newsSubs = await env.DB.prepare(
-              `SELECT s.telegram_chat_id,
-                      COALESCE(p.lang, 'vi') AS lang,
-                      p.quiet_start_utc,
-                      p.quiet_end_utc
-               FROM alert_subscribers s
-               LEFT JOIN user_profiles p ON p.telegram_chat_id = s.telegram_chat_id
-               WHERE COALESCE(s.alert_breaking_news, 0) = 1
-               LIMIT 250`
-            )
-              .all<{
-                telegram_chat_id: string;
-                lang?: string;
-                quiet_start_utc?: number | null;
-                quiet_end_utc?: number | null;
-              }>()
-              .catch(() => ({ results: [] }));
-
-            const eligibleNewsSubs = (newsSubs.results || [])
-              .filter((s) => isValidTelegramSubscriberChatId(s.telegram_chat_id))
-              .filter((s) => !isWithinQuietHours(s.quiet_start_utc, s.quiet_end_utc, nowMs))
-              .slice(0, MAX_DM_FANOUT_PER_INVOCATION);
-
-            if (eligibleNewsSubs.length > 0) {
-              await runInBatches(
-                eligibleNewsSubs.map((sub) => async () => {
-                  const lang: Locale = sub.lang === 'en' ? 'en' : 'vi';
-                  const post = buildBreakingCatalystChannelPost(topHigh, state, lang);
-                  await sendTelegramMessage(
-                    env.TELEGRAM_BOT_TOKEN,
-                    sub.telegram_chat_id,
-                    post.text,
-                    post.markup
-                  );
-                }),
-                3
-              );
-            }
-          }
-        }
-      } catch (e) {
-        console.error('Breaking catalyst HIGH dispatch error:', e);
-      }
-    }
-    await dispatchMacroPreEventAlerts(env, Date.now()).catch((e) => {
-      console.error('Macro pre-event countdown dispatch error:', e);
-    });
   }
+}
+
+export async function dispatchNews(env: Env, items: InstitutionalNewsItem[]) {
+  await archiveNews(env.DB,items);
+  const nowMs = Date.now();
+  const candidates = eligibleNews(items, nowMs);
+  if (!candidates.length) return;
+  const token = env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!token) throw new Error('NEWS_TELEGRAM_TOKEN_MISSING');
+  const channel = env.TELEGRAM_PUBLIC_CHANNEL_ID?.trim();
+  const topic = parseOptionalThreadId(env.TELEGRAM_TOPIC_CATALYST);
+  const day = 86400000;
+  let state: Promise<Awaited<ReturnType<typeof loadEdgeTelegramState>> | null> | undefined;
+  let incomplete = false;
+  const seen = new Set<string>();
+  for (const item of candidates) {
+    const key = newsDeliveryKey(item);
+    if (seen.has(key)) continue;
+    const legacy = item.origin === 'thunderfeed' ? item.id : item.link.split(/[?#]/)[0];
+    const done = await env.DB.prepare('SELECT last_sent_at FROM alert_cooldowns WHERE alert_key IN (?,?) AND last_sent_at>? LIMIT 1')
+      .bind('CATALYST:'+item.id, 'NEWS:'+legacy, nowMs-day).first();
+    if (done) continue;
+    seen.add(key);
+    const send = async (id:string, lang:Locale, publicPost=false) => {
+      const result = await deliver(env.DB,key,id,async () => {
+        state ??= loadEdgeTelegramState(env,500,'monthly',true).catch(()=>null);
+        const post = buildBreakingCatalystChannelPost(item, await state, lang);
+        return sendTelegramMessage(token,id,post.text,post.markup,publicPost && topic ? {messageThreadId:topic}:undefined);
+      },day);
+      if (result === 'failed') incomplete = true;
+    };
+    if (channel) await send(channel,'vi',true);
+    // Keyset pages skip completed destinations on retry, including partial Queue deliveries.
+    let cursor = '';
+    for (;;) {
+      const page = await env.DB.prepare(`SELECT s.telegram_chat_id,p.lang,p.quiet_start_utc,p.quiet_end_utc
+        FROM alert_subscribers s LEFT JOIN user_profiles p ON p.telegram_chat_id=s.telegram_chat_id
+        WHERE s.alert_breaking_news=1 AND s.telegram_chat_id>? AND s.telegram_chat_id<>?
+          AND NOT EXISTS (SELECT 1 FROM news_delivery_v1 d WHERE d.event_id=?
+            AND d.destination=s.telegram_chat_id AND d.status='sent' AND d.updated_ms>=?)
+        ORDER BY s.telegram_chat_id LIMIT ?`)
+        .bind(cursor,channel || '',key,nowMs-day,MAX_DM_FANOUT_PER_INVOCATION)
+        .all<{telegram_chat_id:string;lang?:string;quiet_start_utc?:number|null;quiet_end_utc?:number|null}>();
+      const subs = page.results;
+      await runInBatches(subs
+        .filter(s=>isValidTelegramSubscriberChatId(s.telegram_chat_id))
+        .filter(s=>!isWithinQuietHours(s.quiet_start_utc,s.quiet_end_utc,nowMs))
+        .map(s=>()=>send(s.telegram_chat_id,s.lang==='en'?'en':'vi')),3);
+      if (subs.length < MAX_DM_FANOUT_PER_INVOCATION) break;
+      cursor = subs[subs.length-1].telegram_chat_id;
+    }
+  }
+  if (incomplete) throw new Error('News delivery incomplete');
 }
 
 export async function dispatchMacroPreEventAlerts(
@@ -1496,6 +1479,8 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
           ));
 
         const channelId = env.TELEGRAM_PUBLIC_CHANNEL_ID?.trim();
+        const headlines = (await dailyRisks(env.DB).catch(()=>[])).slice(0,3);
+        const digest = (vi:boolean) => headlines.length ? '\n\n🌐 <b>'+(vi?'Sự kiện 24 giờ':'24h events')+'</b>\n'+headlines.map(n=>'• '+String(vi?n.titleVi||n.title:n.title).slice(0,130).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')).join('\n') : '';
         if (channelId) {
           const briefTopic = parseOptionalThreadId(env.TELEGRAM_TOPIC_BRIEF);
           const channelPost = buildDailyBriefChannelPost({
@@ -1513,7 +1498,7 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
           await sendTelegramMessage(
             env.TELEGRAM_BOT_TOKEN,
             channelId,
-            channelPost.text,
+            channelPost.text + digest(true),
             channelPost.markup,
             briefTopic ? { messageThreadId: briefTopic } : undefined
           );
@@ -1635,7 +1620,7 @@ export async function handleDaily0005Cron(env: Env): Promise<void> {
           await sendTelegramMessage(
             env.TELEGRAM_BOT_TOKEN,
             sub.telegram_chat_id,
-            briefingHtml,
+            briefingHtml + digest(lang === 'vi'),
             getInlineDashboardKeyboard(lang)
           );
           dmSentCount += 1;

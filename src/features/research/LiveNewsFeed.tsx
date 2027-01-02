@@ -101,6 +101,7 @@ export const LiveNewsFeed: React.FC = () => {
       aria-labelledby={headingId}
       className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-card)] shadow-card p-5 sm:p-6 flex flex-col font-sans text-xs space-y-4"
     >
+      <a href="/market-wire" className="text-amber-500 font-semibold">{isVi ? 'Tin toàn cầu · Rủi ro & phản ứng giá ↗' : 'Global risk & market reaction ↗'}</a>
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border-card)]">
         <div className="flex items-center gap-2.5">

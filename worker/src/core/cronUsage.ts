@@ -6,11 +6,26 @@ function empty(cron: string) {
   return {
     cron, started_at: new Date().toISOString(), rows_read: 0, rows_written: 0,
     d1_calls: 0, without_meta: 0, fetch_calls: 0, binding_calls: 0, cache_calls: 0,
-    failed: false, fetch_instrumented: false,
+    failed: false, errors: [] as string[], fetch_instrumented: false,
   };
 }
 type Usage = ReturnType<typeof empty>;
+function note(u: Usage, source: string, error: unknown) {
+  const e = error as {code?:unknown;status?:unknown;message?:unknown};
+  const raw = [e?.code, e?.status, e?.message, typeof error === 'string' ? error : ''].join(' ');
+  const code = raw.match(/\b(?:SQLITE_(?:FULL|BUSY|CONSTRAINT|ERROR|IOERR|TOOBIG)|D1_(?:ERROR|EXEC_ERROR|TYPE_ERROR)|NEWS_TELEGRAM_TOKEN_MISSING|AI_ERROR|ETIMEDOUT|ECONNRESET|429|503|502|504|401|403|500|1102|10000|3040|3036)\b/i)?.[0]
+    ?? (/recent flash snapshot/i.test(raw) ? 'STALE_FLASH'
+      : /news delivery incomplete/i.test(raw) ? 'NEWS_INCOMPLETE'
+      : /matching UTC flash/i.test(raw) ? 'DAILY_GATE'
+      : /timeout|timed out/i.test(raw) ? 'TIMEOUT' : 'UNKNOWN');
+  const key = source + '/' + code.toUpperCase() + (/quota|daily limit|rate limit|exceeded/i.test(raw) ? '/LIMIT' : '');
+  if ((u.errors.length < 6 || source === "job" || source === "waitUntil") && !u.errors.includes(key)) u.errors.push(key);
+}
 const scope = new AsyncLocalStorage<Usage>();
+export function noteCronError(source:"delivery"|"macro_alert",error:unknown) {
+  const usage=scope.getStore();
+  if (usage) note(usage,source,error);
+}
 export function countCacheCall() {
   const usage = scope.getStore();
   if (usage) usage.cache_calls++;
@@ -19,7 +34,10 @@ export function meterFetch(native: typeof fetch): typeof fetch {
   return (input, init) => {
     const usage = scope.getStore();
     if (usage) usage.fetch_calls++;
-    return native(input,init);
+    return native(input,init).then(r=>{
+      if (usage && r.status >= 400) note(usage,'HTTP',r);
+      return r;
+    },e=>{ if (usage) note(usage,'HTTP',e); throw e; });
   };
 }
 // Install once per Workers isolate. Never swap fetch per request or access request bodies.
@@ -54,7 +72,7 @@ function measuredDb(db: D1Database, u: Usage): D1Database {
             if (!row) return null;
             if (column !== undefined && !(column in row)) throw Error('Unknown D1 column');
             return column === undefined ? row : row[column];
-          } catch (e) { u.without_meta++; throw e; }
+          } catch (e) { u.without_meta++; note(u,'D1',e); throw e; }
         };
         if (key === 'raw') return (options: {columnNames:true}) => {
           u.d1_calls++; u.without_meta++; return target.raw(options);
@@ -74,7 +92,7 @@ function measuredDb(db: D1Database, u: Usage): D1Database {
           const out = await target.batch(statements.map(stmt => originals.get(stmt) ?? stmt));
           out.forEach(record);
           return out;
-        } catch (e) { u.without_meta++; throw e; }
+        } catch (e) { u.without_meta++; note(u,'D1',e); throw e; }
       };
       const value = Reflect.get(target,key,target);
       if (key === 'exec') return (sql:string) => { u.d1_calls++; u.without_meta++; return target.exec(sql); };
@@ -91,7 +109,7 @@ export async function measureCron(cron: string, env: Env, ctx: ExecutionContext,
   const context = new Proxy(ctx,{
     get(target,key) {
       if (key === 'waitUntil') return (p: Promise<unknown>) => {
-        pending.push(Promise.resolve(p).then(()=>{},()=>{u.failed=true;}));
+        pending.push(Promise.resolve(p).then(()=>{},e=>{u.failed=true; note(u,'waitUntil',e);}));
         target.waitUntil(p);
       };
       const val = Reflect.get(target,key,target);
@@ -103,7 +121,9 @@ export async function measureCron(cron: string, env: Env, ctx: ExecutionContext,
       const value = Reflect.get(target,key,target);
       if (key === method && typeof value === 'function') return (...args:unknown[]) => {
         u.binding_calls++;
-        return Reflect.apply(value,target,args);
+        return Promise.resolve(Reflect.apply(value,target,args)).catch(e=>{
+          note(u,method === 'run' ? 'AI' : 'feed',e); throw e;
+        });
       };
       return typeof value === 'function' ? value.bind(target) : value;
     }});
@@ -114,7 +134,7 @@ export async function measureCron(cron: string, env: Env, ctx: ExecutionContext,
   try {
     await scope.run(u,()=>job(bindings,context));
   } catch(e) {
-    u.failed = true;
+    u.failed = true; note(u,'job',e);
     throw e;
   } finally {
     while (pending.length) await Promise.all(pending.splice(0));
@@ -124,9 +144,15 @@ export async function measureCron(cron: string, env: Env, ctx: ExecutionContext,
     let sink: {rows_read:number; rows_written:number} | null = null;
     try {
       if (env.DB) {
-        const r = await env.DB.prepare(
+        const save = (key:string) => env.DB!.prepare(
           'INSERT INTO edge_json_cache(cache_key,payload_json,updated_at) VALUES(?,?,?) ON CONFLICT(cache_key) DO UPDATE SET payload_json=excluded.payload_json, updated_at=excluded.updated_at'
-        ).bind('cron_usage_v1', JSON.stringify(report), Date.now()).run();
+        ).bind(key, JSON.stringify(report), Date.now()).run();
+        // Seven-day minute ring. Successes only update the legacy latest key.
+        const slot = Math.floor(Date.parse(u.started_at)/60000) % 10080;
+        if (u.failed || u.errors.some(x=>!x.startsWith('HTTP/') || x.includes('429'))) {
+          await save('cron_usage_v1:error:' + task + ':' + slot);
+        }
+        const r = await save('cron_usage_v1');
         if (r.meta) sink = {rows_read:r.meta.rows_read,rows_written:r.meta.rows_written};
       }
     } catch { /* observability must not prevent existing scheduled work */ }

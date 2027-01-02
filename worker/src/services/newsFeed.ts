@@ -1,3 +1,4 @@
+import { activeNews } from './newsDelivery';
 import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
 import { runInBatches } from '../core/security';
 
@@ -6,7 +7,7 @@ export const NEWS_TR_DICT_CACHE_KEY = 'btc_news_tr_dict_v1';
 export const THUNDERFEED_BRIDGE_CACHE_KEY = 'thunderfeed_macro_bridge_v1';
 const NEWS_TTL_MS = 10 * 60_000;
 const THUNDERFEED_BRIEF_URL =
-  'https://thunderfeed.thunderkill016.workers.dev/api/v1/news?topics=bitcoin,macro_global&verified=1&limit=20';
+  'https://thunderfeed.thunderkill016.workers.dev/api/v1/brief?limit=30';
 
 // Patch 4.1: Strict Unicode-safe 2-layer filter (Hard Denylist + Topic Allowlist)
 const uw = (body: string) =>
@@ -25,6 +26,9 @@ export const STRICT_TOPIC_RULES = {
   ),
 };
 
+import { isExplicitCorrection, isVerifiedItem, isNonAction, isMarketShock, broaderMacro, entertainment, marketRisk } from './marketRisk';
+export { isMarketShock } from './marketRisk';
+
 const BILATERAL_GSP_NOISE_REGEX = uw(
   'hệ thống ưu đãi thuế quan phổ cập|ưu đãi thuế quan phổ cập|xuất khẩu phi dầu mỏ|theo sức mua|nền kinh tế lớn thứ'
 );
@@ -32,10 +36,12 @@ const BILATERAL_GSP_NOISE_REGEX = uw(
 export function passesStrictCatalystFilter(title: string, description = ''): boolean {
   const combined = `${title || ''} ${description || ''}`.trim();
   if (!combined) return false;
+  if (entertainment.test(combined)) return false;
+  if (isMarketShock(combined)) return true;
   if (NOISE_DENY_REGEX.test(combined)) return false;
   if (BILATERAL_GSP_NOISE_REGEX.test(combined)) return false;
   return (
-    STRICT_TOPIC_RULES.bitcoin.test(combined) ||
+    broaderMacro.test(combined) || STRICT_TOPIC_RULES.bitcoin.test(combined) ||
     STRICT_TOPIC_RULES.macro_global.test(combined)
   );
 }
@@ -76,10 +82,13 @@ export interface InstitutionalNewsItem {
   sentiment: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   impactLevel: CatalystImpactLevel;
   origin: CatalystOrigin;
+  risk?: ReturnType<typeof marketRisk>;
   quantAxes?: CatalystQuantAxes;
 }
 
 const ALLOWED_NEWS_HOSTS = [
+  'bbc.co.uk',
+  'bbc.com',
   'cointelegraph.com',
   'bitcoinmagazine.com',
   'coindesk.com',
@@ -92,6 +101,8 @@ const ALLOWED_NEWS_HOSTS = [
 ];
 
 const RSS_SOURCES: Array<{ name: string; url: string; tier: 1 | 2 }> = [
+  { name: 'BBC World', url: 'https://feeds.bbci.co.uk/news/world/rss.xml', tier: 1 },
+  { name: 'BBC Business', url: 'https://feeds.bbci.co.uk/news/business/rss.xml', tier: 1 },
   { name: 'Cointelegraph', url: 'https://cointelegraph.com/rss/tag/bitcoin', tier: 2 },
   { name: 'Bitcoin Magazine', url: 'https://bitcoinmagazine.com/.rss/full/', tier: 2 },
   { name: 'CoinDesk', url: 'https://www.coindesk.com/arc/outboundfeeds/rss/', tier: 1 },
@@ -148,6 +159,7 @@ export function classifyNewsSentiment(rawText: string): 'BULLISH' | 'BEARISH' | 
 }
 
 export function classifyCatalystCategory(rawText: string, sourceName = ''): CatalystCategory {
+  if (isMarketShock(rawText) || broaderMacro.test(rawText)) return 'FED_MACRO';
   const t = String(rawText || '').toLowerCase();
   const s = sourceName.toLowerCase();
   // Strip corporate crypto balance-sheet "treasury" phrases so they don't falsely match U.S. Treasury / FED_MACRO.
@@ -200,7 +212,7 @@ export function computeCatalystImpact(
     /\b(fomc|rate cut|rate hike|powell|cpi\b|record inflow|record outflow|etf approval|blackrock|liquidation|flash crash|hack|exploit|ban|emergency|bank|crisis|default|tariff|war|strike|khủng hoảng|lãi suất|lạm phát|chiến sự|phong tỏa|bán tháo)\b/i.test(
       t
     );
-  if (isOfficial || sourcesCount >= 3 || isHighKeyword) return 'HIGH';
+  if (isOfficial || sourcesCount >= 3 || isHighKeyword || isMarketShock(t)) return 'HIGH';
   if (sourcesCount >= 2 || /\b(etf|bitcoin|btc|macro|yield|dxy|treasury|mining|sec|cftc)\b/i.test(t)) {
     return 'MEDIUM';
   }
@@ -267,7 +279,7 @@ export function parseFeedXml(xml: string, source: string, maxItems = 12): Instit
         /<content[^>]*>([\s\S]*?)<\/content>/i.exec(block))?.[1] || '';
 
     const title = decodeBasicXmlEntities(titleRaw);
-    const link = linkRaw.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').trim();
+    const link = linkRaw.replace(/&amp;/g, "&").replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').trim();
     const pubDate = decodeBasicXmlEntities(dateRaw);
     const description = decodeBasicXmlEntities(descRaw).slice(0, 240);
 
@@ -283,7 +295,9 @@ export function parseFeedXml(xml: string, source: string, maxItems = 12): Instit
     const impactLevel = computeCatalystImpact(fullText, 1, source);
 
     items.push({
-      id: `${source.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${items.length}-${timeMs}`,
+      id: source.startsWith('BBC ')
+        ? `bbc-${new URL(link).pathname}`
+        : `${source.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${items.length}-${timeMs}`,
       title,
       link,
       pubDate: pubDate || new Date(timeMs).toISOString(),
@@ -295,6 +309,7 @@ export function parseFeedXml(xml: string, source: string, maxItems = 12): Instit
       category,
       sentiment,
       impactLevel,
+      risk: marketRisk(fullText, impactLevel === 'HIGH' ? 75 : impactLevel === 'MEDIUM' ? 50 : 25, [source]),
       origin: 'btc_rss',
     });
   }
@@ -436,19 +451,23 @@ export function convertThunderFeedBriefToCatalysts(brief: any): InstitutionalNew
     : Array.isArray(brief?.events)
     ? brief.events
     : [];
-  for (const ev of rawEvents.slice(0, 20)) {
+  for (const ev of rawEvents.slice(0, 30)) {
     const title = String(ev?.title || '').trim();
     const url = String(ev?.url || '').trim();
     if (!title || !url || !isSafeRssArticleUrl(url)) continue;
 
     const categoryRaw = String(ev?.category || '');
-    const summary = typeof ev?.summary === 'string' ? ev.summary.trim() : '';
-    if (!passesStrictCatalystFilter(title, summary)) continue;
+    const correction = isExplicitCorrection(title);
+    if (!correction && isNonAction(title)) continue;
+    const summary = !correction && typeof ev?.summary === 'string' ? ev.summary.trim() : '';
+    if (!correction && !passesStrictCatalystFilter(title, summary)) continue;
     const sources: string[] =
       Array.isArray(ev?.sources) && ev.sources.length > 0
         ? ev.sources.map((s: unknown) => String(s)).filter(Boolean)
         : ['ThunderFeed'];
     const sourcesCount = Math.max(sources.length, Number(ev?.sourcesCount) || 1);
+    if (correction && (!ev?.id || !isVerifiedItem(sources))) continue;
+    if ((correction || isMarketShock(title + ' ' + summary)) && !Number.isFinite(Date.parse(ev?.detectedAt))) continue;
     const parsedTime = ev?.detectedAt ? new Date(String(ev.detectedAt)).getTime() : Date.now();
     const timeMs = Number.isFinite(parsedTime) ? parsedTime : Date.now();
     const combined = `${title} ${summary} ${categoryRaw}`;
@@ -459,7 +478,7 @@ export function convertThunderFeedBriefToCatalysts(brief: any): InstitutionalNew
         : cat;
     const score = Number(ev?.score) || 0;
     const impactLevel: CatalystImpactLevel =
-      score >= 70 || sourcesCount >= 3 ? 'HIGH' : score >= 45 || sourcesCount >= 2 ? 'MEDIUM' : 'LOW';
+      score >= 70 || sourcesCount >= 3 || isMarketShock(combined) ? 'HIGH' : score >= 45 || sourcesCount >= 2 ? 'MEDIUM' : 'LOW';
 
     out.push({
       id: `tf-${String(ev?.id || out.length)}`,
@@ -476,6 +495,7 @@ export function convertThunderFeedBriefToCatalysts(brief: any): InstitutionalNew
       category: finalCat,
       sentiment: classifyNewsSentiment(combined),
       impactLevel,
+      risk: marketRisk(title + ' ' + summary, score, sources),
       origin: 'thunderfeed',
     });
   }
@@ -510,6 +530,15 @@ export function evaluateBtcCatalystAxes(
   const dir: CatalystAxisBias = item.sentiment === 'BULLISH' ? 'BULLISH' : item.sentiment === 'BEARISH' ? 'BEARISH' : 'NEUTRAL';
   const opp: CatalystAxisBias = dir === 'BULLISH' ? 'BEARISH' : dir === 'BEARISH' ? 'BULLISH' : 'NEUTRAL';
 
+  if (isMarketShock(item.title + ' ' + item.description)) {
+    return {
+      macroLiquidity:{bias:'NEUTRAL',noteVi:'Đối chiếu dầu Brent, vàng, DXY và lợi suất Mỹ theo thời điểm báo giá.'},
+      etfInstitutional:{bias:'NEUTRAL',noteVi:'Chờ dòng vốn ETF được công bố trước khi kết luận.'},
+      derivativesLeverage:{bias:'NEUTRAL',noteVi:'Kiểm tra biến động, funding và OI để đánh giá áp lực giảm đòn bẩy.'},
+      onchainSupply:{bias:'NEUTRAL',noteVi:'Chưa có bằng chứng về thay đổi nguồn cung BTC từ tiêu đề.'},
+      transmissionSummaryVi:'Rủi ro nguồn cung hoặc tài chính có thể làm thay đổi nhu cầu trú ẩn và đòn bẩy BTC. Cần đối chiếu giá thực tế.'
+    };
+  }
   switch (item.category) {
     case 'FED_MACRO':
       return {
@@ -890,7 +919,7 @@ export async function refreshInstitutionalNewsFeed(
       try {
         const res =
           thunderfeedService && typeof thunderfeedService.fetch === 'function'
-            ? await thunderfeedService.fetch('https://thunderfeed.internal/api/v1/brief?limit=15', {
+            ? await thunderfeedService.fetch('https://thunderfeed.internal/api/v1/brief?limit=30', {
                 headers: { Accept: 'application/json' },
               })
             : await fetchWithTimeout(
@@ -917,7 +946,12 @@ export async function refreshInstitutionalNewsFeed(
     if (Array.isArray(list)) flat.push(...list);
   }
 
-  const allClustered = clusterCatalystNewsItems(flat);
+  const current = db ? await activeNews(db,flat) : flat.filter(i=>!isExplicitCorrection(i.title));
+  const allClustered = clusterCatalystNewsItems(current.filter(i=>!isNonAction(i.title)));
+  for (const i of allClustered) {
+    i.risk = marketRisk(i.title + ' ' + i.description, i.risk?.score ?? 0, i.sources);
+  }
+  allClustered.sort((a,b) => Number(!!b.risk?.shock) - Number(!!a.risk?.shock));
   // Reserve balanced slots so high-volume English RSS never evicts ThunderFeed Vietnamese macro events
   const tfItems = allClustered.filter((i) => i.origin === 'thunderfeed').slice(0, 12);
   const rssItems = allClustered.filter((i) => i.origin === 'btc_rss').slice(0, 40 - tfItems.length);
@@ -942,7 +976,7 @@ export async function refreshInstitutionalNewsFeed(
     quantAxes: evaluateBtcCatalystAxes(item),
   }));
 
-  if (db && enriched.length > 0) {
+  if (db && (enriched.length > 0 || current.length < flat.length)) {
     await writeD1EdgeCache(db, NEWS_CACHE_KEY, enriched).catch(() => {});
   }
   return enriched;

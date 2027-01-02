@@ -204,7 +204,8 @@ export function computePeriodBaseBudget(
 export async function loadEdgeTelegramState(
   env: Env,
   monthlyBudgetUsd: number,
-  dcaFrequency: DcaFrequency = 'monthly'
+  dcaFrequency: DcaFrequency = 'monthly',
+  cacheOnly = false
 ): Promise<EdgeTelegramState> {
   const periodBaseBudget = computePeriodBaseBudget(monthlyBudgetUsd, dcaFrequency);
   const now = Date.now();
@@ -323,6 +324,7 @@ export async function loadEdgeTelegramState(
       tearsheet: [],
     };
   } else {
+    if (cacheOnly) throw new Error('No fresh cached market state');
     live = await getLiveMarketSnapshot();
     const cointime =
       env.ENVIRONMENT !== 'test'

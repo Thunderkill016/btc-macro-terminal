@@ -278,8 +278,9 @@ export async function fetchCoinMetricsMVRV(): Promise<CoinMetricsItem[]> {
       const res = await fetchWithTimeout(url, { headers: { 'Accept': 'application/json' } }, 8000);
       if (!res.ok) throw new Error(`CoinMetrics HTTP ${res.status}`);
       const json = await res.json();
-      if (json && Array.isArray(json.data)) {
+      if (json && typeof json === "object" && "data" in json && Array.isArray(json.data)) {
         const parsed: CoinMetricsItem[] = json.data
+          .filter((row: unknown) => row !== null && typeof row === "object")
           .map((row: any) => {
             const issUsd = row.IssTotUSD != null ? parseFloat(row.IssTotUSD) : NaN;
             return {
@@ -333,8 +334,11 @@ export async function fetchFearAndGreed(limit = 30): Promise<FearAndGreedItem[]>
     const res = await fetchWithTimeout(url, {}, 5000);
     if (!res.ok) throw new Error(`FNG HTTP ${res.status}`);
     const json = await res.json();
-    if (json && Array.isArray(json.data)) {
-      const parsed: FearAndGreedItem[] = json.data.map((row: any) => {
+    if (json && typeof json === "object" && "data" in json && Array.isArray(json.data)) {
+      const parsed: FearAndGreedItem[] = json.data.filter((row: any) => {
+        const ms = parseInt(row?.timestamp, 10) * 1000;
+        return Number.isFinite(new Date(ms).getTime()) && Number.isFinite(parseInt(row?.value, 10));
+      }).map((row: any) => {
         const timestamp = parseInt(row.timestamp, 10) * 1000;
         return {
           value: parseInt(row.value, 10),

@@ -30,6 +30,8 @@ export interface TrackedCatalystEvent {
   source: string;
   detectedAtMs: number;
   spotAtEvent: number;
+  observedAt?:number;
+  moves?:Record<string,{minutes:number; pct:number}>;
   resolvedAtMs: number | null;
   spotAt24h: number | null;
   return24hPct: number | null;
@@ -72,6 +74,14 @@ export function applyEventStudyStep(
 
   // 1. Resolve matured events (>= 24h elapsed and not yet resolved)
   for (const e of map.values()) {
+    if (e.observedAt && e.spotAtEvent > 100) {
+      const minutes = (nowMs-e.observedAt)/60000;
+      for (const horizon of [5,15,60,240]) {
+        if (minutes < horizon || minutes >= horizon + 5 || e.moves?.[horizon]) continue;
+        e.moves = {...e.moves,[horizon]:{minutes:Math.round(minutes),pct:Number(((liveSpotUsd/e.spotAtEvent-1)*100).toFixed(2))}};
+        changed = true;
+      }
+    }
     if (e.resolvedAtMs == null && nowMs - e.detectedAtMs >= HORIZON_24H_MS && e.spotAtEvent > 100) {
       const ret = ((liveSpotUsd - e.spotAtEvent) / e.spotAtEvent) * 100;
       e.resolvedAtMs = nowMs;
@@ -97,6 +107,7 @@ export function applyEventStudyStep(
       impactLevel: n.impactLevel,
       source: String(n.source || n.sources?.[0] || 'Wire'),
       detectedAtMs: tMs,
+      observedAt:nowMs,
       spotAtEvent: Math.round(liveSpotUsd * 100) / 100,
       resolvedAtMs: null,
       spotAt24h: null,
