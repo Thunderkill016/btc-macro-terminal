@@ -1,4 +1,5 @@
 import { convertOkxOptionsToBookItems, type OkxOptOiRow, type OkxOptSummaryRow } from './deribitOptionsService';
+import { isDeribitInCooldown, markDeribitRateLimited } from './deribitRateGuard';
 import { fetchJsonSafe } from './edgeHttpHelpers';
 
 export interface StrikeOiBucket {
@@ -312,16 +313,24 @@ export function buildDeribitStrikeSummary(
 
 export async function fetchDeribitStrikeWalls(
   expiryFilter = 'ALL',
-  fallbackSpotUsd = 0
+  fallbackSpotUsd = 0,
+  db?: D1Database
 ): Promise<OptionsStrikeSummary> {
   const url =
     'https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option';
 
   try {
+    if (await isDeribitInCooldown(db)) {
+      throw new Error('Deribit HTTP 429 cooldown');
+    }
     const res = await fetch(url, {
       signal: AbortSignal.timeout(6_500),
       headers: { Accept: 'application/json', 'User-Agent': 'Atoryn-Personal/1.0' },
     });
+    if (res.status === 429) {
+      await markDeribitRateLimited(db);
+      throw new Error('Deribit HTTP 429');
+    }
     if (!res.ok) throw new Error(`Deribit HTTP ${res.status}`);
     const json = (await res.json()) as {
       result?: Array<{ instrument_name?: string; open_interest?: number; underlying_price?: number; mark_iv?: number }>;

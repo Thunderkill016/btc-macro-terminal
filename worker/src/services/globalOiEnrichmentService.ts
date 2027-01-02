@@ -964,10 +964,7 @@ export async function fetchOi30dDivergenceComparison(
       'https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract=BTC_USDT&interval=1d&limit=31',
       { timeoutMs: 3500, retries: 0 }
     ).catch(() => ({ data: null })),
-    fetchJsonWithRetry<Array<{ timestamp?: number; sumOpenInterestValue?: string; sumOpenInterest?: string }>>(
-      'https://fapi.binance.com/futures/data/openInterestHist?symbol=BTCUSDT&period=1d&limit=30',
-      { timeoutMs: 3000, retries: 0 }
-    ).catch(() => ({ data: null })),
+    Promise.resolve({ data: null }),
     fetchJsonWithRetry<{ result?: { list?: Array<{ timestamp?: string; openInterest?: string }> } }>(
       'https://api.bybit.com/v5/market/open-interest?category=linear&symbol=BTCUSDT&intervalTime=1d&limit=31',
       { timeoutMs: 3500, retries: 0 }

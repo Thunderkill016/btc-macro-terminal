@@ -13,7 +13,7 @@ type Usage = ReturnType<typeof empty>;
 function note(u: Usage, source: string, error: unknown) {
   const e = error as {code?:unknown;status?:unknown;message?:unknown};
   const raw = [e?.code, e?.status, e?.message, typeof error === 'string' ? error : ''].join(' ');
-  const code = raw.match(/\b(?:SQLITE_(?:FULL|BUSY|CONSTRAINT|ERROR|IOERR|TOOBIG)|D1_(?:ERROR|EXEC_ERROR|TYPE_ERROR)|NEWS_TELEGRAM_TOKEN_MISSING|AI_ERROR|ETIMEDOUT|ECONNRESET|429|503|502|504|401|403|500|1102|10000|3040|3036)\b/i)?.[0]
+  const code = raw.match(/\b(?:SQLITE_(?:FULL|BUSY|CONSTRAINT|ERROR|IOERR|TOOBIG)|D1_(?:ERROR|EXEC_ERROR|TYPE_ERROR)|NEWS_TELEGRAM_TOKEN_MISSING|AI_ERROR|ETIMEDOUT|ECONNRESET|429|503|502|504|401|403|410|500|1102|10000|3040|3036|5028)\b/i)?.[0]
     ?? (/recent flash snapshot/i.test(raw) ? 'STALE_FLASH'
       : /news delivery incomplete/i.test(raw) ? 'NEWS_INCOMPLETE'
       : /matching UTC flash/i.test(raw) ? 'DAILY_GATE'

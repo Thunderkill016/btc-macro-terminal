@@ -799,6 +799,7 @@ async function translateItemsWithWorkersAi(
     ].join('\n');
 
     // Bounded to at most 2 small chunks of 4 (<= 8 headlines/tick) so cron never hits CPU/neuron ceilings
+    let primaryAiFailed = false;
     for (let offset = 0; offset < targets.length; offset += 4) {
       const chunk = targets.slice(offset, offset + 4);
       try {
@@ -808,7 +809,7 @@ async function translateItemsWithWorkersAi(
           return `[${i}] TITLE: ${cleanTitle}${desc ? ` | DESC: ${desc}` : ''}`;
         });
         const resp: any = await runAiWithTimeout(
-          ai.run('@cf/meta/llama-3.1-8b-instruct', {
+          ai.run('@cf/meta/llama-3.1-8b-instruct-fast', {
             messages: [
               { role: 'system', content: sys },
               { role: 'user', content: userLines.join('\n') },
@@ -846,25 +847,40 @@ async function translateItemsWithWorkersAi(
           }
         }
       } catch {
-        // Fall through to m2m100 fallback below
+        primaryAiFailed = true;
       }
     }
 
-    // Fallback Neural MT (@cf/meta/m2m100-1.2b) capped to 4 untranslated titles/tick with timeout
-    const missing = targets.filter(({ idx }) => !next[idx].titleVi).slice(0, 4);
+    // Retry up to 2 untranslated titles with a compact single-headline prompt ONLY when primary AI succeeded
+    const missing = !primaryAiFailed
+      ? targets.filter(({ idx }) => !next[idx].titleVi).slice(0, 2)
+      : [];
     if (missing.length > 0) {
       await runInBatches(
         missing.map(({ item, idx }) => async () => {
           try {
             const mtResp: any = await runAiWithTimeout(
-              ai.run('@cf/meta/m2m100-1.2b', {
-                text: item.title,
-                source_lang: 'en',
-                target_lang: 'vi',
+              ai.run('@cf/meta/llama-3.1-8b-instruct-fast', {
+                messages: [
+                  {
+                    role: 'system',
+                    content:
+                      'Dịch tiêu đề tin tài chính BTC/vĩ mô sang tiếng Việt tự nhiên, ngắn gọn. Chỉ trả về DUY NHẤT câu tiếng Việt đã dịch, giữ nguyên tên riêng tổ chức/giao thức (Strategy, BlackRock, Fed, SEC, Deribit, Hyperliquid).',
+                  },
+                  { role: 'user', content: item.title },
+                ],
+                max_tokens: 120,
+                temperature: 0.1,
               }),
               4000
             );
-            const vi = String(mtResp?.translated_text || mtResp?.result?.translated_text || '').trim();
+            const vi = String(
+              typeof mtResp === 'string'
+                ? mtResp
+                : mtResp?.response || mtResp?.result?.response || ''
+            )
+              .replace(/^["'\s]+|["'\s]+$/g, '')
+              .trim();
             if (vi && hasVietnameseChars(vi)) {
               const descVi = next[idx].descriptionVi;
               const cleanVi = sanitizeTranslatedHeadlineVi(item.title, vi);

@@ -336,7 +336,7 @@ export async function getLiveMarketSnapshot(slow?: LiveMarketSnapshot, force = f
         2500,
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
       ),
-      fetchJsonTimed('https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT', 2000),
+      Promise.resolve(null),
       fetchSlow(
         `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=PriceUSD,CapMVRVCur&frequency=1d&start_time=${new Date(Date.now() - 30 * 86400_000).toISOString().slice(0, 10)}&page_size=35`,
         3500
@@ -367,14 +367,12 @@ export async function getLiveMarketSnapshot(slow?: LiveMarketSnapshot, force = f
     const primaryHour = hourlyRows[0]?.[1] ?? hourlyRows[1]?.[4];
     const [
       okxFundingRes,
-      deribitFundingRes,
       okxTickerRes,
       coinbaseTickerRes,
       coinbaseHourlyRes,
       krakenTickerRes,
     ] = await Promise.allSettled([
       fetchJsonTimed('https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP', 3000),
-      fetchJsonTimed('https://www.deribit.com/api/v2/public/ticker?instrument_name=BTC-PERPETUAL', 3000),
       fetchJsonTimed('https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT', 3000),
       fetchJsonTimed('https://api.exchange.coinbase.com/products/BTC-USD/ticker', 3000),
       primaryHour == null
@@ -393,8 +391,9 @@ export async function getLiveMarketSnapshot(slow?: LiveMarketSnapshot, force = f
     const tickerVal = tickerRes.status === 'fulfilled' ? (tickerRes.value as any) : null;
     const okxTickerVal = okxTickerRes.status === 'fulfilled' ? (okxTickerRes.value as any)?.data?.[0] : null;
     const cbTickerVal = coinbaseTickerRes.status === 'fulfilled' ? (coinbaseTickerRes.value as any) : null;
-    const deribitVal = deribitFundingRes.status === 'fulfilled' ? (deribitFundingRes.value as any) : null;
     const krakenVal = krakenTickerRes.status === 'fulfilled' ? (krakenTickerRes.value as any)?.result?.XXBTZUSD : null;
+    const okxVal = okxFundingRes.status === 'fulfilled' ? (okxFundingRes.value as any) : null;
+    const parsedOkxFr = okxVal?.data?.[0]?.fundingRate !== undefined ? parseFloat(okxVal.data[0].fundingRate) : NaN;
 
     const spotQuotes: Array<{ venue: string; price: number }> = [];
     const binancePx = tickerVal?.lastPrice ? parseFloat(tickerVal.lastPrice) : NaN;
@@ -472,6 +471,13 @@ export async function getLiveMarketSnapshot(slow?: LiveMarketSnapshot, force = f
       }
     }
 
+    const deribitVal =
+      spotQuotes.length < 3 || !Number.isFinite(parsedOkxFr)
+        ? ((await fetchJsonTimed(
+            'https://www.deribit.com/api/v2/public/ticker?instrument_name=BTC-PERPETUAL',
+            3000
+          )) as any)
+        : null;
     if (spotQuotes.length < 3) {
       const derPx = Number(deribitVal?.result?.index_price ?? deribitVal?.result?.last_price);
       if (Number.isFinite(derPx) && derPx > 1000) {
@@ -497,9 +503,7 @@ export async function getLiveMarketSnapshot(slow?: LiveMarketSnapshot, force = f
     // Parse Funding Rate (Binance Futures primary -> OKX Swap -> Deribit Perp -> neutral positive fallback)
     let fundingRate = prevGood?.fundingRate ?? 0.00005;
     const fundingVal = fundingRes.status === 'fulfilled' ? (fundingRes.value as any) : null;
-    const okxVal = okxFundingRes.status === 'fulfilled' ? (okxFundingRes.value as any) : null;
     const parsedBinanceFr = fundingVal?.lastFundingRate !== undefined ? parseFloat(fundingVal.lastFundingRate) : NaN;
-    const parsedOkxFr = okxVal?.data?.[0]?.fundingRate !== undefined ? parseFloat(okxVal.data[0].fundingRate) : NaN;
     const parsedDeribitFr = deribitVal?.result?.funding_8h !== undefined ? Number(deribitVal.result.funding_8h) : NaN;
     if (Number.isFinite(parsedBinanceFr)) {
       fundingRate = parsedBinanceFr;

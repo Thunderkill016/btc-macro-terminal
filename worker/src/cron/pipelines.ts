@@ -1025,7 +1025,7 @@ export async function handleMaintenance(env: Env, scheduledTime: number) {
   } else if (task === 'venues' || task === 'options') {
     await stageDerivatives(env, task, scheduledTime, live.price);
     if (task === 'options') {
-      await fetchDeribitStrikeWalls('ALL', live.price)
+      await fetchDeribitStrikeWalls('ALL', live.price, env.DB)
         .then((w) => writeD1EdgeCache(env.DB, 'deribit_strike_walls_v1_ALL', w))
         .catch(() => {});
     }

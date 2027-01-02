@@ -1,4 +1,5 @@
 import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
+import { isDeribitInCooldown, markDeribitRateLimited } from './deribitRateGuard';
 import { fetchLiveDeribitOptionsSurface } from './deribitOptionsService';
 import {
   computeOi24hChanges,
@@ -100,7 +101,8 @@ const retry = <T>(url: string, timeoutMs = 2500, retries = 0) =>
       geoBlocked: boolean;
     }
   );
-async function collectVenues() {
+async function collectVenues(db?: D1Database) {
+  const deribitCoolingDown = await isDeribitInCooldown(db);
   // Split upstream derivatives fetches into <= 4 concurrent sockets per batch with backoff retries
   // & HTTP 451 geo-block short-circuiting to stay under Cloudflare Workers' 6-socket cap & avoid timeouts.
   const [okxOiRetry, okxCoinOiRetry, okxFundingRetry, okxMarkRetry] = await Promise.all([
@@ -127,17 +129,19 @@ async function collectVenues() {
       'https://www.okx.com/api/v5/rubik/stat/contracts/long-short-account-ratio?ccy=BTC&period=1H',
       2500
     ),
-    retry<{
-      result?: {
-        open_interest?: number;
-        funding_8h?: number;
-        mark_price?: number;
-        underlying_price?: number;
-      };
-    }>(
-      'https://www.deribit.com/api/v2/public/ticker?instrument_name=BTC-PERPETUAL',
-      2800
-    ),
+    deribitCoolingDown
+      ? Promise.resolve({ data: null, status: 429, geoBlocked: false })
+      : retry<{
+          result?: {
+            open_interest?: number;
+            funding_8h?: number;
+            mark_price?: number;
+            underlying_price?: number;
+          };
+        }>(
+          'https://www.deribit.com/api/v2/public/ticker?instrument_name=BTC-PERPETUAL',
+          2800
+        ),
     retry<{
       data?: Array<{
         holdingAmount?: string;
@@ -227,6 +231,9 @@ async function collectVenues() {
       2500
     ),
   ]);
+  if (!deribitCoolingDown && deribitPerpRetry.status === 429) {
+    await markDeribitRateLimited(db);
+  }
   return {okxOiRetry,okxCoinOiRetry,okxFundingRetry,okxMarkRetry,okxLsRetry,deribitPerpRetry,bitgetTickerRetry,gateContractRetry,gateStatsRes,hyperliquidRes,mexcTickerRetry,kucoinContractRetry,htxOiRetry,bingxOiRetry,krakenTickerRetry,bybitTickerRetry,whitebitDirectRetry,okxFutOiRetry,okxLiqUsdtRetry,okxLiqUsdRetry};
 }
 
@@ -322,7 +329,7 @@ async function readStage<T>(env:InstitutionalEnv,key:string,scheduled:number) {
 export async function stageDerivatives(env:InstitutionalEnv, task:'venues'|'options', at:number, spot:number) {
   const received = Date.now();
   if (task === 'venues') {
-    await writeD1EdgeCache(env.DB,venueKey,{at,received,data:await collectVenues()});
+    await writeD1EdgeCache(env.DB,venueKey,{at,received,data:await collectVenues(env.DB)});
   } else {
     const venues = await readStage<Venues>(env,venueKey,at);
     const options = await collectOptions(env,spot,new Date(received).toISOString(),hasHolding(venues.data));
@@ -347,7 +354,7 @@ export async function handleInstitutionalDerivativesEndpoint(
   // Never re-date earlier inputs at assembly time.
   const nowIso = new Date(staged?.[0].received ?? Date.now()).toISOString();
   const spot = Number.isFinite(live.price) && live.price > 1000 ? live.price : 68000;
-  const venues = staged?.[0].data ?? await collectVenues();
+  const venues = staged?.[0].data ?? await collectVenues(env.DB);
   const {okxOiRetry,okxCoinOiRetry,okxFundingRetry,okxMarkRetry,okxLsRetry,deribitPerpRetry,bitgetTickerRetry,gateContractRetry,gateStatsRes,hyperliquidRes,mexcTickerRetry,kucoinContractRetry,htxOiRetry,bingxOiRetry,krakenTickerRetry,bybitTickerRetry,whitebitDirectRetry,okxFutOiRetry,okxLiqUsdtRetry,okxLiqUsdRetry} = venues;
   const okxOiRes = okxOiRetry.data;
   const okxCoinOiRes = okxCoinOiRetry.data;

@@ -1,11 +1,15 @@
 import { cleanCoinDays, closedPrices, rollingMetrics, type CmDay } from '../../../src/domain/quant/onchainDaily';
 import { bgObservation, capDeltaProxy, type BgObservation } from './soprObservation';
-import { getOrRefreshCointimeUtxo } from './cointimeUtxoService';
+import { COINTIME_BQ_T0_KEY, getOrRefreshCointimeUtxo, validateBigQueryT0Payload, type BigQueryT0OnchainRecord } from './cointimeUtxoService';
 import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
 import { upsertD1TelemetrySnapshot } from './instResearchStorageService';
 import { computePercentile, fetchJsonTimed, pctChange, type HybridMetricItem, type InstitutionalEnv, type LiveSnapshotSummary } from './instSharedHelpers';
 
 let cachedBgSopr: (NonNullable<ReturnType<typeof bgObservation>> & { fetchedAt: number }) | null = null;
+const BG_FREE_API_GATE_KEY = 'bg_free_api_gate_v1';
+const BG_SOPR_LKG_KEY = 'bg_sopr_lkg_v1';
+const BG_FREE_API_TTL_MS = 6 * 3600_000;
+const BQ_T0_MAX_AGE_MS = 72 * 3600_000;
 
 export async function handleHybridOnchainEndpoint(
   env: InstitutionalEnv,
@@ -25,21 +29,55 @@ export async function handleHybridOnchainEndpoint(
   const startDate = new Date(Date.now() - 760 * 86400_000).toISOString().slice(0, 10);
   const cmUrl = `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=CapMrktCurUSD,CapMVRVCur,AdrActCnt,PriceUSD,FlowInExNtv,FlowOutExNtv,FlowInExUSD,FlowOutExUSD,SplyExNtv,SplyCur,IssTotNtv,IssTotUSD,FeeTotNtv&frequency=1d&start_time=${startDate}&page_size=1000`;
 
-  const shouldFetchBg = !cachedBgSopr || Date.now() - cachedBgSopr.fetchedAt > 6 * 3600_000;
+  const beLkgKey = 'bottom_exhaustion_lkg_v2';
+  const [cachedBe, cachedBgSoprRow, bgGate, bqRow] =
+    mode === 'live'
+      ? await Promise.all([
+          readD1EdgeCache<{
+            sth_sopr: ReturnType<typeof bgObservation>;
+            sell_side_risk_ratio: { value: number; date: string | null; status_vi: string; delayed?: boolean | null; is_lkg: boolean } | null;
+          }>(env.DB, beLkgKey).catch(() => null),
+          readD1EdgeCache<NonNullable<ReturnType<typeof bgObservation>>>(env.DB, BG_SOPR_LKG_KEY).catch(() => null),
+          readD1EdgeCache<{ ts: number }>(env.DB, BG_FREE_API_GATE_KEY).catch(() => null),
+          readD1EdgeCache<BigQueryT0OnchainRecord>(env.DB, COINTIME_BQ_T0_KEY).catch(() => null),
+        ])
+      : [null, null, null, null];
+
+  const nowMs = Date.now();
+  const bgGateFresh = Boolean(bgGate && nowMs - bgGate.updatedAt < BG_FREE_API_TTL_MS);
+  const validBq = bqRow?.data ? validateBigQueryT0Payload(bqRow.data) : null;
+  const bqComputedMs = validBq ? Date.parse(validBq.computedAtUtc) : NaN;
+  const hasFreshBqSthSopr = Boolean(
+    validBq &&
+      validBq.sthSopr !== null &&
+      Number.isFinite(bqComputedMs) &&
+      nowMs - bqComputedMs <= BQ_T0_MAX_AGE_MS &&
+      bqComputedMs <= nowMs + 300_000
+  );
+  const shouldFetchBg = mode === 'live' && !bgGateFresh;
+  const shouldFetchBgSthSopr = shouldFetchBg && !hasFreshBqSthSopr;
+
+  if (shouldFetchBg && env.DB) {
+    await writeD1EdgeCache(env.DB, BG_FREE_API_GATE_KEY, { ts: nowMs }).catch(() => {});
+  }
+
   const [cmRes, bgRes, sthSoprRes, ssrrRes] = await Promise.all([
     fetchJsonTimed<{ data?: CmDay[] }>(cmUrl, 8000),
     shouldFetchBg
       ? fetchJsonTimed<BgObservation>('https://bitcoin-data.com/v1/sopr/last', 2500)
       : Promise.resolve(null),
-    fetchJsonTimed<BgObservation>('https://bitcoin-data.com/v1/sth-sopr/last', 2800),
-    fetchJsonTimed<{ d?: string; sellSideRiskRatio?: string | number; delayed?: boolean }>('https://bitcoin-data.com/v1/sell-side-risk-ratio/last', 2800),
+    shouldFetchBgSthSopr
+      ? fetchJsonTimed<BgObservation>('https://bitcoin-data.com/v1/sth-sopr/last', 2800)
+      : Promise.resolve(null),
+    shouldFetchBg
+      ? fetchJsonTimed<{ d?: string; sellSideRiskRatio?: string | number; delayed?: boolean }>('https://bitcoin-data.com/v1/sell-side-risk-ratio/last', 2800)
+      : Promise.resolve(null),
   ]);
 
   const sthPoint = bgObservation(sthSoprRes, 'sth');
   const risk = ssrrRes?.sellSideRiskRatio;
   const ssrrVal = (typeof risk === 'number' || (typeof risk === 'string' && risk.trim())) &&
     Number.isFinite(Number(risk)) && Number(risk) >= 0 ? Number(Number(risk).toFixed(6)) : null;
-  const beLkgKey = 'bottom_exhaustion_lkg_v2';
   let bottomExhaustion: {
     sth_sopr: ReturnType<typeof bgObservation>;
     sell_side_risk_ratio: { value: number; date: string | null; status_vi: string; delayed?: boolean | null; is_lkg: boolean } | null;
@@ -54,7 +92,6 @@ export async function handleHybridOnchainEndpoint(
     } : null,
   };
   if (mode === 'live') {
-    const cachedBe = await readD1EdgeCache<typeof bottomExhaustion>(env.DB, beLkgKey).catch(() => null);
     if (!bottomExhaustion.sth_sopr && cachedBe?.data?.sth_sopr) bottomExhaustion.sth_sopr = {
       ...cachedBe.data.sth_sopr, is_lkg: true, status_vi: 'Bản lưu · chỉ tham khảo',
     };
@@ -69,7 +106,12 @@ export async function handleHybridOnchainEndpoint(
   }
 
   const bgPoint = bgObservation(bgRes, 'all');
-  if (bgPoint) cachedBgSopr = { ...bgPoint, fetchedAt: Date.now() };
+  if (bgPoint) {
+    cachedBgSopr = { ...bgPoint, fetchedAt: Date.now() };
+    if (mode === 'live' && env.DB) {
+      await writeD1EdgeCache(env.DB, BG_SOPR_LKG_KEY, bgPoint).catch(() => undefined);
+    }
+  }
 
   const input = Array.isArray(cmRes?.data) ? cmRes.data : [];
   const rows = cleanCoinDays(input, Date.parse(nowIso));
@@ -96,7 +138,7 @@ export async function handleHybridOnchainEndpoint(
 
   // Never splice a cohort, a delayed anchor or a proxy into another series.
   const soprSeries = rows.length >= 10 ? rows.slice(1).map((row, i) => capDeltaProxy(rows[i], row)) : [];
-  const activeBgSopr = shouldFetchBg ? bgPoint : cachedBgSopr;
+  const activeBgSopr = bgPoint ?? cachedBgSopr ?? cachedBgSoprRow?.data ?? null;
 
   const round = (x: number | null | undefined, places: number) => x == null ? null : Number(x.toFixed(places));
   const latestMvrvZ = round(windows.at(-1)?.z, 3);

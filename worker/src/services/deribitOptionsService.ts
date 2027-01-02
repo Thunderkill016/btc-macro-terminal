@@ -1,4 +1,5 @@
 import { readD1EdgeCache, writeD1EdgeCache } from '../core/edgeCache';
+import { fetchDeribitJson, isDeribitInCooldown } from './deribitRateGuard';
 import { fetchJsonSafe } from './edgeHttpHelpers';
 
 export interface LiveDeribitOptionsSnapshot {
@@ -412,16 +413,21 @@ export async function fetchLiveDeribitOptionsSurface(
   const endTs = Date.now();
   const startTs = endTs - 24 * 60 * 60 * 1000;
   // Single-attempt probes keep outbound subrequests minimal under Cloudflare's 50-subrequest limit
-  const [booksRes, dvolRes] = await Promise.all([
-    fetchJsonSafe<{ result?: DeribitBookItem[] }>(
-      'https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option',
-      2800
-    ),
-    fetchJsonSafe<{ result?: { data?: number[][] } }>(
-      `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&start_timestamp=${startTs}&end_timestamp=${endTs}&resolution=3600`,
-      2500
-    ),
-  ]);
+  const deribitCoolingDown = await isDeribitInCooldown(db, endTs);
+  const [booksRes, dvolRes] = deribitCoolingDown
+    ? [null, null]
+    : await Promise.all([
+        fetchDeribitJson<{ result?: DeribitBookItem[] }>(
+          'https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option',
+          2800,
+          db
+        ),
+        fetchDeribitJson<{ result?: { data?: number[][] } }>(
+          `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&start_timestamp=${startTs}&end_timestamp=${endTs}&resolution=3600`,
+          2500,
+          db
+        ),
+      ]);
 
   // Used inside the option parser only. An observed DVOL requires a dated API bar.
   let dvolIndex = 40.5;

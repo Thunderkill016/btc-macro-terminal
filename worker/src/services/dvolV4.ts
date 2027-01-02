@@ -4,7 +4,7 @@
  * Fallback: `fetchLiveDeribitOptionsSurface` (OKX options ATM IV proxy / D1 cache).
  */
 
-import { fetchJsonSafe } from './edgeHttpHelpers';
+import { fetchDeribitJson, isDeribitInCooldown } from './deribitRateGuard';
 import { fetchLiveDeribitOptionsSurface } from './deribitOptionsService';
 
 export interface DvolSnapshotV4 {
@@ -72,16 +72,21 @@ export async function fetchDvolV4(options: {
   const start8h = nowMs - 8 * HOUR_MS;
   const start365d = nowMs - 365 * DAY_MS;
 
-  const [hourlyRes, dailyRes] = await Promise.all([
-    fetchJsonSafe<DeribitVolIndexResponse>(
-      `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&start_timestamp=${start8h}&end_timestamp=${nowMs}&resolution=3600`,
-      5000
-    ),
-    fetchJsonSafe<DeribitVolIndexResponse>(
-      `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&start_timestamp=${start365d}&end_timestamp=${nowMs}&resolution=1D`,
-      5500
-    ),
-  ]);
+  const deribitCoolingDown = await isDeribitInCooldown(options.db, nowMs);
+  const [hourlyRes, dailyRes] = deribitCoolingDown
+    ? [null, null]
+    : await Promise.all([
+        fetchDeribitJson<DeribitVolIndexResponse>(
+          `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&start_timestamp=${start8h}&end_timestamp=${nowMs}&resolution=3600`,
+          5000,
+          options.db
+        ),
+        fetchDeribitJson<DeribitVolIndexResponse>(
+          `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&start_timestamp=${start365d}&end_timestamp=${nowMs}&resolution=1D`,
+          5500,
+          options.db
+        ),
+      ]);
 
   const hourlyBars = (hourlyRes?.result?.data ?? []).filter(
     (b) => Array.isArray(b) && b.length >= 5 && Number.isFinite(b[4]) && b[4] > 0
