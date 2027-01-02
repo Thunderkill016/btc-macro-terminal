@@ -34,6 +34,9 @@ jobs:
       - name: TypeScript strict check (Edge Worker)
         run: npx tsc --noEmit --target ES2022 --module ESNext --moduleResolution bundler --strict --skipLibCheck --lib ES2022 --types @cloudflare/workers-types worker/src/index.ts
 
+      - name: TypeScript full runtime check (worker/tsconfig.json)
+        run: npm run typecheck:worker
+
       - name: TypeScript strict check (Frontend Worker)
         run: npx tsc --noEmit --target ES2022 --module ESNext --moduleResolution bundler --strict --skipLibCheck --lib ES2022 --types @cloudflare/workers-types frontend-worker/index.ts
 

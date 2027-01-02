@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:contracts": "vitest run contracts/invariants.test.ts",
+    "typecheck:worker": "tsc --noEmit -p worker/tsconfig.json",
     "deploy": "npm run build && npx wrangler deploy"
   },
   "dependencies": {
