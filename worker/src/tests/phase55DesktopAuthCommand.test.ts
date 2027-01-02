@@ -1,25 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleTelegramWebhook } from '../telegram/webhookHandler';
 
-async function sha256Hex(input: string): Promise<string> {
-  const bytes = new TextEncoder().encode(input);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
 function createDesktopTestDb() {
-  const tokens = new Map<string, { token_hash: string; chat_id: string; expires_at_ms: number; created_at_ms: number }>();
+  let tokenWrites = 0;
   const profiles = new Map<string, any>();
   const subs = new Map<string, any>();
   const cache = new Map<string, any>([
-    ['tg_commands_ver_v9', { payload_json: JSON.stringify({ version: 'v12.1' }), updated_at: Date.now() }],
+    ['tg_commands_ver_v9', { payload_json: JSON.stringify({ version: 'v12.2' }), updated_at: Date.now() }],
     ['tg_webhook_updates_ver_v1', { payload_json: JSON.stringify({ version: 'v11.0-inline' }), updated_at: Date.now() }],
   ]);
 
   const db = {
-    tokens,
+    get tokenWrites() {
+      return tokenWrites;
+    },
     prepare(sql: string) {
       const normalized = sql.replace(/\s+/g, ' ').trim();
       let args: any[] = [];
@@ -29,13 +23,8 @@ function createDesktopTestDb() {
           return stmt;
         },
         async run() {
-          if (/^INSERT INTO telegram_link_tokens/i.test(normalized)) {
-            const [token_hash, chat_id, expires_at_ms, created_at_ms] = args;
-            tokens.set(token_hash, { token_hash, chat_id, expires_at_ms, created_at_ms });
-            return { success: true, meta: { changes: 1 } };
-          }
-          if (/^DELETE FROM telegram_link_tokens/i.test(normalized)) {
-            return { success: true, meta: { changes: 0 } };
+          if (/telegram_link_tokens/i.test(normalized)) {
+            tokenWrites++;
           }
           if (/^INSERT INTO user_profiles/i.test(normalized)) {
             const chatId = String(args[0]);
@@ -50,7 +39,6 @@ function createDesktopTestDb() {
                 quiet_hours_enabled: 0,
               });
             }
-            return { success: true, meta: { changes: 1 } };
           }
           if (/^INSERT INTO alert_subscriptions/i.test(normalized)) {
             const chatId = String(args[0]);
@@ -67,7 +55,6 @@ function createDesktopTestDb() {
                 alert_weekly_brief: 1,
               });
             }
-            return { success: true, meta: { changes: 1 } };
           }
           return { success: true, meta: { changes: 0 } };
         },
@@ -93,18 +80,18 @@ function createDesktopTestDb() {
   return db;
 }
 
-describe('Phase 55 — /desktop & /web one-tap login command', () => {
+describe('Phase 55 — /desktop & /web via ATORYN DO Service Binding (0 D1 writes)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('issues a 5-min SHA-256 hashed magic token for owner 1962417775 on /desktop and /web', async () => {
+  it('mints 15m login URL through env.ATORYN with ZERO D1 writes on /desktop and /web', async () => {
     const sent: Array<{ chat_id: string; text: string; reply_markup?: any }> = [];
+    const atorynCalls: Array<{ url: string; method: string; headers: Headers }> = [];
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-        const u = String(url);
-        if (u.includes('/sendMessage') && init?.body) {
+        if (String(url).includes('/sendMessage') && init?.body) {
           sent.push(JSON.parse(String(init.body)));
           return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
         }
@@ -113,10 +100,27 @@ describe('Phase 55 — /desktop & /web one-tap login command', () => {
     );
 
     const db = createDesktopTestDb();
+    let seq = 0;
+    const atoryn = {
+      async fetch(input: string | URL | Request, init?: RequestInit) {
+        seq++;
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
+        atorynCalls.push({ url, method: String(init?.method || 'GET'), headers });
+        const token = `${seq}`.padStart(64, 'a');
+        return Response.json({
+          ok: true,
+          token,
+          url: `https://atoryn-audit.thunderkill016.workers.dev/api/auth/desktop-redeem?token=${token}`,
+          expiresAtMs: Date.now() + 15 * 60_000,
+        });
+      },
+    };
     const env: any = {
       DB: db,
+      ATORYN: atoryn,
       ENVIRONMENT: 'test',
-      TELEGRAM_BOT_TOKEN: '123456:TESTTOKEN',
+      TELEGRAM_BOT_TOKEN: '8479878458:TESTTOKEN',
       TELEGRAM_WEBHOOK_SECRET: 'sec-123',
     };
 
@@ -133,26 +137,28 @@ describe('Phase 55 — /desktop & /web one-tap login command', () => {
       expect(res.status).toBe(200);
     }
 
-    expect(sent).toHaveLength(2);
-    expect(db.tokens.size).toBe(2);
+    expect(db.tokenWrites).toBe(0);
+    expect(atorynCalls).toHaveLength(2);
+    for (const call of atorynCalls) {
+      expect(call.url).toBe('https://audit.internal/api/internal/desktop-link');
+      expect(call.method).toBe('POST');
+      expect(call.headers.get('X-Atoryn-Internal')).toBe('edge-bot');
+      expect(call.headers.get('X-Atoryn-Bot-Id')).toBe('8479878458');
+      expect(call.headers.get('X-Atoryn-Owner')).toBe('1962417775');
+    }
 
+    expect(sent).toHaveLength(2);
     for (const msg of sent) {
+      expect(msg.text).toContain('15 phút');
+      expect(msg.text).toContain('SameSite=Lax');
       const url: string = msg.reply_markup?.inline_keyboard?.[0]?.[0]?.url || '';
       expect(url).toContain('https://atoryn-audit.thunderkill016.workers.dev/api/auth/desktop-redeem?token=');
-      const token = new URL(url).searchParams.get('token') || '';
-      expect(token).toMatch(/^[a-f0-9]{48,64}$/);
-      // Plaintext token MUST NOT be stored
-      expect(db.tokens.has(token)).toBe(false);
-      const hash = await sha256Hex(token);
-      const row = db.tokens.get(hash);
-      expect(row?.chat_id).toBe('desktop_magic:1962417775');
-      const ttlMs = (row?.expires_at_ms || 0) - (row?.created_at_ms || 0);
-      expect(ttlMs).toBe(5 * 60_000);
     }
   });
 
-  it('rejects non-owner users without minting any token', async () => {
-    const sent: Array<{ chat_id: string; text: string; reply_markup?: any }> = [];
+  it('rejects non-owner users without calling env.ATORYN or writing D1', async () => {
+    const sent: Array<{ chat_id: string; text: string }> = [];
+    const atorynFetch = vi.fn();
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
@@ -166,8 +172,9 @@ describe('Phase 55 — /desktop & /web one-tap login command', () => {
     const db = createDesktopTestDb();
     const env: any = {
       DB: db,
+      ATORYN: { fetch: atorynFetch },
       ENVIRONMENT: 'test',
-      TELEGRAM_BOT_TOKEN: '123456:TESTTOKEN',
+      TELEGRAM_BOT_TOKEN: '8479878458:TESTTOKEN',
       TELEGRAM_WEBHOOK_SECRET: 'sec-123',
       TELEGRAM_ADMIN_CHAT_ID: '1962417775',
     };
@@ -182,7 +189,8 @@ describe('Phase 55 — /desktop & /web one-tap login command', () => {
     });
     const res = await handleTelegramWebhook(req, env);
     expect(res.status).toBe(200);
-    expect(db.tokens.size).toBe(0);
+    expect(atorynFetch).not.toHaveBeenCalled();
+    expect(db.tokenWrites).toBe(0);
     expect(sent).toHaveLength(1);
     expect(sent[0].text).toContain('chỉ dành cho tài khoản chủ');
   });

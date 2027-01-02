@@ -1108,16 +1108,40 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
           );
           return new Response('ok', { status: 200 });
         }
-        const magicToken = await issueTelegramLinkToken(
-          env.DB,
-          'desktop_magic:1962417775',
-          5 * 60_000
-        );
-        const desktopUrl = `${MINI_APP_URL.replace(/\/$/, '')}/api/auth/desktop-redeem?token=${encodeURIComponent(magicToken)}`;
+        const botId = String(token || '').split(':')[0] || '8479878458';
+        let desktopUrl = '';
+        try {
+          const resp = await env.ATORYN?.fetch('https://audit.internal/api/internal/desktop-link', {
+            method: 'POST',
+            headers: {
+              'X-Atoryn-Internal': 'edge-bot',
+              'X-Atoryn-Bot-Id': botId,
+              'X-Atoryn-Owner': '1962417775',
+            },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (resp?.ok) {
+            const data = (await resp.json().catch(() => null)) as { ok?: boolean; url?: string } | null;
+            if (data?.ok && typeof data.url === 'string' && data.url) {
+              desktopUrl = data.url;
+            }
+          }
+        } catch (err) {
+          console.error('[Telegram] /desktop link mint failed:', err instanceof Error ? err.message : String(err));
+        }
+        if (!desktopUrl) {
+          await sendTelegramMessage(
+            token,
+            chatId,
+            '⚠️ Chưa tạo được link Desktop lúc này. Hãy thử lại sau ít giây hoặc mở Bản Desktop từ Mini App.',
+            getHomeKeyboard(lang, mode, persona)
+          );
+          return new Response('ok', { status: 200 });
+        }
         const textHtml =
           `🖥️ <b>Đăng nhập Atoryn Desktop (1 chạm)</b>\n\n` +
-          `• Link có hiệu lực <b>5 phút</b> và <b>chỉ dùng 1 lần</b>.\n` +
-          `• Sau khi mở, trình duyệt sẽ giữ đăng nhập <b>7 ngày</b> bằng cookie bảo mật (HttpOnly, SameSite=Strict).\n` +
+          `• Link có hiệu lực <b>15 phút</b> và <b>chỉ dùng 1 lần</b>.\n` +
+          `• Sau khi mở, trình duyệt sẽ giữ đăng nhập <b>7 ngày</b> bằng cookie bảo mật (HttpOnly, SameSite=Lax).\n` +
           `• Tự đồng bộ <b>Sổ Lãi/Lỗ</b>, <b>Binance</b>, <b>Radar 95 kênh</b> và <b>Cảnh báo Bot</b>.\n\n` +
           `<i>Không chuyển tiếp link này cho người khác.</i>`;
         await sendTelegramMessage(token, chatId, textHtml, {

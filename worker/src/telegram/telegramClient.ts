@@ -750,7 +750,7 @@ export async function registerTelegramCommands(token: string | undefined): Promi
       { command: 'ai', description: 'Hỏi trợ lý định lượng AI bằng tiếng Việt/Anh' },
       { command: 'ref', description: 'Link mời bạn & thống kê giới thiệu' },
       { command: 'chatid', description: 'Lấy Chat ID số để đồng bộ cảnh báo lên Web' },
-      { command: 'desktop', description: 'Tạo link đăng nhập 1 chạm bản Desktop Web (5 phút)' },
+      { command: 'desktop', description: 'Tạo link đăng nhập 1 chạm bản Desktop Web (15 phút)' },
     ];
     const res = await fetch(`${TELEGRAM_API_BASE}${cleanToken}/setMyCommands`, {
       method: 'POST',
@@ -775,11 +775,11 @@ export async function ensureTelegramCommandsV9Synced(env: Env): Promise<void> {
   if (env.ENVIRONMENT === 'test' || !cleanToken) return;
   try {
     const cached = await readD1EdgeCache<{ version: string }>(env.DB, 'tg_commands_ver_v9').catch(() => null);
-    if (cached?.data?.version === 'v12.1') return;
+    if (cached?.data?.version === 'v12.2') return;
     const ok = await registerTelegramCommands(cleanToken);
     if (ok) {
       await writeD1EdgeCache(env.DB, 'tg_commands_ver_v9', {
-        version: 'v12.1',
+        version: 'v12.2',
         syncedAt: Date.now(),
       }).catch(() => {});
     }
