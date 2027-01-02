@@ -441,6 +441,23 @@ export function clusterCatalystNewsItems(
   return clusters.map((c) => c.item);
 }
 
+export function trimAtWordBoundary(raw: string, maxLen = 240): string {
+  const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  if (clean.length <= maxLen) return clean;
+  const sliced = clean.slice(0, maxLen);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const cut = lastSpace >= Math.floor(maxLen * 0.6) ? sliced.slice(0, lastSpace) : sliced;
+  return `${cut.replace(/[\s,.;:–—-]+$/, '')}…`;
+}
+
+export function isDomesticVnRetailGoldNoise(text: string): boolean {
+  const t = String(text || '');
+  if (!t) return false;
+  if (/\b(?:xau|fed|fomc|btc|bitcoin|cpi|iran|israel|dxy)\b/i.test(t)) return false;
+  return /\b(?:sjc|pnj|doji|bảo tín minh châu|bảo tín mạnh hải|phú quý)\b|vàng miếng|vàng nhẫn(?:\s*9999)?/i.test(t);
+}
+
 /**
  * Converts ThunderFeed `/api/v1/brief` payload into BTC-relevant macro/geopolitics catalyst items.
  */
@@ -460,6 +477,7 @@ export function convertThunderFeedBriefToCatalysts(brief: any): InstitutionalNew
     const correction = isExplicitCorrection(title);
     if (!correction && isNonAction(title)) continue;
     const summary = !correction && typeof ev?.summary === 'string' ? ev.summary.trim() : '';
+    if (!correction && isDomesticVnRetailGoldNoise(`${title} ${summary}`)) continue;
     if (!correction && !passesStrictCatalystFilter(title, summary)) continue;
     const sources: string[] =
       Array.isArray(ev?.sources) && ev.sources.length > 0
@@ -479,6 +497,7 @@ export function convertThunderFeedBriefToCatalysts(brief: any): InstitutionalNew
     const score = Number(ev?.score) || 0;
     const impactLevel: CatalystImpactLevel =
       score >= 70 || sourcesCount >= 3 || isMarketShock(combined) ? 'HIGH' : score >= 45 || sourcesCount >= 2 ? 'MEDIUM' : 'LOW';
+    const cleanDesc = trimAtWordBoundary(summary, 240);
 
     out.push({
       id: `tf-${String(ev?.id || out.length)}`,
@@ -487,8 +506,8 @@ export function convertThunderFeedBriefToCatalysts(brief: any): InstitutionalNew
       link: url,
       pubDate: new Date(timeMs).toISOString(),
       timeMs,
-      description: summary.slice(0, 240),
-      descriptionVi: summary && hasVietnameseChars(summary) ? summary.slice(0, 240) : undefined,
+      description: cleanDesc,
+      descriptionVi: cleanDesc && hasVietnameseChars(cleanDesc) ? cleanDesc : undefined,
       source: sources[0] ? `ThunderFeed · ${sources[0]}` : 'ThunderFeed',
       sources: sources.slice(0, 5),
       sourcesCount,

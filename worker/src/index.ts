@@ -1008,8 +1008,16 @@ export default {
         version:1, archive, audit:!!audit, reader:audit?.reader===true, refreshed:feed?.updatedAt, thunderfeed:bridge?.updatedAt,
         count:feed?.data?.length ?? 0, observations:(study?.data?.events || []).slice(0,40),
         calendar: Array.isArray(bridge?.data?.economicCalendar) ? bridge.data.economicCalendar.slice(0,25) : [],
-        macro: (bridge?.data?.macro || []).filter((m:any)=>/VIX|DGS10|US10Y|DXY/i.test(m.seriesCode)).slice(0,8),
-        markets: (bridge?.data?.instruments || []).filter((i:any)=> /XAU|GOLD|OIL|BRENT|WTI|DXY|VIX|US10Y|BTC/i.test(String(i.ticker))).slice(0,15)
+        macro: (bridge?.data?.macro || []).filter((m:any)=>/VIX|DGS10|US10Y|DXY|DTWEXBGS|SP500|T10YIE|NFCI|DFII10/i.test(String(m.seriesCode || ''))).slice(0,10),
+        markets: (bridge?.data?.instruments || []).filter((i:any)=> !/\bBTC\b/i.test(String(i.ticker || '')) && /DXY|S&P|NASDAQ|OIL|BRENT|WTI|XAU|GOLD/i.test(String(i.ticker || ''))).slice(0,12),
+        fomcOdds: bridge?.data?.fomc_odds ?? null,
+        creditStress: bridge?.data?.credit_stress
+          ? {
+              breakeven_10y: bridge.data.credit_stress.breakeven_10y ?? null,
+              nfci: bridge.data.credit_stress.nfci ?? null,
+              real_yield_10y: bridge.data.credit_stress.real_yield_10y ?? null,
+            }
+          : null,
       },{headers:{...corsHeaders,'Cache-Control':'public, max-age=60'}});
     }
 
