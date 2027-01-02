@@ -200,4 +200,32 @@ describe('Phase 54: Đợt 3 Cron 403/429 & Workers AI cleanups', () => {
     expect(modelsUsed).not.toContain('@cf/meta/llama-3.1-8b-instruct');
     expect(modelsUsed).not.toContain('@cf/meta/m2m100-1.2b');
   });
+
+  it('skips D1 cron_usage writes on healthy non-hourly ticks and uses bounded error keys', async () => {
+    vi.useFakeTimers();
+    try {
+      const { db, store } = createMemoryD1();
+      const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext;
+
+      // Healthy non-hourly tick (xx:05 UTC): 0 D1 writes
+      vi.setSystemTime(new Date('2027-01-02T09:05:00.000Z'));
+      await measureCron('*/5 * * * *', { DB: db } as any, ctx, async () => {}, 'flash');
+      expect(store.size).toBe(0);
+
+      // Healthy hourly tick (xx:00 UTC): writes only heartbeat cron_usage_v1
+      vi.setSystemTime(new Date('2027-01-02T10:00:00.000Z'));
+      await measureCron('*/5 * * * *', { DB: db } as any, ctx, async () => {}, 'flash');
+      expect([...store.keys()]).toEqual(['cron_usage_v1']);
+
+      // Error tick (xx:15 UTC): writes single rolling key without :slot suffix
+      vi.setSystemTime(new Date('2027-01-02T10:15:00.000Z'));
+      await measureCron('*/5 * * * *', { DB: db } as any, ctx, async () => {
+        throw new Error('D1_ERROR');
+      }, 'flash').catch(() => {});
+      expect(store.has('cron_usage_v1:error:flash')).toBe(true);
+      expect([...store.keys()].some((k) => /^cron_usage_v1:error:flash:\d+$/.test(k))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

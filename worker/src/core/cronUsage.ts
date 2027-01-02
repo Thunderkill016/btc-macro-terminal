@@ -143,14 +143,15 @@ export async function measureCron(cron: string, env: Env, ctx: ExecutionContext,
     // The telemetry write is outside the workload. Its own metadata is logged separately.
     let sink: {rows_read:number; rows_written:number} | null = null;
     try {
-      if (env.DB) {
+      const hasError = u.failed || u.errors.some(x=>!x.startsWith('HTTP/') || x.includes('429'));
+      const isHourlyHeartbeat = new Date(Date.parse(u.started_at)).getUTCMinutes() === 0;
+      if (env.DB && (hasError || isHourlyHeartbeat)) {
         const save = (key:string) => env.DB!.prepare(
           'INSERT INTO edge_json_cache(cache_key,payload_json,updated_at) VALUES(?,?,?) ON CONFLICT(cache_key) DO UPDATE SET payload_json=excluded.payload_json, updated_at=excluded.updated_at'
         ).bind(key, JSON.stringify(report), Date.now()).run();
-        // Seven-day minute ring. Successes only update the legacy latest key.
-        const slot = Math.floor(Date.parse(u.started_at)/60000) % 10080;
-        if (u.failed || u.errors.some(x=>!x.startsWith('HTTP/') || x.includes('429'))) {
-          await save('cron_usage_v1:error:' + task + ':' + slot);
+        // Single rolling key per task on errors (no unbounded :slot ring) + hourly heartbeat.
+        if (hasError) {
+          await save('cron_usage_v1:error:' + (task || 'unknown'));
         }
         const r = await save('cron_usage_v1');
         if (r.meta) sink = {rows_read:r.meta.rows_read,rows_written:r.meta.rows_written};

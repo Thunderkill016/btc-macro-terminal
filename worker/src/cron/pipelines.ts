@@ -825,8 +825,6 @@ export async function handleMaintenance(env: Env, scheduledTime: number) {
   }
   if (task === 'news') {
     const items = await refreshInstitutionalNewsFeed(env.DB, env.AI, env.THUNDERFEED);
-    await env.DB.prepare('DELETE FROM news_delivery_v1 WHERE updated_ms < ?').bind(Date.now()-7*86400000).run().catch(()=>{});
-    await env.DB.prepare('DELETE FROM news_archive_v1 WHERE event_ms < ?').bind(Date.now()-2*86400000).run().catch(()=>{});
     try {
       await dispatchNews(env,items);
     } finally {
@@ -1654,6 +1652,8 @@ export async function pruneStaleD1MaintenanceRows(
   const cooldownCutoff = nowMs - 7 * 86400_000;
   const dqEventsCutoff = nowMs - 30 * 86400_000;
   const coldWalletCacheCutoff = nowMs - 7 * 86400_000;
+  const newsDeliveryCutoff = nowMs - 7 * 86400_000;
+  const newsArchiveCutoff = nowMs - 2 * 86400_000;
 
   await Promise.all([
     db
@@ -1678,6 +1678,26 @@ export async function pruneStaleD1MaintenanceRows(
            AND updated_at < ?`
       )
       .bind(coldWalletCacheCutoff)
+      .run()
+      .catch(() => {}),
+    db
+      .prepare('DELETE FROM news_delivery_v1 WHERE updated_ms < ?')
+      .bind(newsDeliveryCutoff)
+      .run()
+      .catch(() => {}),
+    db
+      .prepare('DELETE FROM news_archive_v1 WHERE event_ms < ?')
+      .bind(newsArchiveCutoff)
+      .run()
+      .catch(() => {}),
+    db
+      .prepare("DELETE FROM edge_json_cache WHERE cache_key LIKE 'cron_usage_v1:error:%:%' AND updated_at < ?")
+      .bind(rateLimitCutoff)
+      .run()
+      .catch(() => {}),
+    db
+      .prepare('DELETE FROM telegram_link_tokens WHERE expires_at_ms <= ?')
+      .bind(nowMs)
       .run()
       .catch(() => {}),
   ]);
